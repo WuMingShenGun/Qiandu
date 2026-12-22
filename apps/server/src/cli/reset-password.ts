@@ -20,7 +20,13 @@ interface ResetPasswordTokenCliResult {
   readonly expiresAt: string;
 }
 
-function resolveDefaultAppRoot(): string {
+function resolveDefaultAppRoot(
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  const override = env.QIANDU_APP_ROOT?.trim();
+  if (override) {
+    return resolve(override);
+  }
   // Module resides at <appRoot>/apps/server/{src|dist}/cli/reset-password.{ts|js}
   const currentDir = dirname(fileURLToPath(import.meta.url));
   return resolve(currentDir, '..', '..', '..', '..');
@@ -30,7 +36,7 @@ export function runResetPasswordTokenCli(
   options?: ResetPasswordTokenCliOptions,
 ): ResetPasswordTokenCliResult {
   const env = options?.env ?? process.env;
-  const appRoot = options?.appRoot ?? resolveDefaultAppRoot();
+  const appRoot = options?.appRoot ?? resolveDefaultAppRoot(env);
   const clock = options?.clock ?? createSystemClock();
   const stdout = options?.stdout ?? ((line: string) => console.log(line));
 

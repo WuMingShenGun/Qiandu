@@ -37,7 +37,11 @@ export async function generateReviewVariant(
       promptId: 'review-variant' | 'review-variant-qc',
       data: unknown,
     ) => {
-      const prompt = loadPromptTemplate(runtime.appRoot, promptId);
+      const prompt = loadPromptTemplate(
+        runtime.appRoot,
+        promptId,
+        runtime.promptsDir,
+      );
       const response = await runtime.gateway.invoke({
         bookId,
         taskType: 'review',

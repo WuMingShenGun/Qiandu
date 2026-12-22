@@ -1,4 +1,5 @@
 import {
+  cpSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -6,9 +7,11 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { request as httpRequest } from 'node:http';
+import { request as httpRequest, Agent as HttpAgent } from 'node:http';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   API_ROUTES,
@@ -16,7 +19,7 @@ import {
   type ApiErrorBody,
   type HealthResponse,
 } from '@qiandu/shared';
-import { loadServerConfig } from '../config.ts';
+import { loadServerConfig, resolveAppRoot } from '../config.ts';
 import { DatabaseDowngradeError, openDatabase } from '../db/database.ts';
 import { LATEST_SCHEMA_VERSION } from '../db/migrations.ts';
 import { initializeDataDir } from '../storage/data-dir.ts';
@@ -81,6 +84,67 @@ describe('server config loading', () => {
     expect(() => loadServerConfig({ QIANDU_PORT: '99999' }, appRoot)).toThrow(
       /QIANDU_PORT/,
     );
+  });
+
+  it('resolves QIANDU_APP_ROOT as an explicit override of module-relative root discovery', () => {
+    const derivedRoot = makeTempDir('qiandu-app-root-derived-');
+    const overrideRoot = makeTempDir('qiandu-app-root-override-');
+
+    const moduleUrl = pathToFileURL(
+      join(derivedRoot, 'apps', 'server', 'dist', 'config.js'),
+    ).href;
+    expect(resolveAppRoot(moduleUrl, {})).toBe(derivedRoot);
+    expect(
+      resolveAppRoot(moduleUrl, { QIANDU_APP_ROOT: ` ${overrideRoot} ` }),
+    ).toBe(overrideRoot);
+  });
+
+  it('resolves packaged runtime path overrides and omits absent fields by default', () => {
+    const appRoot = makeTempDir('qiandu-app-root-packaged-');
+    const defaults = loadServerConfig({}, appRoot);
+    expect(defaults.promptsDir).toBeUndefined();
+    expect(defaults.pdfjsAssetsDir).toBeUndefined();
+    expect(defaults.pdftoppmPath).toBeUndefined();
+
+    const configured = loadServerConfig(
+      {
+        QIANDU_PROMPTS_DIR: 'assets/prompts',
+        QIANDU_PDFJS_ASSETS_DIR: 'assets/pdfjs',
+        QIANDU_PDFTOPPM_PATH: 'poppler/bin/pdftoppm',
+      },
+      appRoot,
+    );
+    expect(configured.promptsDir).toBe(join(appRoot, 'assets', 'prompts'));
+    expect(configured.pdfjsAssetsDir).toBe(join(appRoot, 'assets', 'pdfjs'));
+    expect(configured.pdftoppmPath).toBe(
+      join(appRoot, 'poppler', 'bin', 'pdftoppm'),
+    );
+
+    // Bare command names remain PATH lookups; absolute paths pass through.
+    expect(
+      loadServerConfig({ QIANDU_PDFTOPPM_PATH: 'pdftoppm' }, appRoot)
+        .pdftoppmPath,
+    ).toBe('pdftoppm');
+    const absoluteBinary = join(appRoot, 'custom', 'pdftoppm-bin');
+    expect(
+      loadServerConfig({ QIANDU_PDFTOPPM_PATH: absoluteBinary }, appRoot)
+        .pdftoppmPath,
+    ).toBe(absoluteBinary);
+  });
+
+  it('ignores blank runtime path overrides instead of resolving them', () => {
+    const appRoot = makeTempDir('qiandu-app-root-blank-');
+    const configured = loadServerConfig(
+      {
+        QIANDU_PROMPTS_DIR: '   ',
+        QIANDU_PDFJS_ASSETS_DIR: '',
+        QIANDU_PDFTOPPM_PATH: '  ',
+      },
+      appRoot,
+    );
+    expect(configured.promptsDir).toBeUndefined();
+    expect(configured.pdfjsAssetsDir).toBeUndefined();
+    expect(configured.pdftoppmPath).toBeUndefined();
   });
 });
 
@@ -243,6 +307,102 @@ describe('single-port same-origin HTTP server', () => {
     // Server remains healthy after malformed request.
     const postMalformedHealth = await fetch(`${baseUrl}${API_ROUTES.health}`);
     expect(postMalformedHealth.status).toBe(200);
+  });
+
+  it('binds port 0 dynamically and releases idle keep-alive and stalled connections during stop()', async () => {
+    const dataDirPath = makeTempDir('qiandu-srv-close-data-');
+    const webRoot = makeTempDir('qiandu-srv-close-web-');
+    writeFileSync(
+      join(webRoot, 'index.html'),
+      '<!doctype html><title>Qiandu</title>',
+    );
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: dataDirPath,
+      webDistDir: webRoot,
+      authMode: 'none',
+      httpCloseGraceMs: 100,
+    });
+    runningServers.push(server);
+
+    const address = await server.start();
+    expect(address.port).toBeGreaterThan(0);
+    expect(address.host).toBe('127.0.0.1');
+    expect(address.url).toBe(`http://127.0.0.1:${address.port}`);
+    expect(server.getAddress()).toEqual(address);
+
+    const agent = new HttpAgent({ keepAlive: true, maxSockets: 1 });
+    let stalled: ReturnType<typeof connect> | null = null;
+    try {
+      // Retain one idle keep-alive socket via a completed health request.
+      await new Promise<void>((resolveReq, rejectReq) => {
+        const req = httpRequest(
+          {
+            hostname: address.host,
+            port: address.port,
+            path: API_ROUTES.health,
+            method: 'GET',
+            agent,
+          },
+          (res) => {
+            res.resume();
+            res.on('end', () => resolveReq());
+          },
+        );
+        req.on('error', rejectReq);
+        req.end();
+      });
+      // Retain one active socket that never finishes sending its request.
+      stalled = connect({ host: address.host, port: address.port });
+      await new Promise<void>((resolveConn, rejectConn) => {
+        stalled!.once('connect', () => resolveConn());
+        stalled!.once('error', rejectConn);
+      });
+      stalled.write('GET / HTTP/1.1\r\nHost: localhost\r\n');
+
+      const startedAt = Date.now();
+      await server.stop();
+      expect(Date.now() - startedAt).toBeLessThan(2000);
+    } finally {
+      agent.destroy();
+      stalled?.destroy();
+    }
+  });
+
+  it('starts with an explicit promptsDir override when appRoot has no prompts layout', async () => {
+    const appRoot = makeTempDir('qiandu-srv-prompts-root-');
+    const webRoot = makeTempDir('qiandu-srv-prompts-web-');
+    const promptsDir = makeTempDir('qiandu-srv-prompts-custom-');
+    cpSync(resolve(import.meta.dirname, '../../prompts'), promptsDir, {
+      recursive: true,
+    });
+
+    const missingServer = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: makeTempDir('qiandu-srv-prompts-missing-data-'),
+      webDistDir: webRoot,
+      authMode: 'none',
+      appRoot,
+    });
+    await expect(missingServer.start()).rejects.toThrow(
+      /Prompt directory not found/,
+    );
+    expect(missingServer.getDatabase()).toBeNull();
+
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: makeTempDir('qiandu-srv-prompts-data-'),
+      webDistDir: webRoot,
+      authMode: 'none',
+      appRoot,
+      promptsDir,
+    });
+    runningServers.push(server);
+    const address = await server.start();
+    expect(address.port).toBeGreaterThan(0);
   });
 
   it('refuses to start when database schema version is higher than supported', async () => {

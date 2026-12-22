@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { PdfParagraph } from '@qiandu/shared';
 import {
   getDocument,
@@ -53,20 +53,51 @@ interface VisualLine {
 
 const require = createRequire(import.meta.url);
 
-function resolvePdfjsAssetUrl(subdir: string): string | undefined {
+interface PdfjsAssetUrls {
+  readonly standardFontDataUrl?: string;
+  readonly cMapUrl?: string;
+  readonly wasmUrl?: string;
+  readonly iccUrl?: string;
+}
+
+function toDirectoryUrl(directory: string): string {
+  const normalized = directory.replace(/\\/g, '/').replace(/\/+$/, '');
+  return `${normalized}/`;
+}
+
+function resolveBundledPdfjsDir(): string | undefined {
   try {
-    const pkgJsonPath = require.resolve('pdfjs-dist/package.json');
-    const dir = join(dirname(pkgJsonPath), subdir);
-    return dir + '/';
+    return dirname(require.resolve('pdfjs-dist/package.json'));
   } catch {
     return undefined;
   }
 }
 
-const STANDARD_FONT_DATA_URL = resolvePdfjsAssetUrl('standard_fonts');
-const CMAP_URL = resolvePdfjsAssetUrl('cmaps');
-const WASM_URL = resolvePdfjsAssetUrl('wasm');
-const ICC_URL = resolvePdfjsAssetUrl('iccs');
+/**
+ * Resolves pdfjs-dist runtime asset URLs on demand so packaged bundles can
+ * point at an explicit asset root (env or config) without relying on the
+ * source-tree node_modules layout.
+ */
+export function resolvePdfjsAssetUrls(
+  assetsDirOverride?: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): PdfjsAssetUrls {
+  const override =
+    assetsDirOverride?.trim() ||
+    env.QIANDU_PDFJS_ASSETS_DIR?.trim() ||
+    undefined;
+  const baseDir =
+    override !== undefined ? resolve(override) : resolveBundledPdfjsDir();
+  if (baseDir === undefined) {
+    return {};
+  }
+  return {
+    standardFontDataUrl: toDirectoryUrl(join(baseDir, 'standard_fonts')),
+    cMapUrl: toDirectoryUrl(join(baseDir, 'cmaps')),
+    wasmUrl: toDirectoryUrl(join(baseDir, 'wasm')),
+    iccUrl: toDirectoryUrl(join(baseDir, 'iccs')),
+  };
+}
 
 function isTextItem(item: unknown): item is TextItemLike {
   return (
@@ -335,9 +366,11 @@ interface OpenedPdfDocument {
  */
 export async function openPdfDocument(
   bytes: Uint8Array,
+  options?: { readonly pdfjsAssetsDir?: string },
 ): Promise<OpenedPdfDocument> {
   const freshCopy = new Uint8Array(bytes.byteLength);
   freshCopy.set(bytes);
+  const assetUrls = resolvePdfjsAssetUrls(options?.pdfjsAssetsDir);
 
   const loadingTask = getDocument({
     data: freshCopy,
@@ -345,12 +378,14 @@ export async function openPdfDocument(
     useSystemFonts: false,
     disableFontFace: true,
     useWorkerFetch: false,
-    ...(STANDARD_FONT_DATA_URL
-      ? { standardFontDataUrl: STANDARD_FONT_DATA_URL }
+    ...(assetUrls.standardFontDataUrl
+      ? { standardFontDataUrl: assetUrls.standardFontDataUrl }
       : {}),
-    ...(CMAP_URL ? { cMapUrl: CMAP_URL, cMapPacked: true } : {}),
-    ...(WASM_URL ? { wasmUrl: WASM_URL } : {}),
-    ...(ICC_URL ? { iccUrl: ICC_URL } : {}),
+    ...(assetUrls.cMapUrl
+      ? { cMapUrl: assetUrls.cMapUrl, cMapPacked: true }
+      : {}),
+    ...(assetUrls.wasmUrl ? { wasmUrl: assetUrls.wasmUrl } : {}),
+    ...(assetUrls.iccUrl ? { iccUrl: assetUrls.iccUrl } : {}),
   });
 
   const doc = await loadingTask.promise;

@@ -72,6 +72,7 @@ export async function reviewBookSections(options: {
   readonly db: DatabaseSync;
   readonly gateway?: ModelGatewayService;
   readonly appRoot?: string;
+  readonly promptsDir?: string;
   readonly bookId: string;
   readonly bookTitle: string;
   readonly chapters: readonly SectionReviewChapter[];
@@ -83,6 +84,7 @@ export async function reviewBookSections(options: {
     db,
     gateway,
     appRoot,
+    promptsDir,
     bookId,
     bookTitle,
     chapters,
@@ -119,7 +121,7 @@ export async function reviewBookSections(options: {
       ),
     })),
   };
-  const template = loadPromptTemplate(appRoot, 'section-classify');
+  const template = loadPromptTemplate(appRoot, 'section-classify', promptsDir);
   const content = `${template}\n\nINPUT JSON\n${JSON.stringify(input)}`;
   const requestId = `section-classify_${bookId}_${createHash('sha256')
     .update(content)

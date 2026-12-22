@@ -119,6 +119,7 @@ export function createFreeChatService(
   appRoot: string,
   retrieval: HybridRetrievalService,
   web?: WebSearchService,
+  promptsDir?: string,
 ) {
   const gate = createCognitiveAiGate(db);
   const authorized = (bookId: string) =>
@@ -206,7 +207,7 @@ export function createFreeChatService(
     const noteBookIds = new Set<string>();
     const evidence = new Map<string, Evidence>();
     const websites = new Map<string, WebSourceCitation>();
-    const lines = [loadPromptTemplate(appRoot, 'free-chat')];
+    const lines = [loadPromptTemplate(appRoot, 'free-chat', promptsDir)];
     if (thread.selectionContext && thread.bookId && authorized(thread.bookId)) {
       bookIds.add(thread.bookId);
       lines.push(

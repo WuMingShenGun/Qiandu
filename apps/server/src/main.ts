@@ -47,6 +47,17 @@ function createEnvBootstrapRedactor(
 
 let activeRedactor: SecretRedactor = createEnvBootstrapRedactor(process.env);
 
+function sendIpcMessage(message: unknown): void {
+  if (typeof process.send !== 'function') {
+    return;
+  }
+  try {
+    process.send(message);
+  } catch {
+    // Parent IPC channel is already closed; nothing left to notify.
+  }
+}
+
 async function main(): Promise<void> {
   const appRoot = resolveAppRoot(import.meta.url);
   const config = loadServerConfig(process.env, appRoot);
@@ -57,6 +68,7 @@ async function main(): Promise<void> {
     'https://registry.npmjs.org';
   const server = createQianduServer({
     ...config,
+    appRoot,
     logger,
     capabilityCatalog: {
       registryUrl: capabilityCatalogRegistry,
@@ -67,10 +79,11 @@ async function main(): Promise<void> {
 
   const address = await server.start();
   const db = server.getDatabase();
+  const schemaVersion = db?.schemaVersion ?? 0;
 
   logger.info?.(
     activeRedactor.redact(
-      `[qiandu] listening on ${address.url} (authMode=${config.authMode}, schemaVersion=${db?.schemaVersion ?? 0})`,
+      `[qiandu] listening on ${address.url} (authMode=${config.authMode}, schemaVersion=${schemaVersion})`,
     ),
   );
 
@@ -94,6 +107,28 @@ async function main(): Promise<void> {
 
   process.once('SIGINT', () => shutdown('SIGINT'));
   process.once('SIGTERM', () => shutdown('SIGTERM'));
+
+  if (typeof process.send === 'function') {
+    process.on('message', (message: unknown) => {
+      if (
+        typeof message === 'object' &&
+        message !== null &&
+        'type' in message &&
+        (message as { type?: unknown }).type === 'qiandu:shutdown'
+      ) {
+        shutdown('ipc:qiandu:shutdown');
+      }
+    });
+    process.once('disconnect', () => shutdown('ipc:disconnect'));
+    sendIpcMessage({
+      type: 'qiandu:ready',
+      host: address.host,
+      port: address.port,
+      url: address.url,
+      authMode: config.authMode,
+      schemaVersion,
+    });
+  }
 }
 
 main().catch((error: unknown) => {

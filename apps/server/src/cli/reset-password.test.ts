@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -217,6 +217,17 @@ describe('server-side CLI 15-minute password reset token', () => {
       body: JSON.stringify({ password: 'recovered-password-3!' }),
     });
     expect(newLogin.status).toBe(200);
+  });
+
+  it('honors QIANDU_APP_ROOT when resolving the default app root', () => {
+    const appRoot = makeTempDir('qiandu-cli-app-root-');
+    const issued = runResetPasswordTokenCli({
+      env: { QIANDU_APP_ROOT: ` ${appRoot} ` },
+      clock: createManualClock('2026-12-14T11:00:00.000Z'),
+      stdout: () => {},
+    });
+    expect(issued.token).toBeTruthy();
+    expect(existsSync(join(appRoot, 'data', 'db', 'qiandu.sqlite'))).toBe(true);
   });
 
   it('rejects CLI token issuance and HTTP reset-password when AUTH_MODE=none', async () => {

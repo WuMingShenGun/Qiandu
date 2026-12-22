@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { cpSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildExternalCMapPdf,
   buildValidPdfFixture,
@@ -8,7 +12,27 @@ import {
   extractNativePdfPage,
   openPdfDocument,
   readPdfDocumentOverview,
+  resolvePdfjsAssetUrls,
 } from './pdf-parser.ts';
+
+const require = createRequire(import.meta.url);
+const bundledPdfjsDir = dirname(require.resolve('pdfjs-dist/package.json'));
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
 
 describe('native pdfjs-dist parser and chapter detector', () => {
   it('reads Chinese CID text through the external GBK-EUC-H CMap', async () => {
@@ -405,5 +429,130 @@ describe('native pdfjs-dist parser and chapter detector', () => {
 
     expect(outputs.size).toBe(1);
     expect([...outputs][0]).toBe('MidCenter TopRight LowLeft');
+  });
+});
+
+describe('pdfjs runtime asset resolution', () => {
+  it('resolves explicit and env asset roots with URL-safe separators and falls back to bundled pdfjs-dist assets', () => {
+    const assetsRoot = makeTempDir('qiandu-pdfjs-assets-');
+    const normalizedRoot = assetsRoot.replace(/\\/g, '/').replace(/\/+$/, '');
+    const expected = {
+      standardFontDataUrl: `${normalizedRoot}/standard_fonts/`,
+      cMapUrl: `${normalizedRoot}/cmaps/`,
+      wasmUrl: `${normalizedRoot}/wasm/`,
+      iccUrl: `${normalizedRoot}/iccs/`,
+    };
+
+    expect(resolvePdfjsAssetUrls(assetsRoot, {})).toEqual(expected);
+    expect(
+      resolvePdfjsAssetUrls(undefined, {
+        QIANDU_PDFJS_ASSETS_DIR: assetsRoot,
+      }),
+    ).toEqual(expected);
+    // An explicit argument wins over the environment variable.
+    expect(
+      resolvePdfjsAssetUrls(assetsRoot, {
+        QIANDU_PDFJS_ASSETS_DIR: join(assetsRoot, 'ignored'),
+      }),
+    ).toEqual(expected);
+
+    // Path separators are normalized even when a relative override uses backslashes.
+    const relativeOverride = ['relative', 'pdfjs assets'].join('\\');
+    const normalizedOverride = resolvePdfjsAssetUrls(relativeOverride, {});
+    expect(normalizedOverride.cMapUrl).toBe(
+      `${resolve('relative', 'pdfjs assets').replace(/\\/g, '/')}/cmaps/`,
+    );
+    expect(normalizedOverride.cMapUrl).not.toContain('\\');
+
+    // Without overrides, resolution dynamically falls back to bundled pdfjs-dist.
+    const bundled = resolvePdfjsAssetUrls(undefined, {});
+    const normalizedBundled = bundledPdfjsDir
+      .replace(/\\/g, '/')
+      .replace(/\/+$/, '');
+    expect(bundled).toEqual({
+      standardFontDataUrl: `${normalizedBundled}/standard_fonts/`,
+      cMapUrl: `${normalizedBundled}/cmaps/`,
+      wasmUrl: `${normalizedBundled}/wasm/`,
+      iccUrl: `${normalizedBundled}/iccs/`,
+    });
+  });
+
+  it('treats blank env and override values as unset and falls back to bundled pdfjs-dist assets', async () => {
+    const normalizedBundled = bundledPdfjsDir
+      .replace(/\\/g, '/')
+      .replace(/\/+$/, '');
+    const expectedBundled = {
+      standardFontDataUrl: `${normalizedBundled}/standard_fonts/`,
+      cMapUrl: `${normalizedBundled}/cmaps/`,
+      wasmUrl: `${normalizedBundled}/wasm/`,
+      iccUrl: `${normalizedBundled}/iccs/`,
+    };
+
+    for (const blank of ['', '   ', '\t\n']) {
+      expect(resolvePdfjsAssetUrls(blank, {})).toEqual(expectedBundled);
+      expect(
+        resolvePdfjsAssetUrls(undefined, { QIANDU_PDFJS_ASSETS_DIR: blank }),
+      ).toEqual(expectedBundled);
+      expect(
+        resolvePdfjsAssetUrls(blank, { QIANDU_PDFJS_ASSETS_DIR: '' }),
+      ).toEqual(expectedBundled);
+    }
+
+    // A blank env value must also fall back when decoding a CMap-dependent PDF.
+    const previous = process.env.QIANDU_PDFJS_ASSETS_DIR;
+    try {
+      for (const blank of ['', '   ']) {
+        process.env.QIANDU_PDFJS_ASSETS_DIR = blank;
+        const opened = await openPdfDocument(buildExternalCMapPdf(), {
+          pdfjsAssetsDir: blank,
+        });
+        try {
+          const page = await extractNativePdfPage(opened.doc, 1, null);
+          expect(page.hasNativeText).toBe(true);
+          expect(page.canonicalText).toContain('目录');
+        } finally {
+          await opened.destroy();
+        }
+      }
+    } finally {
+      if (previous === undefined) {
+        delete process.env.QIANDU_PDFJS_ASSETS_DIR;
+      } else {
+        process.env.QIANDU_PDFJS_ASSETS_DIR = previous;
+      }
+    }
+  });
+
+  it('opens a CMap-dependent PDF through the explicitly configured asset root', async () => {
+    const assetsRoot = makeTempDir('qiandu-pdfjs-open-override-');
+    mkdirSync(join(assetsRoot, 'standard_fonts'), { recursive: true });
+    mkdirSync(join(assetsRoot, 'wasm'), { recursive: true });
+    mkdirSync(join(assetsRoot, 'iccs'), { recursive: true });
+    cpSync(join(bundledPdfjsDir, 'cmaps'), join(assetsRoot, 'cmaps'), {
+      recursive: true,
+    });
+
+    const opened = await openPdfDocument(buildExternalCMapPdf(), {
+      pdfjsAssetsDir: assetsRoot,
+    });
+    try {
+      const page = await extractNativePdfPage(opened.doc, 1, null);
+      expect(page.canonicalText).toContain('目录');
+    } finally {
+      await opened.destroy();
+    }
+
+    // An override root without cmaps yields no decoded text instead of silently using bundled cmaps.
+    const emptyAssetsRoot = makeTempDir('qiandu-pdfjs-open-empty-');
+    const emptyOpened = await openPdfDocument(buildExternalCMapPdf(), {
+      pdfjsAssetsDir: emptyAssetsRoot,
+    });
+    try {
+      const emptyPage = await extractNativePdfPage(emptyOpened.doc, 1, null);
+      expect(emptyPage.hasNativeText).toBe(false);
+      expect(emptyPage.canonicalText).not.toContain('目录');
+    } finally {
+      await emptyOpened.destroy();
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { dirname, resolve } from 'node:path';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AUTH_MODES, type AuthMode } from '@qiandu/shared';
 
@@ -9,6 +9,9 @@ export interface ServerConfig {
   readonly port: number;
   readonly dataDir: string;
   readonly webDistDir: string;
+  readonly promptsDir?: string;
+  readonly pdfjsAssetsDir?: string;
+  readonly pdftoppmPath?: string;
   readonly authMode: AuthMode;
   readonly logLevel: LogLevel;
   readonly appVersion: string;
@@ -29,7 +32,14 @@ const VALID_LOG_LEVELS: readonly LogLevel[] = [
   'error',
 ];
 
-export function resolveAppRoot(moduleUrl: string = import.meta.url): string {
+export function resolveAppRoot(
+  moduleUrl: string = import.meta.url,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  const override = readTrimmedEnv(env, 'QIANDU_APP_ROOT');
+  if (override !== undefined) {
+    return resolve(override);
+  }
   // Module resides at <appRoot>/apps/server/{src|dist}/<file>
   const currentDir = dirname(fileURLToPath(moduleUrl));
   return resolve(currentDir, '..', '..', '..');
@@ -41,6 +51,13 @@ function readTrimmedEnv(
 ): string | undefined {
   const value = env[key]?.trim();
   return value ? value : undefined;
+}
+
+function resolveConfiguredExecutablePath(raw: string, appRoot: string): string {
+  if (isAbsolute(raw) || !/[\\/]/.test(raw)) {
+    return raw;
+  }
+  return resolve(appRoot, raw);
 }
 
 function parsePort(raw: string | undefined): number {
@@ -102,6 +119,19 @@ export function loadServerConfig(
     appRoot,
     readTrimmedEnv(env, 'QIANDU_WEB_DIST_DIR') ?? 'apps/web/dist',
   );
+  const promptsDirRaw = readTrimmedEnv(env, 'QIANDU_PROMPTS_DIR');
+  const promptsDir =
+    promptsDirRaw !== undefined ? resolve(appRoot, promptsDirRaw) : undefined;
+  const pdfjsAssetsDirRaw = readTrimmedEnv(env, 'QIANDU_PDFJS_ASSETS_DIR');
+  const pdfjsAssetsDir =
+    pdfjsAssetsDirRaw !== undefined
+      ? resolve(appRoot, pdfjsAssetsDirRaw)
+      : undefined;
+  const pdftoppmPathRaw = readTrimmedEnv(env, 'QIANDU_PDFTOPPM_PATH');
+  const pdftoppmPath =
+    pdftoppmPathRaw !== undefined
+      ? resolveConfiguredExecutablePath(pdftoppmPathRaw, appRoot)
+      : undefined;
   const masterKey = readTrimmedEnv(env, 'QIANDU_MASTER_KEY');
   const ownerUsername = readTrimmedEnv(env, 'QIANDU_OWNER_USERNAME');
   const rawOwnerPassword = env.QIANDU_OWNER_PASSWORD;
@@ -115,6 +145,9 @@ export function loadServerConfig(
     port,
     dataDir,
     webDistDir,
+    ...(promptsDir !== undefined ? { promptsDir } : {}),
+    ...(pdfjsAssetsDir !== undefined ? { pdfjsAssetsDir } : {}),
+    ...(pdftoppmPath !== undefined ? { pdftoppmPath } : {}),
     authMode,
     logLevel,
     appVersion: APP_VERSION,
