@@ -157,6 +157,11 @@ function AiConnectionSettings() {
   };
 
   const busy = loading || busyAction !== null;
+  const modelCountByProvider: Record<string, number> = {};
+  for (const model of models) {
+    modelCountByProvider[model.providerId] =
+      (modelCountByProvider[model.providerId] ?? 0) + 1;
+  }
   const renderCatalog = (provider: ModelProviderSummary) => (
     <ModelCatalogSection
       provider={provider}
@@ -168,21 +173,21 @@ function AiConnectionSettings() {
       )}
       models={models.filter((model) => model.providerId === provider.id)}
       form={modelActions.modelForm}
+      addFormOpen={modelActions.addFormOpen}
       busy={busy}
       onChangeField={(key, value) =>
         modelActions.setModelForm((prev) => ({ ...prev, [key]: value }))
       }
       onToggleModality={modelActions.toggleModality}
       onToggleReasoning={modelActions.toggleReasoning}
-      onCancelEdit={modelActions.resetModelForm}
+      onOpenAddForm={() => modelActions.openAddForm(provider.id)}
+      onCancelEdit={() => modelActions.resetModelForm(provider.id)}
       onSubmit={(e) => void modelActions.handleSaveModel(e)}
       onMoveModel={(idx, delta) =>
         void modelActions.handleMoveModel(provider.id, idx, delta)
       }
       onEditModel={modelActions.startEditModel}
-      onConfirmCapabilities={(m) =>
-        void modelActions.handleConfirmCapabilities(m)
-      }
+      onConfirmCapabilities={modelActions.startConfirmCapabilities}
       onToggleModel={(m) => void modelActions.handleToggleModel(m)}
       onDeleteModel={(m) => void modelActions.handleDeleteModel(m)}
     />
@@ -304,6 +309,7 @@ function AiConnectionSettings() {
 
         <ProviderListSection
           providers={providers}
+          modelCountByProvider={modelCountByProvider}
           acpList={(renderHttp) => (
             <AcpProviderSection
               formVersion={acpFormVersion}
@@ -314,6 +320,7 @@ function AiConnectionSettings() {
                 modelActions.resetModelForm(id);
               }}
               renderCatalog={renderCatalog}
+              modelCountByProvider={modelCountByProvider}
               onMove={(index, delta) =>
                 void providerActions.handleMoveProvider(index, delta)
               }

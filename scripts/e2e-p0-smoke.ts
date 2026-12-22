@@ -576,13 +576,30 @@ async function run(): Promise<void> {
       'probe preserved the protocol override',
     );
 
-    // Confirm D9 parameters and verify model becomes enabled
+    // Confirm D9 parameters via inline card form and verify model becomes enabled
     await browser.evaluate(`(() => {
       ${DOM_HELPERS_JS}
       const cat = document.querySelector('[aria-label="Loopback OpenAI Stub 的模型"]');
       const li = Array.from(cat.querySelectorAll('li')).find((el) => (el.textContent || '').includes('e2e-chat-model'));
       if (!li) throw new Error('Model row missing before confirm');
       clickButtonByText('确认参数', li);
+    })()`);
+
+    await browser.waitFor(
+      'inline confirm form opened inside e2e-chat-model row',
+      `(() => {
+        const cat = document.querySelector('[aria-label="Loopback OpenAI Stub 的模型"]');
+        const li = Array.from(cat?.querySelectorAll('li') || []).find((el) => (el.textContent || '').includes('e2e-chat-model'));
+        return !!li && !!li.querySelector('form') && li.innerText.includes('确认并启用');
+      })()`,
+    );
+
+    await browser.evaluate(`(() => {
+      ${DOM_HELPERS_JS}
+      const cat = document.querySelector('[aria-label="Loopback OpenAI Stub 的模型"]');
+      const li = Array.from(cat.querySelectorAll('li')).find((el) => (el.textContent || '').includes('e2e-chat-model'));
+      if (!li) throw new Error('Model row missing during confirm');
+      clickButtonByText('确认并启用', li);
     })()`);
 
     await browser.waitFor(
@@ -1306,6 +1323,15 @@ async function run(): Promise<void> {
     await browser.evaluate(`(() => {
       ${DOM_HELPERS_JS}
       const cat = document.querySelector('[aria-label="Loopback OpenAI Stub 的模型"]');
+      clickButtonByText('+ 添加模型', cat);
+    })()`);
+    await browser.waitFor(
+      'top add-model form expanded',
+      `!!document.querySelector('[aria-label="添加模型 Loopback OpenAI Stub"]')`,
+    );
+    await browser.evaluate(`(() => {
+      ${DOM_HELPERS_JS}
+      const cat = document.querySelector('[aria-label="添加模型 Loopback OpenAI Stub"]');
       setReactValue(findInputByLabelText('Model ID',cat),'second-test-model');
       clickButtonByText('添加模型',cat);
     })()`);

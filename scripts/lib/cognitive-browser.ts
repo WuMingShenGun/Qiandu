@@ -52,10 +52,13 @@ export function cognitiveBrowser(browser: CdpBrowser) {
     fill(label('显示名称',form),'Loopback');fill(label('Base URL',form),${json(baseUrl)});fill(label('API Key',form),${json(key)})`);
     await press('保存接入点');
     await expandProvider(browser, 'Loopback');
-    await evaluate(`const cat=one('[aria-label="Loopback 的模型"]');
-    fill(label('Model ID',cat),'e2e-chat-model'); label('image',cat).click()`);
-    await press('添加模型');
+    await press('+ 添加模型', `one('[aria-label="Loopback 的模型"]')`);
+    await wait(`!!one('[aria-label="添加模型 Loopback"]')`);
+    await evaluate(`const form=one('[aria-label="添加模型 Loopback"]');
+    fill(label('Model ID',form),'e2e-chat-model'); label('image',form).click()`);
+    await press('添加模型', `one('[aria-label="添加模型 Loopback"]')`);
     await press('确认参数', 'modelRow');
+    await press('确认并启用', 'modelRow');
     await wait(
       `modelRow.innerText.includes('manual') && modelRow.innerText.includes('已启用')`,
     );
