@@ -196,14 +196,27 @@ it('runs the same single build and four browser suites locally and across CI job
     'pnpm typecheck:source',
     'pnpm lint',
     'pnpm exec prettier --check .',
-    'pnpm exec vitest run --no-cache --no-fsModuleCache --maxWorkers=1',
     'pnpm --filter @qiandu/server build',
     'pnpm --filter @qiandu/web build',
+    'pnpm exec vitest run --no-cache --no-fsModuleCache --maxWorkers=1',
     'p0',
     'p1',
     'p2',
     'p3',
   ]);
+  // Regression: tests consume compiled server/web dist, so core and full must
+  // build both apps before Vitest runs.
+  for (const result of [full, core]) {
+    const steps = gates(result.steps);
+    const serverBuild = steps.indexOf('pnpm --filter @qiandu/server build');
+    const webBuild = steps.indexOf('pnpm --filter @qiandu/web build');
+    const vitestStep = steps.indexOf(
+      'pnpm exec vitest run --no-cache --no-fsModuleCache --maxWorkers=1',
+    );
+    expect(serverBuild).toBeGreaterThan(-1);
+    expect(webBuild).toBeGreaterThan(serverBuild);
+    expect(vitestStep).toBeGreaterThan(webBuild);
+  }
   expect(gates([...core.steps, ...browser.steps])).toEqual(gates(full.steps));
   expect(run(['worker']).steps).toEqual(full.steps);
 });

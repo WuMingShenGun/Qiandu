@@ -1,0 +1,658 @@
+import { fork, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { stripQianduEnv } from './lib/child-env.ts';
+import {
+  findPackagedZip,
+  stageWindowsResources,
+  writeSha256Sums,
+} from './lib/win-package.ts';
+import {
+  stagePopplerFromArchive,
+  stagePopplerFromDirectory,
+  verifyPinnedPopplerArchive,
+  WINDOWS_POPPLER_PIN,
+} from './lib/win-poppler.ts';
+import { writeZipArchive } from './lib/zip-archive.ts';
+
+const repoRoot = resolve(import.meta.dirname, '..');
+const promptsDir = join(repoRoot, 'apps', 'server', 'prompts');
+const promptNames = readdirSync(promptsDir)
+  .filter((name) => name.endsWith('.md'))
+  .sort();
+
+const sharedTempDirs: string[] = [];
+const testTempDirs: string[] = [];
+
+function makeSharedTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  sharedTempDirs.push(dir);
+  return dir;
+}
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  testTempDirs.push(dir);
+  return dir;
+}
+
+function cleanupDirs(dirs: string[]): void {
+  while (dirs.length > 0) {
+    const dir = dirs.pop();
+    if (dir !== undefined) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+}
+
+afterEach(() => {
+  cleanupDirs(testTempDirs);
+});
+
+afterAll(() => {
+  cleanupDirs(sharedTempDirs);
+});
+
+function createMockPopplerDir(): string {
+  const root = makeSharedTempDir('qiandu-mock-poppler-');
+  const binDir = join(root, 'Library', 'bin');
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(join(binDir, 'pdftoppm.exe'), 'MZ-mock-pdftoppm');
+  writeFileSync(join(binDir, 'poppler.dll'), 'MZ-mock-poppler-dll');
+  writeFileSync(join(binDir, 'freetype.dll'), 'MZ-mock-freetype-dll');
+  writeFileSync(join(binDir, 'unrelated.exe'), 'MZ-other-tool-exe');
+  const shareDir = join(root, 'Library', 'share', 'poppler');
+  mkdirSync(join(shareDir, 'cMap'), { recursive: true });
+  writeFileSync(join(shareDir, 'COPYING'), 'GPL license text');
+  writeFileSync(join(shareDir, 'cMap', 'Adobe-GB1-UCS2'), 'cmap data');
+  return root;
+}
+
+function collectStagedFiles(
+  directory: string,
+  relativePrefix = '',
+  files: string[] = [],
+): string[] {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const fullPath = join(directory, entry.name);
+    const relPath =
+      relativePrefix.length > 0
+        ? `${relativePrefix}/${entry.name}`
+        : entry.name;
+    const stats = lstatSync(fullPath);
+    expect(stats.isSymbolicLink(), fullPath).toBe(false);
+    if (stats.isDirectory()) {
+      collectStagedFiles(fullPath, relPath, files);
+    } else {
+      files.push(relPath);
+    }
+  }
+  return files;
+}
+
+function startCatalogStub(): Promise<{
+  readonly url: string;
+  readonly hits: () => number;
+  readonly close: () => Promise<void>;
+}> {
+  let hits = 0;
+  const stub = createServer((_request, response) => {
+    hits += 1;
+    response.writeHead(404, { 'content-type': 'application/json' });
+    response.end('{"error":"NOT_FOUND"}');
+  });
+  return new Promise((resolveStub, rejectStub) => {
+    stub.once('error', rejectStub);
+    stub.listen(0, '127.0.0.1', () => {
+      const address = stub.address() as AddressInfo;
+      resolveStub({
+        url: `http://127.0.0.1:${String(address.port)}`,
+        hits: () => hits,
+        close: () =>
+          new Promise<void>((resolveClose) => {
+            stub.close(() => resolveClose());
+            stub.closeAllConnections?.();
+          }),
+      });
+    });
+  });
+}
+
+function waitForIpcType(
+  child: ChildProcess,
+  type: string,
+  readOutput: () => string,
+  timeoutMs: number,
+): Promise<Record<string, unknown>> {
+  return new Promise((resolveWait, rejectWait) => {
+    let settled = false;
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      child.off('message', onMessage);
+      child.off('close', onClose);
+    };
+    const onMessage = (message: unknown): void => {
+      if (
+        typeof message === 'object' &&
+        message !== null &&
+        'type' in message &&
+        (message as { type?: unknown }).type === type
+      ) {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        resolveWait(message as Record<string, unknown>);
+      }
+    };
+    const onClose = (
+      code: number | null,
+      signal: NodeJS.Signals | null,
+    ): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      rejectWait(
+        new Error(
+          `Server child exited before "${type}" IPC message (code=${String(code)}, signal=${String(signal)}). Output:\n${readOutput()}`,
+        ),
+      );
+    };
+    const timer = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      rejectWait(
+        new Error(
+          `Timed out after ${String(timeoutMs)}ms waiting for "${type}" IPC message. Output:\n${readOutput()}`,
+        ),
+      );
+    }, timeoutMs);
+    child.on('message', onMessage);
+    child.once('close', onClose);
+  });
+}
+
+function waitForClose(
+  child: ChildProcess,
+  timeoutMs: number,
+): Promise<{
+  readonly code: number | null;
+  readonly signal: NodeJS.Signals | null;
+}> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve({
+      code: child.exitCode,
+      signal: child.signalCode,
+    });
+  }
+  return new Promise((resolveWait, rejectWait) => {
+    const timer = setTimeout(() => {
+      rejectWait(
+        new Error(
+          `Timed out after ${String(timeoutMs)}ms waiting for child close.`,
+        ),
+      );
+    }, timeoutMs);
+    child.once('close', (code, signal) => {
+      clearTimeout(timer);
+      resolveWait({ code, signal });
+    });
+  });
+}
+
+let stagedDir: string;
+let mockPopplerDir: string;
+
+beforeAll(async () => {
+  if (
+    !existsSync(join(repoRoot, 'apps', 'server', 'dist', 'main.js')) ||
+    !existsSync(join(repoRoot, 'apps', 'web', 'dist', 'index.html'))
+  ) {
+    throw new Error(
+      'Build artifacts are missing: run pnpm build before scripts/package-win.test.ts',
+    );
+  }
+  const sharedRoot = makeSharedTempDir('qiandu-win-stage-root-');
+  stagedDir = join(sharedRoot, 'resources');
+  mockPopplerDir = createMockPopplerDir();
+  const result = await stageWindowsResources({
+    repoRoot,
+    stageDir: stagedDir,
+    popplerDir: mockPopplerDir,
+  });
+  expect(result.stageDir).toBe(stagedDir);
+  expect(result.popplerSource).toBe('directory');
+});
+
+describe('Windows portable resource staging', () => {
+  it('stages real server/web builds, dereferenced runtime dependencies and bundled Poppler', () => {
+    expect(existsSync(join(stagedDir, 'server', 'dist', 'main.js'))).toBe(true);
+    expect(
+      readdirSync(join(stagedDir, 'server', 'prompts'))
+        .filter((name) => name.endsWith('.md'))
+        .sort(),
+    ).toEqual(promptNames);
+
+    const serverManifest = JSON.parse(
+      readFileSync(join(stagedDir, 'server', 'package.json'), 'utf8'),
+    ) as {
+      readonly type?: string;
+      readonly main?: string;
+      readonly dependencies?: Readonly<Record<string, string>>;
+    };
+    expect(serverManifest.type).toBe('module');
+    expect(serverManifest.main).toBe('./dist/main.js');
+    expect(serverManifest.dependencies?.['@qiandu/shared']).toBe('0.1.0');
+    expect(serverManifest.dependencies?.['pdfjs-dist']).toBeDefined();
+    expect(serverManifest.dependencies?.['undici']).toBeDefined();
+
+    const requiredRuntimeFiles = [
+      'server/node_modules/@qiandu/shared/package.json',
+      'server/node_modules/@qiandu/shared/dist/index.js',
+      'server/node_modules/ts-fsrs/package.json',
+      'server/node_modules/ts-fsrs/dist/index.mjs',
+      'server/node_modules/@open-spaced-repetition/srs-kit/package.json',
+      'server/node_modules/@open-spaced-repetition/srs-kit/dist/esm/index.js',
+      'server/node_modules/pdfjs-dist/package.json',
+      'server/node_modules/pdfjs-dist/legacy/build/pdf.mjs',
+      'server/node_modules/undici/package.json',
+      'server/node_modules/undici/index.js',
+    ];
+    for (const relativePath of requiredRuntimeFiles) {
+      const absolutePath = join(stagedDir, relativePath);
+      expect(existsSync(absolutePath), relativePath).toBe(true);
+      expect(statSync(absolutePath).isFile(), relativePath).toBe(true);
+      expect(lstatSync(absolutePath).isSymbolicLink(), relativePath).toBe(
+        false,
+      );
+    }
+
+    for (const relativePath of [
+      'web/dist/index.html',
+      'web/dist/pdfjs/wasm/jbig2.wasm',
+      'web/dist/pdfjs/wasm/openjpeg.wasm',
+      'web/dist/pdfjs/wasm/qcms_bg.wasm',
+      'web/dist/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap',
+      'web/dist/pdfjs/iccs/CGATS001Compat-v2-micro.icc',
+    ]) {
+      expect(existsSync(join(stagedDir, relativePath)), relativePath).toBe(
+        true,
+      );
+    }
+    expect(
+      readdirSync(join(stagedDir, 'web', 'dist', 'pdfjs', 'standard_fonts'))
+        .length,
+    ).toBeGreaterThan(0);
+
+    expect(
+      readFileSync(join(stagedDir, 'poppler', 'pdftoppm.exe'), 'utf8'),
+    ).toBe('MZ-mock-pdftoppm');
+    expect(
+      readFileSync(join(stagedDir, 'poppler', 'poppler.dll'), 'utf8'),
+    ).toBe('MZ-mock-poppler-dll');
+    expect(
+      readFileSync(join(stagedDir, 'poppler', 'freetype.dll'), 'utf8'),
+    ).toBe('MZ-mock-freetype-dll');
+    expect(existsSync(join(stagedDir, 'poppler', 'unrelated.exe'))).toBe(false);
+    expect(
+      readFileSync(
+        join(stagedDir, 'poppler', 'share', 'poppler', 'COPYING'),
+        'utf8',
+      ),
+    ).toBe('GPL license text');
+    expect(
+      readFileSync(
+        join(
+          stagedDir,
+          'poppler',
+          'share',
+          'poppler',
+          'cMap',
+          'Adobe-GB1-UCS2',
+        ),
+        'utf8',
+      ),
+    ).toBe('cmap data');
+
+    const notice = readFileSync(
+      join(stagedDir, 'THIRD-PARTY-NOTICES.md'),
+      'utf8',
+    );
+    expect(notice).toContain('Poppler');
+    expect(notice).toContain(WINDOWS_POPPLER_PIN.version);
+    expect(notice).toContain(WINDOWS_POPPLER_PIN.releaseTag);
+    expect(notice).toContain(WINDOWS_POPPLER_PIN.sha256);
+    expect(notice).toContain('AGPL-3.0-only');
+    expect(
+      readFileSync(
+        join(stagedDir, 'poppler', 'THIRD-PARTY-NOTICES.md'),
+        'utf8',
+      ),
+    ).toBe(notice);
+    expect(existsSync(join(stagedDir, 'LICENSE'))).toBe(true);
+
+    const stagedFiles = collectStagedFiles(stagedDir);
+    expect(stagedFiles.length).toBeGreaterThan(100);
+  });
+
+  it('boots the staged server with node against a temp data dir and serves health, UI and PDF.js assets', async () => {
+    const runtimeRoot = makeTempDir('qiandu-portable-runtime-');
+    const dataDir = join(runtimeRoot, 'data');
+    const catalogStub = await startCatalogStub();
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (key.startsWith('QIANDU_')) {
+        delete env[key];
+      }
+    }
+    Object.assign(env, {
+      QIANDU_APP_ROOT: stagedDir,
+      QIANDU_DATA_DIR: dataDir,
+      QIANDU_WEB_DIST_DIR: join(stagedDir, 'web', 'dist'),
+      QIANDU_PROMPTS_DIR: join(stagedDir, 'server', 'prompts'),
+      QIANDU_PDFJS_ASSETS_DIR: join(stagedDir, 'web', 'dist', 'pdfjs'),
+      QIANDU_PDFTOPPM_PATH: join(stagedDir, 'poppler', 'pdftoppm.exe'),
+      QIANDU_HOST: '127.0.0.1',
+      QIANDU_PORT: '0',
+      QIANDU_AUTH_MODE: 'none',
+      QIANDU_LOG_LEVEL: 'info',
+      QIANDU_PI_CATALOG_REGISTRY_URL: catalogStub.url,
+    });
+    const child = fork(join(stagedDir, 'server', 'dist', 'main.js'), [], {
+      cwd: runtimeRoot,
+      env,
+      execArgv: [],
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr?.on('data', (chunk: string) => {
+      stderr += chunk;
+    });
+    const readOutput = (): string =>
+      `--- stdout ---\n${stdout}\n--- stderr ---\n${stderr}`;
+    try {
+      const ready = await waitForIpcType(
+        child,
+        'qiandu:ready',
+        readOutput,
+        15000,
+      );
+      const port = ready.port;
+      expect(typeof port).toBe('number');
+      expect(port as number).toBeGreaterThan(0);
+      expect(ready).toMatchObject({
+        type: 'qiandu:ready',
+        host: '127.0.0.1',
+        authMode: 'none',
+      });
+      const baseUrl = String(ready.url);
+
+      const healthResponse = await fetch(`${baseUrl}/v1/health`);
+      expect(healthResponse.status).toBe(200);
+      const health = (await healthResponse.json()) as { status?: string };
+      expect(health.status).toBe('ok');
+
+      const indexResponse = await fetch(`${baseUrl}/`);
+      expect(indexResponse.status).toBe(200);
+      const indexHtml = await indexResponse.text();
+      expect(indexHtml).toContain('<!doctype html>');
+      expect(indexHtml).toContain('潜读');
+
+      const wasmResponse = await fetch(`${baseUrl}/pdfjs/wasm/jbig2.wasm`);
+      expect(wasmResponse.status).toBe(200);
+      expect(wasmResponse.headers.get('content-type')).toBe('application/wasm');
+      expect((await wasmResponse.arrayBuffer()).byteLength).toBeGreaterThan(0);
+
+      const catalogDeadline = Date.now() + 3000;
+      while (catalogStub.hits() === 0 && Date.now() < catalogDeadline) {
+        await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+      }
+      expect(catalogStub.hits()).toBeGreaterThan(0);
+
+      expect(typeof child.send).toBe('function');
+      child.send({ type: 'qiandu:shutdown' });
+      const exit = await waitForClose(child, 8000);
+      expect(exit.signal).toBeNull();
+      expect(exit.code).toBe(0);
+      expect(stdout).toContain('[qiandu] received ipc:qiandu:shutdown');
+      for (const zone of ['db', 'books', 'derived', 'secrets', 'logs']) {
+        expect(existsSync(join(dataDir, zone)), zone).toBe(true);
+      }
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGKILL');
+      }
+      await catalogStub.close();
+    }
+  }, 25000);
+
+  it('stages Poppler from a pinned-layout zip archive with companion DLLs and share data', () => {
+    const archiveRoot = 'poppler-26.09.0/';
+    const archiveDir = makeTempDir('qiandu-poppler-archive-');
+    const archivePath = join(archiveDir, 'Release-test.zip');
+    writeFileSync(
+      archivePath,
+      writeZipArchive([
+        {
+          path: `${archiveRoot}Library/bin/pdftoppm.exe`,
+          content: 'MZ-archive-pdftoppm',
+        },
+        {
+          path: `${archiveRoot}Library/bin/poppler.dll`,
+          content: 'MZ-archive-poppler-dll',
+        },
+        {
+          path: `${archiveRoot}Library/bin/other.exe`,
+          content: 'MZ-archive-other-exe',
+        },
+        {
+          path: `${archiveRoot}share/poppler/COPYING`,
+          content: 'poppler copying',
+        },
+        {
+          path: `${archiveRoot}share/poppler/cMap/Adobe-GB1-UCS2`,
+          content: 'archive cmap',
+        },
+      ]),
+    );
+    const destDir = join(makeTempDir('qiandu-poppler-dest-'), 'poppler');
+    const summary = stagePopplerFromArchive(archivePath, destDir);
+    expect(summary.dllCount).toBe(1);
+    expect(summary.hasShareData).toBe(true);
+    expect(readFileSync(join(destDir, 'pdftoppm.exe'), 'utf8')).toBe(
+      'MZ-archive-pdftoppm',
+    );
+    expect(readFileSync(join(destDir, 'poppler.dll'), 'utf8')).toBe(
+      'MZ-archive-poppler-dll',
+    );
+    expect(existsSync(join(destDir, 'other.exe'))).toBe(false);
+    expect(
+      readFileSync(join(destDir, 'share', 'poppler', 'COPYING'), 'utf8'),
+    ).toBe('poppler copying');
+    expect(
+      readFileSync(
+        join(destDir, 'share', 'poppler', 'cMap', 'Adobe-GB1-UCS2'),
+        'utf8',
+      ),
+    ).toBe('archive cmap');
+    expect(
+      readFileSync(join(destDir, 'THIRD-PARTY-NOTICES.md'), 'utf8'),
+    ).toContain(WINDOWS_POPPLER_PIN.version);
+  });
+
+  it('rejects directories without pdftoppm.exe or companion DLLs', () => {
+    const emptyDir = makeTempDir('qiandu-empty-poppler-');
+    expect(() =>
+      stagePopplerFromDirectory(emptyDir, join(emptyDir, 'out')),
+    ).toThrow(/pdftoppm\.exe/);
+
+    const noDllDir = makeTempDir('qiandu-nodll-poppler-');
+    mkdirSync(join(noDllDir, 'Library', 'bin'), { recursive: true });
+    writeFileSync(
+      join(noDllDir, 'Library', 'bin', 'pdftoppm.exe'),
+      'MZ-mock-pdftoppm',
+    );
+    expect(() =>
+      stagePopplerFromDirectory(noDllDir, join(noDllDir, 'out')),
+    ).toThrow(/\.dll/);
+  });
+
+  it('verifies pinned Poppler archive SHA-256 and rejects tampered archives', () => {
+    const filePath = join(makeTempDir('qiandu-poppler-sha-'), 'archive.zip');
+    const bytes = Buffer.from('synthetic-poppler-archive-bytes');
+    writeFileSync(filePath, bytes);
+    const expected = createHash('sha256').update(bytes).digest('hex');
+    expect(verifyPinnedPopplerArchive(filePath, expected)).toBe(expected);
+    expect(() => verifyPinnedPopplerArchive(filePath, '0'.repeat(64))).toThrow(
+      /SHA-256 mismatch/,
+    );
+    expect(() => verifyPinnedPopplerArchive(filePath, '0'.repeat(64))).toThrow(
+      new RegExp(WINDOWS_POPPLER_PIN.releaseTag.replace(/\./g, '\\.')),
+    );
+  });
+
+  it('fails fast with actionable errors when build artifacts are missing', async () => {
+    const fakeRepo = makeTempDir('qiandu-fake-repo-');
+    const stageDir = join(fakeRepo, 'apps', 'desktop', 'dist', 'stage');
+    await expect(
+      stageWindowsResources({
+        repoRoot: fakeRepo,
+        stageDir,
+        popplerDir: mockPopplerDir,
+      }),
+    ).rejects.toThrow(/main\.js/);
+    await expect(
+      stageWindowsResources({
+        repoRoot: fakeRepo,
+        stageDir,
+        popplerDir: mockPopplerDir,
+      }),
+    ).rejects.toThrow(/pnpm build/);
+  });
+
+  it('strips QIANDU_* variables from third-party child process environments', () => {
+    expect(
+      stripQianduEnv({
+        PATH: '/usr/bin',
+        NODE_ENV: 'test',
+        QIANDU_MASTER_KEY: 'secret',
+        qiandu_owner_password: 'secret',
+        QIANDU_POPPLER_DIR: 'poppler',
+        QIANDU_PACKAGE_SKIP_BUILD: '1',
+      }),
+    ).toEqual({ PATH: '/usr/bin', NODE_ENV: 'test' });
+  });
+
+  it('writes SHA256SUMS.txt and locates the single packaged zip', () => {
+    const outputDir = makeTempDir('qiandu-package-output-');
+    const zipPath = join(outputDir, 'Qiandu-0.1.0-win-x64-portable.zip');
+    const bytes = Buffer.from('portable-zip-bytes');
+    writeFileSync(zipPath, bytes);
+    expect(findPackagedZip(outputDir)).toBe(zipPath);
+
+    const sums = writeSha256Sums(zipPath);
+    const expected = createHash('sha256').update(bytes).digest('hex');
+    expect(sums.checksum).toBe(expected);
+    expect(sums.checksumsPath).toBe(join(outputDir, 'SHA256SUMS.txt'));
+    expect(readFileSync(sums.checksumsPath, 'utf8')).toBe(
+      `${expected}  Qiandu-0.1.0-win-x64-portable.zip\n`,
+    );
+
+    writeFileSync(join(outputDir, 'second.zip'), 'another-zip');
+    expect(() => findPackagedZip(outputDir)).toThrow(
+      /Expected exactly one Windows portable \.zip/,
+    );
+
+    const emptyDir = makeTempDir('qiandu-empty-output-');
+    expect(() => findPackagedZip(emptyDir)).toThrow(
+      /No Windows portable \.zip/,
+    );
+  });
+
+  it('configures electron-builder for Windows x64 portable zip only', () => {
+    const desktopManifest = JSON.parse(
+      readFileSync(join(repoRoot, 'apps', 'desktop', 'package.json'), 'utf8'),
+    ) as {
+      readonly devDependencies?: Readonly<Record<string, string>>;
+      readonly build?: {
+        readonly productName?: string;
+        readonly executableName?: string;
+        readonly files?: readonly string[];
+        readonly extraResources?: readonly {
+          readonly from?: string;
+          readonly to?: string;
+        }[];
+        readonly extraFiles?: readonly {
+          readonly from?: string;
+          readonly to?: string;
+        }[];
+        readonly win?: {
+          readonly executableName?: string;
+          readonly target?: readonly {
+            readonly target?: string;
+            readonly arch?: readonly string[];
+          }[];
+          readonly artifactName?: string;
+        };
+      };
+    };
+    expect(desktopManifest.devDependencies?.['electron-builder']).toBeTruthy();
+    expect(desktopManifest.build?.productName).toBe('Qiandu');
+    expect(desktopManifest.build?.executableName).toBe('Qiandu');
+    expect(desktopManifest.build?.win?.executableName).toBe('Qiandu');
+    expect(desktopManifest.build?.win?.target).toEqual([
+      { target: 'zip', arch: ['x64'] },
+    ]);
+    expect(JSON.stringify(desktopManifest.build?.win?.target)).not.toContain(
+      'portable',
+    );
+    expect(desktopManifest.build?.win?.artifactName).toContain(
+      'Qiandu-${version}-win-${arch}-portable.${ext}',
+    );
+    const buildConfigJson = JSON.stringify(desktopManifest.build);
+    expect(buildConfigJson).not.toMatch(/nsis|msi/i);
+    const extraResourceTargets = (
+      desktopManifest.build?.extraResources ?? []
+    ).map((entry) => entry.to);
+    expect(extraResourceTargets).toEqual(['server', 'web', 'poppler']);
+    for (const entry of desktopManifest.build?.extraResources ?? []) {
+      expect(entry.from?.startsWith('dist/stage/')).toBe(true);
+    }
+    const extraFileTargets = (desktopManifest.build?.extraFiles ?? []).map(
+      (entry) => entry.to,
+    );
+    expect(extraFileTargets).toEqual(['THIRD-PARTY-NOTICES.md', 'LICENSE']);
+    expect(desktopManifest.build?.files).toEqual([
+      'dist/*.js',
+      'dist/*.js.map',
+      'package.json',
+    ]);
+  });
+});

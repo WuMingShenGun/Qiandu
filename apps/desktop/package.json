@@ -4,12 +4,65 @@
   "private": true,
   "type": "module",
   "license": "AGPL-3.0-only",
+  "description": "潜读 (Qiandu) 独立桌面壳与 Windows 绿色便携分发配置",
+  "author": "Qiandu Contributors",
   "main": "./dist/main.js",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "devDependencies": {
-    "electron": "41.10.7"
+    "electron": "41.10.7",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.qiandu.desktop",
+    "productName": "Qiandu",
+    "executableName": "Qiandu",
+    "asar": true,
+    "directories": {
+      "output": "dist/package"
+    },
+    "files": [
+      "dist/*.js",
+      "dist/*.js.map",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "dist/stage/server",
+        "to": "server"
+      },
+      {
+        "from": "dist/stage/web",
+        "to": "web"
+      },
+      {
+        "from": "dist/stage/poppler",
+        "to": "poppler"
+      }
+    ],
+    "extraFiles": [
+      {
+        "from": "dist/stage/THIRD-PARTY-NOTICES.md",
+        "to": "THIRD-PARTY-NOTICES.md"
+      },
+      {
+        "from": "dist/stage/LICENSE",
+        "to": "LICENSE"
+      }
+    ],
+    "win": {
+      "executableName": "Qiandu",
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Qiandu-${version}-win-${arch}-portable.${ext}"
+    }
   }
 }
