@@ -827,10 +827,10 @@ it('reuses sibling verification cache even when node_modules/.modules.yaml prune
 
 it('skips heavy code checks for doc-only edits and keeps narrow tests for mixed code+doc edits', () => {
   const { root, run, git } = harness();
-  mkdirSync(join(root, 'docs/adr'), { recursive: true });
+  mkdirSync(join(root, 'docs/agents'), { recursive: true });
   mkdirSync(join(root, 'apps/server/src'), { recursive: true });
-  writeFileSync(join(root, 'docs/adr/0001-example.md'), '# Guide\n');
-  git('add', 'docs/adr/0001-example.md');
+  writeFileSync(join(root, 'docs/agents/README.md'), '# Guide\n');
+  git('add', 'docs/agents/README.md');
 
   const docCommit = run(['commit']);
   expect(docCommit.status, docCommit.stderr).toBe(0);
@@ -840,7 +840,7 @@ it('skips heavy code checks for doc-only edits and keeps narrow tests for mixed 
   const docFast = run(['fast']);
   expect(docFast.status, docFast.stderr).toBe(0);
   expect(docFast.steps).toEqual([
-    'pnpm exec prettier --check -- docs/adr/0001-example.md',
+    'pnpm exec prettier --check -- docs/agents/README.md',
   ]);
 
   // Mixed code + doc stays on narrow related tests instead of full Vitest.
@@ -850,7 +850,7 @@ it('skips heavy code checks for doc-only edits and keeps narrow tests for mixed 
   expect(mixed.status, mixed.stderr).toBe(0);
   expect(mixed.steps.at(-1)).toContain('pnpm exec vitest related');
   expect(mixed.steps.at(-1)).toContain('./apps/server/src/example.ts');
-  expect(mixed.steps.at(-1)).not.toContain('docs/adr/0001-example.md');
+  expect(mixed.steps.at(-1)).not.toContain('docs/agents/README.md');
 
   // Contract docs (outside doc-only allowlist) still run full Vitest.
   writeFileSync(join(root, 'docs/p0-api-contract.md'), '# Contract\n');
