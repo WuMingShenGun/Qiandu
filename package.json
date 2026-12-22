@@ -33,9 +33,11 @@
     "check:browser": "node scripts/verify.ts browser",
     "check:contracts": "pnpm check:review apps/server/test/p0-contract-parity.test.ts",
     "contracts:generate": "node scripts/generate-contracts.ts",
+    "agent:edit": "node scripts/agent-edit.ts",
     "diagnose:network": "node scripts/diagnose.ts network",
     "diagnose:provider": "node scripts/diagnose.ts provider",
     "diagnose:ocr": "node scripts/diagnose.ts ocr",
+    "flow": "node scripts/flow.ts",
     "prepare": "husky"
   },
   "devDependencies": {

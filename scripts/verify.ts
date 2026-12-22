@@ -203,7 +203,8 @@ async function vitest(...filters: string[]): Promise<string> {
   ]);
 }
 
-const DOC_ONLY_PATH = /^(?:docs\/adr\/.+\.md|(?:GLOSSARY|README)\.md)$/;
+const DOC_ONLY_PATH =
+  /^(?:docs\/(?:agents|adr)\/.+\.md|(?:CODING_STANDARDS|GLOSSARY|README)\.md)$/;
 
 async function quickChecks() {
   const staged = capture(
