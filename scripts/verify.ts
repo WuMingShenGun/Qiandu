@@ -97,6 +97,8 @@ function execute(command: string, params: string[], capture: boolean) {
     encoding: 'utf8',
     stdio: capture ? 'pipe' : 'inherit',
     maxBuffer: 16 * 1024 * 1024,
+    // Windows exposes pnpm as a .cmd shim, which Node only resolves via shell.
+    shell: process.platform === 'win32' && command === 'pnpm',
   });
   if (result.error) throw result.error;
   if (result.status !== 0) {

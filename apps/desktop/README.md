@@ -37,3 +37,13 @@ pnpm --filter @qiandu/desktop exec electron .
 ```sh
 pnpm exec vitest run apps/desktop
 ```
+
+## Windows 绿色便携 `.zip` 打包与发布
+
+打包仅面向 Windows `x64` 产出免安装绿色便携 `.zip`（不生成 NSIS/MSI 安装器或单文件自解压 `.exe`）。解压后目录包含 `Qiandu.exe`、`resources/server/`（后端编译产物、提示词模板、最小 `package.json` 与去引用运行时依赖）、`resources/web/dist/`（前端产物及 `pdfjs/` 运行时资产）、`resources/poppler/`（`pdftoppm.exe`、同目录全部 `*.dll`、`share/poppler/` 数据与 `THIRD-PARTY-NOTICES.md`），以及包根的 `LICENSE` 与 `THIRD-PARTY-NOTICES.md`。
+
+- 本地一键打包（自动构建全仓、暂存资源、调用 `electron-builder`、执行 `.zip` 完整性冒烟校验并生成 `SHA256SUMS.txt`）：`pnpm package:win`
+- 仅构建与暂存（Linux/macOS 本地排查）：`pnpm package:win --skip-build --stage-only`；离线或测试环境可通过 `QIANDU_POPPLER_DIR` 指向已解压的 `poppler-windows` 目录跳过下载。
+- 下载并校验固定版本 Windows Poppler：`pnpm fetch:win-poppler`（固定 `oschwartz10612/poppler-windows` `v26.09.0-0` 与 SHA-256）。
+- 校验已有 `.zip` 完整性：`pnpm verify:win-zip <path/to/Qiandu-0.1.0-win-x64-portable.zip>`。
+- GitHub Actions：`.github/workflows/release-windows.yml` 在 `windows-latest` 上由 `v*` 标签推送或手动 `workflow_dispatch` 触发，依次执行依赖安装、全仓构建、类型与架构门禁、Poppler 下载校验、绿色 `.zip` 打包、完整性冒烟校验、`pdftoppm.exe -v` 运行验证、`SHA256SUMS.txt` 生成、Artifact 上传与 GitHub Release 发布。
