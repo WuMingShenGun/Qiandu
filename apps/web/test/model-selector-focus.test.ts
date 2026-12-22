@@ -38,7 +38,8 @@ const item = {
   pendingVerdict: null, confirmedSummary: null, rescueExplanation: null,
 };
 const model = {
-  id: 'helium', providerId: 'prov-1', providerKind: 'acp', modelId: 'helium',
+  id: 'helium', providerId: 'prov-1', providerKind: 'acp',
+  providerDisplayName: 'Antigravity ACP', providerSortOrder: 0, modelId: 'helium',
   displayName: 'Gemini Helium', protocol: null, effectiveProtocol: null,
   tier: 'standard', contextWindow: 128000, maxOutput: 8192,
   inputModalities: ['text'], reasoningLevels: ['low', 'medium', 'high'],

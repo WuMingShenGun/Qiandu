@@ -1347,7 +1347,7 @@ async function run(): Promise<void> {
     );
     await browser.waitFor(
       'model order persisted',
-      `fetch('/v1/models').then(r=>r.json()).then(d=>d.models[0].modelId==='second-test-model')`,
+      `fetch('/v1/models').then(r=>r.json()).then(d=>d.models.filter(m=>m.providerDisplayName==='Loopback OpenAI Stub')[0]?.modelId==='second-test-model')`,
     );
     const idsAfter = await browser.evaluate<string[]>(
       `fetch('/v1/models').then(r=>r.json()).then(d=>d.models.map(m=>m.id))`,

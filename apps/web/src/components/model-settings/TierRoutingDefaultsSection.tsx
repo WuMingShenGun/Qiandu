@@ -8,6 +8,10 @@ import {
   type ModelTier,
   type ReasoningLevel,
 } from '@qiandu/shared';
+import {
+  formatModelOptionLabel,
+  sortModelsByProvider,
+} from '../shared/model-defaults.ts';
 import { reasoningLabels } from '../shared/reasoning-labels.ts';
 import { modelsClient } from '../../lib/models-client.ts';
 
@@ -33,13 +37,20 @@ export function TierRoutingDefaultsSection({
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const saveGuard = useRef({ mounted: false, sequence: 0 });
-  const enabledModels = models.filter(
-    (model) =>
-      model.enabled &&
-      model.capabilitySource !== 'default' &&
-      providers.some(
-        (provider) => provider.id === model.providerId && provider.enabled,
-      ),
+  const providerById = new Map(
+    providers.map((provider) => [provider.id, provider]),
+  );
+  const providerSortOrderById = new Map(
+    providers.map((provider) => [provider.id, provider.sortOrder]),
+  );
+  const enabledModels = sortModelsByProvider(
+    models.filter(
+      (model) =>
+        model.enabled &&
+        model.capabilitySource !== 'default' &&
+        providerById.get(model.providerId)?.enabled === true,
+    ),
+    providerSortOrderById,
   );
   useEffect(() => {
     const guard = saveGuard.current;
@@ -155,10 +166,10 @@ export function TierRoutingDefaultsSection({
                       >
                         {entries.map((model) => (
                           <option key={model.id} value={`model:${model.id}`}>
-                            {model.displayName} ·{' '}
-                            {providers.find(
-                              (provider) => provider.id === model.providerId,
-                            )?.displayName ?? model.providerId}
+                            {formatModelOptionLabel(
+                              model,
+                              providerById.get(model.providerId)?.displayName,
+                            )}
                           </option>
                         ))}
                       </optgroup>

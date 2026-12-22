@@ -71,6 +71,8 @@ const SAMPLE_MODELS: readonly ModelCatalogEntry[] = [
     id: 'prov-2/claude-sonnet-4',
     providerId: 'prov-2',
     providerKind: 'http',
+    providerDisplayName: 'Backup Provider',
+    providerSortOrder: 1,
     modelId: 'claude-sonnet-4',
     displayName: 'Claude Sonnet 4',
     protocol: 'anthropic-messages',

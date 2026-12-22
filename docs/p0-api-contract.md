@@ -65,7 +65,7 @@ All list endpoints sort by explicit monotonic columns rather than assuming ID or
 - `GET /v1/books/:bookId/chapters`: `ORDER BY chapter_index ASC`.
 - `GET /v1/books/:bookId/notes`: `ORDER BY COALESCE(chapter.start_physical_page, note.physical_page, 999999) ASC, COALESCE(note.start_offset, 999999) ASC, note.created_at ASC`.
 - `GET /v1/providers` & `GET /v1/acp/providers`: `ORDER BY sort_order ASC, created_at ASC`.
-- `GET /v1/models`: `ORDER BY sort_order ASC, provider.sort_order ASC, created_at ASC`.
+- `GET /v1/models`: `ORDER BY provider.sort_order ASC, sort_order ASC, created_at ASC`.
 - `GET /v1/usage/logs`: supports `?limit=<positive integer>` (default `100`, capped at server maximum), `?providerId=`, `?modelId=`, `?taskType=`, and `?status=`; ordered `ORDER BY created_at DESC, rowid DESC`.
 - `GET /v1/auth/sessions`: `ORDER BY last_seen_at DESC, created_at DESC`.
 - `GET /v1/chat/threads`: `ORDER BY updated_at DESC, rowid DESC`.

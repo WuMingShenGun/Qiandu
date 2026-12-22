@@ -219,6 +219,8 @@ export interface ModelCatalogEntry {
   readonly id: string;
   readonly providerId: string;
   readonly providerKind: ProviderKind;
+  readonly providerDisplayName: string;
+  readonly providerSortOrder: number;
   readonly modelId: string;
   readonly displayName: string;
   readonly protocol: HttpProtocol | null;
