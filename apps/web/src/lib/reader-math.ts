@@ -10,7 +10,7 @@ interface VirtualPageWindow {
   readonly pages: readonly number[];
 }
 
-interface PrintedPageEntry {
+export interface PrintedPageEntry {
   readonly physicalPage: number;
   readonly printedPage: string;
 }
@@ -102,6 +102,22 @@ export function resolvePrintedPageJump(
       entry.physicalPage <= safeTotal
     ) {
       return entry.physicalPage;
+    }
+  }
+
+  // 2.5 Leading-zero-insensitive numeric printed page match (e.g. "011" <-> "11")
+  if (/^\d+$/.test(normalized)) {
+    const canonical = String(Number(normalized));
+    for (const entry of pages) {
+      const candidate = entry.printedPage.trim();
+      if (
+        /^\d+$/.test(candidate) &&
+        String(Number(candidate)) === canonical &&
+        entry.physicalPage >= 1 &&
+        entry.physicalPage <= safeTotal
+      ) {
+        return entry.physicalPage;
+      }
     }
   }
 

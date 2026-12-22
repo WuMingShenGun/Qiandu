@@ -1,10 +1,19 @@
-import { useCallback, useEffect, useState, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type RefObject,
+} from 'react';
 import {
   canonicalizeAnchorText,
   relocateQuoteAnchor,
   type QuoteAnchor,
 } from '@qiandu/shared';
-import { resolvePrintedPageJump } from '../../lib/reader-math.ts';
+import {
+  resolvePrintedPageJump,
+  type PrintedPageEntry,
+} from '../../lib/reader-math.ts';
 import { computeNoteHighlightRects } from './reader-highlight-rects.ts';
 import type { useReaderDocument } from './useReaderDocument.ts';
 
@@ -49,20 +58,22 @@ export function useReaderPageNavigation(
     target: QuoteAnchor;
     firstLine: boolean;
   } | null>(null);
+  const printedPages = useMemo<readonly PrintedPageEntry[]>(
+    () =>
+      (pagesMeta.length ? pagesMeta : visitedOfflinePages).map((page) => ({
+        physicalPage: page.physicalPage,
+        printedPage: page.printedPage || String(page.physicalPage),
+      })),
+    [pagesMeta, visitedOfflinePages],
+  );
   const handleJumpByInput = useCallback(
     (text: string) => {
-      const entries = (pagesMeta.length ? pagesMeta : visitedOfflinePages).map(
-        (page) => ({
-          physicalPage: page.physicalPage,
-          printedPage: page.printedPage || String(page.physicalPage),
-        }),
-      );
-      const page = resolvePrintedPageJump(text, entries, totalPages);
+      const page = resolvePrintedPageJump(text, printedPages, totalPages);
       if (page === null) return false;
       jump(page);
       return true;
     },
-    [jump, pagesMeta, totalPages, visitedOfflinePages],
+    [jump, printedPages, totalPages],
   );
   useEffect(() => {
     if (!destination) return;
@@ -128,6 +139,7 @@ export function useReaderPageNavigation(
     };
   }, [container, nativeLayerByPhysical, ocrLayerByPhysical, destination]);
   return {
+    printedPages,
     handleJumpByInput,
     jumpToAnchor: useCallback(
       (anchor: QuoteAnchor, firstLine = false) => {

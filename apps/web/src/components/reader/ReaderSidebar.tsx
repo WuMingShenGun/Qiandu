@@ -1,4 +1,9 @@
 import { BookOpen, X } from 'lucide-react';
+import type { PrintedPageEntry } from '../../lib/reader-math.ts';
+import {
+  MarkdownPageJumpProvider,
+  type MarkdownPageJumpContextValue,
+} from '../shared/MarkdownPageJumpContext.tsx';
 import { SidebarFontSizeControls } from '../shared/SidebarFontSizeControls.tsx';
 import {
   ReaderNotesTabContent,
@@ -11,6 +16,7 @@ import {
 } from './checkpoint-ui-state.ts';
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -40,6 +46,7 @@ export interface ReaderSidebarProps extends ReaderNotesTabProps {
   readonly open: boolean;
   readonly onClose: () => void;
   readonly disableEscapeClose?: boolean;
+  readonly printedPages?: readonly PrintedPageEntry[];
 }
 
 const tabLabels: Record<SidebarTab, string> = {
@@ -54,6 +61,7 @@ export function ReaderSidebar({
   open,
   onClose,
   disableEscapeClose = false,
+  printedPages,
   bookId,
   activeTab,
   onChangeTab,
@@ -78,8 +86,30 @@ export function ReaderSidebar({
     readonly startSize: number;
   } | null>(null);
 
-  const { isOffline, cachedNotes, notes, readingMode, focusEditorNoteId } =
-    notesProps;
+  const {
+    isOffline,
+    cachedNotes,
+    notes,
+    readingMode,
+    focusEditorNoteId,
+    totalPages,
+    onJumpToPage,
+  } = notesProps;
+  const pageJumpValue = useMemo<MarkdownPageJumpContextValue | null>(
+    () =>
+      totalPages > 0
+        ? {
+            bookId,
+            totalPages,
+            pages: printedPages,
+            onJumpToPage: (physicalPage) => {
+              onJumpToPage(physicalPage);
+              if (isNarrow) onClose();
+            },
+          }
+        : null,
+    [bookId, isNarrow, onClose, onJumpToPage, printedPages, totalPages],
+  );
   const tabs = sidebarTabs(readingMode, isOffline);
   const currentTab = resolveSidebarTab(activeTab, readingMode, isOffline);
 
@@ -419,35 +449,37 @@ export function ReaderSidebar({
           </div>
         </header>
 
-        <div
-          data-qiandu-font-scope="sidebar"
-          className="flex min-h-0 flex-1 flex-col"
-        >
-          {tabs.includes('companion') && (
+        <MarkdownPageJumpProvider value={pageJumpValue}>
+          <div
+            data-qiandu-font-scope="sidebar"
+            className="flex min-h-0 flex-1 flex-col"
+          >
+            {tabs.includes('companion') && (
+              <div
+                hidden={currentTab !== 'companion'}
+                className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-3 text-sm"
+              >
+                {cognitiveSection}
+              </div>
+            )}
+            {tabs.includes('dialogue') && (
+              <div
+                data-dialogue-host="sidebar"
+                tabIndex={-1}
+                hidden={currentTab !== 'dialogue'}
+                className="flex min-h-0 flex-1 flex-col text-sm outline-none"
+              >
+                {dialogueSection?.(setDialogueModalOpen)}
+              </div>
+            )}
             <div
-              hidden={currentTab !== 'companion'}
+              hidden={currentTab !== 'notes'}
               className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-3 text-sm"
             >
-              {cognitiveSection}
+              <ReaderNotesTabContent {...notesProps} bookId={bookId} />
             </div>
-          )}
-          {tabs.includes('dialogue') && (
-            <div
-              data-dialogue-host="sidebar"
-              tabIndex={-1}
-              hidden={currentTab !== 'dialogue'}
-              className="flex min-h-0 flex-1 flex-col text-sm outline-none"
-            >
-              {dialogueSection?.(setDialogueModalOpen)}
-            </div>
-          )}
-          <div
-            hidden={currentTab !== 'notes'}
-            className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-3 text-sm"
-          >
-            <ReaderNotesTabContent {...notesProps} bookId={bookId} />
           </div>
-        </div>
+        </MarkdownPageJumpProvider>
       </aside>
     </>
   );

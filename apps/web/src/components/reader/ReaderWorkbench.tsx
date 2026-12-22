@@ -248,11 +248,8 @@ export function ReaderWorkbench({
     jumpRef.current = jumpToPhysicalPage;
   }, [jumpToPhysicalPage]);
 
-  const { handleJumpByInput, jumpToAnchor } = useReaderPageNavigation(
-    layers,
-    scrollContainerRef,
-    jumpToPhysicalPage,
-  );
+  const { printedPages, handleJumpByInput, jumpToAnchor } =
+    useReaderPageNavigation(layers, scrollContainerRef, jumpToPhysicalPage);
   const { tracks, openCompanion, reason } = useClusterNavigation({
     chapters,
     jumpToPhysicalPage,
@@ -463,6 +460,7 @@ export function ReaderWorkbench({
         currentChapter={activeChapter}
         currentPhysicalPage={currentPage}
         currentPrintedPage={getPrintedPageLabel(currentPage)}
+        printedPages={printedPages}
         totalPages={totalPages}
         isOffline={offlineMode}
         notes={notes}

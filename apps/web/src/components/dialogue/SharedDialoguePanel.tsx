@@ -4,6 +4,7 @@ import {
   useDialogueDrawer,
   type Destination,
 } from './DialogueDrawerProvider.tsx';
+import { DialoguePageJumpScope } from '../shared/MarkdownPageJumpContext.tsx';
 import { DeleteThreadDialog } from './DeleteThreadDialog.tsx';
 import { DialogueComposer } from './DialogueComposer.tsx';
 import { DialogueMessageList } from './DialogueMessageList.tsx';
@@ -26,7 +27,7 @@ export function SharedDialoguePanel({
   onModalOpenChange,
   showFontSizeControls = false,
 }: Props) {
-  const { request } = useDialogueDrawer();
+  const { request, close } = useDialogueDrawer();
   const [initial] = useState(request);
   const [initialDestination] = useState<Destination>(
     () => initial.target ?? { kind: 'free_chat' },
@@ -82,12 +83,17 @@ export function SharedDialoguePanel({
             setDeleteTarget(dialogue.thread);
           }}
         />
-        <DialogueMessageList
-          dialogue={dialogue}
-          afterMessage={scene.afterMessage}
+        <DialoguePageJumpScope
+          bookId={dialogue.bookId}
+          onBeforeNavigate={close}
         >
-          {scene.intro}
-        </DialogueMessageList>
+          <DialogueMessageList
+            dialogue={dialogue}
+            afterMessage={scene.afterMessage}
+          >
+            {scene.intro}
+          </DialogueMessageList>
+        </DialoguePageJumpScope>
       </div>
       <DialogueComposer dialogue={dialogue} allowInput={scene.allowInput}>
         {scene.controls}

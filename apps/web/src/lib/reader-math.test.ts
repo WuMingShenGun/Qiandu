@@ -60,6 +60,7 @@ describe('reader-math pure helpers', () => {
       { physicalPage: 4, printedPage: 'iv' },
       { physicalPage: 5, printedPage: '1' },
       { physicalPage: 6, printedPage: '2' },
+      { physicalPage: 15, printedPage: '011' },
       { physicalPage: 16, printedPage: '12' },
       { physicalPage: 17, printedPage: 'A-1' },
     ];
@@ -69,6 +70,9 @@ describe('reader-math pure helpers', () => {
       expect(resolvePrintedPageJump('IV', pages, 20)).toBe(4);
       expect(resolvePrintedPageJump('p. iv', pages, 20)).toBe(4);
       expect(resolvePrintedPageJump('12', pages, 20)).toBe(16);
+      expect(resolvePrintedPageJump('012', pages, 20)).toBe(16);
+      expect(resolvePrintedPageJump('11', pages, 20)).toBe(15);
+      expect(resolvePrintedPageJump('011', pages, 20)).toBe(15);
       expect(resolvePrintedPageJump('p.12', pages, 20)).toBe(16);
       expect(resolvePrintedPageJump('第 12 页', pages, 20)).toBe(16);
       expect(resolvePrintedPageJump('a-1', pages, 20)).toBe(17);
