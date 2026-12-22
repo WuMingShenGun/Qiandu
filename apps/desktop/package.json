@@ -34,6 +34,13 @@
         "to": "server"
       },
       {
+        "from": "dist/stage/server/node_modules",
+        "to": "server/node_modules",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
         "from": "dist/stage/web",
         "to": "web"
       },

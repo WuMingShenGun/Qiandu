@@ -13,6 +13,7 @@ import {
 } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -221,6 +222,48 @@ function waitForClose(
   });
 }
 
+const REQUIRED_RUNTIME_FILES = [
+  'server/node_modules/@qiandu/shared/package.json',
+  'server/node_modules/@qiandu/shared/dist/index.js',
+  'server/node_modules/ts-fsrs/package.json',
+  'server/node_modules/ts-fsrs/dist/index.mjs',
+  'server/node_modules/@open-spaced-repetition/srs-kit/package.json',
+  'server/node_modules/@open-spaced-repetition/srs-kit/dist/esm/index.js',
+  'server/node_modules/pdfjs-dist/package.json',
+  'server/node_modules/pdfjs-dist/legacy/build/pdf.mjs',
+  'server/node_modules/undici/package.json',
+  'server/node_modules/undici/index.js',
+] as const;
+
+interface AppBuilderFileMatcherModule {
+  readonly getFileMatchers: (
+    config: { readonly extraResources?: readonly unknown[] },
+    name: 'extraResources',
+    defaultDestination: string,
+    options: {
+      readonly macroExpander: (pattern: string) => string;
+      readonly customBuildOptions: Readonly<Record<string, never>>;
+      readonly globalOutDir: string;
+      readonly defaultSrc: string;
+    },
+  ) => readonly unknown[] | null;
+  readonly copyFiles: (matchers: readonly unknown[] | null) => Promise<void>;
+}
+
+function loadAppBuilderFileMatcher(): AppBuilderFileMatcherModule {
+  const requireFromDesktop = createRequire(
+    join(repoRoot, 'apps', 'desktop', 'package.json'),
+  );
+  const electronBuilderManifest = requireFromDesktop.resolve(
+    'electron-builder/package.json',
+  );
+  const requireFromBuilder = createRequire(electronBuilderManifest);
+  return requireFromBuilder(
+    'app-builder-lib/out/fileMatcher.js',
+  ) as AppBuilderFileMatcherModule;
+}
+
+let fakeDesktopDir: string;
 let stagedDir: string;
 let mockPopplerDir: string;
 
@@ -233,8 +276,8 @@ beforeAll(async () => {
       'Build artifacts are missing: run pnpm build before scripts/package-win.test.ts',
     );
   }
-  const sharedRoot = makeSharedTempDir('qiandu-win-stage-root-');
-  stagedDir = join(sharedRoot, 'resources');
+  fakeDesktopDir = makeSharedTempDir('qiandu-win-stage-root-');
+  stagedDir = join(fakeDesktopDir, 'dist', 'stage');
   mockPopplerDir = createMockPopplerDir();
   const result = await stageWindowsResources({
     repoRoot,
@@ -267,19 +310,7 @@ describe('Windows portable resource staging', () => {
     expect(serverManifest.dependencies?.['pdfjs-dist']).toBeDefined();
     expect(serverManifest.dependencies?.['undici']).toBeDefined();
 
-    const requiredRuntimeFiles = [
-      'server/node_modules/@qiandu/shared/package.json',
-      'server/node_modules/@qiandu/shared/dist/index.js',
-      'server/node_modules/ts-fsrs/package.json',
-      'server/node_modules/ts-fsrs/dist/index.mjs',
-      'server/node_modules/@open-spaced-repetition/srs-kit/package.json',
-      'server/node_modules/@open-spaced-repetition/srs-kit/dist/esm/index.js',
-      'server/node_modules/pdfjs-dist/package.json',
-      'server/node_modules/pdfjs-dist/legacy/build/pdf.mjs',
-      'server/node_modules/undici/package.json',
-      'server/node_modules/undici/index.js',
-    ];
-    for (const relativePath of requiredRuntimeFiles) {
+    for (const relativePath of REQUIRED_RUNTIME_FILES) {
       const absolutePath = join(stagedDir, relativePath);
       expect(existsSync(absolutePath), relativePath).toBe(true);
       expect(statSync(absolutePath).isFile(), relativePath).toBe(true);
@@ -608,6 +639,7 @@ describe('Windows portable resource staging', () => {
         readonly extraResources?: readonly {
           readonly from?: string;
           readonly to?: string;
+          readonly filter?: readonly string[];
         }[];
         readonly extraFiles?: readonly {
           readonly from?: string;
@@ -641,7 +673,12 @@ describe('Windows portable resource staging', () => {
     const extraResourceTargets = (
       desktopManifest.build?.extraResources ?? []
     ).map((entry) => entry.to);
-    expect(extraResourceTargets).toEqual(['server', 'web', 'poppler']);
+    expect(extraResourceTargets).toEqual([
+      'server',
+      'server/node_modules',
+      'web',
+      'poppler',
+    ]);
     for (const entry of desktopManifest.build?.extraResources ?? []) {
       expect(entry.from?.startsWith('dist/stage/')).toBe(true);
     }
@@ -654,5 +691,59 @@ describe('Windows portable resource staging', () => {
       'dist/*.js.map',
       'package.json',
     ]);
+  });
+
+  it('preserves server/node_modules through app-builder-lib extraResources filtering', async () => {
+    const desktopManifest = JSON.parse(
+      readFileSync(join(repoRoot, 'apps', 'desktop', 'package.json'), 'utf8'),
+    ) as {
+      readonly build?: {
+        readonly extraResources?: readonly {
+          readonly from?: string;
+          readonly to?: string;
+          readonly filter?: readonly string[];
+        }[];
+      };
+    };
+    const fileMatcher = loadAppBuilderFileMatcher();
+    const outputRoot = makeTempDir('qiandu-eb-extra-resources-');
+    const copiedResources = join(outputRoot, 'resources');
+    const globalOutDir = join(outputRoot, 'package');
+    const matchers = fileMatcher.getFileMatchers(
+      { extraResources: desktopManifest.build?.extraResources ?? [] },
+      'extraResources',
+      copiedResources,
+      {
+        macroExpander: (pattern) => pattern,
+        customBuildOptions: {},
+        globalOutDir,
+        defaultSrc: fakeDesktopDir,
+      },
+    );
+    expect(matchers).not.toBeNull();
+    await fileMatcher.copyFiles(matchers);
+
+    for (const relativePath of REQUIRED_RUNTIME_FILES) {
+      const copiedPath = join(copiedResources, relativePath);
+      expect(existsSync(copiedPath), relativePath).toBe(true);
+      const stats = statSync(copiedPath);
+      expect(stats.isFile(), relativePath).toBe(true);
+      expect(stats.size, relativePath).toBeGreaterThan(0);
+    }
+
+    const expectedFiles = collectStagedFiles(stagedDir)
+      .filter(
+        (relPath) =>
+          relPath.startsWith('server/') ||
+          relPath.startsWith('web/') ||
+          relPath.startsWith('poppler/'),
+      )
+      .filter((relPath) => {
+        const baseName = relPath.split('/').pop();
+        return baseName !== '.DS_Store' && baseName !== '.gitkeep';
+      })
+      .sort();
+    const copiedFiles = collectStagedFiles(copiedResources).sort();
+    expect(copiedFiles).toEqual(expectedFiles);
   });
 });
