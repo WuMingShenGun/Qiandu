@@ -89,6 +89,11 @@ delete env.QIANDU_RUN_REAL_ACP_P2;
 const locks = resolve(root, 'node_modules', '.qiandu-check');
 const lease = resolve(locks, writing ? 'build' : 'read-' + process.pid);
 
+function needsPnpmShell(command: string) {
+  // Windows exposes pnpm as a .cmd shim, which Node only resolves via shell.
+  return process.platform === 'win32' && command === 'pnpm';
+}
+
 function execute(command: string, params: string[], capture: boolean) {
   console.info('[verify]', command, ...params);
   const result = spawnSync(command, params, {
@@ -97,8 +102,7 @@ function execute(command: string, params: string[], capture: boolean) {
     encoding: 'utf8',
     stdio: capture ? 'pipe' : 'inherit',
     maxBuffer: 16 * 1024 * 1024,
-    // Windows exposes pnpm as a .cmd shim, which Node only resolves via shell.
-    shell: process.platform === 'win32' && command === 'pnpm',
+    shell: needsPnpmShell(command),
   });
   if (result.error) throw result.error;
   if (result.status !== 0) {
@@ -148,6 +152,7 @@ function runTee(command: string, params: string[]): Promise<string> {
       cwd: root,
       env,
       stdio: ['inherit', 'pipe', 'pipe'],
+      shell: needsPnpmShell(command),
       detached: process.platform !== 'win32',
     });
     activeChild = child;
@@ -567,6 +572,9 @@ async function verify() {
     run('pnpm', 'typecheck:source');
     run('pnpm', 'lint');
     run('pnpm', 'exec', 'prettier', '--check', '.');
+    // Tests (desktop coordinator, portable packaging) consume compiled server
+    // and web artifacts, so build both apps and gate them before Vitest.
+    buildArtifacts(true, run);
   }
   const sharedBeforeTests = verifyArtifacts(false);
   if (!browserOnly && (!review || files.length)) {
@@ -575,7 +583,6 @@ async function verify() {
   if (verifyArtifacts(false) !== sharedBeforeTests) {
     throw new Error('Shared artifacts changed during tests. Run again.');
   }
-  if (writing) buildArtifacts(true, run);
   const testedArtifacts = verifyArtifacts(allArtifacts);
   for (const suite of selected)
     run(process.execPath, 'scripts/e2e-' + suite + '-smoke.ts');

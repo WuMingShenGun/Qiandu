@@ -16,6 +16,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { stripQianduEnv } from './lib/child-env.ts';
 import {
   findPackagedZip,
   stageWindowsResources,
@@ -429,6 +430,12 @@ describe('Windows portable resource staging', () => {
       expect(wasmResponse.headers.get('content-type')).toBe('application/wasm');
       expect((await wasmResponse.arrayBuffer()).byteLength).toBeGreaterThan(0);
 
+      const catalogDeadline = Date.now() + 3000;
+      while (catalogStub.hits() === 0 && Date.now() < catalogDeadline) {
+        await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+      }
+      expect(catalogStub.hits()).toBeGreaterThan(0);
+
       expect(typeof child.send).toBe('function');
       child.send({ type: 'qiandu:shutdown' });
       const exit = await waitForClose(child, 8000);
@@ -548,6 +555,19 @@ describe('Windows portable resource staging', () => {
         popplerDir: mockPopplerDir,
       }),
     ).rejects.toThrow(/pnpm build/);
+  });
+
+  it('strips QIANDU_* variables from third-party child process environments', () => {
+    expect(
+      stripQianduEnv({
+        PATH: '/usr/bin',
+        NODE_ENV: 'test',
+        QIANDU_MASTER_KEY: 'secret',
+        qiandu_owner_password: 'secret',
+        QIANDU_POPPLER_DIR: 'poppler',
+        QIANDU_PACKAGE_SKIP_BUILD: '1',
+      }),
+    ).toEqual({ PATH: '/usr/bin', NODE_ENV: 'test' });
   });
 
   it('writes SHA256SUMS.txt and locates the single packaged zip', () => {

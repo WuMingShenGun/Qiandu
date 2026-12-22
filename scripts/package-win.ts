@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { stripQianduEnv } from './lib/child-env.ts';
 import {
   findPackagedZip,
   stageWindowsResources,
@@ -45,6 +46,7 @@ function runCommand(
   console.info(`[qiandu] ${command} ${commandArgs.join(' ')}`);
   const result = spawnSync(command, [...commandArgs], {
     cwd,
+    env: stripQianduEnv(process.env),
     stdio: 'inherit',
     shell: process.platform === 'win32',
   });

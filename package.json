@@ -18,7 +18,7 @@
     "typecheck:source": "pnpm -r typecheck && tsc --noEmit -p apps/web/tsconfig.test.json && tsc --noEmit -p scripts/tsconfig.json",
     "lint:arch": "node scripts/check-architecture.ts",
     "lint": "eslint . && pnpm lint:arch",
-    "test": "pnpm build:shared && vitest run",
+    "test": "pnpm build && vitest run",
     "test:watch": "vitest",
     "test:e2e": "pnpm build && node scripts/e2e-p0-smoke.ts",
     "test:e2e:p1": "pnpm build && node scripts/e2e-p1-smoke.ts",

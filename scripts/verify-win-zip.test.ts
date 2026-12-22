@@ -266,9 +266,19 @@ describe('Windows portable zip completeness smoke verifier', () => {
       expectedText: 'resources/web/dist/pdfjs/wasm/openjpeg.wasm',
     },
     {
+      label: 'PDF.js qcms wasm',
+      relativePath: 'resources/web/dist/pdfjs/wasm/qcms_bg.wasm',
+      expectedText: 'resources/web/dist/pdfjs/wasm/qcms_bg.wasm',
+    },
+    {
       label: 'PDF.js cmap',
       relativePath: 'resources/web/dist/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap',
       expectedText: 'resources/web/dist/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap',
+    },
+    {
+      label: 'PDF.js ICC profile',
+      relativePath: 'resources/web/dist/pdfjs/iccs/CGATS001Compat-v2-micro.icc',
+      expectedText: 'resources/web/dist/pdfjs/iccs/CGATS001Compat-v2-micro.icc',
     },
     {
       label: '@qiandu/shared dist entry',
