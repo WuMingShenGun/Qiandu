@@ -1,7 +1,4 @@
-import {
-  resolvePrintedPageJump,
-  type PrintedPageEntry,
-} from '../../lib/reader-math.ts';
+import type { PrintedPageEntry } from '../../lib/reader-math.ts';
 
 type PageCitationSegment =
   | { readonly type: 'text'; readonly text: string }
@@ -80,6 +77,43 @@ function validatePhysicalRange(
   return start;
 }
 
+function lookupPrintedPage(
+  raw: string,
+  pages: readonly PrintedPageEntry[],
+  totalPages: number,
+): number | null {
+  if (pages.length === 0) return null;
+  const normalized = raw.trim();
+  if (!normalized) return null;
+  const inRange = (entry: PrintedPageEntry) =>
+    entry.physicalPage >= 1 && entry.physicalPage <= totalPages;
+  for (const entry of pages) {
+    if (inRange(entry) && entry.printedPage.trim() === normalized) {
+      return entry.physicalPage;
+    }
+  }
+  const lower = normalized.toLowerCase();
+  for (const entry of pages) {
+    if (inRange(entry) && entry.printedPage.trim().toLowerCase() === lower) {
+      return entry.physicalPage;
+    }
+  }
+  if (/^\d+$/.test(normalized)) {
+    const canonical = String(Number(normalized));
+    for (const entry of pages) {
+      const candidate = entry.printedPage.trim();
+      if (
+        /^\d+$/.test(candidate) &&
+        String(Number(candidate)) === canonical &&
+        inRange(entry)
+      ) {
+        return entry.physicalPage;
+      }
+    }
+  }
+  return null;
+}
+
 function resolveCandidatePage(
   raw: string,
   totalPages: number,
@@ -96,18 +130,10 @@ function resolveCandidatePage(
 
   const printedMatch = PRINTED_EXTRACT.exec(raw);
   if (printedMatch) {
-    const startPage = resolvePrintedPageJump(
-      printedMatch[1]!,
-      pages,
-      totalPages,
-    );
+    const startPage = lookupPrintedPage(printedMatch[1]!, pages, totalPages);
     if (startPage === null) return null;
     if (printedMatch[2] !== undefined) {
-      const endPage = resolvePrintedPageJump(
-        printedMatch[2],
-        pages,
-        totalPages,
-      );
+      const endPage = lookupPrintedPage(printedMatch[2], pages, totalPages);
       if (endPage === null || endPage < startPage) return null;
     }
     return startPage;

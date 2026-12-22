@@ -218,6 +218,53 @@ describe('SafeMarkdown inline page jump buttons', () => {
     ]);
   });
 
+  it('keeps printed-page-only citations inert when the printed-page mapping is unavailable while PDF citations still jump', () => {
+    const contexts: MarkdownPageJumpContextValue[] = [
+      {
+        bookId: 'book-1',
+        totalPages: 50,
+        pages: [],
+        onJumpToPage: () => undefined,
+      },
+      {
+        bookId: 'book-1',
+        totalPages: 50,
+        onJumpToPage: () => undefined,
+      },
+    ];
+    for (const context of contexts) {
+      const html = renderWithJump(
+        '对照 PDF 第 22 页，另见 书页 011、印刷页 012 与 书页 iv。',
+        context,
+      );
+      expect(extractButtons(html)).toEqual([
+        {
+          page: 22,
+          title: '跳转到 PDF 第 22 页',
+          label: 'PDF 第 22 页',
+        },
+      ]);
+      expect(html).toContain('书页 011');
+      expect(html).toContain('印刷页 012');
+      expect(html).toContain('书页 iv');
+    }
+
+    const missingLabel = renderWithJump('书页 011 与 书页 iv', {
+      bookId: 'book-1',
+      totalPages: 50,
+      pages: [{ physicalPage: 4, printedPage: 'iv' }],
+      onJumpToPage: () => undefined,
+    });
+    expect(extractButtons(missingLabel)).toEqual([
+      {
+        page: 4,
+        title: '跳转到 PDF 第 4 页',
+        label: '书页 iv',
+      },
+    ]);
+    expect(missingLabel).toContain('书页 011');
+  });
+
   it('keeps citations inert without book context, when out of range, or inside code/links/headings/non-page numbers', () => {
     const withoutContext = render('请回看 PDF 第 22 页 / 书页 011 与 p. 18。');
     expect(withoutContext).not.toContain('<button');
