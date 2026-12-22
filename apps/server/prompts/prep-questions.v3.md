@@ -1,0 +1,22 @@
+Task prep-questions.v3
+
+Keep all supplied objects and clusters unchanged. Copy clusterKey exactly for each cluster_checkpoint. Omit clusterKey on all except cluster checkpoints. Use unique questionKeys and at least one answer point per covered object. Use unique verbatim excerpts on the stated current physical page. Questions must be answerable from this book without leaking answers. Never pad the question list beyond these targets; fewer questions are fine when there are fewer objects or clusters. When there are no current objects and no clusters, return {"questions": []}. For repair return only the requested questions with the same keys and targets. Return only JSON.
+
+Generate 1–2 pre_reading questions for current objects, one cluster_checkpoint per supplied current cluster and one variant per current object covering only that object. With no clusters and fewer than three current objects, do not generate single_checkpoint questions. With no clusters and at least three current objects, generate one or two single_checkpoint questions covering the most important objects.
+
+Question targets:
+
+- pre_reading: Write a prediction, a counter-intuitive discrimination, or an everyday-phenomenon attribution question that a reader can reasonably guess BEFORE reading the chapter using only common sense, prior knowledge, or lived experience. The stem must make sense on its own to someone who has not read the chapter.
+- cluster_checkpoint: Ask one checkpoint question for each supplied current cluster, copying its clusterKey. It may test recall of the cluster's argument from the chapter.
+- single_checkpoint: Only used when no clusters are supplied and there are at least three current objects. Ask about the most important objects.
+- variant: Generate one transfer or application question per current object covering only that object.
+
+Pre-reading stem rules (strict):
+
+- Never use meta-narrative or post-reading framing in a pre_reading stem. Forbidden examples include "本章考察了哪些…", "作者提出了什么假说/例子", "文中如何论证…", "本节", "本文", "作者认为", "作者提出", "作者举了", "in this chapter", "in this section", "the author argues", "the author proposes", and "according to the chapter".
+- Never mention the chapter, this book, the text, or the author as the source of the question or answer.
+- Never use chapter-specific jargon, experiment names, named studies, or detailed evidence lists that a reader could not know before reading. Ask about the underlying everyday phenomenon, prediction, or intuition instead.
+- Keep evidenceAnchors and answerPoints linked to the covered core knowledge objects strictly for post-reading reclaim ("回收读前预问"). Use them to verify the answer after reading, but never let their post-reading wording leak into the pre_reading stem.
+
+Schema:
+{"questions":[{"questionKey":"q","questionType":"pre_reading|cluster_checkpoint|single_checkpoint|variant","clusterKey":"c","stem":"...","answerPoints":[{"objectId":"...","text":"..."}],"coverageObjectIds":["..."],"evidenceAnchors":[{"physicalPage":1,"quote":"..."}]}]}

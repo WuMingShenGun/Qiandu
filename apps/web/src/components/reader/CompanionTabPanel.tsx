@@ -1,0 +1,239 @@
+import {
+  CheckCircle2,
+  Circle,
+  CircleDot,
+  Clock3,
+  LifeBuoy,
+  ListChecks,
+  SkipForward,
+} from 'lucide-react';
+import type { CheckpointItemView, QuoteAnchor } from '@qiandu/shared';
+import {
+  AiUnavailableInlineCard,
+  needsModelSetup,
+} from '../AiUnavailableInlineCard.tsx';
+import { PostReadingPanel } from './PostReadingPanel.tsx';
+import type { PostController } from './usePostReading.ts';
+import { CheckpointPanel } from './CheckpointPanel.tsx';
+import { PreReadingPanel } from './PreReadingPanel.tsx';
+import {
+  checkpointPhase,
+  companionViewState,
+  reasonText,
+} from './checkpoint-ui-state.ts';
+import type { ChapterCheckpoints } from './useChapterCheckpoints.ts';
+import type { useCognitiveSession } from './useCognitiveSession.ts';
+
+const pill =
+  'inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--qiandu-border)] px-2.5 py-1.5 text-xs text-[var(--qiandu-muted)] aria-pressed:border-[var(--qiandu-accent)] aria-pressed:bg-[var(--qiandu-tint)] aria-pressed:text-[var(--qiandu-accent)]';
+const statusIcons = {
+  待办: Circle,
+  稍后: Clock3,
+  就绪: CircleDot,
+  待确认: ListChecks,
+  已作答: CheckCircle2,
+  已跳过: SkipForward,
+  已救援: LifeBuoy,
+  暂不可用: Circle,
+};
+
+function status(
+  item: CheckpointItemView,
+  controller: ChapterCheckpoints,
+): keyof typeof statusIcons {
+  switch (checkpointPhase(item)) {
+    case 'answered':
+      return '已作答';
+    case 'rescued':
+      return '已救援';
+    case 'skipped':
+      return '已跳过';
+    case 'pending':
+      return '待确认';
+    case 'unavailable':
+      return '暂不可用';
+    case 'answer':
+      if (controller.ready === item) return '就绪';
+      return controller.deferred?.includes(item.questionId) ||
+        item.status === 'previewing'
+        ? '稍后'
+        : '待办';
+  }
+}
+
+export function CompanionTabPanel({
+  learning,
+  controller,
+  post,
+  onJump,
+  onClose,
+}: {
+  learning: ReturnType<typeof useCognitiveSession>;
+  controller: ChapterCheckpoints;
+  post: PostController;
+  onJump: (anchor: QuoteAnchor, firstLine?: boolean) => void;
+  onClose: () => void;
+}) {
+  const { loading, failure, reason } = controller;
+  if (!learning.chapter) return <p>当前页面不在章节范围内。</p>;
+  const chapterId = learning.chapter.id;
+  const showingPost = controller.postView?.chapterId === chapterId;
+  if (loading && !showingPost) return <p role="status">正在载入伴读…</p>;
+  if (failure && !showingPost)
+    return (
+      <p role="status">
+        {failure}{' '}
+        <button type="button" className="underline" onClick={controller.retry}>
+          重新载入
+        </button>
+      </p>
+    );
+  const quiet = needsModelSetup(reason) ? (
+    <AiUnavailableInlineCard />
+  ) : (
+    reason && (
+      <section className="space-y-2 rounded-xl bg-[var(--qiandu-wash)] p-4 leading-relaxed">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="font-serif text-base">安静阅读</h3>
+          <code className="rounded-full border border-[var(--qiandu-border)] px-2 py-0.5 text-xs text-[var(--qiandu-muted)]">
+            {reason}
+          </code>
+        </div>
+        <p>{reasonText[reason]}，仍可阅读原文和记录笔记。</p>
+      </section>
+    )
+  );
+  return (
+    <Stages
+      key={`${controller.bookId}:${chapterId}`}
+      quiet={quiet}
+      chapterId={chapterId}
+      learning={learning}
+      controller={controller}
+      post={post}
+      onJump={onJump}
+      onClose={onClose}
+    />
+  );
+}
+
+function Stages({
+  quiet,
+  chapterId,
+  learning,
+  controller,
+  post,
+  onJump,
+  onClose,
+}: Parameters<typeof CompanionTabPanel>[0] & {
+  chapterId: string;
+  quiet: React.ReactNode;
+}) {
+  const { selected, items, select, postView, setPostView } = controller;
+  const { showingPost, summaryOnly } = companionViewState({
+    chapterId,
+    selected: !!selected,
+    postView,
+    sessionChapterId: learning.session?.chapterId,
+    sessionStage: learning.session?.stage,
+    hasPostMode: !!post.state?.mode,
+  });
+  const setupRequired = needsModelSetup(controller.reason);
+  const summary = post.state?.consolidation;
+  const evaluated = summary?.objects.some((object) => object.lastVerdict);
+  function showPost(summary: boolean) {
+    select(null);
+    setPostView({
+      chapterId,
+      stage: summary ? 'consolidation' : 'post_reading',
+    });
+  }
+  return (
+    <>
+      {(!showingPost || !setupRequired) && quiet}
+      <nav
+        aria-label="本章伴读阶段"
+        className="sticky -top-3 z-10 -mx-1 flex flex-wrap gap-1.5 bg-[var(--qiandu-surface)] px-1 py-2"
+      >
+        {!quiet && (
+          <button
+            type="button"
+            className={pill}
+            aria-pressed={!selected && !showingPost}
+            onClick={() => select(null)}
+          >
+            读前
+          </button>
+        )}
+        {items.map((item, index) => {
+          const state = status(item, controller);
+          const Icon = statusIcons[state];
+          return (
+            <button
+              key={item.questionId}
+              type="button"
+              data-cluster-tab={index + 1}
+              className={pill}
+              aria-pressed={!showingPost && selected === item}
+              title={state}
+              onClick={() => select(item.questionId)}
+            >
+              <Icon size={13} aria-hidden />簇 {index + 1}
+              <span className="sr-only">{state}</span>
+            </button>
+          );
+        })}
+        {(post.state?.prepared ||
+          post.state?.mode ||
+          items.length > 0 ||
+          post.error) && (
+          <button
+            type="button"
+            className={pill}
+            aria-pressed={showingPost && !summaryOnly}
+            onClick={() => showPost(false)}
+          >
+            读后
+          </button>
+        )}
+        {(summary?.completedMode || evaluated) && (
+          <button
+            type="button"
+            className={pill}
+            aria-pressed={showingPost && summaryOnly}
+            onClick={() => showPost(true)}
+          >
+            沉淀
+          </button>
+        )}
+      </nav>
+      {showingPost ? (
+        <PostReadingPanel
+          setupRequired={setupRequired}
+          post={post}
+          allowPaste={learning.allowPaste}
+          onJump={onJump}
+          summaryOnly={summaryOnly}
+        />
+      ) : quiet ? null : selected ? (
+        <CheckpointPanel
+          key={selected.questionId}
+          controller={controller}
+          item={selected}
+          allowPaste={learning.allowPaste}
+          onJump={onJump}
+          onClose={onClose}
+        />
+      ) : learning.error && !learning.state ? (
+        <p>
+          {learning.error}{' '}
+          <button type="button" className="underline" onClick={learning.retry}>
+            重新载入
+          </button>
+        </p>
+      ) : (
+        <PreReadingPanel key={chapterId} learning={learning} />
+      )}
+    </>
+  );
+}

@@ -1,0 +1,543 @@
+import { expect, it } from 'vitest';
+import type {
+  BookGraphResponse,
+  GraphCluster,
+  GraphObject,
+} from '@qiandu/shared';
+import {
+  allExpanded,
+  clampGraphScale,
+  clipGraphLayout,
+  defaultExpanded,
+  fitGraphView,
+  isClusterExpanded,
+  isInteractiveNode,
+  layoutGraphTree,
+  layoutRelationEdges,
+  relationLabels,
+  viewIds,
+  zoomGraphAt,
+  type LayoutNode,
+} from './graph-layout.ts';
+
+function object(
+  id: string,
+  chapterId: string | null,
+  statement = id,
+): GraphObject {
+  return {
+    id,
+    bookId: 'book',
+    createdAt: '2026-01-01T00:00:00Z',
+    chapterId,
+    chapterSeq: 0,
+    objectType: 'concept',
+    statement,
+    anchors: [],
+    status: 'candidate',
+    importance: 1,
+    isOrphaned: false,
+    stateVersion: 1,
+    updatedAt: '2026-01-01T00:00:00Z',
+    masteryScore: null,
+    masteryColor: 'gray',
+    needsRelearn: false,
+    retrievability: null,
+    lastVerdict: null,
+    dueAt: null,
+    waitingForAdmission: false,
+    reviewHistory: [],
+  };
+}
+
+function cluster(
+  id: string,
+  chapterId: string,
+  clusterSeq: number,
+  childObjectIds: string[],
+): GraphCluster {
+  return {
+    id,
+    bookId: 'book',
+    createdAt: '2026-01-01T00:00:00Z',
+    chapterId,
+    clusterSeq,
+    claim: `Claim ${id}`,
+    anchors: [],
+    unitIds: [],
+    childObjectIds,
+    childSnapshots: [],
+    importance: 1,
+    stale: false,
+    isOrphaned: false,
+    updatedAt: '2026-01-01T00:00:00Z',
+    coverage: 0,
+    hasRed: false,
+    hasYellow: false,
+  };
+}
+
+function sampleGraph(): BookGraphResponse {
+  return {
+    bookId: 'book',
+    mode: 'cognitive',
+    targetRetention: 0.8,
+    redThreshold: 0.6,
+    chapters: [
+      {
+        chapterId: 'ch2',
+        chapterIndex: 1,
+        title: 'Chapter Two',
+        level: 1,
+        sectionKind: 'content',
+        structureState: 'missing',
+        read: false,
+      },
+      {
+        chapterId: 'preface',
+        chapterIndex: 0,
+        title: 'Preface',
+        level: 1,
+        sectionKind: 'front_matter',
+        structureState: 'available',
+        read: false,
+      },
+      {
+        chapterId: 'ch1',
+        chapterIndex: 0,
+        title: 'Chapter One',
+        level: 1,
+        sectionKind: 'content',
+        structureState: 'available',
+        read: true,
+      },
+    ],
+    clusters: [
+      cluster('c2', 'ch1', 1, ['shared', 'o3']),
+      cluster('c1', 'ch1', 0, ['o1', 'o2', 'shared']),
+    ],
+    objects: [
+      object('o1', 'ch1'),
+      object('o2', 'ch1'),
+      object('o3', 'ch1'),
+      object('shared', 'ch1'),
+      object('iso1', 'ch1'),
+      object('orphan1', null),
+    ],
+    edges: [
+      {
+        id: 'e1',
+        bookId: 'book',
+        createdAt: 'now',
+        layer: 'l1',
+        edgeType: 'rebuttal',
+        sourceId: 'c1',
+        targetId: 'c2',
+        evidenceAnchor: {
+          kind: 'quote',
+          physicalPage: 1,
+          printedPage: '1',
+          layerType: 'native',
+          quote: 'x',
+          startOffset: 0,
+          endOffset: 1,
+          contextBefore: '',
+          contextAfter: '',
+        },
+      },
+      {
+        id: 'e2',
+        bookId: 'book',
+        createdAt: 'now',
+        layer: 'l2',
+        edgeType: 'causal',
+        sourceId: 'o1',
+        targetId: 'shared',
+        evidenceAnchor: {
+          kind: 'quote',
+          physicalPage: 1,
+          printedPage: '1',
+          layerType: 'native',
+          quote: 'x',
+          startOffset: 0,
+          endOffset: 1,
+          contextBefore: '',
+          contextAfter: '',
+        },
+      },
+      {
+        id: 'e3',
+        bookId: 'book',
+        createdAt: 'now',
+        layer: 'l2',
+        edgeType: 'dependency',
+        sourceId: 'shared',
+        targetId: 'o3',
+        evidenceAnchor: {
+          kind: 'quote',
+          physicalPage: 1,
+          printedPage: '1',
+          layerType: 'native',
+          quote: 'x',
+          startOffset: 0,
+          endOffset: 1,
+          contextBefore: '',
+          contextAfter: '',
+        },
+      },
+      {
+        id: 'e4',
+        bookId: 'book',
+        createdAt: 'now',
+        layer: 'l2',
+        edgeType: 'example',
+        sourceId: 'o1',
+        targetId: 'o3',
+        evidenceAnchor: {
+          kind: 'quote',
+          physicalPage: 1,
+          printedPage: '1',
+          layerType: 'native',
+          quote: 'x',
+          startOffset: 0,
+          endOffset: 1,
+          contextBefore: '',
+          contextAfter: '',
+        },
+      },
+    ],
+  };
+}
+
+function overlaps(a: LayoutNode, b: LayoutNode) {
+  return (
+    a.x < b.x + b.width &&
+    a.x + a.width > b.x &&
+    a.y < b.y + b.height &&
+    a.y + a.height > b.y
+  );
+}
+
+it('lays out a left-to-right four-layer tree ordered by chapter index with unprepared placeholders and cubic links', () => {
+  const graph = sampleGraph();
+  const layout = layoutGraphTree(graph);
+  expect(layout.nodes.map((node) => node.viewId)).toEqual([
+    viewIds.root,
+    viewIds.chapter('ch1'),
+    viewIds.cluster('c1'),
+    viewIds.cluster('c2'),
+    viewIds.isolated('ch1'),
+    viewIds.chapter('ch2'),
+    viewIds.isolated(null),
+  ]);
+  const byId = new Map(layout.nodes.map((node) => [node.viewId, node]));
+  const root = byId.get(viewIds.root)!;
+  const ch1 = byId.get(viewIds.chapter('ch1'))!;
+  const ch2 = byId.get(viewIds.chapter('ch2'))!;
+  const c1 = byId.get(viewIds.cluster('c1'))!;
+  const isoCh1 = byId.get(viewIds.isolated('ch1'))!;
+  const isoRoot = byId.get(viewIds.isolated(null))!;
+  expect(root.kind).toBe('root');
+  expect(ch1).toMatchObject({
+    kind: 'chapter',
+    depth: 1,
+    chapter: { title: 'Chapter One' },
+    expandable: true,
+    expanded: true,
+    childCount: 3,
+  });
+  expect(ch2).toMatchObject({
+    kind: 'chapter',
+    depth: 1,
+    expandable: false,
+    expanded: false,
+    chapter: { structureState: 'missing' },
+  });
+  expect(c1).toMatchObject({
+    kind: 'cluster',
+    depth: 2,
+    parentViewId: viewIds.chapter('ch1'),
+    expandable: true,
+    expanded: false,
+    childCount: 3,
+  });
+  expect(isoCh1).toMatchObject({
+    kind: 'isolated',
+    depth: 2,
+    childCount: 1,
+    expanded: false,
+  });
+  expect(isoRoot).toMatchObject({
+    kind: 'isolated',
+    depth: 2,
+    parentViewId: viewIds.root,
+    childCount: 1,
+  });
+  expect(root.x).toBeLessThan(ch1.x);
+  expect(ch1.x).toBeLessThan(c1.x);
+  expect(c1.x).toBeLessThan(830);
+  expect(isoCh1.x).toBe(c1.x);
+  expect(layout.nodes.some((node) => node.chapterId === 'preface')).toBe(false);
+  expect(layout.treeEdges).toHaveLength(layout.nodes.length - 1);
+  expect(layout.treeEdges.every((edge) => /^M .+ C /.test(edge.d))).toBe(true);
+  for (let i = 0; i < layout.nodes.length; i++)
+    for (let j = i + 1; j < layout.nodes.length; j++)
+      expect(overlaps(layout.nodes[i]!, layout.nodes[j]!)).toBe(false);
+});
+
+it('shows shared knowledge objects under each expanded cluster with membership counts and groups isolated objects', () => {
+  const graph = sampleGraph();
+  const expanded = new Set([
+    ...defaultExpanded(graph),
+    viewIds.cluster('c1'),
+    viewIds.cluster('c2'),
+    viewIds.isolated('ch1'),
+    viewIds.isolated(null),
+  ]);
+  const layout = layoutGraphTree(graph, { expanded });
+  const sharedInstances = layout.nodes.filter(
+    (node) => node.kind === 'object' && node.id === 'shared',
+  );
+  expect(
+    sharedInstances.map((node) => [
+      node.viewId,
+      node.parentViewId,
+      node.sharedCount,
+    ]),
+  ).toEqual([
+    [viewIds.object('shared', viewIds.cluster('c1')), viewIds.cluster('c1'), 2],
+    [viewIds.object('shared', viewIds.cluster('c2')), viewIds.cluster('c2'), 2],
+  ]);
+  const isolated = layout.nodes.find(
+    (node) => node.viewId === viewIds.isolated('ch1'),
+  )!;
+  expect(isolated.expanded).toBe(true);
+  expect(
+    layout.nodes.find(
+      (node) => node.viewId === viewIds.object('iso1', viewIds.isolated('ch1')),
+    ),
+  ).toMatchObject({ id: 'iso1', sharedCount: 0, depth: 3 });
+  expect(
+    layout.nodes.find(
+      (node) =>
+        node.viewId === viewIds.object('orphan1', viewIds.isolated(null)),
+    ),
+  ).toMatchObject({ id: 'orphan1', parentViewId: viewIds.isolated(null) });
+  expect(layout.nodes.find((node) => node.id === 'o1')).toMatchObject({
+    viewId: viewIds.object('o1', viewIds.cluster('c1')),
+    sharedCount: 1,
+  });
+  expect(layout.nodes.find((node) => node.id === 'o3')).toMatchObject({
+    viewId: viewIds.object('o3', viewIds.cluster('c2')),
+  });
+  expect(
+    layout.treeEdges.some(
+      (edge) =>
+        edge.parentViewId === viewIds.cluster('c1') &&
+        edge.childViewId === viewIds.object('shared', viewIds.cluster('c1')),
+    ),
+  ).toBe(true);
+  expect(
+    layout.treeEdges.some(
+      (edge) =>
+        edge.parentViewId === viewIds.cluster('c2') &&
+        edge.childViewId === viewIds.object('shared', viewIds.cluster('c2')),
+    ),
+  ).toBe(true);
+  for (let i = 0; i < layout.nodes.length; i++)
+    for (let j = i + 1; j < layout.nodes.length; j++)
+      expect(overlaps(layout.nodes[i]!, layout.nodes[j]!)).toBe(false);
+  const collapsed = layoutGraphTree(graph, { expanded: new Set() });
+  expect(collapsed.nodes.map((node) => node.kind)).toEqual([
+    'root',
+    'chapter',
+    'chapter',
+    'isolated',
+  ]);
+  expect(collapsed.nodes.some((node) => node.kind === 'cluster')).toBe(false);
+});
+
+it('clips an 800 point expanded tree to the 2D viewport under pan and zoom transforms', () => {
+  const ids = Array.from({ length: 800 }, (_, index) => `p${index}`);
+  const graph: BookGraphResponse = {
+    bookId: 'book',
+    mode: 'cognitive',
+    targetRetention: 0.8,
+    redThreshold: 0.6,
+    chapters: [
+      {
+        chapterId: 'ch',
+        chapterIndex: 0,
+        title: 'Large',
+        level: 1,
+        sectionKind: 'content',
+        structureState: 'available',
+        read: false,
+      },
+    ],
+    clusters: [cluster('large', 'ch', 0, ids)],
+    objects: ids.map((id) => object(id, 'ch', `Point ${id}`)),
+    edges: ids.slice(1).map((id, index) => ({
+      id: `edge-${index}`,
+      bookId: 'book',
+      createdAt: 'now',
+      layer: 'l2' as const,
+      edgeType: 'support' as const,
+      sourceId: `p${index}`,
+      targetId: id,
+      evidenceAnchor: {
+        kind: 'quote' as const,
+        physicalPage: 1,
+        printedPage: '1',
+        layerType: 'native' as const,
+        quote: 'x',
+        startOffset: 0,
+        endOffset: 1,
+        contextBefore: '',
+        contextAfter: '',
+      },
+    })),
+  };
+  expect([...allExpanded(graph)]).toEqual([
+    viewIds.chapter('ch'),
+    viewIds.cluster('large'),
+  ]);
+  const layout = layoutGraphTree(graph, { expanded: allExpanded(graph) });
+  expect(layout.nodes).toHaveLength(803);
+  expect(layout.treeEdges).toHaveLength(802);
+  expect(layout.relations).toHaveLength(799);
+  expect(layout.height).toBeGreaterThan(60_000);
+  const objects = layout.nodes.filter((node) => node.kind === 'object');
+  for (let index = 1; index < objects.length; index += 1) {
+    expect(objects[index]!.y - objects[index - 1]!.y).toBeGreaterThanOrEqual(
+      objects[index - 1]!.height + 14,
+    );
+  }
+  const top = clipGraphLayout(layout, {
+    scale: 1,
+    tx: 0,
+    ty: 0,
+    width: 900,
+    height: 540,
+  });
+  expect(top.nodes.length).toBeLessThan(40);
+  expect(top.nodes.some((node) => node.id === 'p0')).toBe(true);
+  expect(top.nodes.some((node) => node.id === 'p799')).toBe(false);
+  expect(top.treeEdges.length).toBeLessThan(40);
+  const bottom = clipGraphLayout(layout, {
+    scale: 1,
+    tx: 0,
+    ty: 540 - layout.height,
+    width: 900,
+    height: 540,
+  });
+  expect(bottom.nodes.length).toBeLessThan(40);
+  expect(bottom.nodes.some((node) => node.id === 'p799')).toBe(true);
+  const zoomedOut = clipGraphLayout(layout, {
+    scale: 0.25,
+    tx: 0,
+    ty: 0,
+    width: 900,
+    height: 540,
+  });
+  expect(zoomedOut.nodes.length).toBeGreaterThan(top.nodes.length);
+  expect(zoomedOut.nodes.length).toBeLessThan(100);
+});
+
+it('keeps logical relation edges hidden until a node is active or show-all is enabled', () => {
+  const graph = sampleGraph();
+  const expanded = new Set([
+    ...defaultExpanded(graph),
+    viewIds.cluster('c1'),
+    viewIds.cluster('c2'),
+  ]);
+  const layout = layoutGraphTree(graph, { expanded });
+  expect(layout.relations).toHaveLength(4);
+  expect(layoutRelationEdges(layout.nodes, layout.relations)).toEqual([]);
+  const activeCluster = layoutRelationEdges(layout.nodes, layout.relations, {
+    activeId: 'c1',
+  });
+  expect(activeCluster).toHaveLength(1);
+  expect(activeCluster[0]).toMatchObject({
+    id: 'e1',
+    layer: 'l1',
+    label: '反驳',
+    highlighted: true,
+  });
+  expect(activeCluster[0]!.d).toContain(' C ');
+  const activeObject = layoutRelationEdges(layout.nodes, layout.relations, {
+    activeId: 'o1',
+    activeViewId: viewIds.object('o1', viewIds.cluster('c1')),
+  });
+  expect(activeObject.map((edge) => [edge.id, edge.label]).sort()).toEqual([
+    ['e2', '因果'],
+    ['e4', '举例'],
+  ]);
+  const all = layoutRelationEdges(layout.nodes, layout.relations, {
+    showAll: true,
+  });
+  expect(all).toHaveLength(4);
+  expect(all.every((edge) => edge.highlighted === false)).toBe(true);
+  expect(all.map((edge) => edge.label).sort()).toEqual(
+    ['依赖', '因果', '反驳', '举例'].sort(),
+  );
+  const collapsed = layoutGraphTree(graph, {
+    expanded: defaultExpanded(graph),
+  });
+  expect(
+    layoutRelationEdges(collapsed.nodes, collapsed.relations, {
+      activeId: 'o1',
+    }),
+  ).toEqual([]);
+  expect(
+    layoutRelationEdges(collapsed.nodes, collapsed.relations, {
+      showAll: true,
+    }).map((edge) => edge.id),
+  ).toEqual(['e1']);
+  expect(Object.values(relationLabels)).toHaveLength(9);
+  expect(relationLabels.problem_answer).toBe('问题与回答');
+  expect(relationLabels.premise_conclusion).toBe('前提与结论');
+  expect(relationLabels.contrast).toBe('对照');
+});
+
+it('skips non-interactive root and placeholder chapters in keyboard traversal', () => {
+  const layout = layoutGraphTree(sampleGraph());
+  const byViewId = new Map(layout.nodes.map((node) => [node.viewId, node]));
+  expect(isInteractiveNode(byViewId.get(viewIds.root)!)).toBe(false);
+  expect(isInteractiveNode(byViewId.get(viewIds.chapter('ch1'))!)).toBe(true);
+  expect(isInteractiveNode(byViewId.get(viewIds.chapter('ch2'))!)).toBe(false);
+  expect(isInteractiveNode(byViewId.get(viewIds.cluster('c1'))!)).toBe(true);
+  expect(isInteractiveNode(byViewId.get(viewIds.isolated('ch1'))!)).toBe(true);
+  expect(isInteractiveNode({ kind: 'isolated', expandable: false })).toBe(
+    false,
+  );
+  expect(isInteractiveNode({ kind: 'object', expandable: false })).toBe(true);
+  expect(
+    isClusterExpanded(new Set([viewIds.cluster('c1')]), {
+      id: 'c1',
+      chapterId: 'ch1',
+    }),
+  ).toBe(false);
+  expect(
+    isClusterExpanded(
+      new Set([viewIds.chapter('ch1'), viewIds.cluster('c1')]),
+      { id: 'c1', chapterId: 'ch1' },
+    ),
+  ).toBe(true);
+});
+
+it('zooms around the pointer, clamps the scale and fits a layout into the viewport', () => {
+  expect(zoomGraphAt({ scale: 1, tx: 10, ty: 20 }, 2, 100, 50)).toEqual({
+    scale: 2,
+    tx: -80,
+    ty: -10,
+  });
+  expect(clampGraphScale(0.01)).toBe(0.25);
+  expect(clampGraphScale(50)).toBe(2);
+  expect(
+    fitGraphView({ width: 2000, height: 1000 }, { width: 500, height: 500 }, 0),
+  ).toEqual({ scale: 0.25, tx: 0, ty: 125 });
+  expect(
+    fitGraphView({ width: 200, height: 100 }, { width: 500, height: 400 }, 0),
+  ).toEqual({ scale: 2, tx: 50, ty: 100 });
+});

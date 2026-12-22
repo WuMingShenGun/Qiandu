@@ -1,0 +1,622 @@
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { runArchitectureGate } from './lib/architecture-gate.ts';
+
+const tempDirs: string[] = [];
+
+function writeFixtureFile(
+  root: string,
+  relPath: string,
+  content: string,
+): void {
+  const fullPath = join(root, relPath);
+  mkdirSync(dirname(fullPath), { recursive: true });
+  writeFileSync(fullPath, content, 'utf8');
+}
+
+function sha256(value: string): string {
+  return createHash('sha256').update(value.toLowerCase()).digest('hex');
+}
+
+function createCleanFixtureRepo(): string {
+  const root = mkdtempSync(join(tmpdir(), 'qiandu-gate-'));
+  tempDirs.push(root);
+
+  writeFixtureFile(
+    root,
+    'LICENSE',
+    'GNU AFFERO GENERAL PUBLIC LICENSE\nVersion 3, 19 November 2007\n',
+  );
+  writeFixtureFile(
+    root,
+    '.env.example',
+    'QIANDU_HOST=127.0.0.1\nQIANDU_PORT=3721\n',
+  );
+  writeFixtureFile(
+    root,
+    '.gitignore',
+    [
+      '/.scratch/',
+      '/AGENTS.md',
+      '.env',
+      '*.sqlite',
+      '*.sqlite-journal',
+      '/data/',
+      '/secrets/',
+    ].join('\n') + '\n',
+  );
+  writeFixtureFile(
+    root,
+    'package.json',
+    JSON.stringify({ name: 'qiandu', packageManager: 'pnpm@11.7.0' }, null, 2),
+  );
+  writeFixtureFile(root, 'GLOSSARY.md', '# Qiandu\n');
+  writeFixtureFile(root, 'docs/adr/0001-example.md', '# 0001: Example\n');
+  writeFixtureFile(
+    root,
+    'packages/shared/src/index.ts',
+    'export const APP = "qiandu";\n',
+  );
+  writeFixtureFile(
+    root,
+    'apps/server/src/main.ts',
+    'import { createServer } from "node:http";\nexport { createServer };\nexport const serverRoot = 1;\n',
+  );
+  writeFixtureFile(
+    root,
+    'apps/web/src/App.tsx',
+    'import { APP } from "@qiandu/shared";\nexport function App() { return APP; }\n',
+  );
+  writeFixtureFile(
+    root,
+    'apps/web/src/main.tsx',
+    'import { App } from "./App.tsx";\nexport const webRoot = true;\nvoid App;\n',
+  );
+
+  return root;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe('static architecture and OSS hygiene gate', () => {
+  it('passes a clean repository meeting all OSS and boundary invariants', () => {
+    const root = createCleanFixtureRepo();
+    const result = runArchitectureGate(root);
+
+    expect(result.ok).toBe(true);
+    expect(result.violations).toEqual([]);
+  });
+
+  it('flags banned legacy codename tokens case-insensitively across identifier styles', () => {
+    const root = createCleanFixtureRepo();
+    const syntheticHash = sha256('oldcodename');
+    writeFixtureFile(
+      root,
+      'apps/server/src/legacy.ts',
+      [
+        'export const a = "OldCodeName";',
+        'export const b = "MY_OLDCODENAME_HOST";',
+      ].join('\n'),
+    );
+
+    const result = runArchitectureGate(root, {
+      extraForbiddenTokenHashes: [syntheticHash],
+    });
+    expect(result.ok).toBe(false);
+    expect(
+      result.violations.filter((v) => v.rule === 'no-legacy-codename'),
+    ).toHaveLength(2);
+  });
+
+  it('flags personal absolute paths (Unix, macOS, Windows backslash/slash) and private intranet hosts', () => {
+    const root = createCleanFixtureRepo();
+    const unixHome = ['', 'home', 'alice', 'notes'].join('/');
+    const macHome = ['', 'Users', 'bob', 'docs'].join('/');
+    const winBackslash = ['D', 'Private', 'Vault']
+      .join(':\\\\')
+      .replace(':\\\\Vault', '\\\\Vault');
+    const winForward = ['D:', 'Private', 'Vault'].join('/');
+    const tsDomain = ['https://nas', 'tailnet', 'ts', 'net'].join('.');
+    const localDomain = `http://${['nas', 'local'].join('.')}:3000`;
+    const lanDomain = `http://${['router', 'lan'].join('.')}`;
+    const internalDomain = `https://${['api', 'internal'].join('.')}`;
+    const homeArpaDomain = `http://${['box', 'home', 'arpa'].join('.')}`;
+    const lanIp = `http://${['192', '168', '1', '50'].join('.')}:3000`;
+
+    writeFixtureFile(
+      root,
+      'apps/server/src/leak.ts',
+      [
+        `export const unixHome = "${unixHome}";`,
+        `export const macHome = "${macHome}";`,
+        `export const winBackslash = "${winBackslash}";`,
+        `export const winForward = "${winForward}";`,
+        `export const tsDomain = "${tsDomain}";`,
+        `export const localDomain = "${localDomain}";`,
+        `export const lanDomain = "${lanDomain}";`,
+        `export const internalDomain = "${internalDomain}";`,
+        `export const homeArpaDomain = "${homeArpaDomain}";`,
+        `export const lanIp = "${lanIp}";`,
+      ].join('\n'),
+    );
+
+    const result = runArchitectureGate(root);
+    expect(result.ok).toBe(false);
+
+    const privacyViolations = result.violations.filter(
+      (v) => v.rule === 'no-private-paths-or-hosts',
+    );
+    expect(privacyViolations).toHaveLength(10);
+  });
+
+  it('blocks single-line, multi-line, dynamic, and comment-tricked forbidden imports in apps/web and packages/shared', () => {
+    const root = createCleanFixtureRepo();
+    writeFixtureFile(
+      root,
+      'apps/web/src/bad-imports.ts',
+      [
+        'import fs from "node:fs";',
+        'import {',
+        '  join',
+        '} from "path";',
+        'export const lazy = () => import(',
+        '  "electron"',
+        ');',
+        '// /* comment trick must not blind AST scan',
+        'import Database from "better-sqlite3";',
+        'const req = require(',
+        '  "@qiandu/server"',
+        ');',
+        '// */',
+        'export { fs, join, Database, req };',
+      ].join('\n'),
+    );
+    writeFixtureFile(
+      root,
+      'packages/shared/src/bad-shared.ts',
+      'import { DatabaseSync } from "node:sqlite";\nexport { DatabaseSync };\n',
+    );
+
+    const result = runArchitectureGate(root);
+    expect(result.ok).toBe(false);
+
+    const boundaryViolations = result.violations.filter(
+      (v) => v.rule === 'pure-web-boundary',
+    );
+    expect(boundaryViolations).toHaveLength(6);
+  });
+
+  it('blocks isElectron runtime forks even behind comment tricks, and scans nested data/ or secrets/ source dirs', () => {
+    const root = createCleanFixtureRepo();
+    writeFixtureFile(
+      root,
+      'apps/web/src/data/fork.ts',
+      [
+        '// /*',
+        'export const mode = (globalThis as { isElectron?: boolean }).isElectron ? "desktop" : "web";',
+        '// */',
+      ].join('\n'),
+    );
+    writeFixtureFile(
+      root,
+      'apps/server/src/secrets/bad.ts',
+      `export const leaked = "${['', 'home', 'alice', 'key'].join('/')}";\n`,
+    );
+
+    const result = runArchitectureGate(root);
+    expect(result.ok).toBe(false);
+    expect(result.violations.some((v) => v.rule === 'no-electron-fork')).toBe(
+      true,
+    );
+    expect(
+      result.violations.some(
+        (v) =>
+          v.rule === 'no-private-paths-or-hosts' &&
+          v.file === 'apps/server/src/secrets/bad.ts',
+      ),
+    ).toBe(true);
+  });
+
+  it('flags missing OSS baseline files, unpinned packageManager, or incomplete .gitignore', () => {
+    const root = createCleanFixtureRepo();
+    writeFixtureFile(root, '.gitignore', 'node_modules/\n');
+    writeFixtureFile(root, 'package.json', JSON.stringify({ name: 'qiandu' }));
+    writeFixtureFile(root, 'LICENSE', 'MIT License\n');
+
+    const result = runArchitectureGate(root);
+    expect(result.ok).toBe(false);
+
+    const rules = new Set(result.violations.map((v) => v.rule));
+    expect(rules.has('oss-baseline')).toBe(true);
+    expect(rules.has('gitignore-hygiene')).toBe(true);
+  });
+
+  it('ignores excluded root paths like .scratch/, AGENTS.md, and /data/ during scans', () => {
+    const root = createCleanFixtureRepo();
+    const localHome = ['', 'home', 'privateuser', 'vault'].join('/');
+    const localIp = ['192', '168', '1', '99'].join('.');
+    writeFixtureFile(root, 'AGENTS.md', `Local vault: ${localHome}\n`);
+    writeFixtureFile(
+      root,
+      '.scratch/draft.md',
+      `Draft mentioning ${localIp}\n`,
+    );
+    writeFixtureFile(root, 'data/logs/runtime.log', `Runtime ${localIp}\n`);
+
+    const result = runArchitectureGate(root);
+    expect(result.ok).toBe(true);
+    expect(result.violations).toEqual([]);
+  });
+
+  it('flags .tsx files under apps/web/src/ with >= 500 lines (tsx-component-size)', () => {
+    const root = createCleanFixtureRepo();
+    const okLines = Array.from(
+      { length: 499 },
+      (_, i) => `// line ${i + 1}`,
+    ).join('\n');
+    writeFixtureFile(
+      root,
+      'apps/web/src/components/OkComponent.tsx',
+      `${okLines}\n`,
+    );
+    expect(runArchitectureGate(root).ok).toBe(true);
+
+    const tooManyLines = Array.from(
+      { length: 500 },
+      (_, i) => `// line ${i + 1}`,
+    ).join('\n');
+    writeFixtureFile(
+      root,
+      'apps/web/src/components/OversizedComponent.tsx',
+      `${tooManyLines}\n`,
+    );
+
+    const result = runArchitectureGate(root);
+    expect(result.ok).toBe(false);
+    expect(
+      result.violations.filter((v) => v.rule === 'tsx-component-size'),
+    ).toEqual([
+      expect.objectContaining({
+        rule: 'tsx-component-size',
+        file: 'apps/web/src/components/OversizedComponent.tsx',
+      }),
+    ]);
+  });
+
+  it('blocks window.confirm/alert/prompt and bare confirm/alert/prompt in apps/web/src/ (no-native-dialogs)', () => {
+    const root = createCleanFixtureRepo();
+    writeFixtureFile(
+      root,
+      'apps/web/src/components/SafeDialogs.tsx',
+      [
+        '// window.confirm("comment is fine")',
+        'function Safe(props: { onConfirm: () => void }) {',
+        '  const helper = { confirm: () => true, alert: () => {}, prompt: () => "" };',
+        '  props.onConfirm();',
+        '  helper.confirm();',
+        '  return "confirm alert prompt";',
+        '}',
+        'void Safe;',
+      ].join('\n'),
+    );
+    expect(runArchitectureGate(root).ok).toBe(true);
+
+    writeFixtureFile(
+      root,
+      'apps/web/src/components/BadDialogs.tsx',
+      [
+        'export function Bad() {',
+        '  if (window.confirm("delete?")) {',
+        '    window.alert("deleted");',
+        '  }',
+        '  const a = window.prompt("name");',
+        '  const b = globalThis.confirm("ok?");',
+        '  const c = confirm("bare confirm");',
+        '  alert("bare alert");',
+        '  const d = prompt("bare prompt");',
+        '  const e = self.confirm("self confirm");',
+        '  const f = (window as Window).alert("as cast");',
+        '  const g = (confirm)("paren bare");',
+        '  const h = window!.prompt("non-null");',
+        '  const i = window["confirm"]("bracket confirm");',
+        '  const j = (globalThis as Record<string, (m: string) => void>)["alert"]!("as+bracket+nonnull");',
+        '  const k = self[`prompt`]("template bracket");',
+        '  return [a, b, c, d, e, f, g, h, i, j, k];',
+        '}',
+      ].join('\n'),
+    );
+
+    const result = runArchitectureGate(root);
+    expect(result.ok).toBe(false);
+    expect(
+      result.violations.filter((v) => v.rule === 'no-native-dialogs'),
+    ).toHaveLength(14);
+  });
+
+  it('bans camelCase/snake_case ratio anchor identifiers, string-literal keys, and bracket accesses across apps/ and packages/ (no-ratio-anchors)', () => {
+    const root = createCleanFixtureRepo();
+    writeFixtureFile(
+      root,
+      'packages/shared/src/bad-anchor.ts',
+      [
+        'export interface LegacyAnchor { anchorRatio: number; "horizontalRatio": number; }',
+        'export const snakeA = { anchor_ratio: 0.25, "horizontal_ratio": 0.5 };',
+      ].join('\n') + '\n',
+    );
+    writeFixtureFile(
+      root,
+      'apps/web/src/bad-reader.ts',
+      [
+        'export const horizontalRatio = 0.5;',
+        'export const obj = { "anchorRatio": 0.3 };',
+        'export const val = (obj as Record<string, number>)["horizontalRatio"];',
+      ].join('\n') + '\n',
+    );
+    writeFixtureFile(
+      root,
+      'apps/server/src/bad-note.ts',
+      [
+        'export function calc(anchorRatio: number, horizontal_ratio: number) {',
+        '  const map: Record<string, number> = {};',
+        '  return anchorRatio + horizontal_ratio + (map["anchor_ratio"] ?? 0);',
+        '}',
+      ].join('\n') + '\n',
+    );
+
+    const result = runArchitectureGate(root);
+    expect(result.ok).toBe(false);
+    const ratioViolations = result.violations.filter(
+      (v) => v.rule === 'no-ratio-anchors',
+    );
+    expect(ratioViolations).toHaveLength(12);
+    expect(new Set(ratioViolations.map((v) => v.file))).toEqual(
+      new Set([
+        'packages/shared/src/bad-anchor.ts',
+        'apps/web/src/bad-reader.ts',
+        'apps/server/src/bad-note.ts',
+      ]),
+    );
+  });
+
+  it('flags unused exports with exact file, line, and symbol across scanned source trees (no-unused-exports)', () => {
+    const root = createCleanFixtureRepo();
+    writeFixtureFile(
+      root,
+      'apps/server/src/dead-server.ts',
+      'export function neverImported() {\n  return 1;\n}\n',
+    );
+    writeFixtureFile(
+      root,
+      'apps/web/src/lib/dead-web.ts',
+      'export type NeverUsedWebType = string;\n',
+    );
+    writeFixtureFile(
+      root,
+      'packages/shared/src/dead-shared.ts',
+      'export const NEVER_USED_SHARED = 1;\n',
+    );
+    writeFixtureFile(
+      root,
+      'scripts/lib/dead-script.ts',
+      'export const neverUsedScript = 2;\n',
+    );
+
+    const result = runArchitectureGate(root);
+    expect(result.ok).toBe(false);
+    const violations = result.violations.filter(
+      (v) => v.rule === 'no-unused-exports',
+    );
+    expect(violations).toEqual([
+      expect.objectContaining({
+        rule: 'no-unused-exports',
+        file: 'apps/server/src/dead-server.ts',
+        line: 1,
+        message: expect.stringContaining('neverImported'),
+      }),
+      expect.objectContaining({
+        rule: 'no-unused-exports',
+        file: 'apps/web/src/lib/dead-web.ts',
+        line: 1,
+        message: expect.stringContaining('NeverUsedWebType'),
+      }),
+      expect.objectContaining({
+        rule: 'no-unused-exports',
+        file: 'packages/shared/src/dead-shared.ts',
+        line: 1,
+        message: expect.stringContaining('NEVER_USED_SHARED'),
+      }),
+      expect.objectContaining({
+        rule: 'no-unused-exports',
+        file: 'scripts/lib/dead-script.ts',
+        line: 1,
+        message: expect.stringContaining('neverUsedScript'),
+      }),
+    ]);
+  });
+
+  it('counts references from other files and tests, but not same-file-only use (no-unused-exports)', () => {
+    const root = createCleanFixtureRepo();
+    // selfOnly is read inside math.ts but never imported by another file.
+    writeFixtureFile(
+      root,
+      'apps/server/src/math.ts',
+      [
+        'export const usedByTest = 1;',
+        'export const usedByConsumer = 2;',
+        'export const selfOnly = 3;',
+        'function readSelf() { return selfOnly; }',
+        'void readSelf;',
+      ].join('\n') + '\n',
+    );
+    writeFixtureFile(
+      root,
+      'apps/server/src/math.test.ts',
+      'import { usedByTest } from "./math.ts";\nvoid usedByTest;\n',
+    );
+    writeFixtureFile(
+      root,
+      'apps/server/src/math-consumer.ts',
+      'import { usedByConsumer } from "./math.ts";\nvoid usedByConsumer;\n',
+    );
+    writeFixtureFile(
+      root,
+      'packages/shared/src/shared-helper.ts',
+      'export const testOnlyShared = 1;\n',
+    );
+    writeFixtureFile(
+      root,
+      'packages/shared/src/index.ts',
+      [
+        'export const APP = "qiandu";',
+        'export { testOnlyShared } from "./shared-helper.ts";',
+      ].join('\n') + '\n',
+    );
+    writeFixtureFile(
+      root,
+      'packages/shared/src/shared-helper.test.ts',
+      'import { testOnlyShared } from "./shared-helper.ts";\nvoid testOnlyShared;\n',
+    );
+
+    const result = runArchitectureGate(root);
+    const violations = result.violations.filter(
+      (v) => v.rule === 'no-unused-exports',
+    );
+    expect(violations).toEqual([
+      expect.objectContaining({
+        rule: 'no-unused-exports',
+        file: 'apps/server/src/math.ts',
+        line: 3,
+        message: expect.stringContaining('selfOnly'),
+      }),
+    ]);
+  });
+
+  it('resolves barrel re-exports through packages/shared/src/index.ts (no-unused-exports)', () => {
+    const root = createCleanFixtureRepo();
+    writeFixtureFile(
+      root,
+      'packages/shared/src/barrel.ts',
+      [
+        'export const namedUsed = 1;',
+        'export const namedDead = 2;',
+        'export const testOnlyUsed = 3;',
+      ].join('\n') + '\n',
+    );
+    writeFixtureFile(
+      root,
+      'packages/shared/src/star-barrel.ts',
+      ['export const starUsed = 4;', 'export const starDead = 5;'].join('\n') +
+        '\n',
+    );
+    writeFixtureFile(
+      root,
+      'packages/shared/src/index.ts',
+      [
+        'export const APP = "qiandu";',
+        'export { namedUsed, namedDead, testOnlyUsed } from "./barrel.ts";',
+        'export * from "./star-barrel.ts";',
+      ].join('\n') + '\n',
+    );
+    writeFixtureFile(
+      root,
+      'packages/shared/src/barrel.test.ts',
+      'import { testOnlyUsed } from "./barrel.ts";\nvoid testOnlyUsed;\n',
+    );
+    writeFixtureFile(
+      root,
+      'apps/web/src/App.tsx',
+      [
+        'import { APP, namedUsed, starUsed } from "@qiandu/shared";',
+        'export function App() { return [APP, namedUsed, starUsed].join(""); }',
+      ].join('\n') + '\n',
+    );
+
+    const result = runArchitectureGate(root);
+    const violations = result.violations.filter(
+      (v) => v.rule === 'no-unused-exports',
+    );
+    expect(violations).toEqual([
+      expect.objectContaining({
+        rule: 'no-unused-exports',
+        file: 'packages/shared/src/barrel.ts',
+        line: 2,
+        message: expect.stringContaining('namedDead'),
+      }),
+      expect.objectContaining({
+        rule: 'no-unused-exports',
+        file: 'packages/shared/src/star-barrel.ts',
+        line: 2,
+        message: expect.stringContaining('starDead'),
+      }),
+    ]);
+  });
+
+  it('respects contract type names referenced by docs/p0-api-contract.md and apps/server/test (no-unused-exports)', () => {
+    const root = createCleanFixtureRepo();
+    writeFixtureFile(
+      root,
+      'packages/shared/src/contracts.ts',
+      [
+        'export type SharedShape = { readonly ok: boolean };',
+        'export interface TestMentionedRequest { readonly id: string; }',
+        'export interface TrulyDeadCopy { readonly ok: boolean; }',
+      ].join('\n') + '\n',
+    );
+    writeFixtureFile(
+      root,
+      'packages/shared/src/index.ts',
+      'export const APP = "qiandu";\nexport * from "./contracts.ts";\n',
+    );
+    writeFixtureFile(
+      root,
+      'docs/p0-api-contract.md',
+      '# Contract\n\nThe `SharedShape` type is documented for clients.\n',
+    );
+    writeFixtureFile(
+      root,
+      'apps/server/test/endpoint-contracts.ts',
+      "export const NAMES = ['TestMentionedRequest'] as const;\n",
+    );
+
+    const result = runArchitectureGate(root);
+    const violations = result.violations.filter(
+      (v) => v.rule === 'no-unused-exports',
+    );
+    expect(violations).toEqual([
+      expect.objectContaining({
+        rule: 'no-unused-exports',
+        file: 'packages/shared/src/contracts.ts',
+        line: 3,
+        message: expect.stringContaining('TrulyDeadCopy'),
+      }),
+    ]);
+  });
+
+  it('allows runtime entrypoint exports in apps/server/src/main.ts and apps/web/src/main.tsx', () => {
+    const root = createCleanFixtureRepo();
+    const result = runArchitectureGate(root);
+    expect(
+      result.violations.filter((v) => v.rule === 'no-unused-exports'),
+    ).toEqual([]);
+  });
+
+  it('passes cleanly on the actual qiandu repository', () => {
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+    const result = runArchitectureGate(repoRoot);
+
+    expect(result.violations).toEqual([]);
+    expect(result.ok).toBe(true);
+    expect(result.scannedFiles).toBeGreaterThan(0);
+  });
+});

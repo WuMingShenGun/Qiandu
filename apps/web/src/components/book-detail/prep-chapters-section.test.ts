@@ -1,0 +1,163 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { expect, it } from 'vitest';
+import type { BookChapterSummary, BookPrepResponse } from '@qiandu/shared';
+import { PrepChapterListSection } from './PrepChapterListSection.tsx';
+
+function chapter(
+  overrides: Partial<BookChapterSummary> &
+    Pick<BookChapterSummary, 'id' | 'title'>,
+): BookChapterSummary {
+  const { id, title, ...rest } = overrides;
+  return {
+    id,
+    bookId: 'book',
+    chapterIndex: 0,
+    title,
+    level: 0,
+    startPhysicalPage: 1,
+    endPhysicalPage: 1,
+    startPrintedPage: '1',
+    endPrintedPage: '1',
+    source: 'outline',
+    confidence: 1,
+    createdAt: '2026-12-17T00:00:00.000Z',
+    sectionKind: 'content',
+    kindSource: 'ai',
+    kindConfidence: 0.9,
+    kindDisagreement: false,
+    prepStartPhysicalPage: 1,
+    prepEndPhysicalPage: 1,
+    ...rest,
+  };
+}
+
+const chapters = [
+  chapter({
+    id: 'cover',
+    title: '封面',
+    chapterIndex: 0,
+    sectionKind: 'front_matter',
+    kindSource: 'rule',
+  }),
+  chapter({
+    id: 'part',
+    title: '第一部分',
+    chapterIndex: 1,
+    level: 0,
+    prepStartPhysicalPage: null,
+    prepEndPhysicalPage: null,
+  }),
+  chapter({ id: 'first', title: '第一章', chapterIndex: 2, level: 1 }),
+  chapter({ id: 'second', title: '第二章', chapterIndex: 3, level: 1 }),
+  chapter({
+    id: 'toc',
+    title: '目录',
+    chapterIndex: 4,
+    sectionKind: 'toc',
+    kindSource: 'user',
+  }),
+];
+
+function render(pending = false) {
+  return renderToStaticMarkup(
+    createElement(PrepChapterListSection, {
+      bookId: 'book',
+      chapters,
+      prep: null,
+      kindOverrides: new Map(),
+      blocked: 'book_not_authorized',
+      disabled: true,
+      pending,
+      onChapterSectionKindChange: () => undefined,
+      onRerun: () => undefined,
+      onJump: () => undefined,
+    }),
+  );
+}
+
+it('offers chapter rerun controls when prep details are available', () => {
+  const prep: BookPrepResponse = {
+    bookId: 'book',
+    prepStatus: 'completed',
+    prepDenominatorLocked: true,
+    activeL2Denominator: 1,
+    sourceLanguage: 'en',
+    qaLanguage: 'zh',
+    latestPrepJob: null,
+    chapters: [
+      {
+        chapterId: 'first',
+        chapterIndex: 2,
+        title: '第一章',
+        sectionKind: 'content',
+        kindSource: 'ai',
+        kindConfidence: 0.9,
+        kindDisagreement: false,
+        prepStartPhysicalPage: 1,
+        prepEndPhysicalPage: 1,
+        preparedAt: '2026-12-17T00:00:00.000Z',
+        qaLanguageUsed: 'zh',
+        orphanedObjectCount: 0,
+        staleClusterCount: 0,
+        evaluatedObjectCount: 1,
+        orphanedObjects: [],
+        prepMode: 'full',
+        chapterPrepState: {
+          status: 'ready',
+          totalClusters: 1,
+          usableClusters: 1,
+          errorCode: null,
+        },
+        unitCount: 1,
+        objectCount: 1,
+        clusterCount: 1,
+        questionCount: 5,
+      },
+    ],
+  };
+  const html = renderToStaticMarkup(
+    createElement(PrepChapterListSection, {
+      bookId: 'book',
+      chapters,
+      prep,
+      kindOverrides: new Map(),
+      blocked: null,
+      disabled: false,
+      pending: false,
+      onChapterSectionKindChange: () => undefined,
+      onRerun: () => undefined,
+      onJump: () => undefined,
+    }),
+  );
+  expect(html).toContain('重跑备课');
+  expect(html).toContain('已备课');
+});
+
+it('shows classifications for content chapters, labels parents without own pages, and folds non-content chapters into a not-prepared group', () => {
+  const html = render();
+  const detailsIndex = html.indexOf('<details');
+  expect(detailsIndex).toBeGreaterThan(0);
+  const main = html.slice(0, detailsIndex);
+  const notPrepared = html.slice(detailsIndex);
+  expect(main).toContain('aria-label="正文章节"');
+  expect(main).toContain('第一部分');
+  expect(main).toContain('内容见下级章节');
+  expect(main).toContain('第一章');
+  expect(main).toContain('第二章');
+  expect(main).not.toContain('封面');
+  expect(main).not.toContain('不备课');
+  expect(main).toContain('aria-label="章节归类：第一章"');
+  expect(notPrepared).toMatch(/<details[^>]*>/);
+  expect(notPrepared).not.toMatch(/<details[^>]*open/);
+  expect(notPrepared).toContain('不备课（2 章）');
+  expect(notPrepared).toContain('封面');
+  expect(notPrepared).toContain('目录');
+  expect(notPrepared).toContain('aria-label="章节归类：封面"');
+  expect(notPrepared).toContain('aria-label="章节归类：目录"');
+  expect(main).toContain('AI 复核');
+  expect(notPrepared).toContain('规则识别');
+  expect(notPrepared).toContain('手动修改');
+  expect(html).not.toMatch(/<select[^>]* disabled=/);
+  expect(render(true).match(/<select[^>]* disabled=/g) ?? []).toHaveLength(5);
+});

@@ -1,0 +1,242 @@
+import { useState, useRef, useEffect } from 'react';
+import type {
+  BookGraphResponse,
+  GraphCluster,
+  GraphObject,
+  QuoteAnchor,
+} from '@qiandu/shared';
+import { libraryClient } from '../../lib/library-client.ts';
+import { CitationBlock } from '../shared/CitationBlock.tsx';
+import { graphSourceUrl } from './graph-source.ts';
+import { relationLabels } from './graph-layout.ts';
+
+type Props = {
+  graph: BookGraphResponse;
+  selected: GraphCluster | GraphObject | null;
+  onSelect: (id: string) => void;
+  onExpand: (id: string) => void;
+  expanded?: boolean;
+};
+export function GraphDetails({
+  graph,
+  selected,
+  onSelect,
+  onExpand,
+  expanded = false,
+}: Props) {
+  const [error, setError] = useState('');
+  const lookup = useRef<AbortController | null>(null);
+  useEffect(() => () => lookup.current?.abort(), [graph.bookId, selected?.id]);
+  if (!selected)
+    return (
+      <aside className="graph-details" aria-label="节点详情">
+        <p>选择节点查看详情</p>
+      </aside>
+    );
+  const cluster = 'claim' in selected ? selected : null;
+  const object = 'statement' in selected ? selected : null;
+  const objectIds = new Set(graph.objects.map((item) => item.id));
+  const clusterHasVisibleChildren =
+    cluster !== null && cluster.childObjectIds.some((id) => objectIds.has(id));
+  const parentClusters = object
+    ? graph.clusters.filter((item) => item.childObjectIds.includes(object.id))
+    : [];
+  const neighbors = graph.edges.filter(
+    (edge) =>
+      edge.layer === (cluster ? 'l1' : 'l2') &&
+      (edge.sourceId === selected.id || edge.targetId === selected.id),
+  );
+  const all = new Map(
+    [...graph.clusters, ...graph.objects].map((node) => [node.id, node]),
+  );
+  const reasoning = new Set<string>();
+  const limits = new Set<string>();
+  for (const id of cluster?.childObjectIds ?? []) {
+    const child = all.get(id);
+    if (child && 'statement' in child) reasoning.add(child.statement);
+  }
+  for (const edge of neighbors) {
+    if (edge.edgeType === 'contrast' || edge.edgeType === 'rebuttal')
+      limits.add(edge.evidenceAnchor.quote);
+    else if (edge.edgeType !== 'parallel')
+      reasoning.add(edge.evidenceAnchor.quote);
+  }
+  for (const anchor of selected.anchors) {
+    if (
+      /仅限|只有|除非|前提|不适用|条件下|仅当|\b(?:only if|unless|except|limited to)\b/iu.test(
+        anchor.quote,
+      )
+    )
+      limits.add(anchor.quote);
+    else if (!reasoning.size) reasoning.add(anchor.quote);
+  }
+  async function jump(anchor: QuoteAnchor) {
+    lookup.current?.abort();
+    const controller = new AbortController();
+    lookup.current = controller;
+    setError('');
+    try {
+      const pages = await libraryClient.getBookPages(
+        graph.bookId,
+        anchor.layerType,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      const url = graphSourceUrl(
+        graph.bookId,
+        anchor,
+        pages.pages.find((page) => page.physicalPage === anchor.physicalPage),
+      );
+      if (url) window.location.hash = url;
+      else setError('原文已变化，无法精确定位。');
+    } catch {
+      if (!controller.signal.aborted) setError('无法读取原文，请重试。');
+    }
+  }
+  return (
+    <aside className="graph-details" aria-label="节点详情">
+      <h2>{cluster ? '论证簇' : '知识对象'}</h2>
+      <h3>{cluster?.claim ?? object?.statement}</h3>
+      {cluster && clusterHasVisibleChildren && (
+        <button
+          className="graph-action"
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => onExpand(cluster.id)}
+        >
+          {expanded ? '收起知识对象' : '展开知识对象'}
+        </button>
+      )}
+      {object && (
+        <>
+          <h4>所属论点</h4>
+          {parentClusters.length > 0 ? (
+            <>
+              {parentClusters.length > 1 && (
+                <p>
+                  <span className="graph-shared-badge">
+                    共属 {parentClusters.length} 论点
+                  </span>
+                </p>
+              )}
+              <ul>
+                {parentClusters.map((item) => (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      className="graph-link"
+                      onClick={() => onSelect(item.id)}
+                    >
+                      {item.claim}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p>孤立知识点（未归入任何论证簇）</p>
+          )}
+        </>
+      )}
+      {object && graph.mode === 'cognitive' && (
+        <p>
+          {object.needsRelearn
+            ? '待重学'
+            : object.masteryScore === null
+              ? '未评估'
+              : `掌握度 ${object.masteryScore} 分`}
+          {object.waitingForAdmission ? ' · 待入队' : ''}
+          {object.status === 'paused_quota' ? ' · 超额暂停' : ''}
+          {object.dueAt ? ` · 到期 ${object.dueAt.slice(0, 10)}` : ''}
+        </p>
+      )}
+      {cluster?.stale && <p>结构待更新，部分成员来自历史快照。</p>}
+      {cluster?.childSnapshots
+        .filter(
+          (point) => !graph.objects.some((object) => object.id === point.id),
+        )
+        .map((point) => (
+          <p key={point.id}>待更新 · {point.statement}</p>
+        ))}
+      <h4>论据</h4>
+      {reasoning.size ? (
+        [...reasoning].map((text) => <p key={text}>{text}</p>)
+      ) : (
+        <p>暂无关联论据</p>
+      )}
+      <h4>适用边界</h4>
+      {limits.size ? (
+        [...limits].map((text) => <p key={text}>{text}</p>)
+      ) : (
+        <p>原文锚点中暂无明确的限定条件</p>
+      )}
+      <h4>原文锚点</h4>
+      {selected.anchors.length ? (
+        selected.anchors.map((anchor, index) => (
+          <CitationBlock key={index} anchor={anchor} onJumpToAnchor={jump} />
+        ))
+      ) : (
+        <p>暂无原文锚点</p>
+      )}
+      {error && <p role="alert">{error}</p>}
+      {object && graph.mode === 'cognitive' && (
+        <>
+          <h4>作答历史</h4>
+          {object.reviewHistory.length ? (
+            <ul>
+              {object.reviewHistory.map((log) => (
+                <li key={log.id}>
+                  {log.reviewedAt.slice(0, 10)} ·{' '}
+                  {
+                    (
+                      {
+                        again: '重来',
+                        hard: '吃力',
+                        good: '良好',
+                        easy: '轻松',
+                      } as const
+                    )[log.rating]
+                  }
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p>暂无作答记录</p>
+          )}
+        </>
+      )}
+      <h4>相邻节点</h4>
+      {neighbors.length ? (
+        <ul>
+          {neighbors.map((edge) => {
+            const id =
+              edge.sourceId === selected.id ? edge.targetId : edge.sourceId;
+            const node = all.get(id);
+            if (!node) return null;
+            return (
+              <li key={edge.id}>
+                <button
+                  type="button"
+                  className="graph-link"
+                  onClick={() => onSelect(id)}
+                >
+                  {'claim' in node ? node.claim : node.statement}
+                </button>{' '}
+                <small>
+                  {edge.sourceId === selected.id ? '→' : '←'}{' '}
+                  {relationLabels[edge.edgeType]}
+                </small>
+                <CitationBlock
+                  anchor={edge.evidenceAnchor}
+                  onJumpToAnchor={jump}
+                />
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p>暂无相邻节点</p>
+      )}
+    </aside>
+  );
+}

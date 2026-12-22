@@ -1,0 +1,428 @@
+.graph-page {
+  max-width: 1500px;
+  margin: auto;
+  padding: 2rem clamp(1rem, 3vw, 3rem);
+  font-family: var(--qiandu-sans);
+  color: var(--qiandu-ink);
+}
+.graph-header h1 {
+  font-family: var(--qiandu-serif);
+  font-size: 2rem;
+  margin: 0.5rem 0;
+}
+.graph-header p,
+.graph-details p {
+  color: var(--qiandu-muted);
+  font-size: 0.9rem;
+  line-height: 1.6;
+}
+.graph-header a,
+.graph-link {
+  color: var(--qiandu-accent);
+  text-decoration: underline;
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+}
+.graph-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.4rem;
+  margin: 1.5rem 0;
+  font-size: 0.82rem;
+}
+.graph-legend span {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.graph-legend span::before {
+  content: '';
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 50%;
+  background: var(--qiandu-muted);
+}
+.graph-legend span:nth-child(2)::before,
+.graph-risk--red {
+  background: var(--qiandu-danger-text);
+}
+.graph-legend span:nth-child(3)::before,
+.graph-risk--yellow {
+  background: var(--qiandu-warn-text);
+}
+.graph-legend span:nth-child(4)::before {
+  background: var(--qiandu-sage);
+}
+.graph-missing {
+  border: 1px dashed var(--qiandu-muted);
+  padding: 0.8rem 1rem;
+  margin: 1rem 0;
+  display: flex;
+  gap: 1rem;
+  color: var(--qiandu-muted);
+  font-size: 0.85rem;
+}
+.graph-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 320px);
+  gap: 1rem;
+  align-items: start;
+}
+.graph-main,
+.graph-details {
+  border: 1px solid var(--qiandu-border);
+  border-radius: 1rem;
+  background: var(--qiandu-surface);
+  padding: 1rem;
+  min-width: 0;
+}
+.graph-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  align-items: center;
+  min-height: 2rem;
+  margin-bottom: 0.6rem;
+}
+.graph-toolbar strong {
+  font-family: var(--qiandu-serif);
+  font-size: 0.95rem;
+}
+.graph-relation-toggle {
+  border: 1px solid var(--qiandu-border);
+  border-radius: 0.5rem;
+  padding: 0.35rem 0.65rem;
+  background: var(--qiandu-paper);
+  color: var(--qiandu-ink);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+.graph-relation-toggle[aria-pressed='true'] {
+  background: var(--qiandu-sage);
+  border-color: var(--qiandu-sage);
+  color: var(--qiandu-contrast);
+}
+.graph-main h2 {
+  font-family: var(--qiandu-serif);
+  font-size: 1.05rem;
+  margin: 0.75rem 0;
+}
+.graph-canvas {
+  height: min(62vh, 650px);
+  min-height: 420px;
+  overflow: hidden;
+  border: 1px solid var(--qiandu-border);
+  border-radius: 0.65rem;
+  background: var(--qiandu-canvas);
+  position: relative;
+  touch-action: none;
+  cursor: grab;
+  overscroll-behavior: contain;
+  user-select: none;
+}
+.graph-canvas[data-dragging='true'] {
+  cursor: grabbing;
+}
+.graph-canvas:focus-visible {
+  outline: 2px solid var(--qiandu-accent);
+  outline-offset: 2px;
+}
+.graph-surface {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+.graph-tree-edges,
+.graph-relations {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+.graph-tree-edges {
+  color: var(--qiandu-border);
+}
+.graph-tree-edge {
+  fill: none;
+  stroke: color-mix(in srgb, var(--qiandu-sage) 55%, var(--qiandu-border));
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.graph-relations path.graph-relation {
+  fill: none;
+  stroke: color-mix(in srgb, var(--qiandu-sage) 65%, var(--qiandu-muted));
+  stroke-width: 1.6;
+  stroke-dasharray: 5 4;
+  opacity: 0.75;
+}
+.graph-relations path.graph-relation--l1 {
+  stroke: color-mix(in srgb, var(--qiandu-accent) 55%, var(--qiandu-muted));
+}
+.graph-relations path.graph-relation--highlighted {
+  stroke: var(--qiandu-accent);
+  stroke-width: 2.4;
+  stroke-dasharray: none;
+  opacity: 1;
+}
+.graph-relations text.graph-relation-label {
+  font-size: 11px;
+  fill: var(--qiandu-ink);
+  paint-order: stroke;
+  stroke: var(--qiandu-canvas);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+  text-anchor: middle;
+  dominant-baseline: middle;
+}
+.graph-node-wrap {
+  position: absolute;
+}
+.graph-node {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.7rem 0.8rem;
+  text-align: left;
+  background: var(--qiandu-surface);
+  border: 1px solid var(--qiandu-border);
+  border-left: 4px solid var(--qiandu-muted);
+  border-radius: 0.8rem;
+  color: var(--qiandu-ink);
+  font: inherit;
+  cursor: pointer;
+  box-shadow: var(--qiandu-shadow);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+div.graph-node {
+  cursor: default;
+}
+.graph-node--expandable {
+  padding-right: 3.1rem;
+}
+.graph-node--root {
+  border-left-color: var(--qiandu-accent);
+  background: var(--qiandu-paper);
+}
+.graph-node--chapter {
+  border-left-color: var(--qiandu-sage);
+}
+.graph-node--isolated {
+  border-style: dashed;
+  border-left-style: solid;
+  border-left-color: var(--qiandu-muted);
+  background: var(--qiandu-paper);
+}
+.graph-node[aria-pressed='true'] {
+  outline: 2px solid var(--qiandu-accent);
+  outline-offset: 1px;
+}
+.graph-node--red {
+  border-left-color: var(--qiandu-danger-text);
+}
+.graph-node--yellow {
+  border-left-color: var(--qiandu-warn-text);
+}
+.graph-node--green {
+  border-left-color: var(--qiandu-sage);
+}
+.graph-node--unprepared {
+  background: transparent;
+  border: 1px dashed var(--qiandu-muted);
+  border-left-width: 4px;
+  box-shadow: none;
+}
+.graph-node--unprepared.graph-node--red,
+.graph-node--unprepared.graph-node--yellow,
+.graph-node--unprepared.graph-node--green {
+  border-left-color: var(--qiandu-muted);
+}
+.graph-node--read {
+  border-color: color-mix(
+    in srgb,
+    var(--qiandu-sage) 55%,
+    var(--qiandu-border)
+  );
+}
+.graph-node-content {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+  flex: 1;
+}
+.graph-node-content strong {
+  font-family: var(--qiandu-serif);
+  font-size: 0.92rem;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.graph-node-content small {
+  font-size: 0.72rem;
+  color: var(--qiandu-muted);
+  line-height: 1.3;
+}
+.graph-shared-badge {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  border-radius: 999px;
+  padding: 0.12rem 0.45rem;
+  background: var(--qiandu-tint);
+  color: var(--qiandu-ink);
+  border: 1px solid var(--qiandu-border);
+  font-size: 0.68rem;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.graph-coverage {
+  border-radius: 50%;
+  width: 3rem;
+  height: 3rem;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.graph-coverage span {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  width: 2.4rem;
+  height: 2.4rem;
+  background: var(--qiandu-surface);
+  font-size: 0.7rem;
+}
+.graph-risk {
+  width: 0.65rem;
+  height: 0.65rem;
+  border-radius: 50%;
+  flex: none;
+}
+.graph-quality {
+  flex: none;
+  border-radius: 999px;
+  padding: 0.25rem 0.5rem;
+  background: var(--qiandu-sage);
+  color: var(--qiandu-contrast);
+  font-size: 0.7rem;
+  line-height: 1.2;
+}
+.graph-quality--partial {
+  background: var(--qiandu-warn-text);
+}
+.graph-quality--missed {
+  background: var(--qiandu-danger-text);
+}
+.graph-node-toggle {
+  position: absolute;
+  right: 0.45rem;
+  top: 0.45rem;
+  z-index: 1;
+  border: 1px solid var(--qiandu-border);
+  border-radius: 0.45rem;
+  padding: 0.2rem 0.45rem;
+  background: var(--qiandu-paper);
+  color: var(--qiandu-ink);
+  font: inherit;
+  font-size: 0.68rem;
+  line-height: 1.25;
+  cursor: pointer;
+}
+.graph-node-toggle:hover {
+  background: var(--qiandu-wash);
+}
+.graph-canvas-controls {
+  position: absolute;
+  right: 0.75rem;
+  bottom: 0.75rem;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: calc(100% - 1.5rem);
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--qiandu-border);
+  border-radius: 0.65rem;
+  background: color-mix(in srgb, var(--qiandu-surface) 92%, transparent);
+  box-shadow: var(--qiandu-shadow);
+  backdrop-filter: blur(4px);
+}
+.graph-canvas-controls button {
+  border: 1px solid var(--qiandu-border);
+  border-radius: 0.45rem;
+  padding: 0.3rem 0.55rem;
+  background: var(--qiandu-paper);
+  color: var(--qiandu-ink);
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.graph-canvas-controls button:hover {
+  background: var(--qiandu-wash);
+}
+.graph-zoom-value {
+  min-width: 3.1rem;
+  text-align: center;
+  font-size: 0.75rem;
+  color: var(--qiandu-muted);
+  font-variant-numeric: tabular-nums;
+}
+.graph-details {
+  max-height: 75vh;
+  overflow: auto;
+}
+.graph-details h2 {
+  font-size: 0.8rem;
+  color: var(--qiandu-muted);
+}
+.graph-details h3 {
+  font: 600 1.2rem/1.5 var(--qiandu-serif);
+}
+.graph-details h4 {
+  font-weight: 600;
+  margin: 1.3rem 0 0.4rem;
+}
+.graph-details li {
+  margin: 0.6rem 0;
+}
+.graph-details small {
+  color: var(--qiandu-muted);
+}
+.graph-action {
+  border: 0;
+  border-radius: 0.5rem;
+  padding: 0.6rem 0.8rem;
+  background: var(--qiandu-sage);
+  color: var(--qiandu-contrast);
+  cursor: pointer;
+  margin: 0.5rem 0;
+}
+@media (max-width: 800px) {
+  .graph-workspace {
+    grid-template-columns: 1fr;
+  }
+  .graph-details {
+    max-height: none;
+  }
+  .graph-canvas {
+    height: 52vh;
+    min-height: 380px;
+  }
+}

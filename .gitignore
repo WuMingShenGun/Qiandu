@@ -1,0 +1,45 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build & tool outputs
+**/dist/
+apps/*/build/
+packages/*/build/
+coverage/
+.vite/
+*.tsbuildinfo
+
+# Local agent specs, issue tracker & machine-specific guidance
+/.scratch/
+/AGENTS.md
+/CLAUDE.md
+*.local.md
+
+# Secrets & environment overrides (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+/secrets/
+
+# Local runtime data volume, SQLite databases & logs
+/data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+/logs/
+*.log
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+!.vscode/extensions.json

@@ -1,0 +1,689 @@
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { resolve } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
+import {
+  buildArtifacts,
+  digest,
+  verificationInputs,
+  verifyArtifacts,
+} from './lib/build-fingerprint.ts';
+import { detectChromiumBinary } from './lib/cdp-browser.ts';
+
+const suites = ['p0', 'p1', 'p2', 'p3'];
+
+interface VitestCounts {
+  readonly files: number;
+  readonly tests: number;
+}
+
+interface VerifySummary {
+  readonly mode: string;
+  readonly completedAt: string;
+  readonly durationMs: number;
+  readonly vitest: VitestCounts;
+  readonly browserSuites: readonly string[];
+}
+
+interface PassedReceipt {
+  readonly key: string;
+  readonly artifacts: string;
+  readonly summary: VerifySummary;
+}
+const root = resolve(import.meta.dirname, '..');
+const [rawMode, ...args] = process.argv.slice(2);
+const mode = rawMode ?? '';
+const review = mode === 'review';
+const browserOnly = mode === 'browser';
+const fast = mode === 'fast' || mode === 'commit';
+const buildOnly =
+  mode === 'build' || mode === 'build:shared' || mode === 'build:apps';
+const writing = !review && !browserOnly;
+const requested = args
+  .filter((arg) => arg.startsWith('--e2e='))
+  .map((arg) => arg.slice(6));
+const files = args.filter((arg) => !arg.startsWith('--e2e='));
+if (
+  (!buildOnly &&
+    !fast &&
+    !review &&
+    !browserOnly &&
+    mode !== 'core' &&
+    mode !== 'worker' &&
+    mode !== 'full') ||
+  (review ? !args.length : args.length > 0) ||
+  requested.some((suite) => !suites.includes(suite)) ||
+  files.some(
+    (file) =>
+      file.startsWith('-') ||
+      !file.endsWith('.test.ts') ||
+      !existsSync(resolve(root, file)),
+  )
+) {
+  throw new Error(
+    'Use pnpm check[:fast|:worker|:full|:browser] or pnpm check:review <file.test.ts> [--e2e=p0|p1|p2|p3]',
+  );
+}
+
+const temporary = mkdtempSync(
+  resolve(process.env.QIANDU_TMP_ROOT || homedir(), 'qiandu-' + mode + '-'),
+);
+const env: NodeJS.ProcessEnv = {
+  ...process.env,
+  TMPDIR: temporary,
+  TEMP: temporary,
+  TMP: temporary,
+  VITEST_MAX_WORKERS: '1',
+};
+delete env.QIANDU_RUN_REAL_ACP_P2;
+const locks = resolve(root, 'node_modules', '.qiandu-check');
+const lease = resolve(locks, writing ? 'build' : 'read-' + process.pid);
+
+function execute(command: string, params: string[], capture: boolean) {
+  console.info('[verify]', command, ...params);
+  const result = spawnSync(command, params, {
+    cwd: root,
+    env,
+    encoding: 'utf8',
+    stdio: capture ? 'pipe' : 'inherit',
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(
+      command +
+        ' failed (' +
+        (result.signal ?? result.status) +
+        ')' +
+        (result.stderr ? '\n' + result.stderr : ''),
+    );
+  }
+  return capture
+    ? result.stdout + (command === 'pdftoppm' ? result.stderr : '')
+    : '';
+}
+
+function run(command: string, ...params: string[]) {
+  execute(command, params, false);
+}
+
+function capture(command: string, ...params: string[]) {
+  return execute(command, params, true);
+}
+
+let activeChild: ChildProcess | null = null;
+
+function killChildGroup(child: ChildProcess, signal: NodeJS.Signals) {
+  if (process.platform !== 'win32' && typeof child.pid === 'number') {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch {
+      // Fallback to direct kill when process group is already gone.
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // Ignore already-exited child.
+  }
+}
+
+function runTee(command: string, params: string[]): Promise<string> {
+  console.info('[verify]', command, ...params);
+  return new Promise<string>((resolveRun, rejectRun) => {
+    const child = spawn(command, params, {
+      cwd: root,
+      env,
+      stdio: ['inherit', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+    });
+    activeChild = child;
+    let output = '';
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      process.stdout.write(chunk);
+      output += chunk.toString();
+    });
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      process.stderr.write(chunk);
+      output += chunk.toString();
+    });
+    child.once('error', (error) => {
+      if (activeChild === child) activeChild = null;
+      rejectRun(error);
+    });
+    child.once('close', (code, signal) => {
+      if (activeChild === child) activeChild = null;
+      if (code !== 0) {
+        rejectRun(new Error(command + ' failed (' + (signal ?? code) + ')'));
+        return;
+      }
+      resolveRun(output);
+    });
+  });
+}
+
+function summaryCount(output: string, label: string): number {
+  const pattern = new RegExp(`^\\s*${label}\\s+.*\\((\\d+)\\)\\s*$`, 'gm');
+  let count = 0;
+  for (const match of output.matchAll(pattern)) {
+    const matchValue = match[1];
+    if (matchValue !== undefined) count = Number(matchValue);
+  }
+  return count;
+}
+
+function parseVitestSummary(output: string): VitestCounts {
+  const plain = stripVTControlCharacters(output);
+  return {
+    files: summaryCount(plain, 'Test Files'),
+    tests: summaryCount(plain, 'Tests'),
+  };
+}
+
+const vitestOptions = ['--no-cache', '--no-fsModuleCache', '--maxWorkers=1'];
+
+async function vitest(...filters: string[]): Promise<string> {
+  return runTee('pnpm', [
+    'exec',
+    'vitest',
+    'run',
+    ...vitestOptions,
+    ...filters,
+  ]);
+}
+
+const DOC_ONLY_PATH = /^(?:docs\/adr\/.+\.md|(?:GLOSSARY|README)\.md)$/;
+
+async function quickChecks() {
+  const staged = capture(
+    'git',
+    'diff',
+    '--cached',
+    '--no-renames',
+    '--name-only',
+    '-z',
+    '--',
+  );
+  const working =
+    mode === 'fast'
+      ? capture('git', 'diff', '--no-renames', '--name-only', '-z', '--') +
+        capture('git', 'ls-files', '--others', '--exclude-standard', '-z', '--')
+      : '';
+  const paths = [...new Set((staged + working).split('\0').filter(Boolean))];
+  if (!paths.length) {
+    console.info('[verify] No changed files for fast verification');
+    return;
+  }
+  const codePaths = paths.filter(
+    (path) => !(DOC_ONLY_PATH.test(path) && existsSync(resolve(root, path))),
+  );
+  if (!codePaths.length) {
+    if (mode === 'fast') {
+      run('pnpm', 'exec', 'prettier', '--check', '--', ...paths);
+    }
+    console.info('[verify] Doc-only changes; skipping code checks');
+    return;
+  }
+  // Vitest only follows module dependencies. Broad inputs, deletions, and
+  // fixtures read from disk require a full test run.
+  const narrow = codePaths.every(
+    (path) =>
+      /^(?:apps\/(?:server|web)\/(?:src|test)\/|scripts\/).*\.(?:ts|tsx)$/.test(
+        path,
+      ) &&
+      existsSync(resolve(root, path)) &&
+      (!path.startsWith('scripts/') || path.endsWith('.test.ts')),
+  );
+  try {
+    verifyArtifacts(false);
+  } catch {
+    buildArtifacts(false, run);
+  }
+  const shared = verifyArtifacts(false);
+  run('pnpm', 'typecheck:source');
+  run('pnpm', 'lint');
+  if (narrow) {
+    runRelatedTests(codePaths);
+  } else {
+    await vitest();
+  }
+  if (verifyArtifacts(false) !== shared) {
+    throw new Error(
+      'Shared artifacts changed during fast verification. Run again.',
+    );
+  }
+}
+
+function runRelatedTests(paths: string[]) {
+  const related = new Set(paths);
+  if (paths.some((path) => path.startsWith('apps/'))) {
+    // Server integration suites load app modules via Vite or scan source files
+    // directly, so Vitest's import graph cannot see every dependency. Keep
+    // those lightweight suites in pre-commit; Chromium web suites are heavy
+    // and only run here when they are directly modified.
+    const dir = 'apps/server/test';
+    for (const name of readdirSync(resolve(root, dir))) {
+      if (name.endsWith('.test.ts')) related.add(dir + '/' + name);
+    }
+  }
+  run(
+    'pnpm',
+    'exec',
+    'vitest',
+    'related',
+    ...[...related].map((path) => './' + path),
+    '--run',
+    ...vitestOptions,
+    '--passWithNoTests',
+  );
+}
+
+const SHARED_ENV_ALLOWLIST = new Set([
+  'NODE_OPTIONS',
+  'NODE_ENV',
+  'CI',
+  'TZ',
+  'LANG',
+  'LC_ALL',
+  'VITEST_MAX_WORKERS',
+]);
+
+const EPHEMERAL_SHARED_QIANDU_ENV = new Set([
+  'QIANDU_TMP_ROOT',
+  'QIANDU_CHROMIUM_BIN',
+]);
+
+function isSharedEnvKey(name: string) {
+  return (
+    SHARED_ENV_ALLOWLIST.has(name) ||
+    (name.startsWith('QIANDU_') && !EPHEMERAL_SHARED_QIANDU_ENV.has(name))
+  );
+}
+
+function sharedCacheDir(): string | undefined {
+  try {
+    const common = capture('git', 'rev-parse', '--git-common-dir').trim();
+    if (!common) return undefined;
+    return resolve(root, common, 'qiandu-verify-cache');
+  } catch {
+    return undefined;
+  }
+}
+
+function installationFingerprint(file: string): string | null {
+  if (!existsSync(file)) return null;
+  const raw = readFileSync(file, 'utf8');
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (isRecord(parsed)) {
+      const normalized = Object.fromEntries(
+        Object.entries(parsed)
+          .filter(([name]) => name !== 'prunedAt')
+          .sort(([a], [b]) => a.localeCompare(b)),
+      );
+      return digest(JSON.stringify(normalized));
+    }
+  } catch {
+    // Non-JSON YAML metadata: strip the per-install prunedAt timestamp line.
+  }
+  return digest(raw.replace(/^[\t ]*prunedAt:.*(?:\r?\n|$)/gm, ''));
+}
+
+function cacheKey(
+  tier: string,
+  source: string,
+  tools: string[],
+  selected: string[],
+  crossWorktree: boolean,
+) {
+  // Cross-worktree receipts hash only behavior-affecting variables so agent
+  // and terminal session differences never prevent sibling reuse.
+  const environment = Object.entries(process.env)
+    .filter(([name]) => (crossWorktree ? isSharedEnvKey(name) : true))
+    .sort(([a], [b]) => a.localeCompare(b));
+  const installation = resolve(root, 'node_modules/.modules.yaml');
+  return digest(
+    JSON.stringify([
+      tier,
+      source,
+      tools,
+      selected,
+      environment,
+      process.version,
+      process.platform,
+      process.arch,
+      installationFingerprint(installation),
+    ]),
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+function isVerifySummary(value: unknown): value is VerifySummary {
+  if (!isRecord(value)) return false;
+  const { vitest } = value;
+  if (!isRecord(vitest)) return false;
+  return (
+    typeof value.mode === 'string' &&
+    typeof value.completedAt === 'string' &&
+    !Number.isNaN(Date.parse(value.completedAt)) &&
+    typeof value.durationMs === 'number' &&
+    Number.isFinite(value.durationMs) &&
+    value.durationMs >= 0 &&
+    isCount(vitest.files) &&
+    isCount(vitest.tests) &&
+    Array.isArray(value.browserSuites) &&
+    value.browserSuites.every((suite: unknown) => typeof suite === 'string')
+  );
+}
+
+function isPassedReceipt(value: unknown): value is PassedReceipt {
+  return (
+    isRecord(value) &&
+    typeof value.key === 'string' &&
+    typeof value.artifacts === 'string' &&
+    isVerifySummary(value.summary)
+  );
+}
+
+function readPassedReceipt(file: string): PassedReceipt | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    return isPassedReceipt(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writePassedReceipt(file: string, receipt: PassedReceipt) {
+  const pending = file + '.tmp';
+  writeFileSync(pending, JSON.stringify(receipt));
+  renameSync(pending, file);
+}
+
+async function verify() {
+  if (buildOnly) {
+    if (mode !== 'build:apps') buildArtifacts(false, run);
+    if (mode !== 'build:shared') buildArtifacts(true, run);
+    return;
+  }
+  if (fast) {
+    await quickChecks();
+    return;
+  }
+  const startedAt = Date.now();
+  let vitestCounts: VitestCounts | undefined;
+
+  let selected =
+    browserOnly || mode === 'worker' || mode === 'full' ? suites : requested;
+  if (selected.length || process.env.CI) {
+    try {
+      env.QIANDU_CHROMIUM_BIN = detectChromiumBinary();
+    } catch (error) {
+      if (
+        mode !== 'worker' ||
+        process.env.CI ||
+        process.env.QIANDU_CHROMIUM_BIN
+      )
+        throw error;
+      console.warn(
+        '[verify] Local worker has no browser. Skipping browser suites.',
+      );
+      selected = [];
+    }
+  }
+  const toolVersions = [];
+  if (env.QIANDU_CHROMIUM_BIN)
+    toolVersions.push(
+      env.QIANDU_CHROMIUM_BIN,
+      capture(env.QIANDU_CHROMIUM_BIN, '--version'),
+    );
+  if (selected.length) toolVersions.push(capture('pdftoppm', '-v'));
+
+  // A worker run that executed all four browser suites proves the same tier
+  // as full verification, so siblings can reuse its shared receipt.
+  const sharedTier =
+    mode === 'worker' && suites.every((suite) => selected.includes(suite))
+      ? 'full'
+      : mode;
+  const source = verificationInputs();
+  const allArtifacts = writing || selected.length > 0;
+  const cache = resolve(locks, 'passed-' + mode + '.json');
+  const cacheable =
+    writing && !process.env.CI && (mode !== 'worker' || selected.length);
+  const toolsForKey = cacheable
+    ? [...toolVersions, capture('pnpm', '--version')]
+    : [];
+  const key = cacheable
+    ? cacheKey(mode, source, toolsForKey, selected, false)
+    : undefined;
+  const sharedKey = cacheable
+    ? cacheKey(sharedTier, source, toolsForKey, selected, true)
+    : undefined;
+  const sharedDir = cacheable ? sharedCacheDir() : undefined;
+  const sharedFile =
+    sharedDir && sharedKey
+      ? resolve(
+          sharedDir,
+          `passed-${sharedTier}-${sharedKey.slice(0, 16)}.json`,
+        )
+      : undefined;
+  if (key && existsSync(cache)) {
+    let current: string | undefined;
+    try {
+      current = verifyArtifacts(true);
+    } catch {
+      // Stale or missing artifacts need a rebuild.
+    }
+    // Legacy [key, artifacts] arrays and malformed receipts fail validation,
+    // are removed below, and are rewritten as structured receipts after rerun.
+    const receipt = readPassedReceipt(cache);
+    if (
+      current &&
+      receipt &&
+      receipt.key === key &&
+      receipt.artifacts === current &&
+      receipt.summary.mode === mode &&
+      verificationInputs() === source
+    ) {
+      console.info(
+        '[verify] Reusing completed ' +
+          mode +
+          ' verification for matching inputs and artifacts',
+      );
+      return;
+    }
+    rmSync(cache);
+  }
+
+  if (key && sharedKey && sharedFile && existsSync(sharedFile)) {
+    let receipt: Record<string, unknown> | undefined;
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(sharedFile, 'utf8'));
+      if (isRecord(parsed)) receipt = parsed;
+    } catch {
+      // Corrupt shared receipt; fall back to full verification.
+    }
+    const sharedSummary =
+      receipt && isVerifySummary(receipt.summary) ? receipt.summary : undefined;
+    if (
+      receipt &&
+      sharedSummary &&
+      receipt.key === sharedKey &&
+      sharedSummary.mode === sharedTier &&
+      typeof receipt.worktree === 'string' &&
+      receipt.worktree !== root
+    ) {
+      console.info(
+        '[verify] Reusing sibling worktree ' +
+          sharedTier +
+          ' verification; ensuring local artifacts',
+      );
+      let current: string | undefined;
+      try {
+        current = verifyArtifacts(true);
+      } catch {
+        buildArtifacts(false, run);
+        buildArtifacts(true, run);
+        current = verifyArtifacts(true);
+      }
+      if (verificationInputs() !== source) {
+        throw new Error(
+          'Verification inputs changed during artifact rebuild. Run again.',
+        );
+      }
+      if (current === undefined) {
+        throw new Error('Unable to verify local artifacts.');
+      }
+      const summary: VerifySummary = { ...sharedSummary, mode };
+      writePassedReceipt(cache, { key, artifacts: current, summary });
+      return;
+    }
+  }
+
+  const initialArtifacts = writing ? undefined : verifyArtifacts(allArtifacts);
+  if (writing) {
+    buildArtifacts(false, run);
+    run('pnpm', 'typecheck:source');
+    run('pnpm', 'lint');
+    run('pnpm', 'exec', 'prettier', '--check', '.');
+  }
+  const sharedBeforeTests = verifyArtifacts(false);
+  if (!browserOnly && (!review || files.length)) {
+    vitestCounts = parseVitestSummary(await vitest(...files));
+  }
+  if (verifyArtifacts(false) !== sharedBeforeTests) {
+    throw new Error('Shared artifacts changed during tests. Run again.');
+  }
+  if (writing) buildArtifacts(true, run);
+  const testedArtifacts = verifyArtifacts(allArtifacts);
+  for (const suite of selected)
+    run(process.execPath, 'scripts/e2e-' + suite + '-smoke.ts');
+  if (
+    verificationInputs() !== source ||
+    verifyArtifacts(allArtifacts) !== testedArtifacts ||
+    (initialArtifacts !== undefined && initialArtifacts !== testedArtifacts)
+  ) {
+    throw new Error(
+      'Verification inputs or artifacts changed during verification. Run again.',
+    );
+  }
+  if (key) {
+    const summary: VerifySummary = {
+      mode,
+      completedAt: new Date().toISOString(),
+      durationMs: Math.max(0, Date.now() - startedAt),
+      vitest: vitestCounts ?? { files: 0, tests: 0 },
+      browserSuites: [...selected],
+    };
+    writePassedReceipt(cache, { key, artifacts: testedArtifacts, summary });
+    if (sharedDir && sharedKey && sharedFile) {
+      mkdirSync(sharedDir, { recursive: true });
+      const sharedPending = sharedFile + '.' + process.pid + '.tmp';
+      writeFileSync(
+        sharedPending,
+        JSON.stringify({
+          key: sharedKey,
+          worktree: root,
+          artifacts: testedArtifacts,
+          summary: { ...summary, mode: sharedTier },
+        }),
+      );
+      renameSync(sharedPending, sharedFile);
+    }
+  }
+}
+
+async function main() {
+  let acquired = false;
+  let cleaned = false;
+  let terminating = false;
+
+  const cleanupResources = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (acquired) {
+      rmSync(lease, { force: true });
+      acquired = false;
+    }
+    rmSync(temporary, { recursive: true, force: true, maxRetries: 3 });
+  };
+
+  const handleSignal = (signal: 'SIGINT' | 'SIGTERM') => {
+    if (terminating) return;
+    terminating = true;
+    const code = signal === 'SIGINT' ? 130 : 143;
+    const child = activeChild;
+    const finish = () => {
+      cleanupResources();
+      process.exit(code);
+    };
+    if (child && child.exitCode === null && child.signalCode === null) {
+      killChildGroup(child, signal);
+      const timer = setTimeout(() => {
+        killChildGroup(child, 'SIGKILL');
+        finish();
+      }, 1500);
+      timer.unref();
+      child.once('close', () => {
+        clearTimeout(timer);
+        finish();
+      });
+      return;
+    }
+    finish();
+  };
+
+  const onSigint = () => handleSignal('SIGINT');
+  const onSigterm = () => handleSignal('SIGTERM');
+  process.on('SIGINT', onSigint);
+  process.on('SIGTERM', onSigterm);
+
+  try {
+    mkdirSync(locks, { recursive: true });
+    try {
+      writeFileSync(lease, process.pid + '\n', { flag: 'wx' });
+      acquired = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      throw new Error('Concurrent verification. Inspect ' + locks, {
+        cause: error,
+      });
+    }
+    if (
+      writing
+        ? readdirSync(locks).some((name) => name.startsWith('read-'))
+        : existsSync(resolve(locks, 'build'))
+    ) {
+      throw new Error(
+        'Concurrent verification would rebuild shared artifacts. Inspect ' +
+          locks,
+      );
+    }
+    await verify();
+    console.info('[verify] ' + mode + ' passed');
+  } finally {
+    process.off('SIGINT', onSigint);
+    process.off('SIGTERM', onSigterm);
+    cleanupResources();
+  }
+}
+
+await main();

@@ -1,0 +1,370 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import {
+  buildActiveSessionRoute,
+  buildLearningSessionRoute,
+  buildLearningSessionsRoute,
+  buildPreReadingRoute,
+  buildReadingProgressRoute,
+  type LearningSessionRecord,
+  type QuestionSnapshot,
+  type ReadingProgressResponse,
+  type PreReadingStateResponse,
+} from '@qiandu/shared';
+import { parseProgress } from './cognitive-session-input.ts';
+import { createQianduServer, type QianduServer } from './server.ts';
+
+let server: QianduServer;
+let workDir: string;
+let url: string;
+let db: DatabaseSync;
+const progress = buildReadingProgressRoute('book');
+const sessions = buildLearningSessionsRoute('book');
+const active = buildActiveSessionRoute('book');
+const chapter = buildPreReadingRoute('book', 'chapter');
+
+beforeEach(async () => {
+  workDir = mkdtempSync(join(tmpdir(), 'qiandu-session-'));
+  server = createQianduServer({
+    host: '127.0.0.1',
+    port: 0,
+    dataDir: join(workDir, 'data'),
+    webDistDir: join(workDir, 'web'),
+    authMode: 'none',
+  });
+  url = (await server.start()).url;
+  db = server.getDatabase()!.db;
+  db.exec(`INSERT INTO books(id,file_hash,title,original_filename,file_size_bytes,original_pdf_path,reading_goal,created_at,updated_at)
+    VALUES ('book','hash','Book','book.pdf',100,'books/book.pdf','学会提问','now','now'),('other','hash2','Other','other.pdf',100,'books/other.pdf',NULL,'now','now');
+    INSERT INTO book_chapters(id,book_id,chapter_index,title,start_physical_page,end_physical_page,start_printed_page,end_printed_page,source,confidence,created_at)
+    VALUES ('chapter','book',0,'One',1,6,'i','vi','outline',1,'now'),('next','book',1,'Two',7,9,'7','9','outline',1,'now'),('foreign','other',0,'Other',1,1,'1','1','outline',1,'now');
+    INSERT INTO reading_units(id,book_id,chapter_id,unit_index,start_anchor_json,end_anchor_json,start_physical_page,end_physical_page,created_at)
+    VALUES ('unit','book','chapter',0,'{}','{}',1,5,'now'),('outside','other','foreign',0,'{}','{}',1,1,'now');`);
+  for (const id of ['first', 'second', 'rejected'])
+    db.prepare(
+      `INSERT INTO questions(id,book_id,chapter_id,question_type,stem,answer_points_json,coverage_object_ids_json,evidence_anchors_json,qc_status,created_at)
+    VALUES (?,'book','chapter','pre_reading',?,'[{"objectId":"idea","text":"key"}]','["idea"]','[]',?,'now')`,
+    ).run(id, `${id}?`, id === 'rejected' ? 'rejected' : 'passed');
+});
+afterEach(async () => {
+  await server.stop();
+  rmSync(workDir, { recursive: true, force: true });
+});
+
+async function request<Result = { session: LearningSessionRecord }>(
+  path: string,
+  method = 'GET',
+  body?: unknown,
+  expected = 200,
+) {
+  const response = await fetch(url + path, {
+    method,
+    body: JSON.stringify(body),
+    headers: { 'content-type': 'application/json' },
+  });
+  const result = await response.json();
+  expect(response.status, JSON.stringify(result)).toBe(expected);
+  if (expected >= 400)
+    expect(result).toMatchObject({
+      error: {
+        code:
+          expected === 409
+            ? 'SUBMISSION_CONFLICT'
+            : expected === 404
+              ? 'NOT_FOUND'
+              : 'VALIDATION_ERROR',
+      },
+    });
+  return result as Result;
+}
+
+it('reads defaults and passed questions without creating or touching any rows', async () => {
+  const changes = () => db.prepare('SELECT total_changes() AS count').get();
+  const before = changes();
+  expect(
+    (await request<ReadingProgressResponse>(progress)).progress
+      .currentPhysicalPage,
+  ).toBe(1);
+  expect(await request(active)).toEqual({ session: null });
+  const state = await request<PreReadingStateResponse>(chapter);
+  expect(state).toMatchObject({
+    bookGoal: '学会提问',
+    chapterGoal: null,
+    preReadingStatus: 'not_started',
+    questions: [{ questionId: 'first' }, { questionId: 'second' }],
+  });
+  expect(state.questions[0]).not.toHaveProperty('answerPoints');
+  expect(changes()).toEqual(before);
+});
+
+it('merges chapter state and checkpoint keys across independent progress writes', async () => {
+  const position = {
+    currentPhysicalPage: 4,
+    currentChapterId: 'chapter',
+    currentUnitId: 'unit',
+    scrollRatio: 0.4,
+    zoom: 1.2,
+    lastStage: 'reading',
+  };
+  await request(progress, 'PUT', {
+    ...position,
+    chapterId: 'chapter',
+    chapterState: {
+      chapterGoal: '实践',
+      checkpointStates: { first: 'answered' },
+    },
+  });
+  await request(progress, 'PUT', {
+    chapterId: 'next',
+    chapterState: { postReadingMode: 'fast' },
+  });
+  await request(progress, 'PUT', {
+    chapterId: 'chapter',
+    chapterState: { checkpointStates: { second: 'skipped' } },
+  });
+  for (const invalid of [
+    { currentPhysicalPage: 0 },
+    { currentChapterId: 'foreign' },
+    { currentUnitId: 'outside' },
+    { chapterId: 'foreign', chapterState: { chapterGoal: 'wrong' } },
+  ])
+    await request(progress, 'PUT', invalid, 422);
+  expect(
+    (await request<ReadingProgressResponse>(progress)).progress,
+  ).toMatchObject({
+    ...position,
+    chapterStates: {
+      chapter: {
+        chapterGoal: '实践',
+        checkpointStates: { first: 'answered', second: 'skipped' },
+      },
+      next: { postReadingMode: 'fast' },
+    },
+  });
+});
+
+it('resumes one active session and permanently closes it', async () => {
+  await request(
+    sessions,
+    'POST',
+    { chapterId: 'foreign', stage: 'reading' },
+    422,
+  );
+  const { session } = await request(sessions, 'POST', { stage: 'reading' });
+  expect(session.id).toMatch(/^ls_[a-f0-9]+$/);
+  const input = {
+    stage: 'pre_reading',
+    chapterId: 'chapter',
+    resumePayload: { step: 1 },
+  };
+  expect((await request(sessions, 'POST', input)).session).toMatchObject({
+    id: session.id,
+    ...input,
+  });
+  expect((await request(active)).session).toMatchObject({
+    id: session.id,
+    status: 'active',
+    ...input,
+  });
+  const path = buildLearningSessionRoute(session.id);
+  await request(path, 'PATCH', { chapterId: 'foreign' }, 422);
+  expect(
+    (await request(path, 'PATCH', { stage: 'reading', resumePayload: null }))
+      .session.resumePayload,
+  ).toBeNull();
+  expect((await request(path, 'PATCH', { close: true })).session).toMatchObject(
+    { status: 'closed', closedAt: expect.any(String) },
+  );
+  await request(path, 'PATCH', { stage: 'reading' }, 409);
+  await request(
+    chapter,
+    'POST',
+    { requestId: 'closed', action: 'skip', sessionId: session.id },
+    409,
+  );
+  expect(await request(chapter)).toMatchObject({
+    preReadingStatus: 'not_started',
+  });
+  expect((await request(active)).session).toBeNull();
+  expect((await request(sessions, 'POST', input)).session.id).not.toBe(
+    session.id,
+  );
+});
+
+it('persists a goal independently without completing the questions or advancing the session', async () => {
+  const { session } = await request(sessions, 'POST', {
+    stage: 'pre_reading',
+    chapterId: 'chapter',
+  });
+  const body = {
+    sessionId: session.id,
+    action: 'submit',
+    requestId: 'goal',
+    chapterGoal: '找出论据',
+  };
+  const receipt = await request(chapter, 'POST', body);
+  expect(receipt).toMatchObject({
+    chapterGoal: '找出论据',
+    preReadingStatus: 'not_started',
+  });
+  expect(await request(chapter, 'POST', body)).toEqual(receipt);
+  expect(await request(chapter)).toEqual(receipt);
+  expect((await request(active)).session.stage).toBe('pre_reading');
+  expect(
+    db.prepare('SELECT answer_mode,state_write FROM learning_events').all(),
+  ).toEqual([{ answer_mode: 'goal', state_write: 0 }]);
+});
+
+it('stores pure question snapshots and replays committed state without scheduling', async () => {
+  const { session } = await request(sessions, 'POST', {
+    stage: 'pre_reading',
+    chapterId: 'chapter',
+  });
+  const answers = [
+    { questionId: 'first', answerText: '猜测一' },
+    { questionId: 'second', answerText: '猜测二' },
+  ];
+  const body = {
+    sessionId: session.id,
+    action: 'submit',
+    requestId: 'guess',
+    chapterGoal: '练习',
+    answers,
+    tzOffset: 480,
+    localDay: '2026-01-01',
+  };
+  await request(
+    chapter,
+    'POST',
+    {
+      ...body,
+      answers: [answers[0], { questionId: 'rejected', answerText: 'bad' }],
+    },
+    422,
+  );
+  const receipt = await request<PreReadingStateResponse>(chapter, 'POST', body);
+  expect(receipt).toMatchObject({
+    chapterGoal: '练习',
+    preReadingStatus: 'completed',
+    questions: [{ existingAnswer: '猜测一' }, { existingAnswer: '猜测二' }],
+  });
+  expect(await request(chapter)).toEqual(receipt);
+  expect(await request(chapter, 'POST', body)).toStrictEqual(receipt);
+  expect((await request(active)).session.stage).toBe('reading');
+  await request(chapter, 'POST', { ...body, chapterGoal: 'changed' }, 409);
+  const skip = { requestId: 'skip', action: 'skip', useBookGoal: true };
+  const skipped = await request<PreReadingStateResponse>(chapter, 'POST', skip);
+  expect(skipped).toMatchObject({
+    chapterGoal: null,
+    preReadingStatus: 'skipped',
+  });
+  expect(await request(chapter, 'POST', body)).toStrictEqual(skipped);
+  expect(await request(chapter)).toStrictEqual(skipped);
+  const events = db
+    .prepare('SELECT * FROM learning_events ORDER BY rowid')
+    .all();
+  expect(events).toHaveLength(3);
+  expect(events[0]).toMatchObject({
+    session_id: session.id,
+    answer_text: '猜测一',
+    local_day: '2026-01-01',
+    tz_offset: 480,
+  });
+  expect(events[2]?.answer_mode).toBe('skipped');
+  for (const [index, event] of events.entries()) {
+    const answer = answers[index];
+    const snapshot: QuestionSnapshot = {
+      questionType: 'pre_reading',
+      stem: answer ? `${answer.questionId}?` : '',
+      answerPoints: answer ? [{ objectId: 'idea', text: 'key' }] : [],
+      coverageObjectIds: answer ? ['idea'] : [],
+      evidenceAnchors: [],
+    };
+    expect(JSON.parse(String(event.question_snapshot_json))).toStrictEqual(
+      snapshot,
+    );
+    expect(event).toMatchObject({
+      event_type: 'pre_reading',
+      trigger_reason: 'manual',
+      state_write: 0,
+      model_suggested_rating: null,
+      final_rating: null,
+    });
+  }
+  for (const table of ['review_items', 'review_logs'])
+    expect(db.prepare(`SELECT * FROM ${table}`).all()).toEqual([]);
+});
+
+it('rejects non-finite scroll ratios at the input boundary', () => {
+  for (const scrollRatio of [NaN, Infinity, -Infinity])
+    expect(() => parseProgress({ scrollRatio })).toThrow(
+      'Invalid field: scrollRatio',
+    );
+});
+
+it('validates consecutive visible page ranges on progress writes', () => {
+  const valid = parseProgress({
+    currentPhysicalPage: 3,
+    scrollRatio: 0.6,
+    visiblePageRanges: [
+      { physicalPage: 3, topRatio: 0.6, bottomRatio: 1 },
+      { physicalPage: 4, topRatio: 0, bottomRatio: 0.4 },
+    ],
+  });
+  expect(valid.visiblePageRanges).toHaveLength(2);
+  for (const visiblePageRanges of [
+    [{ physicalPage: 3, topRatio: 0.6, bottomRatio: 0.5 }],
+    [{ physicalPage: 3, topRatio: '0.6', bottomRatio: 1 }],
+    [],
+    [
+      { physicalPage: 3, topRatio: 0.6, bottomRatio: 1 },
+      { physicalPage: 5, topRatio: 0, bottomRatio: 0.4 },
+    ],
+    [
+      { physicalPage: 3, topRatio: 0.6, bottomRatio: 1 },
+      { physicalPage: 4, topRatio: 0, bottomRatio: 0.4, text: 'forged' },
+    ],
+  ])
+    expect(() =>
+      parseProgress({
+        currentPhysicalPage: 3,
+        scrollRatio: 0.6,
+        visiblePageRanges,
+      }),
+    ).toThrow('Invalid field:');
+});
+
+it('rejects malformed bodies and hides soft-deleted books from direct and nested routes', async () => {
+  await request(progress, 'PUT', { zoom: 'high' }, 400);
+  await request(
+    progress,
+    'PUT',
+    {
+      chapterId: 'chapter',
+      chapterState: { checkpointStates: { bad: 'unknown' } },
+    },
+    400,
+  );
+  await request(sessions, 'POST', { stage: 'reading', resumePayload: [] }, 400);
+  await request(chapter, 'POST', { requestId: ' ', action: 'skip' }, 400);
+  await request(
+    chapter,
+    'POST',
+    { requestId: 'day', action: 'skip', localDay: '2026-02-30' },
+    400,
+  );
+  const { session } = await request(sessions, 'POST', { stage: 'reading' });
+  db.exec("UPDATE books SET deleted_at='now' WHERE id='book'");
+  for (const route of [progress, active, chapter])
+    await request(route, 'GET', undefined, 404);
+  await request(progress, 'PUT', { currentPhysicalPage: 2 }, 404);
+  await request(
+    buildLearningSessionRoute(session.id),
+    'PATCH',
+    { close: true },
+    404,
+  );
+});

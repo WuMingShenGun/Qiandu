@@ -1,0 +1,1 @@
+pnpm exec lint-staged --config .husky/lint-staged.config.mjs --hide-all --diff-filter=ACMRD

@@ -1,0 +1,188 @@
+import {
+  type BookChapterSummary,
+  type BookPrepResponse,
+  type PrepRerunStrategy,
+  type SectionKind,
+} from '@qiandu/shared';
+import { buildBookReadHashUrl } from '../../lib/hash-route.ts';
+import {
+  SECTION_KIND_SOURCE_LABELS,
+  chapterOwnPageLabel,
+  groupChaptersForPrep,
+  isPreparableChapter,
+  mergeChapterClassification,
+} from '../../lib/section-kind.ts';
+import { SectionKindSelect } from '../shared/SectionKindSelect.tsx';
+import { PrepRerunDialog } from './PrepRerunDialog.tsx';
+import { chapterBadge, hasPreparedStructure } from './prep-state.ts';
+
+interface PrepChapterListSectionProps {
+  readonly bookId: string;
+  readonly chapters: readonly BookChapterSummary[];
+  readonly prep: BookPrepResponse | null;
+  readonly kindOverrides: ReadonlyMap<string, BookChapterSummary>;
+  readonly blocked: string | null;
+  readonly disabled: boolean;
+  readonly pending: boolean;
+  readonly onChapterSectionKindChange: (
+    chapterId: string,
+    sectionKind: SectionKind,
+  ) => void;
+  readonly onRerun: (
+    chapterId: string | null,
+    strategy: PrepRerunStrategy,
+  ) => void;
+  readonly onJump: (page: number) => void;
+}
+
+export function PrepChapterListSection({
+  bookId,
+  chapters,
+  prep,
+  kindOverrides,
+  blocked,
+  disabled,
+  pending,
+  onChapterSectionKindChange,
+  onRerun,
+  onJump,
+}: PrepChapterListSectionProps) {
+  if (chapters.length === 0) return null;
+  const displayChapters = chapters.map((chapter) =>
+    mergeChapterClassification(chapter, kindOverrides.get(chapter.id)),
+  );
+  const { content, notPrepared } = groupChaptersForPrep(displayChapters);
+  const byChapter = new Map(
+    prep?.chapters.map((chapter) => [chapter.chapterId, chapter]),
+  );
+  return (
+    <section className="space-y-3 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-4 text-xs">
+      <h2 className="font-serif text-sm font-bold text-[var(--qiandu-ink)]">
+        目录与章节
+      </h2>
+      {content.length > 0 && (
+        <ol className="space-y-2" aria-label="正文章节">
+          {content.map((chapter) => {
+            const info = byChapter.get(chapter.id);
+            const preparable = isPreparableChapter(chapter);
+            const ownPageLabel = chapterOwnPageLabel(chapter, displayChapters);
+            return (
+              <li
+                key={chapter.id}
+                data-chapter-id={chapter.id}
+                className="space-y-2 rounded-lg bg-[var(--qiandu-surface)] px-3 py-2 text-[var(--qiandu-muted)]"
+              >
+                <div className="flex flex-wrap items-center gap-3">
+                  <a
+                    href={`${buildBookReadHashUrl(bookId)}?page=${chapter.startPhysicalPage}`}
+                    onClick={() => onJump(chapter.startPhysicalPage)}
+                    className="mr-auto font-serif text-[13px] font-medium text-[var(--qiandu-ink)] hover:underline"
+                  >
+                    {chapter.title} · p.{chapter.startPrintedPage}–
+                    {chapter.endPrintedPage}
+                  </a>
+                  {ownPageLabel && (
+                    <span className="rounded-full border border-[var(--qiandu-border)] px-2 py-1 text-[11px]">
+                      {ownPageLabel}
+                    </span>
+                  )}
+                  <SectionKindSelect
+                    chapterId={chapter.id}
+                    chapterTitle={chapter.title}
+                    value={chapter.sectionKind}
+                    disabled={pending}
+                    onChange={onChapterSectionKindChange}
+                  />
+                  <span className="text-[11px] text-[var(--qiandu-muted)]">
+                    {SECTION_KIND_SOURCE_LABELS[chapter.kindSource]}
+                  </span>
+                  {preparable && info && (
+                    <>
+                      <span className="rounded-full bg-[var(--qiandu-wash)] px-2 py-1 text-[var(--qiandu-ink)]">
+                        {chapterBadge(info.chapterPrepState)}
+                      </span>
+                      <span>
+                        已判定 {info.evaluatedObjectCount}/{info.objectCount}
+                      </span>
+                    </>
+                  )}
+                  {preparable && !blocked && (
+                    <PrepRerunDialog
+                      chapter={chapter}
+                      disabled={disabled}
+                      questionsOnlyAvailable={
+                        !!info && hasPreparedStructure(info)
+                      }
+                      onConfirm={onRerun}
+                    />
+                  )}
+                </div>
+                {info?.chapterPrepState.status === 'failed' &&
+                  info.chapterPrepState.errorCode && (
+                    <p className="text-[var(--qiandu-warn-text)]">
+                      {info.chapterPrepState.errorCode === 'TIMEOUT'
+                        ? '模型响应超时'
+                        : '备课失败（' + info.chapterPrepState.errorCode + '）'}
+                    </p>
+                  )}
+                {info && info.staleClusterCount > 0 && (
+                  <p>{info.staleClusterCount} 个论证簇引用已变更，暂停出题。</p>
+                )}
+                {info && info.orphanedObjectCount > 0 && (
+                  <details>
+                    <summary className="cursor-pointer">
+                      原书重备未匹配 · 已保留 {info.orphanedObjectCount}{' '}
+                      条学习历史
+                    </summary>
+                    <ul>
+                      {info.orphanedObjects.map((item) => (
+                        <li key={item.id} className="mt-1">
+                          {item.statement}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      {notPrepared.length > 0 && (
+        <details className="rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-3">
+          <summary className="cursor-pointer font-medium text-[var(--qiandu-ink)]">
+            不备课（{notPrepared.length} 章）
+          </summary>
+          <ol className="mt-2 space-y-2" aria-label="不备文章节">
+            {notPrepared.map((chapter) => (
+              <li
+                key={chapter.id}
+                data-chapter-id={chapter.id}
+                className="flex flex-wrap items-center gap-3 rounded-md bg-[var(--qiandu-paper)] px-2 py-1.5 text-[var(--qiandu-muted)]"
+              >
+                <a
+                  href={`${buildBookReadHashUrl(bookId)}?page=${chapter.startPhysicalPage}`}
+                  onClick={() => onJump(chapter.startPhysicalPage)}
+                  className="mr-auto font-serif text-[13px] font-medium text-[var(--qiandu-ink)] hover:underline"
+                >
+                  {chapter.title} · p.{chapter.startPrintedPage}–
+                  {chapter.endPrintedPage}
+                </a>
+                <SectionKindSelect
+                  chapterId={chapter.id}
+                  chapterTitle={chapter.title}
+                  value={chapter.sectionKind}
+                  disabled={pending}
+                  onChange={onChapterSectionKindChange}
+                />
+                <span className="text-[11px] text-[var(--qiandu-muted)]">
+                  {SECTION_KIND_SOURCE_LABELS[chapter.kindSource]}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
+    </section>
+  );
+}

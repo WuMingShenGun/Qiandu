@@ -1,0 +1,1759 @@
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  createManualClock,
+  createInitialFsrsCardState,
+  scheduleFsrsReview,
+} from '@qiandu/shared';
+import { initializeDataDir } from '../storage/data-dir.ts';
+import { DEFAULT_MIGRATIONS, LATEST_SCHEMA_VERSION } from './migrations.ts';
+import {
+  DatabaseDowngradeError,
+  openDatabase,
+  type DatabaseMigration,
+} from './database.ts';
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'qiandu-db-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe('versioned sqlite database', () => {
+  it.each([
+    ['PaddleOCR-VL-1.6', 'PaddleOCR-VL-1.8'],
+    ['PP-OCRv6', 'PP-OCRv6'],
+  ])(
+    'migrates v11 OCR model %s to %s and preserves other settings',
+    (model, expected) => {
+      const dataDir = initializeDataDir(makeTempDir());
+      const clock = createManualClock('2026-01-01T00:00:00Z');
+      const previous = openDatabase({
+        dataDir,
+        clock,
+        migrations: DEFAULT_MIGRATIONS.slice(0, 11),
+      });
+      let before;
+      try {
+        before = previous.db
+          .prepare(
+            `
+        INSERT INTO ocr_settings (id, model, enabled, api_key_encrypted, api_key_masked, dpi, updated_at)
+          VALUES (1, ?, 0, 'fixture', '***', 300, 't2') RETURNING *
+      `,
+          )
+          .get(model);
+      } finally {
+        previous.close();
+      }
+      const current = openDatabase({ dataDir, clock });
+      try {
+        expect(current.db.prepare('SELECT * FROM ocr_settings').get()).toEqual({
+          ...before,
+          model: expected,
+        });
+        const updateModel = current.db.prepare(
+          'UPDATE ocr_settings SET model = ?',
+        );
+        expect(updateModel.run('PP-OCRv6').changes).toBe(1);
+        expect(updateModel.run('PaddleOCR-VL-1.8').changes).toBe(1);
+        expect(() => updateModel.run('PaddleOCR-VL-1.6')).toThrow(/CHECK/);
+        expect(() => updateModel.run('invalid')).toThrow(/CHECK/);
+      } finally {
+        current.close();
+      }
+    },
+  );
+
+  it('migrates v12 runtime settings with prep timeout defaults and constraints', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-01-01T00:00:00Z');
+    const previous = openDatabase({
+      dataDir,
+      clock,
+      migrations: DEFAULT_MIGRATIONS.slice(0, 12),
+    });
+    try {
+      previous.db
+        .prepare(
+          "UPDATE runtime_settings SET prep_max_parallel=5, updated_at='t1' WHERE id=1",
+        )
+        .run();
+    } finally {
+      previous.close();
+    }
+    const current = openDatabase({ dataDir, clock });
+    try {
+      expect(current.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
+      expect(
+        current.db
+          .prepare(
+            'SELECT prep_max_parallel, prep_idle_timeout_seconds, prep_hard_timeout_seconds, prep_reasoning_level FROM runtime_settings WHERE id=1',
+          )
+          .get(),
+      ).toEqual({
+        prep_max_parallel: 5,
+        prep_idle_timeout_seconds: 90,
+        prep_hard_timeout_seconds: 900,
+        prep_reasoning_level: 'medium',
+      });
+      for (const level of [
+        'minimal',
+        'low',
+        'medium',
+        'high',
+        'xhigh',
+        'max',
+      ]) {
+        expect(
+          current.db
+            .prepare(
+              'UPDATE runtime_settings SET prep_reasoning_level=? WHERE id=1',
+            )
+            .run(level).changes,
+        ).toBe(1);
+      }
+      expect(() =>
+        current.db
+          .prepare(
+            "UPDATE runtime_settings SET prep_reasoning_level='minimum' WHERE id=1",
+          )
+          .run(),
+      ).toThrow(/CHECK/);
+      for (const statement of [
+        'UPDATE runtime_settings SET prep_idle_timeout_seconds=29 WHERE id=1',
+        'UPDATE runtime_settings SET prep_idle_timeout_seconds=601 WHERE id=1',
+        'UPDATE runtime_settings SET prep_hard_timeout_seconds=119 WHERE id=1',
+        'UPDATE runtime_settings SET prep_hard_timeout_seconds=3601 WHERE id=1',
+      ]) {
+        expect(() => current.db.prepare(statement).run()).toThrow(/CHECK/);
+      }
+      expect(
+        current.db
+          .prepare(
+            'UPDATE runtime_settings SET prep_idle_timeout_seconds=30, prep_hard_timeout_seconds=3600 WHERE id=1',
+          )
+          .run().changes,
+      ).toBe(1);
+    } finally {
+      current.close();
+    }
+  });
+
+  it('migrates v13 chapters to v14 section kinds and own-page ranges', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-01-01T00:00:00Z');
+    const previous = openDatabase({
+      dataDir,
+      clock,
+      migrations: DEFAULT_MIGRATIONS.slice(0, 13),
+    });
+    try {
+      const insertBook = previous.db.prepare(
+        `INSERT INTO books (id, file_hash, title, original_filename, file_size_bytes, original_pdf_path, reading_mode, import_status, created_at, updated_at)
+         VALUES (?, ?, ?, 'book.pdf', 128, 'books/book.pdf', 'cognitive', 'readable', 't0', 't0')`,
+      );
+      insertBook.run('book-a', 'hash-a', 'Book A');
+      insertBook.run('book-b', 'hash-b', 'Book B');
+      insertBook.run('book-c', 'hash-c', 'Book C');
+      const insertChapter = previous.db.prepare(
+        `INSERT INTO book_chapters (id, book_id, chapter_index, title, level, start_physical_page, end_physical_page, start_printed_page, end_printed_page, source, confidence, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.9, 't0')`,
+      );
+      insertChapter.run(
+        'a0',
+        'book-a',
+        0,
+        '第一部分',
+        1,
+        1,
+        10,
+        '1',
+        '10',
+        'outline',
+      );
+      insertChapter.run(
+        'a1',
+        'book-a',
+        1,
+        '第一章',
+        2,
+        3,
+        5,
+        '3',
+        '5',
+        'outline',
+      );
+      insertChapter.run(
+        'a2',
+        'book-a',
+        2,
+        '第二章',
+        2,
+        6,
+        10,
+        '6',
+        '10',
+        'outline',
+      );
+      insertChapter.run(
+        'a3',
+        'book-a',
+        3,
+        '致谢',
+        1,
+        11,
+        12,
+        '11',
+        '12',
+        'outline',
+      );
+      insertChapter.run(
+        'b0',
+        'book-b',
+        0,
+        '第 1 部分（第 1–4 页）',
+        1,
+        1,
+        4,
+        '1',
+        '4',
+        'fallback',
+      );
+      insertChapter.run(
+        'c0',
+        'book-c',
+        0,
+        '第一部分',
+        1,
+        4,
+        9,
+        '4',
+        '9',
+        'outline',
+      );
+      insertChapter.run(
+        'c1',
+        'book-c',
+        1,
+        '第一章',
+        2,
+        4,
+        9,
+        '4',
+        '9',
+        'outline',
+      );
+      const insertPage = previous.db.prepare(
+        `INSERT INTO book_pages (book_id, physical_page, layer_type, printed_page, canonical_text, paragraphs_json, has_native_text, char_count, extracted_at)
+         VALUES (?, ?, 'native', ?, ?, '[]', 1, ?, 't0')`,
+      );
+      insertPage.run(
+        'book-b',
+        1,
+        '1',
+        'ISBN 978-0-123456-78-9\n定价：68.00元',
+        30,
+      );
+      insertPage.run('book-b', 2, '2', 'Body text page two.', 20);
+      insertPage.run(
+        'book-b',
+        3,
+        '3',
+        '目录\n第一章 .... 1\n第二章 .... 5',
+        20,
+      );
+      insertPage.run('book-b', 4, '4', 'Body text page four.', 21);
+    } finally {
+      previous.close();
+    }
+    const current = openDatabase({ dataDir, clock });
+    try {
+      expect(current.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
+      const columns = current.db
+        .prepare('SELECT * FROM book_chapters ORDER BY id')
+        .all() as Array<Record<string, unknown>>;
+      expect(
+        columns.map((row) => ({
+          id: row.id,
+          section_kind: row.section_kind,
+          kind_source: row.kind_source,
+          kind_confidence: row.kind_confidence,
+          kind_disagreement: row.kind_disagreement,
+          prep_start: row.prep_start_physical_page,
+          prep_end: row.prep_end_physical_page,
+        })),
+      ).toEqual([
+        {
+          id: 'a0',
+          section_kind: 'content',
+          kind_source: 'rule',
+          kind_confidence: 0.5,
+          kind_disagreement: 0,
+          prep_start: 1,
+          prep_end: 2,
+        },
+        {
+          id: 'a1',
+          section_kind: 'content',
+          kind_source: 'rule',
+          kind_confidence: 0.5,
+          kind_disagreement: 0,
+          prep_start: 3,
+          prep_end: 5,
+        },
+        {
+          id: 'a2',
+          section_kind: 'content',
+          kind_source: 'rule',
+          kind_confidence: 0.5,
+          kind_disagreement: 0,
+          prep_start: 6,
+          prep_end: 10,
+        },
+        {
+          id: 'a3',
+          section_kind: 'content',
+          kind_source: 'rule',
+          kind_confidence: 0.5,
+          kind_disagreement: 0,
+          prep_start: 11,
+          prep_end: 12,
+        },
+        {
+          id: 'b0',
+          section_kind: 'content',
+          kind_source: 'rule',
+          kind_confidence: 0.5,
+          kind_disagreement: 0,
+          prep_start: 2,
+          prep_end: 4,
+        },
+        {
+          id: 'c0',
+          section_kind: 'content',
+          kind_source: 'rule',
+          kind_confidence: 0.5,
+          kind_disagreement: 0,
+          prep_start: null,
+          prep_end: null,
+        },
+        {
+          id: 'c1',
+          section_kind: 'content',
+          kind_source: 'rule',
+          kind_confidence: 0.5,
+          kind_disagreement: 0,
+          prep_start: 4,
+          prep_end: 9,
+        },
+      ]);
+      expect(
+        current.db
+          .prepare(
+            `UPDATE book_chapters SET section_kind='front_matter', kind_source='user', kind_confidence=1, kind_disagreement=1 WHERE id='a0'`,
+          )
+          .run().changes,
+      ).toBe(1);
+      for (const statement of [
+        "UPDATE book_chapters SET section_kind='body' WHERE id='a1'",
+        "UPDATE book_chapters SET kind_source='model' WHERE id='a1'",
+        "UPDATE book_chapters SET kind_confidence=1.1 WHERE id='a1'",
+        "UPDATE book_chapters SET kind_disagreement=2 WHERE id='a1'",
+        "UPDATE book_chapters SET prep_start_physical_page=5, prep_end_physical_page=4 WHERE id='a1'",
+      ])
+        expect(() => current.db.prepare(statement).run()).toThrow(/CHECK/);
+    } finally {
+      current.close();
+    }
+  });
+
+  it('migrates v14 ACP providers to agy-only, purging legacy drivers and orphaned catalog and tier bindings', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-01-01T00:00:00Z');
+    const previous = openDatabase({
+      dataDir,
+      clock,
+      migrations: DEFAULT_MIGRATIONS.slice(0, 14),
+    });
+    let agyConfigBefore: Record<string, unknown> | undefined;
+    try {
+      previous.db.exec(`
+        INSERT INTO model_providers (id, kind, display_name, created_at, updated_at)
+          VALUES
+            ('http-keep', 'http', 'HTTP Keep', 't0', 't0'),
+            ('agy-keep', 'acp', 'AGY Keep', 't0', 't0'),
+            ('gemini-old', 'acp', 'Gemini Old', 't0', 't0'),
+            ('custom-old', 'acp', 'Custom Old', 't0', 't0'),
+            ('acp-orphan', 'acp', 'ACP Orphan', 't0', 't0');
+
+        INSERT INTO acp_provider_configs (
+          provider_id, driver, command, args_json, auth_home, auth_status,
+          account_label, env_encrypted, env_keys_json, env_hash, pure_chat,
+          idle_timeout_ms, updated_at
+        ) VALUES
+          ('agy-keep', 'agy', 'agy', '["acp","--agent","qiandu-chat"]', 'secrets/acp/agy-keep', 'logged_in',
+            'agy@example.test', 'v1:agy-ciphertext', '["AGY_TOKEN"]', 'agy-hash', 1, 900000, 't0'),
+          ('gemini-old', 'gemini-cli', 'gemini', '["--acp"]', 'secrets/acp/gemini-old', 'logged_in',
+            'gemini@example.test', 'v1:gemini-ciphertext', '["GEMINI_TOKEN"]', 'gemini-hash', 1, 900000, 't0'),
+          ('custom-old', 'custom-acp', 'custom', '[]', 'secrets/acp/custom-old', 'logged_out',
+            NULL, 'v1:custom-ciphertext', '[]', '', 1, 900000, 't0');
+
+        INSERT INTO model_catalog (
+          id, provider_id, model_id, display_name, tier, context_window, max_output,
+          input_modalities_json, reasoning_levels_json, capability_source, enabled,
+          sort_order, created_at, updated_at
+        ) VALUES
+          ('http-keep/model-http', 'http-keep', 'model-http', 'HTTP Model', 'standard', 4096, 1024, '["text"]', '["low"]', 'default', 1, 0, 't0', 't0'),
+          ('agy-keep/gemini-2.5-pro', 'agy-keep', 'gemini-2.5-pro', 'Gemini', 'standard', 1000000, 65536, '["text","image"]', '["low","high"]', 'known', 1, 0, 't0', 't0'),
+          ('gemini-old/gemini-2.5-pro', 'gemini-old', 'gemini-2.5-pro', 'Gemini', 'standard', 1000000, 65536, '["text"]', '["low"]', 'default', 0, 0, 't0', 't0'),
+          ('custom-old/custom-model', 'custom-old', 'custom-model', 'Custom', 'fast', 8192, 1024, '["text"]', '[]', 'default', 0, 0, 't0', 't0');
+
+        UPDATE tier_model_defaults
+          SET explicit_binding = 1, catalog_model_id = 'http-keep/model-http',
+              bound_model_id_snapshot = 'http-keep/model-http', updated_at = 't0'
+          WHERE tier = 'fast';
+        UPDATE tier_model_defaults
+          SET explicit_binding = 1, catalog_model_id = 'agy-keep/gemini-2.5-pro',
+              bound_model_id_snapshot = 'agy-keep/gemini-2.5-pro', updated_at = 't0'
+          WHERE tier = 'standard';
+        UPDATE tier_model_defaults
+          SET explicit_binding = 1, catalog_model_id = 'gemini-old/gemini-2.5-pro',
+              bound_model_id_snapshot = 'gemini-old/gemini-2.5-pro', updated_at = 't0'
+          WHERE tier = 'deep';
+      `);
+      agyConfigBefore = previous.db
+        .prepare('SELECT * FROM acp_provider_configs WHERE provider_id = ?')
+        .get('agy-keep') as Record<string, unknown> | undefined;
+    } finally {
+      previous.close();
+    }
+
+    const current = openDatabase({ dataDir, clock });
+    const { db } = current;
+    try {
+      expect(current.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
+      expect(
+        db.prepare('SELECT id FROM model_providers ORDER BY id').all(),
+      ).toEqual([{ id: 'agy-keep' }, { id: 'http-keep' }]);
+      expect(db.prepare('SELECT * FROM acp_provider_configs').all()).toEqual([
+        agyConfigBefore,
+      ]);
+      expect(
+        db.prepare('SELECT id FROM model_catalog ORDER BY id').all(),
+      ).toEqual([
+        { id: 'agy-keep/gemini-2.5-pro' },
+        { id: 'http-keep/model-http' },
+      ]);
+      expect(
+        db
+          .prepare(
+            `SELECT tier, catalog_model_id, explicit_binding, bound_model_id_snapshot
+             FROM tier_model_defaults ORDER BY tier`,
+          )
+          .all(),
+      ).toEqual([
+        {
+          tier: 'deep',
+          catalog_model_id: null,
+          explicit_binding: 1,
+          bound_model_id_snapshot: 'gemini-old/gemini-2.5-pro',
+        },
+        {
+          tier: 'fast',
+          catalog_model_id: 'http-keep/model-http',
+          explicit_binding: 1,
+          bound_model_id_snapshot: 'http-keep/model-http',
+        },
+        {
+          tier: 'standard',
+          catalog_model_id: 'agy-keep/gemini-2.5-pro',
+          explicit_binding: 1,
+          bound_model_id_snapshot: 'agy-keep/gemini-2.5-pro',
+        },
+        {
+          tier: 'vision',
+          catalog_model_id: null,
+          explicit_binding: 0,
+          bound_model_id_snapshot: null,
+        },
+      ]);
+      const tableSql = (
+        db
+          .prepare(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'acp_provider_configs'",
+          )
+          .get() as { sql: string }
+      ).sql;
+      expect(tableSql).toContain("CHECK (driver IN ('agy'))");
+      expect(
+        db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_acp_provider_configs_driver'",
+          )
+          .get(),
+      ).toEqual({ name: 'idx_acp_provider_configs_driver' });
+
+      db.prepare(
+        `INSERT INTO model_providers (id, kind, display_name, created_at, updated_at)
+         VALUES ('probe', 'acp', 'Probe', 't0', 't0')`,
+      ).run();
+      const insertProbe = db.prepare(
+        `INSERT INTO acp_provider_configs (provider_id, driver, command, auth_home, updated_at)
+         VALUES ('probe', ?, 'agy', 'secrets/acp/probe', 't0')`,
+      );
+      expect(() => insertProbe.run('gemini-cli')).toThrow(/CHECK/);
+      expect(() => insertProbe.run('custom-acp')).toThrow(/CHECK/);
+      expect(insertProbe.run('agy').changes).toBe(1);
+      expect(() =>
+        db
+          .prepare(
+            "UPDATE acp_provider_configs SET driver = 'gemini-cli' WHERE provider_id = 'probe'",
+          )
+          .run(),
+      ).toThrow(/CHECK/);
+      db.prepare("DELETE FROM model_providers WHERE id = 'probe'").run();
+
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      expect(db.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe(
+        'ok',
+      );
+
+      // Re-running the migration on an already-migrated database is a safe no-op.
+      const migration15 = DEFAULT_MIGRATIONS.find(
+        (migration) => migration.version === 15,
+      )!;
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        migration15.up(db);
+        db.exec('COMMIT;');
+      } catch (error) {
+        db.exec('ROLLBACK;');
+        throw error;
+      }
+      expect(
+        db.prepare('SELECT id FROM model_providers ORDER BY id').all(),
+      ).toEqual([{ id: 'agy-keep' }, { id: 'http-keep' }]);
+      expect(db.prepare('SELECT * FROM acp_provider_configs').all()).toEqual([
+        agyConfigBefore,
+      ]);
+      expect(
+        db
+          .prepare(
+            "SELECT catalog_model_id FROM tier_model_defaults WHERE tier = 'deep'",
+          )
+          .get(),
+      ).toEqual({ catalog_model_id: null });
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally {
+      current.close();
+    }
+  });
+
+  it('migrates v15 to v16 by creating an empty AGY account pool when no legacy agy provider exists', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-01-01T00:00:00Z');
+    const previous = openDatabase({
+      dataDir,
+      clock,
+      migrations: DEFAULT_MIGRATIONS.slice(0, 15),
+    });
+    try {
+      previous.db.exec(`
+        INSERT INTO model_providers (id, kind, display_name, created_at, updated_at)
+          VALUES ('http-keep', 'http', 'HTTP Keep', 't0', 't0');
+      `);
+    } finally {
+      previous.close();
+    }
+
+    const current = openDatabase({ dataDir, clock });
+    const { db } = current;
+    try {
+      expect(current.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
+      const table = db
+        .prepare(
+          "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'acp_provider_accounts'",
+        )
+        .get() as { readonly sql: string } | undefined;
+      expect(table?.sql).toContain('STRICT');
+      expect(table?.sql).toContain(
+        'REFERENCES acp_provider_configs(provider_id) ON DELETE CASCADE',
+      );
+      expect(table?.sql).toContain(
+        "CHECK (auth_status IN ('logged_out', 'logging_in', 'logged_in', 'expired'))",
+      );
+      expect(table?.sql).toContain('CHECK (is_active IN (0, 1))');
+      expect(table?.sql).toContain('usage_snapshot_json TEXT');
+      expect(table?.sql).toContain('usage_updated_at TEXT');
+      const columns = (
+        db.prepare('PRAGMA table_info(acp_provider_accounts)').all() as Array<{
+          readonly name: string;
+        }>
+      ).map((column) => column.name);
+      expect(columns).toEqual([
+        'id',
+        'provider_id',
+        'nickname',
+        'account_label',
+        'auth_home',
+        'auth_status',
+        'is_active',
+        'usage_snapshot_json',
+        'usage_updated_at',
+        'created_at',
+        'updated_at',
+      ]);
+      const activeIndex = db
+        .prepare(
+          "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_acp_provider_accounts_active'",
+        )
+        .get() as { readonly sql: string } | undefined;
+      expect(activeIndex?.sql).toContain('UNIQUE');
+      expect(activeIndex?.sql).toContain('WHERE is_active = 1');
+      expect(db.prepare('SELECT * FROM acp_provider_accounts').all()).toEqual(
+        [],
+      );
+      expect(
+        db.prepare('SELECT id FROM model_providers ORDER BY id').all(),
+      ).toEqual([{ id: 'http-keep' }]);
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      expect(db.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe(
+        'ok',
+      );
+    } finally {
+      current.close();
+    }
+  });
+
+  it('migrates a single legacy agy provider into an active account without changing config or bindings', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-01-01T00:00:00Z');
+    const previous = openDatabase({
+      dataDir,
+      clock,
+      migrations: DEFAULT_MIGRATIONS.slice(0, 15),
+    });
+    let configBefore: Record<string, unknown> | undefined;
+    try {
+      previous.db.exec(`
+        INSERT INTO model_providers (id, kind, display_name, created_at, updated_at)
+          VALUES ('agy-one', 'acp', 'Legacy AGY', 't0', 't0');
+        INSERT INTO acp_provider_configs (
+          provider_id, driver, command, args_json, auth_home, auth_status,
+          account_label, env_encrypted, env_keys_json, env_hash, pure_chat,
+          idle_timeout_ms, updated_at
+        ) VALUES (
+          'agy-one', 'agy', 'agy', '["acp","--agent","qiandu-chat"]',
+          'secrets/acp/agy-one', 'logged_in', 'one@example.test',
+          'v1:fixture-ciphertext', '["AGY_TOKEN"]', 'agy-hash', 1, 900000, 't0'
+        );
+        INSERT INTO model_catalog (
+          id, provider_id, model_id, display_name, tier, context_window, max_output,
+          input_modalities_json, reasoning_levels_json, capability_source, enabled,
+          sort_order, created_at, updated_at
+        ) VALUES (
+          'agy-one/gemini-pro', 'agy-one', 'gemini-pro', 'Gemini Pro', 'deep',
+          1000000, 65536, '["text","image"]', '["low","high"]', 'manual', 1, 0, 't0', 't0'
+        );
+        UPDATE tier_model_defaults
+          SET explicit_binding = 1, catalog_model_id = 'agy-one/gemini-pro',
+              bound_model_id_snapshot = 'agy-one/gemini-pro', updated_at = 't0'
+          WHERE tier = 'deep';
+        INSERT INTO chat_threads (id, kind, title, model_id, created_at, updated_at)
+          VALUES ('thread-one', 'free_chat', 'Thread', 'agy-one/gemini-pro', 't0', 't0');
+        INSERT INTO model_usage_logs (
+          id, provider_id, model_id, task_type, status, latency_ms, created_at
+        ) VALUES ('usage-one', 'agy-one', 'gemini-pro', 'chat', 'succeeded', 12, 't0');
+      `);
+      configBefore = previous.db
+        .prepare('SELECT * FROM acp_provider_configs WHERE provider_id = ?')
+        .get('agy-one') as Record<string, unknown> | undefined;
+    } finally {
+      previous.close();
+    }
+
+    const current = openDatabase({ dataDir, clock });
+    const { db } = current;
+    try {
+      expect(current.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
+      const accounts = db
+        .prepare('SELECT * FROM acp_provider_accounts ORDER BY id')
+        .all() as Array<Record<string, unknown>>;
+      expect(accounts).toEqual([
+        {
+          id: 'acct-agy-one',
+          provider_id: 'agy-one',
+          nickname: null,
+          account_label: 'one@example.test',
+          auth_home: 'secrets/acp/agy-one',
+          auth_status: 'logged_in',
+          is_active: 1,
+          usage_snapshot_json: null,
+          usage_updated_at: null,
+          created_at: '2026-01-01T00:00:00.000Z',
+          updated_at: '2026-01-01T00:00:00.000Z',
+        },
+      ]);
+      expect(db.prepare('SELECT * FROM acp_provider_configs').all()).toEqual([
+        configBefore,
+      ]);
+      expect(
+        db.prepare('SELECT id FROM model_catalog ORDER BY id').all(),
+      ).toEqual([{ id: 'agy-one/gemini-pro' }]);
+      expect(
+        db
+          .prepare(
+            "SELECT catalog_model_id, bound_model_id_snapshot FROM tier_model_defaults WHERE tier = 'deep'",
+          )
+          .get(),
+      ).toEqual({
+        catalog_model_id: 'agy-one/gemini-pro',
+        bound_model_id_snapshot: 'agy-one/gemini-pro',
+      });
+      expect(
+        db
+          .prepare("SELECT model_id FROM chat_threads WHERE id = 'thread-one'")
+          .get(),
+      ).toEqual({ model_id: 'agy-one/gemini-pro' });
+      expect(
+        db
+          .prepare(
+            "SELECT provider_id, model_id FROM model_usage_logs WHERE id = 'usage-one'",
+          )
+          .get(),
+      ).toEqual({ provider_id: 'agy-one', model_id: 'gemini-pro' });
+
+      // Partial unique active index and auth status CHECK constraints are enforced.
+      const insertAccount = db.prepare(
+        `INSERT INTO acp_provider_accounts (
+           id, provider_id, auth_home, auth_status, is_active, created_at, updated_at
+         ) VALUES (?, 'agy-one', ?, ?, ?, 't1', 't1')`,
+      );
+      expect(() =>
+        insertAccount.run(
+          'acct-dup-active',
+          'secrets/acp/dup',
+          'logged_out',
+          1,
+        ),
+      ).toThrow(/UNIQUE/);
+      expect(() =>
+        insertAccount.run('acct-bad-status', 'secrets/acp/bad', 'bogus', 0),
+      ).toThrow(/CHECK/);
+      expect(
+        insertAccount.run(
+          'acct-inactive',
+          'secrets/acp/inactive',
+          'logged_out',
+          0,
+        ).changes,
+      ).toBe(1);
+
+      // Re-running v16 on an already migrated database is a safe no-op.
+      const migration16 = DEFAULT_MIGRATIONS.find(
+        (migration) => migration.version === 16,
+      )!;
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        migration16.up(db, 't-replay');
+        db.exec('COMMIT;');
+      } catch (error) {
+        db.exec('ROLLBACK;');
+        throw error;
+      }
+      expect(
+        db.prepare('SELECT COUNT(*) AS count FROM acp_provider_accounts').get(),
+      ).toEqual({ count: 2 });
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      expect(db.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe(
+        'ok',
+      );
+    } finally {
+      current.close();
+    }
+  });
+
+  it('migrates multiple legacy agy providers into one canonical account pool with lossless catalog remapping', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-01-01T00:00:00Z');
+    const previous = openDatabase({
+      dataDir,
+      clock,
+      migrations: DEFAULT_MIGRATIONS.slice(0, 15),
+    });
+    try {
+      previous.db.exec(`
+        INSERT INTO model_providers (
+          id, kind, display_name, enabled, sort_order, created_at, updated_at
+        ) VALUES
+          ('http-keep', 'http', 'HTTP Keep', 1, 0, 't0', 't0'),
+          ('agy-a', 'acp', 'Alpha Disabled', 0, 0, '2024-01-01', 't0'),
+          ('agy-backup', 'acp', 'Backup Account', 1, 1, '2024-01-02', 't0'),
+          ('agy-expired', 'acp', 'Expired External', 1, 2, '2024-01-04', 't0'),
+          ('agy-main', 'acp', 'Main Account', 1, 5, '2024-01-03', 't0');
+
+        INSERT INTO acp_provider_configs (
+          provider_id, driver, command, args_json, auth_home, auth_status,
+          account_label, env_encrypted, env_keys_json, env_hash, pure_chat,
+          idle_timeout_ms, updated_at
+        ) VALUES
+          ('agy-a', 'agy', 'agy', '["acp","--agent","qiandu-chat"]',
+            'secrets/acp/agy-a', 'logged_in', 'alpha@example.test', NULL, '[]', '', 1, 900000, 't0'),
+          ('agy-backup', 'agy', 'agy', '["acp","--agent","qiandu-chat"]',
+            'secrets/acp/agy-backup', 'logged_out', NULL, NULL, '[]', '', 1, 900000, 't0'),
+          ('agy-expired', 'agy', 'agy', '["acp","--agent","qiandu-chat"]',
+            '/mnt/external/agy-expired', 'expired', 'expired@example.test', NULL, '[]', '', 1, 900000, 't0'),
+          ('agy-main', 'agy', 'agy', '["acp","--agent","qiandu-chat"]',
+            'secrets/acp/agy-main', 'logged_in', 'main@example.test',
+            'v1:fixture-ciphertext', '["AGY_TOKEN"]', 'agy-hash', 1, 900000, 't0');
+
+        INSERT INTO model_catalog (
+          id, provider_id, model_id, display_name, tier, context_window, max_output,
+          input_modalities_json, reasoning_levels_json, capability_source, enabled,
+          sort_order, created_at, updated_at
+        ) VALUES
+          ('http-keep/model-http', 'http-keep', 'model-http', 'HTTP Model', 'standard',
+            4096, 1024, '["text"]', '["low"]', 'default', 1, 0, 't0', 't0'),
+          ('agy-main/gemini-shared', 'agy-main', 'gemini-shared', 'Main Shared', 'deep',
+            1000000, 65536, '["text","image"]', '["low","high"]', 'manual', 1, 1, 't1', 't1'),
+          ('agy-backup/gemini-shared', 'agy-backup', 'gemini-shared', 'Backup Shared', 'standard',
+            1000000, 32768, '["text"]', '["low"]', 'default', 0, 0, 't2', 't2'),
+          ('agy-backup/gemini-backup-only', 'agy-backup', 'gemini-backup-only', 'Backup Only', 'fast',
+            512000, 16384, '["text"]', '[]', 'known', 1, 2, 't3', 't3'),
+          ('agy-expired/claude-expired', 'agy-expired', 'claude-expired', 'Expired Claude', 'standard',
+            200000, 8192, '["text"]', '["high"]', 'default', 1, 0, 't4', 't4');
+
+        UPDATE tier_model_defaults
+          SET explicit_binding = 1, catalog_model_id = 'http-keep/model-http',
+              bound_model_id_snapshot = 'http-keep/model-http', updated_at = 't0'
+          WHERE tier = 'fast';
+        UPDATE tier_model_defaults
+          SET explicit_binding = 1, catalog_model_id = 'agy-backup/gemini-shared',
+              bound_model_id_snapshot = 'agy-backup/gemini-shared', updated_at = 't0'
+          WHERE tier = 'standard';
+        UPDATE tier_model_defaults
+          SET explicit_binding = 1, catalog_model_id = 'agy-expired/claude-expired',
+              bound_model_id_snapshot = 'agy-expired/claude-expired', updated_at = 't0'
+          WHERE tier = 'deep';
+        UPDATE tier_model_defaults
+          SET explicit_binding = 1, catalog_model_id = 'agy-backup/gemini-backup-only',
+              bound_model_id_snapshot = 'agy-backup/gemini-backup-only', updated_at = 't0'
+          WHERE tier = 'vision';
+
+        INSERT INTO chat_threads (id, kind, title, model_id, created_at, updated_at)
+        VALUES
+          ('thread-collision', 'free_chat', 'Collision', 'agy-backup/gemini-shared', 't0', 't0'),
+          ('thread-moved', 'free_chat', 'Moved', 'agy-expired/claude-expired', 't0', 't0'),
+          ('thread-http', 'free_chat', 'HTTP', 'http-keep/model-http', 't0', 't0');
+
+        INSERT INTO model_usage_logs (
+          id, provider_id, model_id, task_type, status, latency_ms, created_at
+        ) VALUES
+          ('usage-collision', 'agy-backup', 'agy-backup/gemini-shared', 'chat', 'succeeded', 10, 't0'),
+          ('usage-raw', 'agy-backup', 'gemini-shared', 'chat', 'succeeded', 11, 't0'),
+          ('usage-backup-only', 'agy-backup', 'agy-backup/gemini-backup-only', 'chat', 'succeeded', 14, 't0'),
+          ('usage-moved', 'agy-expired', 'agy-expired/claude-expired', 'chat', 'succeeded', 12, 't0'),
+          ('usage-http', 'http-keep', 'model-http', 'chat', 'succeeded', 13, 't0');
+      `);
+    } finally {
+      previous.close();
+    }
+
+    const current = openDatabase({ dataDir, clock });
+    const { db } = current;
+    try {
+      expect(current.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
+      expect(
+        db.prepare('SELECT id FROM model_providers ORDER BY id').all(),
+      ).toEqual([{ id: 'agy-main' }, { id: 'http-keep' }]);
+      expect(
+        db
+          .prepare(
+            'SELECT provider_id FROM acp_provider_configs ORDER BY provider_id',
+          )
+          .all(),
+      ).toEqual([{ provider_id: 'agy-main' }]);
+
+      const accounts = db
+        .prepare(
+          `SELECT id, provider_id, nickname, account_label, auth_home, auth_status,
+                  is_active, usage_snapshot_json, usage_updated_at
+           FROM acp_provider_accounts ORDER BY id`,
+        )
+        .all() as Array<Record<string, unknown>>;
+      expect(accounts).toEqual([
+        {
+          id: 'acct-agy-a',
+          provider_id: 'agy-main',
+          nickname: 'Alpha Disabled',
+          account_label: 'alpha@example.test',
+          auth_home: 'secrets/acp/agy-a',
+          auth_status: 'logged_in',
+          is_active: 0,
+          usage_snapshot_json: null,
+          usage_updated_at: null,
+        },
+        {
+          id: 'acct-agy-backup',
+          provider_id: 'agy-main',
+          nickname: 'Backup Account',
+          account_label: null,
+          auth_home: 'secrets/acp/agy-backup',
+          auth_status: 'logged_out',
+          is_active: 0,
+          usage_snapshot_json: null,
+          usage_updated_at: null,
+        },
+        {
+          id: 'acct-agy-expired',
+          provider_id: 'agy-main',
+          nickname: 'Expired External',
+          account_label: 'expired@example.test',
+          auth_home: '/mnt/external/agy-expired',
+          auth_status: 'expired',
+          is_active: 0,
+          usage_snapshot_json: null,
+          usage_updated_at: null,
+        },
+        {
+          id: 'acct-agy-main',
+          provider_id: 'agy-main',
+          nickname: 'Main Account',
+          account_label: 'main@example.test',
+          auth_home: 'secrets/acp/agy-main',
+          auth_status: 'logged_in',
+          is_active: 1,
+          usage_snapshot_json: null,
+          usage_updated_at: null,
+        },
+      ]);
+
+      const catalog = db
+        .prepare(
+          `SELECT id, provider_id, model_id, display_name, capability_source, enabled, sort_order
+           FROM model_catalog ORDER BY id`,
+        )
+        .all();
+      expect(catalog).toEqual([
+        {
+          id: 'agy-main/claude-expired',
+          provider_id: 'agy-main',
+          model_id: 'claude-expired',
+          display_name: 'Expired Claude',
+          capability_source: 'default',
+          enabled: 1,
+          sort_order: 0,
+        },
+        {
+          id: 'agy-main/gemini-backup-only',
+          provider_id: 'agy-main',
+          model_id: 'gemini-backup-only',
+          display_name: 'Backup Only',
+          capability_source: 'known',
+          enabled: 1,
+          sort_order: 2,
+        },
+        {
+          id: 'agy-main/gemini-shared',
+          provider_id: 'agy-main',
+          model_id: 'gemini-shared',
+          display_name: 'Main Shared',
+          capability_source: 'manual',
+          enabled: 1,
+          sort_order: 1,
+        },
+        {
+          id: 'http-keep/model-http',
+          provider_id: 'http-keep',
+          model_id: 'model-http',
+          display_name: 'HTTP Model',
+          capability_source: 'default',
+          enabled: 1,
+          sort_order: 0,
+        },
+      ]);
+
+      expect(
+        db
+          .prepare(
+            `SELECT tier, catalog_model_id, explicit_binding, bound_model_id_snapshot
+             FROM tier_model_defaults ORDER BY tier`,
+          )
+          .all(),
+      ).toEqual([
+        {
+          tier: 'deep',
+          catalog_model_id: 'agy-main/claude-expired',
+          explicit_binding: 1,
+          bound_model_id_snapshot: 'agy-main/claude-expired',
+        },
+        {
+          tier: 'fast',
+          catalog_model_id: 'http-keep/model-http',
+          explicit_binding: 1,
+          bound_model_id_snapshot: 'http-keep/model-http',
+        },
+        {
+          tier: 'standard',
+          catalog_model_id: 'agy-main/gemini-shared',
+          explicit_binding: 1,
+          bound_model_id_snapshot: 'agy-main/gemini-shared',
+        },
+        {
+          tier: 'vision',
+          catalog_model_id: 'agy-main/gemini-backup-only',
+          explicit_binding: 1,
+          bound_model_id_snapshot: 'agy-main/gemini-backup-only',
+        },
+      ]);
+
+      expect(
+        db.prepare('SELECT id, model_id FROM chat_threads ORDER BY id').all(),
+      ).toEqual([
+        { id: 'thread-collision', model_id: 'agy-main/gemini-shared' },
+        { id: 'thread-http', model_id: 'http-keep/model-http' },
+        { id: 'thread-moved', model_id: 'agy-main/claude-expired' },
+      ]);
+
+      expect(
+        db
+          .prepare(
+            'SELECT id, provider_id, model_id FROM model_usage_logs ORDER BY id',
+          )
+          .all(),
+      ).toEqual([
+        {
+          id: 'usage-backup-only',
+          provider_id: 'agy-main',
+          model_id: 'agy-main/gemini-backup-only',
+        },
+        {
+          id: 'usage-collision',
+          provider_id: 'agy-main',
+          model_id: 'agy-main/gemini-shared',
+        },
+        {
+          id: 'usage-http',
+          provider_id: 'http-keep',
+          model_id: 'model-http',
+        },
+        {
+          id: 'usage-moved',
+          provider_id: 'agy-main',
+          model_id: 'agy-main/claude-expired',
+        },
+        { id: 'usage-raw', provider_id: 'agy-main', model_id: 'gemini-shared' },
+      ]);
+
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      expect(db.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe(
+        'ok',
+      );
+
+      // Deleting the canonical provider cascades to its account rows.
+      db.prepare("DELETE FROM model_providers WHERE id = 'agy-main'").run();
+      expect(
+        db.prepare('SELECT COUNT(*) AS count FROM acp_provider_accounts').get(),
+      ).toEqual({ count: 0 });
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally {
+      current.close();
+    }
+  });
+
+  it('upgrades v11 model bindings and chat history without losing related rows', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-01-01T00:00:00Z');
+    const previous = openDatabase({
+      dataDir,
+      clock,
+      migrations: DEFAULT_MIGRATIONS.slice(0, 11),
+    });
+    function readState(db: DatabaseSync) {
+      return {
+        catalog: db.prepare('SELECT * FROM model_catalog').all(),
+        tiers: db
+          .prepare('SELECT * FROM tier_model_defaults ORDER BY tier')
+          .all(),
+        threads: db
+          .prepare('SELECT rowid, * FROM chat_threads ORDER BY rowid')
+          .all(),
+        messages: db
+          .prepare(
+            'SELECT rowid, id, thread_id, role, content, citations_json, jump_cards_json, web_sources_json, model_meta_json, request_id, created_at FROM chat_messages ORDER BY rowid',
+          )
+          .all(),
+        indexes: db
+          .prepare(
+            "SELECT sql FROM sqlite_schema WHERE name GLOB 'idx_chat_*' ORDER BY name",
+          )
+          .all(),
+      };
+    }
+    let before;
+    try {
+      previous.db.exec(`
+        INSERT INTO model_providers (id, kind, display_name, created_at, updated_at)
+          VALUES ('provider', 'http', 'Test', 't1', 't2');
+        INSERT INTO model_catalog (id, provider_id, model_id, display_name, context_window,
+          max_output, input_modalities_json, reasoning_levels_json, created_at, updated_at)
+          VALUES ('catalog', 'provider', 'model', 'Test', 4096, 512, '["text"]', '["max"]', 't1', 't2');
+        UPDATE tier_model_defaults SET explicit_binding = 1, catalog_model_id = 'catalog',
+          bound_model_id_snapshot = 'catalog', reasoning_level = 'max' WHERE tier = 'deep';
+        INSERT INTO chat_threads (rowid, id, kind, title, model_id, reasoning_level, created_at, updated_at)
+          VALUES (5, 'thread', 'free_chat', 'Title', 'model', 'high', 't1', 't2');
+        INSERT INTO chat_messages (rowid, id, thread_id, role, content, request_id, model_meta_json, created_at)
+          VALUES (7, 'question', 'thread', 'user', 'Q', 'request', NULL, 't2'),
+                 (9, 'answer', 'thread', 'assistant', 'A', NULL, '{"level":"high"}', 't2');
+      `);
+      before = readState(previous.db);
+    } finally {
+      previous.close();
+    }
+
+    const current = openDatabase({ dataDir, clock });
+    const { db } = current;
+    try {
+      expect(current.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
+      expect(readState(db)).toEqual(before);
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      expect(db.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe(
+        'ok',
+      );
+      for (const update of [
+        db.prepare(
+          "UPDATE tier_model_defaults SET reasoning_level = ? WHERE tier = 'deep'",
+        ),
+        db.prepare('UPDATE chat_threads SET reasoning_level = ?'),
+      ]) {
+        for (const level of [
+          null,
+          'minimum',
+          'minimal',
+          'low',
+          'medium',
+          'high',
+          'xhigh',
+          'max',
+        ]) {
+          expect(update.run(level).changes).toBe(1);
+        }
+        expect(() => update.run('invalid')).toThrow(/CHECK/);
+      }
+      db.exec(
+        "DELETE FROM chat_threads WHERE id = 'thread'; DELETE FROM model_catalog WHERE id = 'catalog';",
+      );
+      expect(db.prepare('SELECT * FROM chat_messages').all()).toEqual([]);
+      expect(
+        db
+          .prepare("SELECT * FROM tier_model_defaults WHERE tier = 'deep'")
+          .get(),
+      ).toMatchObject({
+        catalog_model_id: null,
+        bound_model_id_snapshot: 'catalog',
+        explicit_binding: 1,
+      });
+    } finally {
+      current.close();
+    }
+  });
+
+  it.each([8, 10])(
+    'snapshots v%i before upgrading and refuses downgrade',
+    (version) => {
+      const dataDir = initializeDataDir(makeTempDir());
+      const clock = createManualClock('2026-01-01T00:00:00Z');
+      const migrations = DEFAULT_MIGRATIONS.slice(0, version);
+      const previous = openDatabase({ dataDir, clock, migrations });
+      previous.db
+        .prepare('UPDATE runtime_settings SET ai_enabled = 0 WHERE id = 1')
+        .run();
+      if (version === 10) seedInitialJudgment(previous.db, clock.toIsoString());
+      previous.close();
+      const current = openDatabase({ dataDir, clock });
+      try {
+        expect(current.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
+        expect(current.snapshotPaths).toHaveLength(1);
+        if (version === 10) {
+          expect(initialJudgment(current.db)).toEqual({
+            object_id: 'point',
+            status: 'judged',
+            object_version: 2,
+            item_id: 'item',
+            item_version: 1,
+            due_at: '2026-01-09T00:00:00.000Z',
+            rating: 'good',
+            event_id: 'judgment',
+            event_type: 'checkpoint',
+            state_write: 1,
+            reps: 1,
+          });
+          expect(
+            current.db
+              .prepare(
+                'SELECT admitted_local_day,first_reviewed_at,baseline_easy FROM review_items',
+              )
+              .get(),
+          ).toEqual({
+            admitted_local_day: null,
+            first_reviewed_at: null,
+            baseline_easy: 0,
+          });
+        }
+        expect(
+          current.db
+            .prepare(
+              'SELECT ai_enabled, allow_answer_paste, target_retention, timezone FROM runtime_settings',
+            )
+            .get(),
+        ).toEqual({
+          ai_enabled: 0,
+          allow_answer_paste: 0,
+          target_retention: 0.8,
+          timezone: 'UTC',
+        });
+        const snapshot = new DatabaseSync(
+          join(dataDir.rootDir, current.snapshotPaths[0]!),
+          { readOnly: true },
+        );
+        try {
+          if (version === 10)
+            expect(initialJudgment(snapshot)).toEqual(
+              initialJudgment(current.db),
+            );
+          expect(
+            snapshot.prepare('PRAGMA integrity_check').get()?.integrity_check,
+          ).toBe('ok');
+          expect(
+            snapshot.prepare('PRAGMA user_version').get()?.user_version,
+          ).toBe(version);
+          expect(
+            snapshot.prepare('SELECT * FROM runtime_settings').get(),
+          ).toMatchObject({ ai_enabled: 0 });
+          expect(
+            snapshot
+              .prepare(
+                "SELECT name FROM sqlite_master WHERE name='review_sessions'",
+              )
+              .get(),
+          ).toBeUndefined();
+        } finally {
+          snapshot.close();
+        }
+      } finally {
+        current.close();
+      }
+      expect(() => openDatabase({ dataDir, clock, migrations })).toThrow(
+        DatabaseDowngradeError,
+      );
+    },
+  );
+
+  it('initializes a fresh database with versioned migrations and records deterministic timestamps', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-14T08:00:00.000Z');
+
+    const handle = openDatabase({ dataDir, clock });
+    try {
+      expect(handle.schemaVersion).toBe(18);
+      expect(handle.dbRelativePath).toBe('db/qiandu.sqlite');
+      expect(handle.snapshotPaths).toEqual([]);
+
+      const rows = handle.db
+        .prepare(
+          'SELECT version, name, applied_at FROM schema_migrations ORDER BY version ASC',
+        )
+        .all() as Array<{ version: number; name: string; applied_at: string }>;
+
+      expect(rows).toEqual([
+        {
+          version: 1,
+          name: 'init_system_meta',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+        {
+          version: 2,
+          name: '0002_auth_and_settings',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+        {
+          version: 3,
+          name: 'http_model_gateway',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+        {
+          version: 4,
+          name: 'library_and_parse_jobs',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+        {
+          version: 5,
+          name: 'ocr_wordbox_layers',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+        {
+          version: 6,
+          name: 'acp_providers',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+        {
+          version: 7,
+          name: 'unified_notes_and_anchors',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+        {
+          version: 8,
+          name: 'p1_cognitive_foundation',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+        {
+          version: 9,
+          name: 'p2_reflective_notes_retrieval_chat',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+        {
+          version: 10,
+          name: 'friendly_model_capability_sources',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+        {
+          version: 11,
+          name: 'p3_review',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+        {
+          version: 12,
+          name: 'expand_reasoning_levels_and_ocr_models',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+        {
+          version: 13,
+          name: 'prep_timeout_and_reasoning_settings',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+        {
+          version: 14,
+          name: 'section_kind_and_prep_ranges',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+        {
+          version: 15,
+          name: 'acp_agy_only',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+        {
+          version: 16,
+          name: 'acp_provider_accounts',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+        {
+          version: 17,
+          name: 'streaming_thought',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+        {
+          version: 18,
+          name: 'checkpoint_threads_and_messages',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+      ]);
+
+      const tables = handle.db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('owner_credential', 'auth_sessions', 'password_reset_tokens', 'runtime_settings', 'model_providers', 'model_catalog', 'model_usage_logs', 'gateway_idempotency', 'books', 'book_pages', 'book_chapters', 'async_jobs', 'parse_checkpoints', 'ocr_settings', 'book_page_word_boxes', 'ocr_job_targets', 'acp_provider_accounts', 'acp_provider_configs', 'tier_model_defaults', 'chapter_prep_states', 'reading_units', 'reading_progress', 'learning_sessions', 'learning_events', 'knowledge_objects', 'knowledge_edges', 'argument_clusters', 'questions', 'review_items', 'review_logs', 'note_ai_drafts', 'book_chunks', 'embedding_settings', 'embedding_index_state', 'chunk_embeddings', 'note_embeddings', 'web_search_providers', 'chat_threads', 'chat_messages', 'checkpoint_threads', 'checkpoint_messages') ORDER BY name ASC",
+        )
+        .all() as Array<{ name: string }>;
+
+      expect(tables.map((t) => t.name)).toEqual([
+        'acp_provider_accounts',
+        'acp_provider_configs',
+        'argument_clusters',
+        'async_jobs',
+        'auth_sessions',
+        'book_chapters',
+        'book_chunks',
+        'book_page_word_boxes',
+        'book_pages',
+        'books',
+        'chapter_prep_states',
+        'chat_messages',
+        'chat_threads',
+        'checkpoint_messages',
+        'checkpoint_threads',
+        'chunk_embeddings',
+        'embedding_index_state',
+        'embedding_settings',
+        'gateway_idempotency',
+        'knowledge_edges',
+        'knowledge_objects',
+        'learning_events',
+        'learning_sessions',
+        'model_catalog',
+        'model_providers',
+        'model_usage_logs',
+        'note_ai_drafts',
+        'note_embeddings',
+        'ocr_job_targets',
+        'ocr_settings',
+        'owner_credential',
+        'parse_checkpoints',
+        'password_reset_tokens',
+        'questions',
+        'reading_progress',
+        'reading_units',
+        'review_items',
+        'review_logs',
+        'runtime_settings',
+        'tier_model_defaults',
+        'web_search_providers',
+      ]);
+      for (const table of tables.map((entry) => entry.name)) {
+        expect(
+          (
+            handle.db
+              .prepare('SELECT sql FROM sqlite_master WHERE name = ?')
+              .get(table) as { sql: string }
+          ).sql,
+        ).toContain('STRICT');
+      }
+      expect(
+        handle.db.prepare('SELECT * FROM embedding_settings').get(),
+      ).toMatchObject({
+        id: 1,
+        enabled: 0,
+        is_local: 0,
+      });
+      expect(
+        handle.db.prepare('SELECT * FROM embedding_index_state').get(),
+      ).toMatchObject({
+        id: 1,
+        status: 'idle',
+      });
+      expect(
+        handle.db
+          .prepare(
+            'SELECT allow_ai_read_notes, auto_classify_notes, research_enhanced_mode FROM runtime_settings WHERE id=1',
+          )
+          .get(),
+      ).toEqual({
+        allow_ai_read_notes: 0,
+        auto_classify_notes: 1,
+        research_enhanced_mode: 0,
+      });
+      handle.db
+        .prepare(
+          "INSERT INTO notes_fts (note_id, book_id, body_tokens, quote_tokens) VALUES ('n','b','a','b'), ('n2','b','c','b')",
+        )
+        .run();
+      expect(
+        handle.db
+          .prepare(
+            `SELECT note_id FROM notes_fts WHERE notes_fts MATCH 'body_tokens : ("a" OR "b")'`,
+          )
+          .all(),
+      ).toEqual([{ note_id: 'n' }]);
+    } finally {
+      handle.close();
+    }
+  });
+
+  it('automatically takes a consistent pre-upgrade snapshot before applying new migrations', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-14T08:00:00.000Z');
+
+    const v1Migrations: DatabaseMigration[] = [
+      {
+        version: 1,
+        name: 'create_notes_seed',
+        up(db) {
+          db.exec(`
+            CREATE TABLE seed_items (
+              id TEXT PRIMARY KEY,
+              title TEXT NOT NULL
+            );
+          `);
+        },
+      },
+    ];
+
+    const v1Handle = openDatabase({
+      dataDir,
+      clock,
+      migrations: v1Migrations,
+    });
+    v1Handle.db
+      .prepare('INSERT INTO seed_items (id, title) VALUES (?, ?)')
+      .run('item-1', 'Warm Paper');
+    v1Handle.close();
+
+    clock.advanceBy(60 * 60 * 1000);
+
+    const v2Migrations: DatabaseMigration[] = [
+      ...v1Migrations,
+      {
+        version: 2,
+        name: 'add_subtitle_column',
+        up(db) {
+          db.exec(`
+            ALTER TABLE seed_items ADD COLUMN subtitle TEXT NOT NULL DEFAULT '';
+            UPDATE seed_items SET subtitle = 'upgraded' WHERE id = 'item-1';
+          `);
+        },
+      },
+    ];
+
+    const v2Handle = openDatabase({
+      dataDir,
+      clock,
+      migrations: v2Migrations,
+    });
+    try {
+      expect(v2Handle.schemaVersion).toBe(2);
+      expect(v2Handle.snapshotPaths).toHaveLength(1);
+
+      const snapshotRel = v2Handle.snapshotPaths[0]!;
+      expect(snapshotRel).toBe(
+        'db/snapshots/qiandu-v1-to-v2-20261214T090000Z.sqlite',
+      );
+      const snapshotAbs = join(dataDir.rootDir, snapshotRel);
+      expect(existsSync(snapshotAbs)).toBe(true);
+
+      // Verify snapshot holds pre-upgrade v1 schema & original row.
+      const snapDb = new DatabaseSync(snapshotAbs, { readOnly: true });
+      try {
+        const snapVersion = snapDb.prepare('PRAGMA user_version').get() as {
+          user_version: number;
+        };
+        expect(snapVersion.user_version).toBe(1);
+        const snapRow = snapDb
+          .prepare('SELECT id, title FROM seed_items WHERE id = ?')
+          .get('item-1');
+        expect(snapRow).toEqual({ id: 'item-1', title: 'Warm Paper' });
+      } finally {
+        snapDb.close();
+      }
+
+      // Verify live DB now has v2 schema & updated row.
+      const liveRow = v2Handle.db
+        .prepare('SELECT id, title, subtitle FROM seed_items WHERE id = ?')
+        .get('item-1');
+      expect(liveRow).toEqual({
+        id: 'item-1',
+        title: 'Warm Paper',
+        subtitle: 'upgraded',
+      });
+    } finally {
+      v2Handle.close();
+    }
+
+    // Re-opening at v2 does not create an extra snapshot.
+    clock.advanceBy(5 * 60 * 1000);
+    const reopen = openDatabase({
+      dataDir,
+      clock,
+      migrations: v2Migrations,
+    });
+    try {
+      expect(reopen.schemaVersion).toBe(2);
+      expect(reopen.snapshotPaths).toEqual([]);
+      const files = readdirSync(join(dataDir.zonePath('db'), 'snapshots'));
+      expect(files).toHaveLength(1);
+    } finally {
+      reopen.close();
+    }
+  });
+
+  it('rolls back a failed upgrade transaction while keeping the pre-upgrade snapshot intact', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-14T10:00:00.000Z');
+
+    const v1: DatabaseMigration[] = [
+      {
+        version: 1,
+        name: 'init_items',
+        up(db) {
+          db.exec('CREATE TABLE items (id TEXT PRIMARY KEY);');
+        },
+      },
+    ];
+
+    const first = openDatabase({ dataDir, clock, migrations: v1 });
+    first.db.prepare('INSERT INTO items (id) VALUES (?)').run('keep-me');
+    first.close();
+
+    clock.advanceBy(1000);
+
+    const failingV2: DatabaseMigration[] = [
+      ...v1,
+      {
+        version: 2,
+        name: 'broken_migration',
+        up(db) {
+          db.exec('CREATE TABLE partial_table (id TEXT PRIMARY KEY);');
+          throw new Error('simulated migration failure');
+        },
+      },
+    ];
+
+    expect(() =>
+      openDatabase({ dataDir, clock, migrations: failingV2 }),
+    ).toThrow('simulated migration failure');
+
+    // Snapshot was still created before the failed upgrade.
+    const snapshots = readdirSync(join(dataDir.zonePath('db'), 'snapshots'));
+    expect(snapshots).toHaveLength(1);
+
+    // Live DB rolled back cleanly to v1.
+    const recovered = openDatabase({ dataDir, clock, migrations: v1 });
+    try {
+      expect(recovered.schemaVersion).toBe(1);
+      const partial = recovered.db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'partial_table'",
+        )
+        .get();
+      expect(partial).toBeUndefined();
+      const row = recovered.db
+        .prepare('SELECT id FROM items WHERE id = ?')
+        .get('keep-me');
+      expect(row).toEqual({ id: 'keep-me' });
+    } finally {
+      recovered.close();
+    }
+  });
+
+  it('refuses to start when database schema version is newer than supported app version', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-14T12:00:00.000Z');
+
+    const v2Migrations: DatabaseMigration[] = [
+      {
+        version: 1,
+        name: 'v1_base',
+        up(db) {
+          db.exec('CREATE TABLE base (id TEXT PRIMARY KEY);');
+        },
+      },
+      {
+        version: 2,
+        name: 'v2_extra',
+        up(db) {
+          db.exec('CREATE TABLE extra (id TEXT PRIMARY KEY);');
+        },
+      },
+    ];
+
+    const newer = openDatabase({
+      dataDir,
+      clock,
+      migrations: v2Migrations,
+    });
+    newer.close();
+
+    const olderMigrations = v2Migrations.slice(0, 1);
+
+    let caught: unknown;
+    try {
+      openDatabase({ dataDir, clock, migrations: olderMigrations });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(DatabaseDowngradeError);
+    if (caught instanceof DatabaseDowngradeError) {
+      expect(caught.databaseVersion).toBe(2);
+      expect(caught.supportedVersion).toBe(1);
+    }
+  });
+
+  it('indexes two-character CJK bigram tokens in the v9 FTS5 tables', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const handle = openDatabase({
+      dataDir,
+      clock: createManualClock('2026-12-14T08:00:00.000Z'),
+    });
+    try {
+      handle.db
+        .prepare(
+          "INSERT INTO book_chunks_fts (chunk_id, book_id, tokens) VALUES ('c1', 'b1', '阅读 读体 体悟')",
+        )
+        .run();
+      expect(
+        handle.db
+          .prepare(
+            'SELECT chunk_id FROM book_chunks_fts WHERE book_chunks_fts MATCH \'tokens : "读体"\'',
+          )
+          .get(),
+      ).toEqual({ chunk_id: 'c1' });
+      expect(() =>
+        handle.db
+          .prepare(
+            'SELECT chunk_id FROM book_chunks_fts WHERE book_chunks_fts MATCH \'tokens : "OR"\'',
+          )
+          .get(),
+      ).not.toThrow();
+    } finally {
+      handle.close();
+    }
+  });
+});
+
+function initialJudgment(db: DatabaseSync) {
+  return db
+    .prepare(
+      `SELECT ko.id AS object_id,ko.status,ko.state_version AS object_version,ri.id AS item_id,ri.state_version AS item_version,ri.due_at,
+ json_extract(ri.fsrs_state_json,'$.reps') AS reps,l.rating,e.id AS event_id,e.event_type,e.state_write
+ FROM knowledge_objects ko JOIN review_items ri ON ri.knowledge_object_id=ko.id
+ JOIN review_logs l ON l.review_item_id=ri.id JOIN learning_events e ON e.id=l.learning_event_id
+ WHERE ko.id='point' AND e.book_id=ko.book_id AND ri.book_id=ko.book_id AND l.book_id=ko.book_id`,
+    )
+    .get();
+}
+
+function seedInitialJudgment(db: DatabaseSync, now: string) {
+  const state = createInitialFsrsCardState(now);
+  const { after } = scheduleFsrsReview({ state, nowIso: now, rating: 'good' });
+  const beforeJson = JSON.stringify(state);
+  const afterJson = JSON.stringify(after);
+  db.prepare(
+    `INSERT INTO books(id,file_hash,title,original_filename,file_size_bytes,original_pdf_path,reading_mode,allow_outbound_content,page_count,import_status,created_at,updated_at)
+ VALUES('book','synthetic','Book','book.pdf',1,'books/book.pdf','cognitive',1,1,'readable',?,?)`,
+  ).run(now, now);
+  db.prepare(
+    `INSERT INTO knowledge_objects(id,book_id,object_type,statement,anchors_json,status,state_version,created_at,updated_at)
+ VALUES('point','book','claim','提取有助于记忆','[]','judged',2,?,?)`,
+  ).run(now, now);
+  db.prepare(
+    `INSERT INTO review_items(id,book_id,knowledge_object_id,fsrs_state_json,baseline_before_today_json,last_judged_local_day,due_at,last_verdict,last_rating,created_at,updated_at)
+ VALUES('item','book','point',?,?,'2026-01-01',?,'hit','good',?,?)`,
+  ).run(afterJson, beforeJson, after.due, now, now);
+  db.prepare(
+    `INSERT INTO learning_events(id,book_id,object_ids_json,event_type,trigger_reason,question_snapshot_json,state_write,started_at,local_day,created_at,confirmed_at,scheduler_before_json,scheduler_after_json)
+ VALUES('judgment','book','["point"]','checkpoint','cluster_end','{}',1,?,'2026-01-01',?,?,?,?)`,
+  ).run(
+    now,
+    now,
+    now,
+    JSON.stringify({ point: state }),
+    JSON.stringify({ point: after }),
+  );
+  db.prepare(
+    `INSERT INTO review_logs(id,book_id,review_item_id,learning_event_id,rating,rating_source,scheduler_before_json,scheduler_after_json,local_day,reviewed_at)
+ VALUES('log','book','item','judgment','good','user_confirmed',?,?,'2026-01-01',?)`,
+  ).run(beforeJson, afterJson, now);
+}

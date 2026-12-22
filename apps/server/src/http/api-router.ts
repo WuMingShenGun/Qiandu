@@ -1,0 +1,722 @@
+import type {
+  IncomingMessage,
+  OutgoingHttpHeaders,
+  ServerResponse,
+} from 'node:http';
+import {
+  API_ROUTES,
+  APP_CODENAME,
+  type ApiErrorBody,
+  type AuthActionResponse,
+  type AuthMode,
+  type AuthSessionsResponse,
+  type Clock,
+  type HealthResponse,
+} from '@qiandu/shared';
+import type {
+  AuthService,
+  AuthenticatedSession,
+} from '../auth/auth-service.ts';
+import type { CapabilitiesService } from '../capabilities/capabilities-service.ts';
+import { handleSettingsRequest } from './settings-router.ts';
+import type { ParseJobQueue } from '../jobs/parse-job-queue.ts';
+import type { PrepOrchestrator } from '../cognitive/prep-orchestrator.ts';
+import { handlePrepRequest } from './cognitive-prep-router.ts';
+import { handleReflectivePrepRequest } from './reflective-prep-router.ts';
+import type { ReflectiveEntryService } from '../cognitive/reflective-entry-service.ts';
+import { handleCognitiveSessionRequest } from './cognitive-session-router.ts';
+import { handleReviewRequest } from './review-router.ts';
+import { handleCheckpointRequest } from './cognitive-checkpoint-router.ts';
+import { handlePostReadingRequest } from './cognitive-post-router.ts';
+import type { PrepRuntime } from '../cognitive/prep-pipeline.ts';
+import type { SessionContext } from '../cognitive/reading-progress-service.ts';
+import type { SseHub } from '../jobs/sse-hub.ts';
+import type { BookService } from '../library/book-service.ts';
+import type { OcrConfigService } from '../ocr/ocr-config-service.ts';
+import type { NoteService } from '../notes/note-service.ts';
+import {
+  extractClientIp,
+  isSecureRequest,
+  readSessionTokenFromRequest,
+  resolveExpectedRequestOrigin,
+  serializeClearSessionCookie,
+  serializeSessionCookie,
+} from './cookies.ts';
+import { readJsonBody } from './json-body.ts';
+import { createLibraryRouter } from './library-router.ts';
+import { createNotesRouter } from './notes-router.ts';
+import { createOcrRouter } from './ocr-router.ts';
+import { handleChatRequest } from './chat-router.ts';
+import type { ChatService } from '../chat/chat-service.ts';
+
+export interface ApiResponseHelpers {
+  sendJson(
+    res: ServerResponse,
+    statusCode: number,
+    payload: unknown,
+    options?: {
+      readonly headOnly?: boolean;
+      readonly extraHeaders?: OutgoingHttpHeaders;
+      readonly redactMode?: 'full' | 'known-only';
+    },
+  ): void;
+  sendError(
+    res: ServerResponse,
+    statusCode: number,
+    body: ApiErrorBody,
+    options?: {
+      readonly headOnly?: boolean;
+      readonly extraHeaders?: OutgoingHttpHeaders;
+    },
+  ): void;
+  redactSse?: (text: string) => string;
+}
+
+interface ApiRouterDeps {
+  readonly appVersion: string;
+  readonly authMode: AuthMode;
+  readonly clock: Clock;
+  readonly getSchemaVersion: () => number;
+  readonly getAuthService: () => AuthService | null;
+  readonly getCapabilitiesService: () => CapabilitiesService | null;
+  readonly getBookService?: () => BookService | null;
+  readonly getParseJobQueue?: () => ParseJobQueue | null;
+  readonly getPrepOrchestrator?: () => PrepOrchestrator | null;
+  readonly getSessionContext?: () => SessionContext | null;
+  readonly getLearningRuntime?: () => PrepRuntime | null;
+  readonly getSseHub?: () => SseHub | null;
+  readonly getOcrConfigService?: () => OcrConfigService | null;
+  readonly getNoteService?: () => NoteService | null;
+  readonly maxUploadBytes?: number;
+  readonly getReflectiveEntryService?: () => ReflectiveEntryService | null;
+  readonly getChatService?: () => ChatService | null;
+  readonly handleRetrievalRoute?: ApiRouterDeps['handleModelsRoute'];
+  readonly handleModelsRoute?: (
+    req: IncomingMessage,
+    res: ServerResponse,
+    method: string,
+    pathname: string,
+    headOnly: boolean,
+  ) => Promise<boolean>;
+  readonly handleAcpRoute?: (
+    req: IncomingMessage,
+    res: ServerResponse,
+    method: string,
+    pathname: string,
+    headOnly: boolean,
+  ) => Promise<boolean>;
+  readonly respond: ApiResponseHelpers;
+}
+
+const SESSION_DELETE_PREFIX = `${API_ROUTES.authSessions}/`;
+const SAFE_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+function getHeaderString(req: IncomingMessage, name: string): string | null {
+  const val = req.headers[name];
+  if (typeof val === 'string') {
+    return val;
+  }
+  if (Array.isArray(val) && typeof val[0] === 'string') {
+    return val[0];
+  }
+  return null;
+}
+
+function isCrossSiteMutatingRequest(req: IncomingMessage): boolean {
+  const secFetchSite = getHeaderString(req, 'sec-fetch-site')
+    ?.trim()
+    .toLowerCase();
+  if (secFetchSite === 'cross-site') {
+    return true;
+  }
+
+  const originHeader = getHeaderString(req, 'origin')?.trim();
+  if (originHeader !== undefined && originHeader.length > 0) {
+    if (originHeader.toLowerCase() === 'null') {
+      return true;
+    }
+    let parsedOrigin: string;
+    try {
+      parsedOrigin = new URL(originHeader).origin;
+    } catch {
+      return true;
+    }
+    const expectedOrigin = resolveExpectedRequestOrigin(req);
+    if (expectedOrigin === null || parsedOrigin !== expectedOrigin) {
+      return true;
+    }
+    return false;
+  }
+
+  // Fallback to Referer when Origin is absent on mutating requests.
+  const refererHeader = getHeaderString(req, 'referer')?.trim();
+  if (refererHeader !== undefined && refererHeader.length > 0) {
+    let parsedRefererOrigin: string;
+    try {
+      parsedRefererOrigin = new URL(refererHeader).origin;
+    } catch {
+      return true;
+    }
+    if (parsedRefererOrigin === 'null') {
+      return true;
+    }
+    const expectedOrigin = resolveExpectedRequestOrigin(req);
+    if (expectedOrigin === null || parsedRefererOrigin !== expectedOrigin) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function createApiRouter(deps: ApiRouterDeps) {
+  const { respond } = deps;
+  const handleOcrRequest = createOcrRouter({
+    getOcrConfigService: () => deps.getOcrConfigService?.() ?? null,
+    getParseJobQueue: () => deps.getParseJobQueue?.() ?? null,
+    respond,
+  });
+
+  const handleNotesRequest = createNotesRouter({
+    clock: deps.clock,
+    getNoteService: () => deps.getNoteService?.() ?? null,
+    respond,
+  });
+
+  const handleLibraryRequest = createLibraryRouter({
+    getPrepOrchestrator: deps.getPrepOrchestrator,
+    getBookService: () => deps.getBookService?.() ?? null,
+    getParseJobQueue: () => deps.getParseJobQueue?.() ?? null,
+    getSseHub: () => deps.getSseHub?.() ?? null,
+    maxUploadBytes: deps.maxUploadBytes,
+    respond,
+  });
+
+  function sendMethodNotAllowed(
+    res: ServerResponse,
+    method: string,
+    pathname: string,
+    headOnly: boolean,
+  ): void {
+    respond.sendError(
+      res,
+      405,
+      {
+        error: {
+          code: 'VALIDATION_ERROR',
+          category: 'network',
+          message: `Method ${method} is not allowed on ${pathname}.`,
+          retryable: false,
+        },
+      },
+      { headOnly },
+    );
+  }
+
+  return async function handleApiRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+    method: string,
+    pathname: string,
+    searchParams: URLSearchParams,
+    headOnly: boolean,
+  ): Promise<void> {
+    if (!SAFE_HTTP_METHODS.has(method) && isCrossSiteMutatingRequest(req)) {
+      respond.sendError(
+        res,
+        403,
+        {
+          error: {
+            code: 'FORBIDDEN',
+            category: 'auth',
+            message: 'Cross-site request rejected.',
+            retryable: false,
+          },
+        },
+        { headOnly },
+      );
+      return;
+    }
+
+    if (pathname === API_ROUTES.health) {
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendMethodNotAllowed(res, method, pathname, headOnly);
+        return;
+      }
+
+      const health: HealthResponse = {
+        status: 'ok',
+        service: APP_CODENAME,
+        version: deps.appVersion,
+        schemaVersion: deps.getSchemaVersion(),
+        timestamp: deps.clock.toIsoString(),
+        authMode: deps.authMode,
+      };
+      respond.sendJson(res, 200, health, { headOnly });
+      return;
+    }
+
+    const auth = deps.getAuthService();
+    const capabilities = deps.getCapabilitiesService();
+    if (auth === null || capabilities === null) {
+      respond.sendError(
+        res,
+        503,
+        {
+          error: {
+            code: 'INTERNAL_ERROR',
+            category: 'network',
+            message: 'Server is not initialized.',
+            retryable: true,
+          },
+        },
+        { headOnly },
+      );
+      return;
+    }
+
+    const sessionToken = readSessionTokenFromRequest(req);
+    const secureCookie = isSecureRequest(req);
+
+    // Public auth & capabilities routes.
+    if (pathname === API_ROUTES.authStatus) {
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendMethodNotAllowed(res, method, pathname, headOnly);
+        return;
+      }
+      respond.sendJson(res, 200, auth.getStatus(sessionToken), { headOnly });
+      return;
+    }
+
+    if (pathname === API_ROUTES.authSetup) {
+      if (method !== 'POST') {
+        sendMethodNotAllowed(res, method, pathname, headOnly);
+        return;
+      }
+      const body = await readJsonBody(req);
+      const created = await auth.setupOwner({
+        password: body.password,
+        username: body.username,
+        deviceLabel:
+          typeof body.deviceLabel === 'string' ? body.deviceLabel : undefined,
+        userAgent: getHeaderString(req, 'user-agent'),
+        ip: extractClientIp(req),
+      });
+      const payload: AuthActionResponse = {
+        ok: true,
+        authenticated: true,
+        username: created.username,
+      };
+      respond.sendJson(res, 201, payload, {
+        extraHeaders: {
+          'set-cookie': serializeSessionCookie(created.sessionToken, {
+            maxAgeSeconds: created.maxAgeSeconds,
+            secure: secureCookie,
+          }),
+        },
+      });
+      return;
+    }
+
+    if (pathname === API_ROUTES.authLogin) {
+      if (method !== 'POST') {
+        sendMethodNotAllowed(res, method, pathname, headOnly);
+        return;
+      }
+      const body = await readJsonBody(req);
+      const created = await auth.login({
+        password: body.password,
+        username: body.username,
+        deviceLabel:
+          typeof body.deviceLabel === 'string' ? body.deviceLabel : undefined,
+        userAgent: getHeaderString(req, 'user-agent'),
+        ip: extractClientIp(req),
+      });
+      const payload: AuthActionResponse = {
+        ok: true,
+        authenticated: true,
+        username: created.username,
+      };
+      respond.sendJson(res, 200, payload, {
+        extraHeaders: {
+          'set-cookie': serializeSessionCookie(created.sessionToken, {
+            maxAgeSeconds: created.maxAgeSeconds,
+            secure: secureCookie,
+          }),
+        },
+      });
+      return;
+    }
+
+    if (pathname === API_ROUTES.authResetPassword) {
+      if (method !== 'POST') {
+        sendMethodNotAllowed(res, method, pathname, headOnly);
+        return;
+      }
+      const body = await readJsonBody(req);
+      const result = await auth.resetPasswordWithToken({
+        token: body.token,
+        newPassword: body.newPassword,
+      });
+      const payload: AuthActionResponse = {
+        ok: true,
+        authenticated: false,
+        revokedSessionCount: result.revokedSessionCount,
+      };
+      respond.sendJson(res, 200, payload, {
+        extraHeaders: {
+          'set-cookie': serializeClearSessionCookie(secureCookie),
+        },
+      });
+      return;
+    }
+
+    if (pathname === API_ROUTES.capabilities) {
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendMethodNotAllowed(res, method, pathname, headOnly);
+        return;
+      }
+      const authenticated =
+        deps.authMode === 'none' ||
+        auth.authenticateSession(sessionToken, { touchLastSeen: false }) !==
+          null;
+      const bookId = searchParams.get('bookId') ?? undefined;
+      respond.sendJson(
+        res,
+        200,
+        capabilities.getCapabilities({ authenticated, bookId }),
+        { headOnly },
+      );
+      return;
+    }
+
+    // Fail-closed auth gate for all remaining /v1/* routes under AUTH_MODE=password.
+    let currentSession: AuthenticatedSession | null = null;
+    if (deps.authMode === 'password') {
+      currentSession = auth.authenticateSession(sessionToken);
+      if (currentSession === null) {
+        respond.sendError(
+          res,
+          401,
+          {
+            error: {
+              code: 'UNAUTHORIZED',
+              category: 'auth',
+              message: 'Authentication required.',
+              retryable: false,
+            },
+          },
+          { headOnly },
+        );
+        return;
+      }
+    } else if (sessionToken) {
+      currentSession = auth.authenticateSession(sessionToken);
+    }
+
+    if (pathname === API_ROUTES.authLogout) {
+      if (method !== 'POST') {
+        sendMethodNotAllowed(res, method, pathname, headOnly);
+        return;
+      }
+      auth.logout(sessionToken);
+      const payload: AuthActionResponse = {
+        ok: true,
+        authenticated: deps.authMode === 'none',
+      };
+      respond.sendJson(res, 200, payload, {
+        extraHeaders: {
+          'set-cookie': serializeClearSessionCookie(secureCookie),
+        },
+      });
+      return;
+    }
+
+    if (pathname === API_ROUTES.authSessions) {
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendMethodNotAllowed(res, method, pathname, headOnly);
+        return;
+      }
+      const payload: AuthSessionsResponse = {
+        sessions: auth.listSessions(currentSession?.sessionId ?? null),
+      };
+      respond.sendJson(res, 200, payload, { headOnly });
+      return;
+    }
+
+    if (pathname.startsWith(SESSION_DELETE_PREFIX)) {
+      if (method !== 'DELETE') {
+        sendMethodNotAllowed(res, method, pathname, headOnly);
+        return;
+      }
+      const rawId = pathname.slice(SESSION_DELETE_PREFIX.length);
+      if (rawId.length === 0 || rawId.includes('/')) {
+        respond.sendError(
+          res,
+          400,
+          {
+            error: {
+              code: 'VALIDATION_ERROR',
+              category: 'auth',
+              message: 'Invalid session ID.',
+              retryable: false,
+            },
+          },
+          { headOnly },
+        );
+        return;
+      }
+      let sessionId: string;
+      try {
+        sessionId = decodeURIComponent(rawId);
+      } catch {
+        respond.sendError(
+          res,
+          400,
+          {
+            error: {
+              code: 'VALIDATION_ERROR',
+              category: 'auth',
+              message: 'Invalid session ID encoding.',
+              retryable: false,
+            },
+          },
+          { headOnly },
+        );
+        return;
+      }
+
+      const revoked = auth.revokeSession(sessionId);
+      if (!revoked) {
+        respond.sendError(
+          res,
+          404,
+          {
+            error: {
+              code: 'NOT_FOUND',
+              category: 'auth',
+              message: `Active session not found: ${sessionId}`,
+              retryable: false,
+            },
+          },
+          { headOnly },
+        );
+        return;
+      }
+
+      const revokedSelf =
+        currentSession !== null && currentSession.sessionId === sessionId;
+      const payload: AuthActionResponse = {
+        ok: true,
+        authenticated: deps.authMode === 'none' || !revokedSelf,
+        revokedSessionCount: 1,
+      };
+      respond.sendJson(res, 200, payload, {
+        extraHeaders: revokedSelf
+          ? { 'set-cookie': serializeClearSessionCookie(secureCookie) }
+          : undefined,
+      });
+      return;
+    }
+
+    if (pathname === API_ROUTES.authChangePassword) {
+      if (method !== 'POST') {
+        sendMethodNotAllowed(res, method, pathname, headOnly);
+        return;
+      }
+      const body = await readJsonBody(req);
+      const result = await auth.changePassword({
+        currentPassword: body.currentPassword,
+        newPassword: body.newPassword,
+        currentSessionId: currentSession?.sessionId ?? null,
+        revokeOtherSessions: body.revokeOtherSessions === true,
+      });
+      const payload: AuthActionResponse = {
+        ok: true,
+        authenticated: true,
+        revokedSessionCount: result.revokedSessionCount,
+      };
+      respond.sendJson(res, 200, payload);
+      return;
+    }
+
+    if (
+      await handleSettingsRequest(
+        req,
+        res,
+        method,
+        pathname,
+        headOnly,
+        capabilities,
+        respond,
+        () => sendMethodNotAllowed(res, method, pathname, headOnly),
+        () => deps.getPrepOrchestrator?.()?.settingsChanged(),
+      )
+    )
+      return;
+
+    if (await deps.handleRetrievalRoute?.(req, res, method, pathname, headOnly))
+      return;
+    const handledByOcr = await handleOcrRequest(
+      req,
+      res,
+      method,
+      pathname,
+      headOnly,
+    );
+    if (handledByOcr) {
+      return;
+    }
+
+    const handledByNotes = await handleNotesRequest(
+      req,
+      res,
+      method,
+      pathname,
+      searchParams,
+      headOnly,
+    );
+    if (handledByNotes) {
+      return;
+    }
+
+    const checkpoints = deps.getLearningRuntime?.();
+    if (
+      checkpoints &&
+      (await handleReviewRequest(
+        req,
+        res,
+        method,
+        pathname,
+        searchParams,
+        checkpoints,
+        capabilities,
+        respond,
+      ))
+    )
+      return;
+    if (
+      checkpoints &&
+      (await handlePostReadingRequest(
+        req,
+        res,
+        method,
+        pathname,
+        searchParams,
+        checkpoints,
+        respond,
+      ))
+    )
+      return;
+    if (
+      checkpoints &&
+      (await handleCheckpointRequest(
+        req,
+        res,
+        method,
+        pathname,
+        searchParams,
+        checkpoints,
+        respond,
+      ))
+    )
+      return;
+    const sessions = deps.getSessionContext?.();
+    if (
+      sessions &&
+      (await handleCognitiveSessionRequest(
+        req,
+        res,
+        method,
+        pathname,
+        searchParams,
+        sessions,
+        respond,
+      ))
+    )
+      return;
+    const chat = deps.getChatService?.();
+    if (
+      chat &&
+      (await handleChatRequest(
+        req,
+        res,
+        method,
+        pathname,
+        searchParams,
+        chat,
+        respond,
+      ))
+    )
+      return;
+    const prep = deps.getPrepOrchestrator?.();
+    const reflective = deps.getReflectiveEntryService?.();
+    if (
+      reflective &&
+      (await handleReflectivePrepRequest(
+        req,
+        res,
+        method,
+        pathname,
+        searchParams,
+        reflective,
+        respond,
+      ))
+    )
+      return;
+    if (
+      prep &&
+      (await handlePrepRequest(
+        req,
+        res,
+        method,
+        pathname,
+        searchParams,
+        prep,
+        respond,
+      ))
+    )
+      return;
+    const handledByLibrary = await handleLibraryRequest(
+      req,
+      res,
+      method,
+      pathname,
+      searchParams,
+      headOnly,
+    );
+    if (handledByLibrary) {
+      return;
+    }
+
+    if (
+      deps.handleModelsRoute &&
+      (await deps.handleModelsRoute(req, res, method, pathname, headOnly))
+    ) {
+      if (method !== 'GET' && !headOnly) prep?.resumeQueued();
+      return;
+    }
+
+    if (
+      deps.handleAcpRoute &&
+      (await deps.handleAcpRoute(req, res, method, pathname, headOnly))
+    ) {
+      if (method !== 'GET' && !headOnly) prep?.resumeQueued();
+      return;
+    }
+
+    respond.sendError(
+      res,
+      404,
+      {
+        error: {
+          code: 'NOT_FOUND',
+          category: 'network',
+          message: `Unknown API route: ${pathname}`,
+          retryable: false,
+        },
+      },
+      { headOnly },
+    );
+  };
+}

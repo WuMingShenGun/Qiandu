@@ -1,0 +1,231 @@
+import { resolve } from 'node:path';
+import { expect, it } from 'vitest';
+import {
+  PROMPT_REGISTRY,
+  buildChapterContextPrefix,
+  loadPromptTemplate,
+} from './prompt-registry.ts';
+import {
+  validateExtraction,
+  validateQuestions,
+  validateStructure,
+} from './prep-schemas.ts';
+
+const appRoot = resolve(import.meta.dirname, '../..');
+
+it('registers v3 files for extraction, structure and questions', () => {
+  for (const [promptId, promptVersion] of [
+    ['prep-extract-chapter', 'v3'],
+    ['prep-structure', 'v3'],
+    ['prep-questions', 'v3'],
+  ] as const) {
+    expect(
+      PROMPT_REGISTRY.find((entry) => entry.promptId === promptId),
+    ).toMatchObject({
+      promptVersion,
+      filename: `${promptId}.${promptVersion}.md`,
+    });
+  }
+});
+
+it('writes exclusions, importance levels and empty results into the extraction prompt', () => {
+  const prompt = loadPromptTemplate(appRoot, 'prep-extract-chapter');
+  expect(prompt).toContain('Task prep-extract-chapter.v3');
+  for (const term of [
+    'ISBN',
+    'CIP',
+    'price',
+    'trim size',
+    'word count',
+    'printer',
+    'copyright',
+    'table of contents',
+    'acknowledgements',
+    'advertisements',
+    'indexes',
+    'reference-list',
+    'editorial notes',
+    'author or translator',
+  ])
+    expect(prompt.toLowerCase()).toContain(term.toLowerCase());
+  for (const level of ['5', '4', '3', '2', '1'])
+    expect(prompt).toMatch(new RegExp(`^${level} = `, 'm'));
+  expect(prompt).toContain('core argument');
+  expect(prompt).toContain('marginal information');
+  expect(prompt).toContain('{"readingUnits": [], "objects": [], "edges": []}');
+  expect(prompt).toContain(
+    'Always include the readingUnits, objects and edges',
+  );
+});
+
+it('writes the three statement style rules with paired examples into both v3 prompts', () => {
+  for (const promptId of ['prep-extract-chapter', 'prep-structure'] as const) {
+    const prompt = loadPromptTemplate(appRoot, promptId);
+    for (const rule of [
+      'State the knowledge, not a report of the book.',
+      'Be specific, not a category label.',
+      'Use plain language.',
+    ]) {
+      const start = prompt.indexOf(rule);
+      expect(start, `${promptId} is missing ${rule}`).toBeGreaterThan(-1);
+      const section = prompt.slice(start, prompt.indexOf('\n\n', start));
+      expect(section, `${promptId} rule "${rule}"`).toMatch(/^Good: \S/m);
+      expect(section, `${promptId} rule "${rule}"`).toMatch(/^Bad: \S/m);
+    }
+    expect(prompt.match(/^Good: /gm)).toHaveLength(3);
+    expect(prompt.match(/^Bad: /gm)).toHaveLength(3);
+    expect(prompt).toContain(
+      'when who makes the claim, or whether it is still disputed, is itself the point',
+    );
+  }
+});
+
+it('gives empty-result examples that pass each prompt validator', () => {
+  const emptyExample = (promptId: Parameters<typeof loadPromptTemplate>[1]) => {
+    const prompt = loadPromptTemplate(appRoot, promptId);
+    const match = prompt.match(/return (\{[^\n]*\})\./);
+    expect(match).not.toBeNull();
+    return JSON.parse(match![1]!) as unknown;
+  };
+  expect(validateExtraction(emptyExample('prep-extract-chapter'))).toEqual({
+    ok: true,
+    value: { readingUnits: [], objects: [], edges: [] },
+  });
+  expect(validateStructure(emptyExample('prep-structure'))).toEqual({
+    ok: true,
+    value: { clusters: [], edges: [], questions: [] },
+  });
+  expect(validateQuestions(emptyExample('prep-questions'))).toEqual({
+    ok: true,
+    value: { questions: [], clusters: [], edges: [] },
+  });
+});
+
+it('caps clusters at six children and tells structure not to pad', () => {
+  const prompt = loadPromptTemplate(appRoot, 'prep-structure');
+  expect(prompt).toContain('Task prep-structure.v3');
+  expect(prompt).toContain('3 to 6');
+  expect(prompt).toContain('Never pad');
+  expect(prompt).toContain('"clusters": []');
+  for (const level of ['5', '4', '3', '2', '1'])
+    expect(prompt).toMatch(new RegExp(`^${level} = `, 'm'));
+});
+
+it('lets the questions prompt return nothing when there is nothing to ask', () => {
+  const prompt = loadPromptTemplate(appRoot, 'prep-questions');
+  expect(prompt).toContain('Task prep-questions.v3');
+  expect(prompt).toContain('fewer than three current objects');
+  expect(prompt).toContain('"questions": []');
+});
+
+it('separates pre-reading from checkpoint and variant targets and forbids meta-narrative framing', () => {
+  const prompt = loadPromptTemplate(appRoot, 'prep-questions');
+  for (const term of [
+    'pre_reading',
+    'cluster_checkpoint',
+    'single_checkpoint',
+    'variant',
+    'prediction',
+    'counter-intuitive discrimination',
+    'everyday-phenomenon attribution',
+    'BEFORE reading the chapter',
+    'common sense',
+    '本章考察了哪些',
+    '作者提出了什么假说',
+    '文中如何论证',
+    'in this chapter',
+    'in this section',
+    'the author argues',
+    'the author proposes',
+    'according to the chapter',
+    'evidenceAnchors',
+    'answerPoints',
+    '回收读前预问',
+  ])
+    expect(prompt).toContain(term);
+  expect(loadPromptTemplate(appRoot, 'prep-qc-chapter')).toContain(
+    'guessableBeforeReading',
+  );
+});
+
+it('marks the chapter as content and tells the model to ignore publication pages', () => {
+  const prefix = buildChapterContextPrefix({
+    bookTitle: 'Test Book',
+    chapterTitle: 'Topic 1',
+    pages: [{ physicalPage: 1, canonicalText: 'Active recall.' }],
+    sourceLanguage: 'en',
+    qaLanguage: 'zh',
+  });
+  expect(prefix).toContain(
+    '本章已归类为正文；如果其中混有出版信息页，忽略它们。',
+  );
+});
+
+it('loads semantic grading prompts and the stream-friendly checkpoint contract', () => {
+  for (const [promptId, heading] of [
+    ['learn-checkpoint-grade', '# Learn checkpoint grade'],
+    ['post-free-recall-grade', '# Post free recall grade'],
+    ['review-grade', '# Review grade'],
+    ['review-variant-grade', '# Review variant grade'],
+  ] as const) {
+    const prompt = loadPromptTemplate(appRoot, promptId);
+    expect(prompt.startsWith(heading)).toBe(true);
+    expect(prompt.length).toBeGreaterThan(100);
+    for (const term of [
+      'own words',
+      'paraphrasing',
+      'partial',
+      'missed',
+      'qaLanguage',
+      'evidenceAnchors',
+    ])
+      expect(prompt, `${promptId} is missing ${term}`).toMatch(
+        new RegExp(term, 'i'),
+      );
+    // Only the stemmed prompts receive a `stem` in INPUT JSON.
+    const expectsStem = promptId !== 'post-free-recall-grade';
+    expect(prompt, `${promptId} stem reference`).toMatch(
+      expectsStem ? /\bstem\b/i : /^(?!.*\bstem\b).*$/is,
+    );
+  }
+  const freeRecall = loadPromptTemplate(appRoot, 'post-free-recall-grade');
+  for (const term of [
+    'coverageObjects',
+    'closed-book free recall',
+    'core claim',
+  ])
+    expect(freeRecall).toContain(term);
+  const checkpoint = loadPromptTemplate(appRoot, 'learn-checkpoint-grade');
+  for (const term of [
+    '```qiandu-verdict',
+    'conversationHistory',
+    'answerText',
+    'cumulative',
+  ])
+    expect(checkpoint).toContain(term);
+  expect(checkpoint).toContain('overallFeedback');
+  expect(checkpoint).toContain('pointJudgments');
+});
+
+it('loads a Markdown-only Socratic follow-up tutor prompt', () => {
+  expect(
+    PROMPT_REGISTRY.find(
+      (entry) => entry.promptId === 'learn-checkpoint-followup',
+    ),
+  ).toMatchObject({
+    promptVersion: 'v1',
+    filename: 'learn-checkpoint-followup.v1.md',
+    taskType: 'learn',
+  });
+  const prompt = loadPromptTemplate(appRoot, 'learn-checkpoint-followup');
+  expect(prompt.startsWith('# Learn checkpoint followup')).toBe(true);
+  for (const term of [
+    'conversationHistory',
+    'qaLanguage',
+    'physical page',
+    'Socratic',
+    'standard answer',
+  ])
+    expect(prompt).toContain(term);
+  expect(prompt).not.toContain('```json');
+});

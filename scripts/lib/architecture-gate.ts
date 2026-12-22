@@ -1,0 +1,1420 @@
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import {
+  dirname,
+  extname,
+  join,
+  posix,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
+import ts from 'typescript';
+import {
+  FORBIDDEN_WEB_PACKAGES,
+  FORBIDDEN_WEB_PREFIXES,
+  NODE_BUILTIN_NAMES,
+} from './forbidden-imports.ts';
+
+type GateRule =
+  | 'no-legacy-codename'
+  | 'no-private-paths-or-hosts'
+  | 'pure-web-boundary'
+  | 'no-electron-fork'
+  | 'oss-baseline'
+  | 'gitignore-hygiene'
+  | 'tsx-component-size'
+  | 'no-native-dialogs'
+  | 'no-ratio-anchors'
+  | 'no-unused-exports';
+
+interface GateViolation {
+  readonly rule: GateRule;
+  readonly file: string;
+  readonly line?: number;
+  readonly message: string;
+}
+
+interface GateOptions {
+  readonly extraForbiddenTokenHashes?: readonly string[];
+}
+
+interface GateResult {
+  readonly ok: boolean;
+  readonly scannedFiles: number;
+  readonly violations: readonly GateViolation[];
+}
+
+// Skipped only at repository root (never obscures nested source dirs like apps/server/src/secrets/).
+const ROOT_SKIPPED_DIRS = new Set([
+  '.git',
+  '.scratch',
+  'data',
+  'secrets',
+  'logs',
+]);
+
+// Vendor and build output directories skipped at any depth.
+const ANYWHERE_SKIPPED_DIRS = new Set([
+  'node_modules',
+  'dist',
+  'coverage',
+  '.vite',
+]);
+
+const ROOT_SKIPPED_FILES = new Set([
+  '.git',
+  'AGENTS.md',
+  'CLAUDE.md',
+  'pnpm-lock.yaml',
+  '.env',
+]);
+
+const BINARY_EXTENSIONS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.ico',
+  '.pdf',
+  '.woff',
+  '.woff2',
+  '.ttf',
+  '.eot',
+  '.zip',
+  '.tar',
+  '.gz',
+  '.sqlite',
+  '.db',
+  '.key',
+  '.pem',
+]);
+
+const CODE_EXTENSIONS = new Set([
+  '.ts',
+  '.tsx',
+  '.mts',
+  '.cts',
+  '.js',
+  '.jsx',
+  '.mjs',
+  '.cjs',
+]);
+
+const NODE_BUILTINS = new Set(NODE_BUILTIN_NAMES);
+const FORBIDDEN_PACKAGES = new Set(FORBIDDEN_WEB_PACKAGES);
+const MAX_TSX_COMPONENT_LINES = 500;
+const BANNED_NATIVE_DIALOG_NAMES = new Set(['confirm', 'alert', 'prompt']);
+const GLOBAL_DIALOG_RECEIVERS = new Set(['window', 'globalThis', 'self']);
+const BANNED_RATIO_ANCHOR_IDENTIFIERS = new Set([
+  'anchorRatio',
+  'horizontalRatio',
+  'anchor_ratio',
+  'horizontal_ratio',
+]);
+
+// One-way SHA-256 digest of the retired legacy codename (never stored in plaintext).
+const DEFAULT_FORBIDDEN_TOKEN_HASHES: readonly string[] = [
+  'be4abe3edbe4d9927c874597e75167b816c6d746aa568111d1ca7eb30ff3129a',
+];
+
+interface PrivacyPattern {
+  readonly label: string;
+  readonly regex: RegExp;
+}
+
+const PRIVACY_PATTERNS: readonly PrivacyPattern[] = [
+  {
+    label: 'Unix/macOS personal home path',
+    regex: /(?:^|[\s"'`(=])\/(?:home|Users)\/[A-Za-z0-9._-]+/,
+  },
+  {
+    label: 'Windows drive absolute path',
+    regex: /(?:^|[\s"'`(=])[A-Za-z]:(?:\\|\\\\|\/)[A-Za-z0-9._\u4e00-\u9fff-]+/,
+  },
+  {
+    label: 'Tailscale MagicDNS domain',
+    regex: /\b[a-z0-9-]+\.[a-z0-9-]+\.ts\.net\b/i,
+  },
+  {
+    label: 'private intranet domain (.local/.lan/.internal/.home.arpa)',
+    regex:
+      /\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:local|lan|internal|home\.arpa)\b/i,
+  },
+  {
+    label: 'Tailscale CGNAT IPv4 address',
+    regex:
+      /(?:^|[^\d.])100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:[^\d.]|$)/,
+  },
+  {
+    label: 'private LAN IPv4 address (192.168.x.x)',
+    regex:
+      /(?:^|[^\d.])192\.168\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:[^\d.]|$)/,
+  },
+  {
+    label: 'private LAN IPv4 address (10.x.x.x)',
+    regex:
+      /(?:^|[^\d.])10\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:[^\d.]|$)/,
+  },
+  {
+    label: 'private LAN IPv4 address (172.16-31.x.x)',
+    regex:
+      /(?:^|[^\d.])172\.(?:1[6-9]|2\d|3[01])\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:[^\d.]|$)/,
+  },
+];
+
+const REQUIRED_GITIGNORE_TOKENS = [
+  '/.scratch/',
+  '/AGENTS.md',
+  '.env',
+  '*.sqlite',
+  '*.sqlite-journal',
+  '/data/',
+  '/secrets/',
+] as const;
+
+function toPosixPath(relPath: string): string {
+  return relPath.split(sep).join(posix.sep);
+}
+
+function sha256Lower(token: string): string {
+  return createHash('sha256').update(token.toLowerCase()).digest('hex');
+}
+
+function lineContainsForbiddenToken(
+  line: string,
+  forbiddenHashes: ReadonlySet<string>,
+): boolean {
+  const chunks = line.match(/[A-Z]?[a-z]+|[A-Z]+(?=[A-Z][a-z]|[^A-Za-z]|$)/g);
+  if (!chunks || chunks.length === 0) {
+    return false;
+  }
+
+  const maxWindow = Math.min(3, chunks.length);
+  for (let i = 0; i < chunks.length; i += 1) {
+    let combined = '';
+    for (
+      let width = 0;
+      width < maxWindow && i + width < chunks.length;
+      width += 1
+    ) {
+      combined += chunks[i + width]!;
+      if (combined.length >= 4 && forbiddenHashes.has(sha256Lower(combined))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function walkRepoFiles(rootDir: string): string[] {
+  const results: string[] = [];
+
+  function visit(currentDir: string, isRoot: boolean): void {
+    const entries = readdirSync(currentDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        if (
+          ANYWHERE_SKIPPED_DIRS.has(entry.name) ||
+          (isRoot && ROOT_SKIPPED_DIRS.has(entry.name))
+        ) {
+          continue;
+        }
+        visit(join(currentDir, entry.name), false);
+        continue;
+      }
+
+      if (!entry.isFile()) {
+        continue;
+      }
+
+      if (
+        (isRoot && ROOT_SKIPPED_FILES.has(entry.name)) ||
+        entry.name.endsWith('.local.md') ||
+        (entry.name.startsWith('.env.') && entry.name !== '.env.example')
+      ) {
+        continue;
+      }
+
+      const ext = extname(entry.name).toLowerCase();
+      if (BINARY_EXTENSIONS.has(ext)) {
+        continue;
+      }
+
+      results.push(join(currentDir, entry.name));
+    }
+  }
+
+  visit(rootDir, true);
+  return results;
+}
+
+function isForbiddenWebImport(specifier: string): string | null {
+  for (const prefix of FORBIDDEN_WEB_PREFIXES) {
+    if (specifier.startsWith(prefix)) {
+      return `disallowed module "${specifier}"`;
+    }
+  }
+
+  const rootPkg = specifier.startsWith('@')
+    ? specifier.split('/').slice(0, 2).join('/')
+    : (specifier.split('/')[0] ?? specifier);
+
+  if (NODE_BUILTINS.has(specifier) || NODE_BUILTINS.has(rootPkg)) {
+    return `Node built-in module "${specifier}"`;
+  }
+
+  if (FORBIDDEN_PACKAGES.has(specifier) || FORBIDDEN_PACKAGES.has(rootPkg)) {
+    return `forbidden server/desktop/database module "${specifier}"`;
+  }
+
+  if (specifier.includes('/apps/server') || specifier.includes('../server')) {
+    return `cross-boundary server import "${specifier}"`;
+  }
+
+  return null;
+}
+
+function checkOssBaseline(rootDir: string, violations: GateViolation[]): void {
+  const licensePath = join(rootDir, 'LICENSE');
+  if (!existsSync(licensePath)) {
+    violations.push({
+      rule: 'oss-baseline',
+      file: 'LICENSE',
+      message: 'Missing root LICENSE file (must be AGPL-3.0).',
+    });
+  } else {
+    const licenseText = readFileSync(licensePath, 'utf8');
+    if (
+      !licenseText.includes('GNU AFFERO GENERAL PUBLIC LICENSE') ||
+      !licenseText.includes('Version 3')
+    ) {
+      violations.push({
+        rule: 'oss-baseline',
+        file: 'LICENSE',
+        message: 'Root LICENSE must contain the GNU AGPL-3.0 license text.',
+      });
+    }
+  }
+
+  if (!existsSync(join(rootDir, '.env.example'))) {
+    violations.push({
+      rule: 'oss-baseline',
+      file: '.env.example',
+      message: 'Missing sanitized root .env.example template.',
+    });
+  }
+
+  if (!existsSync(join(rootDir, 'GLOSSARY.md'))) {
+    violations.push({
+      rule: 'oss-baseline',
+      file: 'GLOSSARY.md',
+      message: 'Missing root GLOSSARY.md domain glossary.',
+    });
+  }
+
+  const adrDir = join(rootDir, 'docs', 'adr');
+  if (!existsSync(adrDir) || !statSync(adrDir).isDirectory()) {
+    violations.push({
+      rule: 'oss-baseline',
+      file: 'docs/adr',
+      message: 'Missing docs/adr directory for architecture decision records.',
+    });
+  } else {
+    const adrFiles = readdirSync(adrDir).filter((name) => name.endsWith('.md'));
+    if (adrFiles.length === 0) {
+      violations.push({
+        rule: 'oss-baseline',
+        file: 'docs/adr',
+        message: 'docs/adr must contain at least one ADR markdown document.',
+      });
+    }
+  }
+
+  const pkgPath = join(rootDir, 'package.json');
+  if (!existsSync(pkgPath)) {
+    violations.push({
+      rule: 'oss-baseline',
+      file: 'package.json',
+      message: 'Missing root package.json.',
+    });
+  } else {
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
+      packageManager?: unknown;
+    };
+    if (
+      typeof pkg.packageManager !== 'string' ||
+      !/^pnpm@\d+\.\d+\.\d+/.test(pkg.packageManager)
+    ) {
+      violations.push({
+        rule: 'oss-baseline',
+        file: 'package.json',
+        message: 'Root package.json must pin "packageManager" to "pnpm@x.y.z".',
+      });
+    }
+  }
+
+  const gitignorePath = join(rootDir, '.gitignore');
+  if (!existsSync(gitignorePath)) {
+    violations.push({
+      rule: 'gitignore-hygiene',
+      file: '.gitignore',
+      message: 'Missing root .gitignore.',
+    });
+  } else {
+    const lines = new Set(
+      readFileSync(gitignorePath, 'utf8')
+        .split(/\r?\n/)
+        .map((line) => line.trim()),
+    );
+    for (const token of REQUIRED_GITIGNORE_TOKENS) {
+      if (!lines.has(token)) {
+        violations.push({
+          rule: 'gitignore-hygiene',
+          file: '.gitignore',
+          message: `Root .gitignore must exclude "${token}".`,
+        });
+      }
+    }
+  }
+}
+
+function scriptKindForExt(ext: string): ts.ScriptKind {
+  switch (ext) {
+    case '.tsx':
+      return ts.ScriptKind.TSX;
+    case '.jsx':
+      return ts.ScriptKind.JSX;
+    case '.js':
+    case '.mjs':
+    case '.cjs':
+      return ts.ScriptKind.JS;
+    default:
+      return ts.ScriptKind.TS;
+  }
+}
+
+function getLineNumber(sourceFile: ts.SourceFile, node: ts.Node): number {
+  return (
+    sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1
+  );
+}
+
+interface SourceAstChecks {
+  readonly checkImports: boolean;
+  readonly checkElectron: boolean;
+  readonly checkNativeDialogs: boolean;
+  readonly checkRatioAnchors: boolean;
+}
+
+function countPhysicalLines(content: string): number {
+  if (content.length === 0) {
+    return 0;
+  }
+  return content.replace(/\r?\n$/, '').split(/\r?\n/).length;
+}
+
+function unwrapExpression(expr: ts.Expression): ts.Expression {
+  let current = expr;
+  while (
+    ts.isParenthesizedExpression(current) ||
+    ts.isAsExpression(current) ||
+    ts.isNonNullExpression(current) ||
+    ts.isTypeAssertionExpression(current) ||
+    ts.isSatisfiesExpression(current)
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function inspectSourceAst(
+  relPath: string,
+  content: string,
+  checks: SourceAstChecks,
+  violations: GateViolation[],
+): void {
+  const sourceFile = ts.createSourceFile(
+    relPath,
+    content,
+    ts.ScriptTarget.ESNext,
+    true,
+    scriptKindForExt(extname(relPath).toLowerCase()),
+  );
+
+  function reportIfForbiddenImport(specifier: string, node: ts.Node): void {
+    const reason = isForbiddenWebImport(specifier);
+    if (reason !== null) {
+      violations.push({
+        rule: 'pure-web-boundary',
+        file: relPath,
+        line: getLineNumber(sourceFile, node),
+        message: `Disallowed import in pure Web/shared module: ${reason}.`,
+      });
+    }
+  }
+
+  function reportElectronFork(node: ts.Node): void {
+    violations.push({
+      rule: 'no-electron-fork',
+      file: relPath,
+      line: getLineNumber(sourceFile, node),
+      message:
+        'Business code must not branch on Electron runtime checks (isElectron / window.electron / process.versions.electron).',
+    });
+  }
+
+  function visit(node: ts.Node): void {
+    if (checks.checkImports) {
+      if (
+        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+        node.moduleSpecifier &&
+        ts.isStringLiteralLike(node.moduleSpecifier)
+      ) {
+        reportIfForbiddenImport(
+          node.moduleSpecifier.text,
+          node.moduleSpecifier,
+        );
+      } else if (
+        ts.isExternalModuleReference(node) &&
+        ts.isStringLiteralLike(node.expression)
+      ) {
+        reportIfForbiddenImport(node.expression.text, node.expression);
+      } else if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+        const firstArg = node.arguments[0]!;
+        const isDynamicImport =
+          node.expression.kind === ts.SyntaxKind.ImportKeyword;
+        const isRequireCall =
+          ts.isIdentifier(node.expression) &&
+          node.expression.text === 'require';
+
+        if (
+          (isDynamicImport || isRequireCall) &&
+          ts.isStringLiteralLike(firstArg)
+        ) {
+          reportIfForbiddenImport(firstArg.text, firstArg);
+        }
+      }
+    }
+
+    if (checks.checkElectron) {
+      if (ts.isIdentifier(node) && node.text === 'isElectron') {
+        reportElectronFork(node);
+      } else if (
+        ts.isPropertyAccessExpression(node) &&
+        node.name.text === 'electron'
+      ) {
+        const receiver = node.expression;
+        const isWindowOrGlobal =
+          ts.isIdentifier(receiver) &&
+          (receiver.text === 'window' || receiver.text === 'globalThis');
+        const isProcessVersions =
+          ts.isPropertyAccessExpression(receiver) &&
+          receiver.name.text === 'versions' &&
+          ts.isIdentifier(receiver.expression) &&
+          receiver.expression.text === 'process';
+
+        if (isWindowOrGlobal || isProcessVersions) {
+          reportElectronFork(node);
+        }
+      }
+    }
+
+    if (checks.checkNativeDialogs && ts.isCallExpression(node)) {
+      const expr = unwrapExpression(node.expression);
+      if (ts.isIdentifier(expr) && BANNED_NATIVE_DIALOG_NAMES.has(expr.text)) {
+        violations.push({
+          rule: 'no-native-dialogs',
+          file: relPath,
+          line: getLineNumber(sourceFile, node),
+          message: `Native browser dialog "${expr.text}()" is forbidden; use shared Radix/accessible dialogs.`,
+        });
+      } else if (
+        ts.isPropertyAccessExpression(expr) &&
+        BANNED_NATIVE_DIALOG_NAMES.has(expr.name.text)
+      ) {
+        const receiver = unwrapExpression(expr.expression);
+        if (
+          ts.isIdentifier(receiver) &&
+          GLOBAL_DIALOG_RECEIVERS.has(receiver.text)
+        ) {
+          violations.push({
+            rule: 'no-native-dialogs',
+            file: relPath,
+            line: getLineNumber(sourceFile, node),
+            message: `Native browser dialog "${receiver.text}.${expr.name.text}()" is forbidden; use shared Radix/accessible dialogs.`,
+          });
+        }
+      } else if (
+        ts.isElementAccessExpression(expr) &&
+        expr.argumentExpression &&
+        ts.isStringLiteralLike(expr.argumentExpression) &&
+        BANNED_NATIVE_DIALOG_NAMES.has(expr.argumentExpression.text)
+      ) {
+        const receiver = unwrapExpression(expr.expression);
+        if (
+          ts.isIdentifier(receiver) &&
+          GLOBAL_DIALOG_RECEIVERS.has(receiver.text)
+        ) {
+          violations.push({
+            rule: 'no-native-dialogs',
+            file: relPath,
+            line: getLineNumber(sourceFile, node),
+            message: `Native browser dialog "${receiver.text}['${expr.argumentExpression.text}']()" is forbidden; use shared Radix/accessible dialogs.`,
+          });
+        }
+      }
+    }
+
+    if (checks.checkRatioAnchors) {
+      if (
+        ts.isIdentifier(node) &&
+        BANNED_RATIO_ANCHOR_IDENTIFIERS.has(node.text)
+      ) {
+        violations.push({
+          rule: 'no-ratio-anchors',
+          file: relPath,
+          line: getLineNumber(sourceFile, node),
+          message: `Forbidden ratio-based anchor identifier "${node.text}"; use canonical text-offset QuoteAnchor instead.`,
+        });
+      } else if (
+        (ts.isPropertyAssignment(node) ||
+          ts.isPropertySignature(node) ||
+          ts.isPropertyDeclaration(node) ||
+          ts.isMethodDeclaration(node) ||
+          ts.isMethodSignature(node)) &&
+        ts.isStringLiteralLike(node.name) &&
+        BANNED_RATIO_ANCHOR_IDENTIFIERS.has(node.name.text)
+      ) {
+        violations.push({
+          rule: 'no-ratio-anchors',
+          file: relPath,
+          line: getLineNumber(sourceFile, node),
+          message: `Forbidden ratio-based anchor property key "${node.name.text}"; use canonical text-offset QuoteAnchor instead.`,
+        });
+      } else if (
+        ts.isElementAccessExpression(node) &&
+        node.argumentExpression &&
+        ts.isStringLiteralLike(node.argumentExpression) &&
+        BANNED_RATIO_ANCHOR_IDENTIFIERS.has(node.argumentExpression.text)
+      ) {
+        violations.push({
+          rule: 'no-ratio-anchors',
+          file: relPath,
+          line: getLineNumber(sourceFile, node),
+          message: `Forbidden ratio-based anchor property access "['${node.argumentExpression.text}']"; use canonical text-offset QuoteAnchor instead.`,
+        });
+      }
+    }
+
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sourceFile);
+}
+
+const UNUSED_EXPORT_ROOT_DIRS = ['apps', 'packages', 'scripts'] as const;
+const UNUSED_EXPORT_ENTRYPOINTS = new Set([
+  'apps/server/src/main.ts',
+  'apps/web/src/main.tsx',
+]);
+const UNUSED_EXPORT_CONTRACT_DOCS = [
+  'docs/p0-api-contract.md',
+  'docs/api-endpoints.md',
+] as const;
+const UNUSED_EXPORT_SKIPPED_DIRS = new Set([
+  ...ANYWHERE_SKIPPED_DIRS,
+  '.git',
+  '.scratch',
+]);
+const UNUSED_EXPORT_WIRE_NAME_PATTERN =
+  /\b[A-Z][A-Za-z]+(?:Request|Response|Record|Verdict|Payload|Settings|Event|Summary)\b/g;
+const UNUSED_EXPORT_IDENTIFIER_PATTERN = /[A-Za-z_$][A-Za-z0-9_$]*/g;
+
+interface UnusedExportOrigin {
+  readonly key: string;
+  readonly file: string;
+  readonly exportedName: string;
+  readonly line: number;
+}
+
+interface UnusedExportModule {
+  readonly relPath: string;
+  readonly sourceFile: ts.SourceFile;
+  readonly localDecls: Set<string>;
+  readonly localImports: Map<
+    string,
+    { readonly specifier: string; readonly imported: string }
+  >;
+  readonly imports: readonly {
+    readonly specifier: string;
+    readonly names: readonly {
+      readonly imported: string;
+      readonly local: string;
+    }[];
+  }[];
+  readonly namespaceImports: readonly {
+    readonly specifier: string;
+    readonly localName: string;
+  }[];
+  readonly ownExports: Map<string, UnusedExportOrigin>;
+  readonly localReexports: readonly {
+    readonly exported: string;
+    readonly specifier: string;
+    readonly imported: string;
+  }[];
+  readonly namedReexports: readonly {
+    readonly exported: string;
+    readonly specifier: string;
+    readonly imported: string;
+  }[];
+  readonly starReexports: readonly {
+    readonly specifier: string;
+    readonly namespaceName?: string;
+  }[];
+  readonly explicitExportNames: Set<string>;
+}
+
+type UnusedExportOriginMap = Map<string, UnusedExportOrigin>;
+
+function isUnusedExportScannedFile(relPath: string): boolean {
+  if (
+    relPath.endsWith('.test.ts') ||
+    relPath.endsWith('.test.tsx') ||
+    relPath.endsWith('.d.ts')
+  ) {
+    return false;
+  }
+  return (
+    /^apps\/server\/src\/.*\.ts$/.test(relPath) ||
+    /^apps\/web\/src\/.*\.(?:ts|tsx)$/.test(relPath) ||
+    /^packages\/shared\/src\/.*\.ts$/.test(relPath) ||
+    /^scripts\/lib\/.*\.ts$/.test(relPath)
+  );
+}
+
+function walkUnusedExportCodeFiles(absDir: string, out: string[]): void {
+  for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (UNUSED_EXPORT_SKIPPED_DIRS.has(entry.name)) continue;
+      walkUnusedExportCodeFiles(join(absDir, entry.name), out);
+      continue;
+    }
+    if (!entry.isFile() || entry.name.endsWith('.d.ts')) continue;
+    const ext = extname(entry.name).toLowerCase();
+    if (CODE_EXTENSIONS.has(ext)) out.push(join(absDir, entry.name));
+  }
+}
+
+function listUnusedExportCodeFiles(
+  rootDir: string,
+): { readonly relPath: string; readonly absPath: string }[] {
+  const absFiles: string[] = [];
+  for (const dir of UNUSED_EXPORT_ROOT_DIRS) {
+    const absDir = join(rootDir, dir);
+    if (existsSync(absDir) && statSync(absDir).isDirectory()) {
+      walkUnusedExportCodeFiles(absDir, absFiles);
+    }
+  }
+  if (existsSync(rootDir) && statSync(rootDir).isDirectory()) {
+    for (const entry of readdirSync(rootDir, { withFileTypes: true })) {
+      if (!entry.isFile() || entry.name.endsWith('.d.ts')) continue;
+      const ext = extname(entry.name).toLowerCase();
+      if (CODE_EXTENSIONS.has(ext)) absFiles.push(join(rootDir, entry.name));
+    }
+  }
+  const byRelPath = new Map<string, string>();
+  for (const absPath of absFiles) {
+    byRelPath.set(toPosixPath(relative(rootDir, absPath)), absPath);
+  }
+  return [...byRelPath.entries()]
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([relPath, absPath]) => ({ relPath, absPath }));
+}
+
+function hasExportModifier(node: ts.Node): boolean {
+  return (
+    ts.canHaveModifiers(node) &&
+    (ts.getModifiers(node) ?? []).some(
+      (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword,
+    )
+  );
+}
+
+function hasDefaultModifier(node: ts.Node): boolean {
+  return (
+    ts.canHaveModifiers(node) &&
+    (ts.getModifiers(node) ?? []).some(
+      (modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword,
+    )
+  );
+}
+
+function forEachBindingIdentifier(
+  name: ts.BindingName,
+  callback: (identifier: ts.Identifier) => void,
+): void {
+  if (ts.isIdentifier(name)) {
+    callback(name);
+    return;
+  }
+  for (const element of name.elements) {
+    if (ts.isOmittedExpression(element)) continue;
+    forEachBindingIdentifier(element.name, callback);
+  }
+}
+
+function createUnusedExportModule(
+  relPath: string,
+  content: string,
+): UnusedExportModule {
+  const sourceFile = ts.createSourceFile(
+    relPath,
+    content,
+    ts.ScriptTarget.ESNext,
+    true,
+    scriptKindForExt(extname(relPath).toLowerCase()),
+  );
+  const localDecls = new Set<string>();
+  for (const statement of sourceFile.statements) {
+    if (ts.isVariableStatement(statement)) {
+      for (const declaration of statement.declarationList.declarations) {
+        forEachBindingIdentifier(declaration.name, (identifier) => {
+          localDecls.add(identifier.text);
+        });
+      }
+    } else if (
+      (ts.isFunctionDeclaration(statement) ||
+        ts.isClassDeclaration(statement) ||
+        ts.isInterfaceDeclaration(statement) ||
+        ts.isTypeAliasDeclaration(statement) ||
+        ts.isEnumDeclaration(statement) ||
+        ts.isModuleDeclaration(statement)) &&
+      statement.name &&
+      ts.isIdentifier(statement.name)
+    ) {
+      localDecls.add(statement.name.text);
+    }
+  }
+
+  const localImports = new Map<
+    string,
+    { readonly specifier: string; readonly imported: string }
+  >();
+  const imports: {
+    readonly specifier: string;
+    readonly names: readonly {
+      readonly imported: string;
+      readonly local: string;
+    }[];
+  }[] = [];
+  const namespaceImports: {
+    readonly specifier: string;
+    readonly localName: string;
+  }[] = [];
+  const ownExports = new Map<string, UnusedExportOrigin>();
+  const localReexports: {
+    readonly exported: string;
+    readonly specifier: string;
+    readonly imported: string;
+  }[] = [];
+  const namedReexports: {
+    readonly exported: string;
+    readonly specifier: string;
+    readonly imported: string;
+  }[] = [];
+  const starReexports: {
+    readonly specifier: string;
+    readonly namespaceName?: string;
+  }[] = [];
+  const explicitExportNames = new Set<string>();
+
+  for (const statement of sourceFile.statements) {
+    if (
+      ts.isVariableStatement(statement) &&
+      hasExportModifier(statement) &&
+      !hasDefaultModifier(statement)
+    ) {
+      for (const declaration of statement.declarationList.declarations) {
+        forEachBindingIdentifier(declaration.name, (identifier) => {
+          const name = identifier.text;
+          if (!ownExports.has(name)) {
+            ownExports.set(name, {
+              key: `${relPath}::${name}`,
+              file: relPath,
+              exportedName: name,
+              line: getLineNumber(sourceFile, identifier),
+            });
+          }
+          explicitExportNames.add(name);
+        });
+      }
+      continue;
+    }
+    if (
+      (ts.isFunctionDeclaration(statement) ||
+        ts.isClassDeclaration(statement) ||
+        ts.isInterfaceDeclaration(statement) ||
+        ts.isTypeAliasDeclaration(statement) ||
+        ts.isEnumDeclaration(statement) ||
+        ts.isModuleDeclaration(statement)) &&
+      hasExportModifier(statement) &&
+      !hasDefaultModifier(statement) &&
+      statement.name &&
+      ts.isIdentifier(statement.name)
+    ) {
+      const name = statement.name.text;
+      if (!ownExports.has(name)) {
+        ownExports.set(name, {
+          key: `${relPath}::${name}`,
+          file: relPath,
+          exportedName: name,
+          line: getLineNumber(sourceFile, statement),
+        });
+      }
+      explicitExportNames.add(name);
+      continue;
+    }
+    if (ts.isImportDeclaration(statement)) {
+      if (!ts.isStringLiteralLike(statement.moduleSpecifier)) continue;
+      const specifier = statement.moduleSpecifier.text;
+      const bindings = statement.importClause?.namedBindings;
+      if (!bindings) continue;
+      if (ts.isNamespaceImport(bindings)) {
+        namespaceImports.push({ specifier, localName: bindings.name.text });
+      } else if (ts.isNamedImports(bindings)) {
+        const names: { readonly imported: string; readonly local: string }[] =
+          [];
+        for (const element of bindings.elements) {
+          const imported = element.propertyName
+            ? element.propertyName.text
+            : element.name.text;
+          const local = element.name.text;
+          names.push({ imported, local });
+          localImports.set(local, { specifier, imported });
+        }
+        if (names.length > 0) imports.push({ specifier, names });
+      }
+      continue;
+    }
+    if (!ts.isExportDeclaration(statement)) continue;
+    if (
+      statement.moduleSpecifier &&
+      ts.isStringLiteralLike(statement.moduleSpecifier)
+    ) {
+      const specifier = statement.moduleSpecifier.text;
+      if (!statement.exportClause) {
+        starReexports.push({ specifier });
+      } else if (ts.isNamespaceExport(statement.exportClause)) {
+        const namespaceName = statement.exportClause.name.text;
+        starReexports.push({ specifier, namespaceName });
+        explicitExportNames.add(namespaceName);
+      } else if (ts.isNamedExports(statement.exportClause)) {
+        for (const element of statement.exportClause.elements) {
+          const exported = element.name.text;
+          const imported = element.propertyName
+            ? element.propertyName.text
+            : element.name.text;
+          namedReexports.push({ exported, specifier, imported });
+          explicitExportNames.add(exported);
+        }
+      }
+      continue;
+    }
+    if (statement.exportClause && ts.isNamedExports(statement.exportClause)) {
+      for (const element of statement.exportClause.elements) {
+        const exported = element.name.text;
+        const local = element.propertyName
+          ? element.propertyName.text
+          : element.name.text;
+        if (localDecls.has(local)) {
+          if (!ownExports.has(exported)) {
+            ownExports.set(exported, {
+              key: `${relPath}::${exported}`,
+              file: relPath,
+              exportedName: exported,
+              line: getLineNumber(sourceFile, element),
+            });
+          }
+          explicitExportNames.add(exported);
+          continue;
+        }
+        const imported = localImports.get(local);
+        if (imported) {
+          localReexports.push({
+            exported,
+            specifier: imported.specifier,
+            imported: imported.imported,
+          });
+          explicitExportNames.add(exported);
+        }
+      }
+    }
+  }
+
+  return {
+    relPath,
+    sourceFile,
+    localDecls,
+    localImports,
+    imports,
+    namespaceImports,
+    ownExports,
+    localReexports,
+    namedReexports,
+    starReexports,
+    explicitExportNames,
+  };
+}
+
+function resolveUnusedExportSpecifier(
+  rootDir: string,
+  knownPaths: ReadonlySet<string>,
+  fromRelPath: string,
+  specifier: string,
+): string | null {
+  if (specifier === '@qiandu/shared') {
+    return knownPaths.has('packages/shared/src/index.ts')
+      ? 'packages/shared/src/index.ts'
+      : null;
+  }
+  if (specifier === '@qiandu/server') {
+    return knownPaths.has('apps/server/src/index.ts')
+      ? 'apps/server/src/index.ts'
+      : null;
+  }
+  if (!specifier.startsWith('.')) return null;
+  const fromAbsPath = join(rootDir, fromRelPath);
+  const baseAbsPath = resolve(dirname(fromAbsPath), specifier);
+  const baseRelPath = toPosixPath(relative(rootDir, baseAbsPath));
+  if (knownPaths.has(baseRelPath)) return baseRelPath;
+  for (const suffix of [
+    '.ts',
+    '.tsx',
+    '.mts',
+    '.cts',
+    '/index.ts',
+    '/index.tsx',
+    '/index.js',
+    '/index.jsx',
+  ]) {
+    const candidate = baseRelPath + suffix;
+    if (knownPaths.has(candidate)) return candidate;
+  }
+  return null;
+}
+
+function collectUnusedExportContractTokens(
+  rootDir: string,
+  codeFiles: readonly { readonly relPath: string; readonly absPath: string }[],
+): Set<string> {
+  const tokens = new Set<string>();
+  for (const docRelPath of UNUSED_EXPORT_CONTRACT_DOCS) {
+    const docPath = join(rootDir, docRelPath);
+    if (!existsSync(docPath)) continue;
+    const content = readFileSync(docPath, 'utf8');
+    for (const match of content.matchAll(/`([^`\n]+)`/g)) {
+      const snippet = match[1] ?? '';
+      for (const identifier of snippet.match(
+        UNUSED_EXPORT_IDENTIFIER_PATTERN,
+      ) ?? []) {
+        tokens.add(identifier);
+      }
+    }
+    for (const match of content.matchAll(UNUSED_EXPORT_WIRE_NAME_PATTERN)) {
+      tokens.add(match[0]);
+    }
+  }
+  for (const { relPath, absPath } of codeFiles) {
+    if (!relPath.startsWith('apps/server/test/')) continue;
+    const sourceFile = ts.createSourceFile(
+      relPath,
+      readFileSync(absPath, 'utf8'),
+      ts.ScriptTarget.ESNext,
+      true,
+      scriptKindForExt(extname(relPath).toLowerCase()),
+    );
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isStringLiteral(node) ||
+        ts.isNoSubstitutionTemplateLiteral(node) ||
+        ts.isTemplateHead(node) ||
+        ts.isTemplateMiddle(node) ||
+        ts.isTemplateTail(node)
+      ) {
+        for (const identifier of node.text.match(
+          UNUSED_EXPORT_IDENTIFIER_PATTERN,
+        ) ?? []) {
+          if (/^[A-Z]/.test(identifier)) tokens.add(identifier);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
+  }
+  return tokens;
+}
+
+function checkUnusedExports(
+  rootDir: string,
+  violations: GateViolation[],
+): void {
+  const codeFiles = listUnusedExportCodeFiles(rootDir);
+  const knownPaths = new Set(codeFiles.map((file) => file.relPath));
+  const modules = new Map<string, UnusedExportModule>();
+  for (const { relPath, absPath } of codeFiles) {
+    modules.set(
+      relPath,
+      createUnusedExportModule(relPath, readFileSync(absPath, 'utf8')),
+    );
+  }
+
+  const resolved = new Map<string, Map<string, UnusedExportOriginMap>>();
+  for (const [relPath, moduleInfo] of modules) {
+    const exportMap = new Map<string, UnusedExportOriginMap>();
+    for (const [name, origin] of moduleInfo.ownExports) {
+      exportMap.set(name, new Map([[origin.key, origin]]));
+    }
+    resolved.set(relPath, exportMap);
+  }
+
+  const mergeOrigins = (
+    destination: UnusedExportOriginMap,
+    source: UnusedExportOriginMap,
+  ): boolean => {
+    let changed = false;
+    for (const [key, origin] of source) {
+      if (!destination.has(key)) {
+        destination.set(key, origin);
+        changed = true;
+      }
+    }
+    return changed;
+  };
+
+  let changed = true;
+  let iteration = 0;
+  const maxIterations = modules.size * 4 + 16;
+  while (changed && iteration < maxIterations) {
+    changed = false;
+    iteration += 1;
+    for (const [relPath, moduleInfo] of modules) {
+      const exportMap = resolved.get(relPath);
+      if (!exportMap) continue;
+      const getExport = (name: string): UnusedExportOriginMap => {
+        let origins = exportMap.get(name);
+        if (!origins) {
+          origins = new Map();
+          exportMap.set(name, origins);
+        }
+        return origins;
+      };
+      for (const reexport of moduleInfo.localReexports) {
+        const targetRelPath = resolveUnusedExportSpecifier(
+          rootDir,
+          knownPaths,
+          relPath,
+          reexport.specifier,
+        );
+        const origins = targetRelPath
+          ? resolved.get(targetRelPath)?.get(reexport.imported)
+          : undefined;
+        if (
+          origins &&
+          origins.size > 0 &&
+          mergeOrigins(getExport(reexport.exported), origins)
+        ) {
+          changed = true;
+        }
+      }
+      for (const reexport of moduleInfo.namedReexports) {
+        const targetRelPath = resolveUnusedExportSpecifier(
+          rootDir,
+          knownPaths,
+          relPath,
+          reexport.specifier,
+        );
+        const origins = targetRelPath
+          ? resolved.get(targetRelPath)?.get(reexport.imported)
+          : undefined;
+        if (
+          origins &&
+          origins.size > 0 &&
+          mergeOrigins(getExport(reexport.exported), origins)
+        ) {
+          changed = true;
+        }
+      }
+      for (const star of moduleInfo.starReexports) {
+        const targetRelPath = resolveUnusedExportSpecifier(
+          rootDir,
+          knownPaths,
+          relPath,
+          star.specifier,
+        );
+        if (!targetRelPath) continue;
+        const targetExports = resolved.get(targetRelPath);
+        if (!targetExports) continue;
+        if (star.namespaceName) {
+          const allOrigins = new Map<string, UnusedExportOrigin>();
+          for (const origins of targetExports.values()) {
+            for (const [key, origin] of origins) allOrigins.set(key, origin);
+          }
+          if (
+            allOrigins.size > 0 &&
+            mergeOrigins(getExport(star.namespaceName), allOrigins)
+          ) {
+            changed = true;
+          }
+          continue;
+        }
+        for (const [name, origins] of targetExports) {
+          if (name === 'default') continue;
+          if (moduleInfo.explicitExportNames.has(name)) continue;
+          if (origins.size > 0 && mergeOrigins(getExport(name), origins)) {
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+
+  const referencedOriginKeys = new Set<string>();
+  const markOrigins = (
+    origins: UnusedExportOriginMap | undefined,
+    consumerRelPath: string,
+  ): void => {
+    if (!origins) return;
+    for (const origin of origins.values()) {
+      if (origin.file === consumerRelPath) continue;
+      referencedOriginKeys.add(origin.key);
+    }
+  };
+
+  for (const [relPath, moduleInfo] of modules) {
+    const markNamed = (targetRelPath: string, name: string): void => {
+      markOrigins(resolved.get(targetRelPath)?.get(name), relPath);
+    };
+    const markAll = (targetRelPath: string): void => {
+      for (const origins of resolved.get(targetRelPath)?.values() ?? []) {
+        markOrigins(origins, relPath);
+      }
+    };
+
+    for (const namedImport of moduleInfo.imports) {
+      const targetRelPath = resolveUnusedExportSpecifier(
+        rootDir,
+        knownPaths,
+        relPath,
+        namedImport.specifier,
+      );
+      if (!targetRelPath) continue;
+      for (const imported of namedImport.names) {
+        if (imported.imported === 'default') continue;
+        markNamed(targetRelPath, imported.imported);
+      }
+    }
+    for (const namespaceImport of moduleInfo.namespaceImports) {
+      const targetRelPath = resolveUnusedExportSpecifier(
+        rootDir,
+        knownPaths,
+        relPath,
+        namespaceImport.specifier,
+      );
+      if (!targetRelPath) continue;
+      const visitNamespace = (node: ts.Node): void => {
+        if (
+          ts.isPropertyAccessExpression(node) &&
+          ts.isIdentifier(node.expression) &&
+          node.expression.text === namespaceImport.localName
+        ) {
+          markNamed(targetRelPath, node.name.text);
+        } else if (
+          ts.isElementAccessExpression(node) &&
+          node.argumentExpression &&
+          ts.isStringLiteralLike(node.argumentExpression) &&
+          ts.isIdentifier(node.expression) &&
+          node.expression.text === namespaceImport.localName
+        ) {
+          markNamed(targetRelPath, node.argumentExpression.text);
+        }
+        ts.forEachChild(node, visitNamespace);
+      };
+      visitNamespace(moduleInfo.sourceFile);
+    }
+
+    const visitReferences = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && node.arguments.length > 0) {
+        const firstArgument = node.arguments[0]!;
+        const isDynamicImport =
+          node.expression.kind === ts.SyntaxKind.ImportKeyword;
+        const isRequireCall =
+          ts.isIdentifier(node.expression) &&
+          node.expression.text === 'require';
+        if (
+          (isDynamicImport || isRequireCall) &&
+          ts.isStringLiteralLike(firstArgument)
+        ) {
+          const targetRelPath = resolveUnusedExportSpecifier(
+            rootDir,
+            knownPaths,
+            relPath,
+            firstArgument.text,
+          );
+          if (targetRelPath) markAll(targetRelPath);
+        }
+      }
+      if (ts.isImportTypeNode(node)) {
+        const argument = node.argument;
+        if (
+          ts.isLiteralTypeNode(argument) &&
+          ts.isStringLiteralLike(argument.literal)
+        ) {
+          const targetRelPath = resolveUnusedExportSpecifier(
+            rootDir,
+            knownPaths,
+            relPath,
+            argument.literal.text,
+          );
+          if (targetRelPath) {
+            if (node.qualifier && ts.isIdentifier(node.qualifier)) {
+              markNamed(targetRelPath, node.qualifier.text);
+            } else {
+              markAll(targetRelPath);
+            }
+          }
+        }
+      }
+      ts.forEachChild(node, visitReferences);
+    };
+    visitReferences(moduleInfo.sourceFile);
+  }
+
+  const contractTokens = collectUnusedExportContractTokens(rootDir, codeFiles);
+  const dead: UnusedExportOrigin[] = [];
+  for (const [relPath, moduleInfo] of modules) {
+    if (!isUnusedExportScannedFile(relPath)) continue;
+    if (UNUSED_EXPORT_ENTRYPOINTS.has(relPath)) continue;
+    for (const origin of moduleInfo.ownExports.values()) {
+      if (referencedOriginKeys.has(origin.key)) continue;
+      if (contractTokens.has(origin.exportedName)) continue;
+      dead.push(origin);
+    }
+  }
+  dead.sort(
+    (left, right) =>
+      (left.file < right.file ? -1 : left.file > right.file ? 1 : 0) ||
+      left.line - right.line ||
+      (left.exportedName < right.exportedName
+        ? -1
+        : left.exportedName > right.exportedName
+          ? 1
+          : 0),
+  );
+  for (const origin of dead) {
+    violations.push({
+      rule: 'no-unused-exports',
+      file: origin.file,
+      line: origin.line,
+      message: `Unused export "${origin.exportedName}" has zero references from other files; remove it or wire it to a caller.`,
+    });
+  }
+}
+
+export function runArchitectureGate(
+  rootDir: string,
+  options?: GateOptions,
+): GateResult {
+  const violations: GateViolation[] = [];
+  const forbiddenTokenHashes = new Set([
+    ...DEFAULT_FORBIDDEN_TOKEN_HASHES,
+    ...(options?.extraForbiddenTokenHashes ?? []),
+  ]);
+
+  checkOssBaseline(rootDir, violations);
+  checkUnusedExports(rootDir, violations);
+
+  const files = walkRepoFiles(rootDir);
+
+  for (const absPath of files) {
+    const relPath = toPosixPath(relative(rootDir, absPath));
+    const content = readFileSync(absPath, 'utf8');
+    const lines = content.split(/\r?\n/);
+
+    lines.forEach((line, index) => {
+      const lineNo = index + 1;
+
+      if (lineContainsForbiddenToken(line, forbiddenTokenHashes)) {
+        violations.push({
+          rule: 'no-legacy-codename',
+          file: relPath,
+          line: lineNo,
+          message: 'Legacy codename found; use unified "qiandu" naming.',
+        });
+      }
+
+      for (const pattern of PRIVACY_PATTERNS) {
+        if (pattern.regex.test(line)) {
+          violations.push({
+            rule: 'no-private-paths-or-hosts',
+            file: relPath,
+            line: lineNo,
+            message: `Potential private path or intranet address detected (${pattern.label}).`,
+          });
+        }
+      }
+    });
+
+    const ext = extname(relPath).toLowerCase();
+    if (!CODE_EXTENSIONS.has(ext)) {
+      continue;
+    }
+
+    if (ext === '.tsx' && relPath.startsWith('apps/web/src/')) {
+      const lineCount = countPhysicalLines(content);
+      if (lineCount >= MAX_TSX_COMPONENT_LINES) {
+        violations.push({
+          rule: 'tsx-component-size',
+          file: relPath,
+          line: lineCount,
+          message: `TSX component has ${lineCount} lines (must stay < ${MAX_TSX_COMPONENT_LINES} lines).`,
+        });
+      }
+    }
+
+    const checkImports =
+      relPath.startsWith('apps/web/src/') ||
+      relPath.startsWith('packages/shared/src/');
+    const checkElectron =
+      checkImports || relPath.startsWith('apps/server/src/');
+    const checkNativeDialogs = relPath.startsWith('apps/web/src/');
+    const checkRatioAnchors =
+      relPath.startsWith('apps/') || relPath.startsWith('packages/');
+
+    if (
+      checkImports ||
+      checkElectron ||
+      checkNativeDialogs ||
+      checkRatioAnchors
+    ) {
+      inspectSourceAst(
+        relPath,
+        content,
+        {
+          checkImports,
+          checkElectron,
+          checkNativeDialogs,
+          checkRatioAnchors,
+        },
+        violations,
+      );
+    }
+  }
+
+  return {
+    ok: violations.length === 0,
+    scannedFiles: files.length,
+    violations,
+  };
+}

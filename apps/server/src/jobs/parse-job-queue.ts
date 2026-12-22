@@ -1,0 +1,2040 @@
+import { randomBytes } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  computeDeterministicChapterId,
+  isTerminalJobStatus,
+  type AsyncJobType,
+  type CapabilityReasonCode,
+  type Clock,
+  type JobResponse,
+  type JobStatus,
+  type ParseJobSummary,
+  type ParseStage,
+  type TriggerBookOcrResponse,
+} from '@qiandu/shared';
+import type { CapabilitiesService } from '../capabilities/capabilities-service.ts';
+import { withImmediateTransaction } from '../db/database.ts';
+import {
+  LibraryServiceError,
+  type BookService,
+} from '../library/book-service.ts';
+import {
+  detectBookChapters,
+  detectTextChapters,
+  detectBookSourceLanguage,
+  type DetectedChapter,
+} from '../library/chapter-detector.ts';
+import { loadChapterPages } from '../library/chapter-pages.ts';
+import {
+  extractNativePdfPage,
+  openPdfDocument,
+  readPdfDocumentOverview,
+} from '../library/pdf-parser.ts';
+import {
+  OcrServiceError,
+  type OcrConfigService,
+} from '../ocr/ocr-config-service.ts';
+import {
+  OcrEngineError,
+  type OcrEngine,
+  type OcrRuntimeConfig,
+} from '../ocr/ocr-engine.ts';
+import { rasterizePdfPage } from '../ocr/pdf-rasterizer.ts';
+import type { SecretRedactor } from '../secrets/redaction.ts';
+import type { DataDirLayout } from '../storage/data-dir.ts';
+import type { ModelGatewayService } from '../models/gateway-service.ts';
+import {
+  applyAiSectionKinds,
+  classifyChaptersByRules,
+  type SectionFields,
+} from '../library/section-classifier.ts';
+import { reviewBookSections } from '../cognitive/section-classification.ts';
+import type { SseHub } from './sse-hub.ts';
+
+interface ParsePageHookContext {
+  readonly bookId: string;
+  readonly jobId: string;
+  readonly physicalPage: number;
+  readonly attempt: number;
+  readonly signal: AbortSignal;
+}
+
+export interface ParseQueueHooks {
+  readonly onParseFinished?: (ctx: { readonly bookId: string }) => void;
+  readonly onBeforePage?: (ctx: ParsePageHookContext) => Promise<void> | void;
+  readonly onPageParsed?: (ctx: {
+    readonly bookId: string;
+    readonly jobId: string;
+    readonly physicalPage: number;
+  }) => void;
+  readonly onOcrFinished?: (ctx: {
+    readonly bookId: string;
+    readonly layerType: 'ocr';
+  }) => void;
+}
+
+interface ParseJobQueueOptions {
+  readonly db: DatabaseSync;
+  readonly clock: Clock;
+  readonly bookService: BookService;
+  readonly sseHub: SseHub;
+  readonly dataDir?: DataDirLayout;
+  readonly capabilitiesService?: CapabilitiesService;
+  readonly ocrConfigService?: OcrConfigService;
+  readonly ocrEngine?: OcrEngine;
+  readonly redactor?: SecretRedactor;
+  readonly hooks?: ParseQueueHooks;
+  readonly maxConcurrency?: number;
+  readonly gateway?: ModelGatewayService;
+  readonly appRoot?: string;
+}
+
+export interface AsyncJobRow {
+  readonly id: string;
+  readonly job_type: AsyncJobType;
+  readonly book_id: string;
+  readonly status: JobStatus;
+  readonly stage: ParseStage;
+  readonly progress_percent: number;
+  readonly processed_pages: number;
+  readonly total_pages: number;
+  readonly attempt: number;
+  readonly error_code: string | null;
+  readonly error_message: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+  readonly started_at: string | null;
+  readonly finished_at: string | null;
+}
+
+interface ActiveTaskHandle {
+  readonly jobId: string;
+  readonly bookId: string;
+  readonly attemptToken: number;
+  readonly controller: AbortController;
+  mode: 'run' | 'cancel' | 'shutdown';
+  promise: Promise<void>;
+}
+
+export function mapJobRow(row: AsyncJobRow): ParseJobSummary {
+  return {
+    id: row.id,
+    jobType: row.job_type,
+    bookId: row.book_id,
+    status: row.status,
+    stage: row.stage,
+    progressPercent: row.progress_percent,
+    processedPages: row.processed_pages,
+    totalPages: row.total_pages,
+    attempt: row.attempt,
+    errorCode: row.error_code,
+    errorMessage: row.error_message,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    startedAt: row.started_at,
+    finishedAt: row.finished_at,
+  };
+}
+
+function computeParseProgress(
+  processedPages: number,
+  totalPages: number,
+): number {
+  if (totalPages <= 0) {
+    return 10;
+  }
+  const ratio = Math.max(0, Math.min(1, processedPages / totalPages));
+  return 10 + Math.round(ratio * 75);
+}
+
+export function createParseJobQueue(options: ParseJobQueueOptions) {
+  const {
+    db,
+    clock,
+    bookService,
+    sseHub,
+    dataDir,
+    capabilitiesService,
+    ocrConfigService,
+    ocrEngine,
+    redactor,
+    hooks,
+  } = options;
+  const maxConcurrency = Math.max(1, options.maxConcurrency ?? 2);
+
+  let shuttingDown = false;
+  let nextAttemptToken = 0;
+  const pendingQueue: string[] = [];
+  const activeTasks = new Map<string, ActiveTaskHandle>();
+  const activeAttemptTokenByJob = new Map<string, number>();
+  const pendingRestarts = new Set<string>();
+  const scheduledSet = new Set<string>();
+
+  function isCurrentAttempt(task: ActiveTaskHandle): boolean {
+    return (
+      !shuttingDown &&
+      task.mode === 'run' &&
+      !task.controller.signal.aborted &&
+      activeTasks.get(task.jobId)?.attemptToken === task.attemptToken &&
+      activeAttemptTokenByJob.get(task.jobId) === task.attemptToken
+    );
+  }
+
+  function hasAsyncJobsTable(): boolean {
+    const row = db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'async_jobs'",
+      )
+      .get();
+    return row !== undefined;
+  }
+
+  function readJobRow(jobId: string): AsyncJobRow | undefined {
+    return db
+      .prepare(
+        `SELECT id, job_type, book_id, status, stage, progress_percent,
+                processed_pages, total_pages, attempt, error_code, error_message,
+                created_at, updated_at, started_at, finished_at
+         FROM async_jobs
+         WHERE id = ? AND job_type IN ('pdf_parse','ocr')`,
+      )
+      .get(jobId) as AsyncJobRow | undefined;
+  }
+
+  function countCompletedCheckpoints(bookId: string): number {
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM parse_checkpoints
+         WHERE book_id = ? AND stage NOT IN ('prep','qc') AND status = 'completed'`,
+      )
+      .get(bookId) as { readonly cnt: number };
+    return row.cnt;
+  }
+
+  function isBookStillActive(bookId: string): boolean {
+    const row = db
+      .prepare('SELECT id FROM books WHERE id = ? AND deleted_at IS NULL')
+      .get(bookId);
+    return row !== undefined;
+  }
+
+  function getLatestJobForBook(bookId: string): ParseJobSummary | null {
+    if (!hasAsyncJobsTable()) {
+      return null;
+    }
+    const row = db
+      .prepare(
+        `SELECT id, job_type, book_id, status, stage, progress_percent,
+                processed_pages, total_pages, attempt, error_code, error_message,
+                created_at, updated_at, started_at, finished_at
+         FROM async_jobs
+         WHERE book_id = ? AND job_type IN ('pdf_parse','ocr')
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT 1`,
+      )
+      .get(bookId) as AsyncJobRow | undefined;
+
+    return row ? mapJobRow(row) : null;
+  }
+
+  function getJobSnapshot(jobId: string): JobResponse {
+    const row = readJobRow(jobId);
+    if (!row) {
+      throw new LibraryServiceError({
+        statusCode: 404,
+        code: 'NOT_FOUND',
+        message: `Parse job not found: ${jobId}`,
+      });
+    }
+    return {
+      job: mapJobRow(row),
+      completedCheckpoints: countCompletedCheckpoints(row.book_id),
+    };
+  }
+
+  interface JobRowPatch {
+    readonly status?: JobStatus;
+    readonly stage?: ParseStage;
+    readonly progressPercent?: number;
+    readonly processedPages?: number;
+    readonly totalPages?: number;
+    readonly errorCode?: string | null;
+    readonly errorMessage?: string | null;
+    readonly startedAt?: string | null;
+    readonly finishedAt?: string | null;
+  }
+
+  function updateJobRow(
+    jobId: string,
+    patch: JobRowPatch,
+  ): ParseJobSummary | null {
+    const current = readJobRow(jobId);
+    if (!current) {
+      return null;
+    }
+
+    const updatedAt = clock.toIsoString();
+    const nextStatus = patch.status ?? current.status;
+    const nextStage = patch.stage ?? current.stage;
+    const nextProgress = patch.progressPercent ?? current.progress_percent;
+    const nextProcessed = patch.processedPages ?? current.processed_pages;
+    const nextTotal = patch.totalPages ?? current.total_pages;
+    const nextErrorCode =
+      patch.errorCode !== undefined ? patch.errorCode : current.error_code;
+    const nextErrorMessage =
+      patch.errorMessage !== undefined
+        ? patch.errorMessage
+        : current.error_message;
+    const nextStartedAt =
+      patch.startedAt !== undefined ? patch.startedAt : current.started_at;
+    const nextFinishedAt =
+      patch.finishedAt !== undefined ? patch.finishedAt : current.finished_at;
+
+    db.prepare(
+      `UPDATE async_jobs
+       SET status = ?,
+           stage = ?,
+           progress_percent = ?,
+           processed_pages = ?,
+           total_pages = ?,
+           error_code = ?,
+           error_message = ?,
+           updated_at = ?,
+           started_at = ?,
+           finished_at = ?
+       WHERE id = ?`,
+    ).run(
+      nextStatus,
+      nextStage,
+      nextProgress,
+      nextProcessed,
+      nextTotal,
+      nextErrorCode,
+      nextErrorMessage,
+      updatedAt,
+      nextStartedAt,
+      nextFinishedAt,
+      jobId,
+    );
+
+    const updatedRow = readJobRow(jobId);
+    return updatedRow ? mapJobRow(updatedRow) : null;
+  }
+
+  function updateAndPublishJob(
+    jobId: string,
+    patch: JobRowPatch,
+  ): ParseJobSummary | null {
+    const summary = updateJobRow(jobId, patch);
+    if (summary) {
+      sseHub.publish(summary);
+    }
+    return summary;
+  }
+
+  function loadCompletedPageCheckpoints(bookId: string): Set<number> {
+    const checkpointRows = db
+      .prepare(
+        `SELECT item_key
+         FROM parse_checkpoints
+         WHERE book_id = ? AND stage = 'parse' AND status = 'completed'`,
+      )
+      .all(bookId) as unknown as Array<{ readonly item_key: string }>;
+
+    const checkpointed = new Set<number>();
+    for (const row of checkpointRows) {
+      if (row.item_key.startsWith('page:')) {
+        const pageNum = Number(row.item_key.slice('page:'.length));
+        if (Number.isInteger(pageNum) && pageNum >= 1) {
+          checkpointed.add(pageNum);
+        }
+      }
+    }
+
+    if (checkpointed.size === 0) {
+      return checkpointed;
+    }
+
+    const storedPageRows = db
+      .prepare(
+        `SELECT physical_page
+         FROM book_pages
+         WHERE book_id = ? AND layer_type = 'native'`,
+      )
+      .all(bookId) as unknown as Array<{ readonly physical_page: number }>;
+
+    const storedPages = new Set(storedPageRows.map((r) => r.physical_page));
+    const verified = new Set<number>();
+    for (const pageNum of checkpointed) {
+      if (storedPages.has(pageNum)) {
+        verified.add(pageNum);
+      }
+    }
+    return verified;
+  }
+
+  function hasTable(tableName: string): boolean {
+    const row = db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+      )
+      .get(tableName);
+    return row !== undefined;
+  }
+
+  function loadCompletedOcrCheckpoints(
+    bookId: string,
+    restrictToJobId?: string,
+  ): Set<number> {
+    const checkpointRows = (restrictToJobId !== undefined
+      ? db
+          .prepare(
+            `SELECT item_key, payload_json
+               FROM parse_checkpoints
+               WHERE book_id = ? AND job_id = ? AND stage = 'parse'
+                 AND item_key LIKE 'ocr-page:%' AND status = 'completed'`,
+          )
+          .all(bookId, restrictToJobId)
+      : db
+          .prepare(
+            `SELECT item_key, payload_json
+               FROM parse_checkpoints
+               WHERE book_id = ? AND stage = 'parse'
+                 AND item_key LIKE 'ocr-page:%' AND status = 'completed'`,
+          )
+          .all(bookId)) as unknown as Array<{
+      readonly item_key: string;
+      readonly payload_json: string | null;
+    }>;
+
+    if (checkpointRows.length === 0) {
+      return new Set<number>();
+    }
+
+    const storedOcrRows = db
+      .prepare(
+        `SELECT physical_page
+         FROM book_pages
+         WHERE book_id = ? AND layer_type = 'ocr'`,
+      )
+      .all(bookId) as unknown as Array<{ readonly physical_page: number }>;
+    const storedOcrPages = new Set(storedOcrRows.map((r) => r.physical_page));
+
+    const verified = new Set<number>();
+    for (const row of checkpointRows) {
+      const pageNum = Number(row.item_key.slice('ocr-page:'.length));
+      if (!Number.isInteger(pageNum) || pageNum < 1) {
+        continue;
+      }
+      let isSkipped = false;
+      if (row.payload_json) {
+        try {
+          const parsed = JSON.parse(row.payload_json) as { outcome?: unknown };
+          isSkipped = parsed.outcome === 'skipped';
+        } catch {
+          isSkipped = false;
+        }
+      }
+      if (isSkipped || storedOcrPages.has(pageNum)) {
+        verified.add(pageNum);
+      }
+    }
+    return verified;
+  }
+
+  type OcrGateResolution =
+    | {
+        readonly allowed: true;
+        readonly dpi: number;
+        readonly runtime: OcrRuntimeConfig;
+      }
+    | {
+        readonly allowed: false;
+        readonly reason: CapabilityReasonCode;
+      };
+
+  function resolveOcrAvailabilityForBook(bookId: string): OcrGateResolution {
+    if (capabilitiesService) {
+      const runtimeSettings = capabilitiesService.readRuntimeSettings();
+      if (!runtimeSettings.aiEnabled) {
+        return { allowed: false, reason: 'ai_off' };
+      }
+    }
+
+    if (!ocrConfigService || !ocrEngine || !dataDir) {
+      return { allowed: false, reason: 'provider_not_configured' };
+    }
+
+    const ocrState = ocrConfigService.getRuntimeState();
+    if (!ocrState.enabled) {
+      return { allowed: false, reason: 'feature_disabled' };
+    }
+
+    const bookRow = db
+      .prepare(
+        'SELECT allow_outbound_content FROM books WHERE id = ? AND deleted_at IS NULL',
+      )
+      .get(bookId) as { readonly allow_outbound_content: number } | undefined;
+    if (!bookRow || bookRow.allow_outbound_content !== 1) {
+      return { allowed: false, reason: 'book_not_authorized' };
+    }
+
+    if (!ocrState.configured || ocrState.runtime === null) {
+      return { allowed: false, reason: 'provider_not_configured' };
+    }
+
+    return {
+      allowed: true,
+      dpi: ocrState.dpi,
+      runtime: ocrState.runtime,
+    };
+  }
+
+  function recordOcrSkipCheckpoint(
+    task: ActiveTaskHandle,
+    jobId: string,
+    bookId: string,
+    physicalPage: number,
+    reason: CapabilityReasonCode,
+  ): boolean {
+    const nowIso = clock.toIsoString();
+    return withImmediateTransaction(db, () => {
+      if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+        return false;
+      }
+      db.prepare(
+        `INSERT INTO parse_checkpoints (
+           job_id, book_id, stage, item_key, status, payload_json, updated_at
+         )
+         VALUES (?, ?, 'parse', ?, 'completed', ?, ?)
+         ON CONFLICT(book_id, stage, item_key) DO UPDATE SET
+           job_id = excluded.job_id,
+           status = excluded.status,
+           payload_json = excluded.payload_json,
+           updated_at = excluded.updated_at`,
+      ).run(
+        jobId,
+        bookId,
+        `ocr-page:${physicalPage}`,
+        JSON.stringify({ outcome: 'skipped', reason }),
+        nowIso,
+      );
+      return true;
+    });
+  }
+
+  async function runOcrForSinglePage(params: {
+    readonly task: ActiveTaskHandle;
+    readonly bookId: string;
+    readonly jobId: string;
+    readonly physicalPage: number;
+    readonly printedPage: string;
+    readonly dpi: number;
+    readonly runtime: OcrRuntimeConfig;
+  }): Promise<boolean> {
+    const { task, bookId, jobId, physicalPage, printedPage, dpi, runtime } =
+      params;
+    if (!dataDir || !ocrEngine) {
+      return false;
+    }
+
+    const pdfLocation = bookService.resolveActiveBookPdfPath(bookId);
+    const ocrTmpDir = dataDir.resolveRelative(
+      'derived',
+      bookId,
+      'ocr-tmp',
+    ).absolutePath;
+
+    const rasterized = await rasterizePdfPage({
+      pdfPath: pdfLocation.absolutePath,
+      pageNumber: physicalPage,
+      dpi,
+      tempDir: ocrTmpDir,
+      signal: task.controller.signal,
+    });
+
+    if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+      return false;
+    }
+
+    const recognized = await ocrEngine.recognizePage(
+      {
+        imageBytes: rasterized.pngBytes,
+        mimeType: 'image/png',
+        filename: `page-${physicalPage}.png`,
+        imageWidth: rasterized.width,
+        imageHeight: rasterized.height,
+        config: runtime,
+      },
+      task.controller.signal,
+    );
+
+    if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+      return false;
+    }
+
+    const ocrTimestamp = clock.toIsoString();
+    const canWriteWordBoxes = hasTable('book_page_word_boxes');
+
+    return withImmediateTransaction(db, () => {
+      if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+        return false;
+      }
+
+      db.prepare(
+        `INSERT INTO book_pages (
+           book_id, physical_page, layer_type, printed_page,
+           canonical_text, paragraphs_json, has_native_text,
+           char_count, width, height, extracted_at
+         )
+         VALUES (?, ?, 'ocr', ?, ?, ?, 0, ?, ?, ?, ?)
+         ON CONFLICT(book_id, physical_page, layer_type) DO UPDATE SET
+           printed_page = excluded.printed_page,
+           canonical_text = excluded.canonical_text,
+           paragraphs_json = excluded.paragraphs_json,
+           has_native_text = 0,
+           char_count = excluded.char_count,
+           width = excluded.width,
+           height = excluded.height,
+           extracted_at = excluded.extracted_at`,
+      ).run(
+        bookId,
+        physicalPage,
+        printedPage,
+        recognized.canonicalText,
+        JSON.stringify(recognized.paragraphs),
+        recognized.canonicalText.length,
+        recognized.pageWidth,
+        recognized.pageHeight,
+        ocrTimestamp,
+      );
+
+      if (canWriteWordBoxes) {
+        db.prepare(
+          `INSERT INTO book_page_word_boxes (
+             book_id, physical_page, layer_type, word_boxes_json, updated_at
+           )
+           VALUES (?, ?, 'ocr', ?, ?)
+           ON CONFLICT(book_id, physical_page, layer_type) DO UPDATE SET
+             word_boxes_json = excluded.word_boxes_json,
+             updated_at = excluded.updated_at`,
+        ).run(
+          bookId,
+          physicalPage,
+          JSON.stringify(recognized.wordBoxes),
+          ocrTimestamp,
+        );
+      }
+
+      db.prepare(
+        `INSERT INTO parse_checkpoints (
+           job_id, book_id, stage, item_key, status, payload_json, updated_at
+         )
+         VALUES (?, ?, 'parse', ?, 'completed', ?, ?)
+         ON CONFLICT(book_id, stage, item_key) DO UPDATE SET
+           job_id = excluded.job_id,
+           status = excluded.status,
+           payload_json = excluded.payload_json,
+           updated_at = excluded.updated_at`,
+      ).run(
+        jobId,
+        bookId,
+        `ocr-page:${physicalPage}`,
+        JSON.stringify({
+          outcome: 'ocr',
+          engine: runtime.engine,
+          model: recognized.model,
+          wordBoxCount: recognized.wordBoxes.length,
+          charCount: recognized.canonicalText.length,
+        }),
+        ocrTimestamp,
+      );
+
+      return true;
+    });
+  }
+
+  function loadOcrJobTargetPages(jobId: string, bookId: string): number[] {
+    if (hasTable('ocr_job_targets')) {
+      const row = db
+        .prepare(
+          'SELECT target_pages_json FROM ocr_job_targets WHERE job_id = ?',
+        )
+        .get(jobId) as { readonly target_pages_json: string } | undefined;
+      if (row) {
+        const parsed = JSON.parse(row.target_pages_json) as unknown;
+        if (Array.isArray(parsed)) {
+          return parsed.filter(
+            (n): n is number =>
+              typeof n === 'number' && Number.isInteger(n) && n >= 1,
+          );
+        }
+      }
+    }
+    const bookRow = db
+      .prepare('SELECT page_count FROM books WHERE id = ?')
+      .get(bookId) as { readonly page_count: number } | undefined;
+    const count = bookRow?.page_count ?? 0;
+    return Array.from({ length: count }, (_, idx) => idx + 1);
+  }
+
+  function readStoredPrintedPage(bookId: string, physicalPage: number): string {
+    const row = db
+      .prepare(
+        `SELECT printed_page FROM book_pages
+         WHERE book_id = ? AND physical_page = ? AND layer_type = 'native'`,
+      )
+      .get(bookId, physicalPage) as
+      { readonly printed_page: string } | undefined;
+    return row?.printed_page ?? String(physicalPage);
+  }
+
+  function readStoredNativePageMeta(
+    bookId: string,
+    physicalPage: number,
+  ): { readonly hasNativeText: boolean; readonly printedPage: string } | null {
+    const row = db
+      .prepare(
+        `SELECT has_native_text, printed_page FROM book_pages
+         WHERE book_id = ? AND physical_page = ? AND layer_type = 'native'`,
+      )
+      .get(bookId, physicalPage) as
+      | { readonly has_native_text: number; readonly printed_page: string }
+      | undefined;
+    if (!row) {
+      return null;
+    }
+    return {
+      hasNativeText: row.has_native_text === 1,
+      printedPage: row.printed_page,
+    };
+  }
+
+  async function executeOcrJob(
+    task: ActiveTaskHandle,
+    initialRow: AsyncJobRow,
+  ): Promise<void> {
+    const { jobId, bookId, controller } = task;
+    const attempt = initialRow.attempt;
+    const nowIso = clock.toIsoString();
+
+    const targetPages = loadOcrJobTargetPages(jobId, bookId);
+    const completedOcrPages = loadCompletedOcrCheckpoints(bookId, jobId);
+
+    const startedSummary = withImmediateTransaction(db, () => {
+      if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+        return null;
+      }
+      return updateJobRow(jobId, {
+        status: 'running',
+        stage: 'parse',
+        totalPages: targetPages.length,
+        processedPages: completedOcrPages.size,
+        progressPercent: computeParseProgress(
+          completedOcrPages.size,
+          Math.max(1, targetPages.length),
+        ),
+        startedAt: initialRow.started_at ?? nowIso,
+      });
+    });
+
+    if (!startedSummary || !isCurrentAttempt(task)) {
+      return;
+    }
+    sseHub.publish(startedSummary);
+
+    for (const physicalPage of targetPages) {
+      if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+        return;
+      }
+      if (completedOcrPages.has(physicalPage)) {
+        continue;
+      }
+
+      if (hooks?.onBeforePage) {
+        await hooks.onBeforePage({
+          bookId,
+          jobId,
+          physicalPage,
+          attempt,
+          signal: controller.signal,
+        });
+      }
+
+      if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+        return;
+      }
+
+      const gate = resolveOcrAvailabilityForBook(bookId);
+      if (!gate.allowed) {
+        throw new OcrEngineError({
+          category: 'task_failed',
+          code: 'FORBIDDEN',
+          retryable: false,
+          message: `OCR job aborted because OCR is unavailable (${gate.reason}).`,
+        });
+      }
+
+      const printedPage = readStoredPrintedPage(bookId, physicalPage);
+      const committed = await runOcrForSinglePage({
+        task,
+        bookId,
+        jobId,
+        physicalPage,
+        printedPage,
+        dpi: gate.dpi,
+        runtime: gate.runtime,
+      });
+
+      if (!committed || !isCurrentAttempt(task)) {
+        return;
+      }
+
+      completedOcrPages.add(physicalPage);
+      const processedCount = completedOcrPages.size;
+
+      updateAndPublishJob(jobId, {
+        stage: 'parse',
+        processedPages: processedCount,
+        totalPages: targetPages.length,
+        progressPercent: computeParseProgress(
+          processedCount,
+          Math.max(1, targetPages.length),
+        ),
+      });
+
+      hooks?.onPageParsed?.({ bookId, jobId, physicalPage });
+    }
+
+    if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+      return;
+    }
+
+    const finishedAt = clock.toIsoString();
+    const succeededSummary = withImmediateTransaction(db, () => {
+      if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+        return null;
+      }
+      const pages = loadChapterPages(db, bookId);
+      const emptyNative = !pages.some(
+        (page) => page.layerType === 'native' && page.canonicalText.trim(),
+      );
+      if (
+        emptyNative ||
+        db
+          .prepare("SELECT 1 FROM books WHERE id=? AND source_language='other'")
+          .get(bookId)
+      ) {
+        db.prepare(
+          'UPDATE books SET source_language=?, updated_at=? WHERE id=?',
+        ).run(detectBookSourceLanguage(pages), finishedAt, bookId);
+      }
+      if (emptyNative) {
+        const eligible = db
+          .prepare(
+            `SELECT title FROM books WHERE id=?
+          AND EXISTS (SELECT 1 FROM book_chapters WHERE book_id=books.id)
+          AND NOT EXISTS (SELECT 1 FROM book_chapters WHERE book_id=books.id AND source!='fallback')
+          AND NOT EXISTS (SELECT 1 FROM learning_events WHERE book_id=books.id)
+          AND NOT EXISTS (SELECT 1 FROM review_items WHERE book_id=books.id)
+          AND NOT EXISTS (SELECT 1 FROM notes WHERE book_id=books.id AND chapter_id IS NOT NULL)`,
+          )
+          .get(bookId);
+        if (eligible) {
+          const chapters = detectTextChapters(pages, String(eligible.title));
+          if (chapters[0]?.source === 'heuristic') {
+            const fields = classifyChaptersByRules(chapters, pages);
+            const chapterCount = replaceChapters(
+              bookId,
+              chapters,
+              fields,
+              finishedAt,
+            );
+            db.prepare(
+              `UPDATE parse_checkpoints SET payload_json=?,updated_at=? WHERE book_id=? AND stage='chapterize' AND item_key='chapters'`,
+            ).run(
+              JSON.stringify({
+                chapterCount,
+                sectionClassification: {
+                  status: 'skipped',
+                  reason: 'ocr_rebuild',
+                },
+              }),
+              finishedAt,
+              bookId,
+            );
+          }
+        }
+      }
+      return updateJobRow(jobId, {
+        status: 'succeeded',
+        stage: 'parse',
+        processedPages: targetPages.length,
+        totalPages: targetPages.length,
+        progressPercent: 100,
+        errorCode: null,
+        errorMessage: null,
+        finishedAt,
+      });
+    });
+
+    if (succeededSummary) {
+      try {
+        hooks?.onOcrFinished?.({ bookId, layerType: 'ocr' });
+      } catch {
+        // Relocation hook errors must not suppress terminal SSE delivery.
+      }
+      sseHub.publish(succeededSummary);
+    }
+  }
+
+  function replaceChapters(
+    bookId: string,
+    chapters: DetectedChapter[],
+    fields: ReadonlyMap<number, SectionFields>,
+    timestamp: string,
+  ) {
+    // A chapter delete cascades even when the replacement has the same ID.
+    const retained = db
+      .prepare(
+        `SELECT count(*) AS total FROM book_chapters WHERE book_id=:bookId
+       HAVING count(*)>0 AND (
+         EXISTS (SELECT 1 FROM chapter_prep_states WHERE book_id=:bookId AND status NOT IN ('needs_ocr','not_started'))
+         OR EXISTS (SELECT 1 FROM reading_units WHERE book_id=:bookId)
+         OR EXISTS (SELECT 1 FROM knowledge_objects WHERE book_id=:bookId)
+         OR EXISTS (SELECT 1 FROM argument_clusters WHERE book_id=:bookId)
+         OR EXISTS (SELECT 1 FROM questions WHERE book_id=:bookId)
+         OR EXISTS (SELECT 1 FROM learning_sessions WHERE book_id=:bookId)
+         OR EXISTS (SELECT 1 FROM learning_events WHERE book_id=:bookId)
+         OR EXISTS (SELECT 1 FROM chat_threads WHERE book_id=:bookId AND chapter_id IS NOT NULL)
+       )`,
+      )
+      .get({ bookId });
+    if (retained) return Number(retained.total);
+    if (
+      db
+        .prepare('SELECT 1 FROM chapter_prep_states WHERE book_id=?')
+        .get(bookId)
+    ) {
+      db.prepare(
+        "UPDATE books SET prep_status='not_started',prep_denominator_locked=0,active_l2_denominator=0 WHERE id=?",
+      ).run(bookId);
+      db.prepare(
+        "DELETE FROM parse_checkpoints WHERE book_id=? AND stage IN ('prep','qc')",
+      ).run(bookId);
+    }
+    const { fileHash } = bookService.getBook(bookId);
+    // Capture both references immediately before replacement, including edits made while parsing.
+    const progress = db
+      .prepare(
+        `SELECT p.current_chapter_id AS currentId,
+        COALESCE(c.start_physical_page, p.current_physical_page) AS currentPage,
+        json_extract(p.pause_point_json,'$.chapterId') AS pauseId,
+        COALESCE(paused.start_physical_page,json_extract(p.pause_point_json,'$.physicalPage')) AS pausePage
+      FROM reading_progress p
+      LEFT JOIN book_chapters c ON c.id=p.current_chapter_id AND c.book_id=p.book_id
+      LEFT JOIN book_chapters paused ON paused.id=json_extract(p.pause_point_json,'$.chapterId') AND paused.book_id=p.book_id
+      WHERE p.book_id=?`,
+      )
+      .get(bookId);
+    const chapterNotes = db
+      .prepare(
+        `SELECT n.id, n.chapter_id, c.start_physical_page AS page FROM notes n JOIN book_chapters c ON c.id=n.chapter_id WHERE n.book_id=?`,
+      )
+      .all(bookId) as Array<{ id: string; chapter_id: string; page: number }>;
+    db.prepare('DELETE FROM book_chapters WHERE book_id=?').run(bookId);
+    const insert = db.prepare(`INSERT INTO book_chapters (
+      id, book_id, chapter_index, title, level, start_physical_page, end_physical_page,
+      start_printed_page, end_printed_page, source, confidence, created_at,
+      section_kind, kind_source, kind_confidence, kind_disagreement,
+      prep_start_physical_page, prep_end_physical_page
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const ids = new Set<string>();
+    for (const chapter of chapters) {
+      let id = computeDeterministicChapterId(
+        fileHash,
+        chapter.title,
+        chapter.startPhysicalPage,
+      );
+      let suffix = chapter.chapterIndex;
+      while (ids.has(id)) {
+        id = computeDeterministicChapterId(
+          fileHash,
+          `${chapter.title}#${suffix++}`,
+          chapter.startPhysicalPage,
+        );
+      }
+      ids.add(id);
+      const field = fields.get(chapter.chapterIndex) ?? {
+        sectionKind: 'content',
+        kindSource: 'rule',
+        kindConfidence: 0.5,
+        kindDisagreement: false,
+        prepStartPhysicalPage: chapter.startPhysicalPage,
+        prepEndPhysicalPage: chapter.endPhysicalPage,
+      };
+      insert.run(
+        id,
+        bookId,
+        chapter.chapterIndex,
+        chapter.title,
+        chapter.level,
+        chapter.startPhysicalPage,
+        chapter.endPhysicalPage,
+        chapter.startPrintedPage,
+        chapter.endPrintedPage,
+        chapter.source,
+        chapter.confidence,
+        timestamp,
+        field.sectionKind,
+        field.kindSource,
+        field.kindConfidence,
+        field.kindDisagreement ? 1 : 0,
+        field.prepStartPhysicalPage,
+        field.prepEndPhysicalPage,
+      );
+    }
+    const chapterAt = db.prepare(`SELECT id,title FROM book_chapters
+      WHERE book_id=? AND start_physical_page<=? AND end_physical_page>=?
+      ORDER BY (id=?) DESC,level DESC,chapter_index DESC LIMIT 1`);
+    const updateNote = db.prepare('UPDATE notes SET chapter_id=? WHERE id=?');
+    for (const note of chapterNotes) {
+      const chapter = chapterAt.get(
+        bookId,
+        note.page,
+        note.page,
+        note.chapter_id,
+      );
+      if (typeof chapter?.id === 'string') updateNote.run(chapter.id, note.id);
+    }
+    if (!progress) return chapters.length;
+    const { currentPage, currentId, pausePage, pauseId } = progress;
+    if (currentId && typeof currentPage === 'number') {
+      const current = chapterAt.get(
+        bookId,
+        currentPage,
+        currentPage,
+        currentId,
+      );
+      db.prepare(
+        'UPDATE reading_progress SET current_chapter_id=? WHERE book_id=?',
+      ).run(current?.id ?? null, bookId);
+    }
+    if (pauseId && typeof pausePage === 'number') {
+      const paused = chapterAt.get(bookId, pausePage, pausePage, pauseId);
+      db.prepare(
+        `UPDATE reading_progress SET pause_point_json=json_set(pause_point_json,
+        '$.chapterId',?, '$.chapterTitle',?) WHERE book_id=?`,
+      ).run(paused?.id ?? null, paused?.title ?? null, bookId);
+    }
+    return chapters.length;
+  }
+
+  async function executeJob(task: ActiveTaskHandle): Promise<void> {
+    const { jobId, bookId, controller } = task;
+    let opened: Awaited<ReturnType<typeof openPdfDocument>> | null = null;
+
+    try {
+      if (!isCurrentAttempt(task)) {
+        return;
+      }
+
+      const initialRow = readJobRow(jobId);
+      if (
+        !initialRow ||
+        isTerminalJobStatus(initialRow.status) ||
+        !isBookStillActive(bookId)
+      ) {
+        return;
+      }
+
+      if (initialRow.job_type === 'ocr') {
+        await executeOcrJob(task, initialRow);
+        return;
+      }
+
+      const attempt = initialRow.attempt;
+      const nowIso = clock.toIsoString();
+
+      const startedSummary = withImmediateTransaction(db, () => {
+        if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+          return null;
+        }
+        db.prepare(
+          `UPDATE books
+           SET import_status = CASE WHEN import_status = 'readable' THEN 'readable' ELSE 'parsing' END,
+               updated_at = ?
+           WHERE id = ? AND deleted_at IS NULL`,
+        ).run(nowIso, bookId);
+
+        return updateJobRow(jobId, {
+          status: 'running',
+          stage: 'parse',
+          progressPercent: Math.max(10, initialRow.progress_percent),
+          startedAt: initialRow.started_at ?? nowIso,
+        });
+      });
+
+      if (!startedSummary || !isCurrentAttempt(task)) {
+        return;
+      }
+      sseHub.publish(startedSummary);
+
+      const pdfBytes = bookService.readActiveBookPdfBytes(bookId);
+      opened = await openPdfDocument(pdfBytes);
+
+      if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+        return;
+      }
+
+      const overview = await readPdfDocumentOverview(opened.doc);
+      const totalPages = overview.pageCount;
+
+      if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+        return;
+      }
+
+      db.prepare(
+        `UPDATE books SET page_count = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`,
+      ).run(totalPages, clock.toIsoString(), bookId);
+
+      const completedPages = loadCompletedPageCheckpoints(bookId);
+      const completedOcrPages = loadCompletedOcrCheckpoints(bookId);
+      let processedCount = completedPages.size;
+      let didRunOcr = false;
+
+      updateAndPublishJob(jobId, {
+        stage: 'parse',
+        totalPages,
+        processedPages: processedCount,
+        progressPercent: computeParseProgress(processedCount, totalPages),
+      });
+
+      for (
+        let physicalPage = 1;
+        physicalPage <= totalPages;
+        physicalPage += 1
+      ) {
+        if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+          return;
+        }
+
+        let hasNativeText = false;
+        let printedPage =
+          overview.printedPages[physicalPage - 1] ?? String(physicalPage);
+        let didWorkOnPage = false;
+
+        if (completedPages.has(physicalPage)) {
+          const meta = readStoredNativePageMeta(bookId, physicalPage);
+          hasNativeText = meta?.hasNativeText ?? true;
+          printedPage = meta?.printedPage ?? printedPage;
+        } else {
+          if (hooks?.onBeforePage) {
+            await hooks.onBeforePage({
+              bookId,
+              jobId,
+              physicalPage,
+              attempt,
+              signal: controller.signal,
+            });
+          }
+
+          if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+            return;
+          }
+
+          const extracted = await extractNativePdfPage(
+            opened.doc,
+            physicalPage,
+            printedPage,
+          );
+
+          if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+            return;
+          }
+
+          hasNativeText = extracted.hasNativeText;
+          printedPage = extracted.printedPage;
+
+          const pageTimestamp = clock.toIsoString();
+          const pageCommitted = withImmediateTransaction(db, () => {
+            if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+              return false;
+            }
+
+            db.prepare(
+              `INSERT INTO book_pages (
+                 book_id, physical_page, layer_type, printed_page,
+                 canonical_text, paragraphs_json, has_native_text,
+                 char_count, width, height, extracted_at
+               )
+               VALUES (?, ?, 'native', ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(book_id, physical_page, layer_type) DO UPDATE SET
+                 printed_page = excluded.printed_page,
+                 canonical_text = excluded.canonical_text,
+                 paragraphs_json = excluded.paragraphs_json,
+                 has_native_text = excluded.has_native_text,
+                 char_count = excluded.char_count,
+                 width = excluded.width,
+                 height = excluded.height,
+                 extracted_at = excluded.extracted_at`,
+            ).run(
+              bookId,
+              extracted.physicalPage,
+              extracted.printedPage,
+              extracted.canonicalText,
+              JSON.stringify(extracted.paragraphs),
+              extracted.hasNativeText ? 1 : 0,
+              extracted.charCount,
+              extracted.width,
+              extracted.height,
+              pageTimestamp,
+            );
+
+            db.prepare(
+              `INSERT INTO parse_checkpoints (
+                 job_id, book_id, stage, item_key, status, payload_json, updated_at
+               )
+               VALUES (?, ?, 'parse', ?, 'completed', ?, ?)
+               ON CONFLICT(book_id, stage, item_key) DO UPDATE SET
+                 job_id = excluded.job_id,
+                 status = excluded.status,
+                 payload_json = excluded.payload_json,
+                 updated_at = excluded.updated_at`,
+            ).run(
+              jobId,
+              bookId,
+              `page:${extracted.physicalPage}`,
+              JSON.stringify({
+                printedPage: extracted.printedPage,
+                hasNativeText: extracted.hasNativeText,
+                charCount: extracted.charCount,
+              }),
+              pageTimestamp,
+            );
+
+            return true;
+          });
+
+          if (!pageCommitted || !isCurrentAttempt(task)) {
+            return;
+          }
+
+          completedPages.add(physicalPage);
+          processedCount = completedPages.size;
+          didWorkOnPage = true;
+        }
+
+        // Automatic scanned-page OCR when native text layer is empty.
+        if (
+          !hasNativeText &&
+          !completedOcrPages.has(physicalPage) &&
+          ocrConfigService !== undefined &&
+          ocrEngine !== undefined &&
+          dataDir !== undefined
+        ) {
+          const gate = resolveOcrAvailabilityForBook(bookId);
+          if (!gate.allowed) {
+            const skipCommitted = recordOcrSkipCheckpoint(
+              task,
+              jobId,
+              bookId,
+              physicalPage,
+              gate.reason,
+            );
+            if (!skipCommitted || !isCurrentAttempt(task)) {
+              return;
+            }
+            completedOcrPages.add(physicalPage);
+          } else {
+            const ocrCommitted = await runOcrForSinglePage({
+              task,
+              bookId,
+              jobId,
+              physicalPage,
+              printedPage,
+              dpi: gate.dpi,
+              runtime: gate.runtime,
+            });
+            if (!ocrCommitted || !isCurrentAttempt(task)) {
+              return;
+            }
+            completedOcrPages.add(physicalPage);
+            didRunOcr = true;
+          }
+          didWorkOnPage = true;
+        }
+
+        if (!didWorkOnPage) {
+          continue;
+        }
+
+        updateAndPublishJob(jobId, {
+          stage: 'parse',
+          processedPages: processedCount,
+          totalPages,
+          progressPercent: computeParseProgress(processedCount, totalPages),
+        });
+
+        hooks?.onPageParsed?.({ bookId, jobId, physicalPage });
+      }
+
+      if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+        return;
+      }
+
+      // Stage: chapterize
+      updateAndPublishJob(jobId, {
+        stage: 'chapterize',
+        processedPages: totalPages,
+        totalPages,
+        progressPercent: 90,
+      });
+
+      const bookRow = db
+        .prepare('SELECT title FROM books WHERE id = ? AND deleted_at IS NULL')
+        .get(bookId) as { readonly title: string } | undefined;
+      if (!bookRow) {
+        return;
+      }
+
+      const storedPages = loadChapterPages(db, bookId);
+      const detectedChapters = await detectBookChapters({
+        doc: opened.doc,
+        pages: storedPages,
+        bookTitle: bookRow.title,
+      });
+
+      if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+        return;
+      }
+
+      const ruleFields = classifyChaptersByRules(detectedChapters, storedPages);
+      const review = await reviewBookSections({
+        db,
+        gateway: options.gateway,
+        appRoot: options.appRoot,
+        bookId,
+        bookTitle: bookRow.title,
+        chapters: detectedChapters,
+        pages: storedPages,
+        ruleFields,
+        signal: controller.signal,
+      });
+      if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+        return;
+      }
+      const sectionFields =
+        review.status === 'applied'
+          ? applyAiSectionKinds(ruleFields, review.sections)
+          : ruleFields;
+      const sectionClassification =
+        review.status === 'applied'
+          ? { status: 'applied' }
+          : { status: review.status, reason: review.reason };
+      const chapterTimestamp = clock.toIsoString();
+      const succeededSummary = withImmediateTransaction(db, () => {
+        if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+          return null;
+        }
+
+        const chapterCount = replaceChapters(
+          bookId,
+          detectedChapters,
+          sectionFields,
+          chapterTimestamp,
+        );
+
+        db.prepare(
+          `INSERT INTO parse_checkpoints (
+             job_id, book_id, stage, item_key, status, payload_json, updated_at
+           )
+           VALUES (?, ?, 'chapterize', 'chapters', 'completed', ?, ?)
+           ON CONFLICT(book_id, stage, item_key) DO UPDATE SET
+             job_id = excluded.job_id,
+             status = excluded.status,
+             payload_json = excluded.payload_json,
+             updated_at = excluded.updated_at`,
+        ).run(
+          jobId,
+          bookId,
+          JSON.stringify({ chapterCount, sectionClassification }),
+          chapterTimestamp,
+        );
+
+        db.prepare(
+          `UPDATE books
+           SET import_status = 'readable',
+               source_language = ?,
+               page_count = ?,
+               updated_at = ?
+           WHERE id = ? AND deleted_at IS NULL`,
+        ).run(
+          detectBookSourceLanguage(storedPages),
+          totalPages,
+          chapterTimestamp,
+          bookId,
+        );
+
+        return updateJobRow(jobId, {
+          status: 'succeeded',
+          stage: 'chapterize',
+          processedPages: totalPages,
+          totalPages,
+          progressPercent: 100,
+          errorCode: null,
+          errorMessage: null,
+          finishedAt: chapterTimestamp,
+        });
+      });
+
+      if (succeededSummary) {
+        if (didRunOcr) {
+          try {
+            hooks?.onOcrFinished?.({ bookId, layerType: 'ocr' });
+          } catch {
+            // Relocation hook errors must not suppress terminal SSE delivery.
+          }
+        }
+        sseHub.publish(succeededSummary);
+        try {
+          hooks?.onParseFinished?.({ bookId });
+        } catch {
+          return;
+        }
+      }
+    } catch (error) {
+      if (shuttingDown || task.mode === 'shutdown') {
+        // Leave job in running/retrying state so next startup recovers cleanly from checkpoints.
+        return;
+      }
+
+      // Only mutate DB status if this attempt is still the authorized attempt for jobId.
+      // A superseded/canceled attempt must NEVER overwrite a newer retrying/running job.
+      const stillOwnsAttempt =
+        activeTasks.get(jobId)?.attemptToken === task.attemptToken &&
+        activeAttemptTokenByJob.get(jobId) === task.attemptToken;
+      if (!stillOwnsAttempt) {
+        return;
+      }
+
+      if (task.mode === 'cancel' || controller.signal.aborted) {
+        if (isBookStillActive(bookId)) {
+          const canceledSummary = withImmediateTransaction(db, () => {
+            const current = readJobRow(jobId);
+            if (!current || current.status === 'canceled') {
+              return null;
+            }
+            const canceledAt = clock.toIsoString();
+            // OCR jobs only enrich/rebuild the 'ocr' layer and must never overwrite books.import_status.
+            if (current.job_type !== 'ocr') {
+              db.prepare(
+                `UPDATE books
+                 SET import_status = CASE WHEN import_status = 'readable' THEN 'readable' ELSE 'parse_canceled' END,
+                     updated_at = ?
+                 WHERE id = ? AND deleted_at IS NULL`,
+              ).run(canceledAt, bookId);
+            }
+            return updateJobRow(jobId, {
+              status: 'canceled',
+              finishedAt: canceledAt,
+            });
+          });
+          if (canceledSummary) {
+            sseHub.publish(canceledSummary);
+          }
+        }
+        return;
+      }
+
+      if (!isBookStillActive(bookId)) {
+        return;
+      }
+
+      const failedAt = clock.toIsoString();
+      const rawMessage =
+        error instanceof Error ? error.message : 'PDF parsing failed.';
+      const message = redactor ? redactor.redact(rawMessage) : rawMessage;
+      const errorCode =
+        error instanceof OcrEngineError ? error.code : 'TASK_FAILED';
+
+      const failedSummary = withImmediateTransaction(db, () => {
+        const current = readJobRow(jobId);
+        if (!current || !isBookStillActive(bookId)) {
+          return null;
+        }
+        // OCR jobs only enrich/rebuild the 'ocr' layer and must never overwrite books.import_status.
+        if (current.job_type !== 'ocr') {
+          db.prepare(
+            `UPDATE books
+             SET import_status = CASE WHEN import_status = 'readable' THEN 'readable' ELSE 'parse_failed' END,
+                 updated_at = ?
+             WHERE id = ? AND deleted_at IS NULL`,
+          ).run(failedAt, bookId);
+        }
+
+        return updateJobRow(jobId, {
+          status: 'failed',
+          errorCode,
+          errorMessage: message,
+          finishedAt: failedAt,
+        });
+      });
+
+      if (failedSummary) {
+        sseHub.publish(failedSummary);
+      }
+    } finally {
+      if (opened !== null) {
+        try {
+          await opened.destroy();
+        } catch {
+          // Ignore destroy errors during teardown/abort.
+        }
+      }
+      if (activeTasks.get(jobId)?.attemptToken === task.attemptToken) {
+        activeTasks.delete(jobId);
+      }
+      if (activeAttemptTokenByJob.get(jobId) === task.attemptToken) {
+        activeAttemptTokenByJob.delete(jobId);
+      }
+      if (!shuttingDown) {
+        if (pendingRestarts.delete(jobId)) {
+          scheduleJob(jobId);
+        }
+        pumpQueue();
+      }
+    }
+  }
+
+  function pumpQueue(): void {
+    if (shuttingDown) {
+      return;
+    }
+
+    while (activeTasks.size < maxConcurrency && pendingQueue.length > 0) {
+      const nextJobId = pendingQueue.shift()!;
+      scheduledSet.delete(nextJobId);
+
+      if (activeTasks.has(nextJobId)) {
+        pendingRestarts.add(nextJobId);
+        continue;
+      }
+      const row = readJobRow(nextJobId);
+      if (
+        !row ||
+        isTerminalJobStatus(row.status) ||
+        !isBookStillActive(row.book_id)
+      ) {
+        continue;
+      }
+
+      const attemptToken = ++nextAttemptToken;
+      activeAttemptTokenByJob.set(nextJobId, attemptToken);
+      const task: ActiveTaskHandle = {
+        jobId: nextJobId,
+        bookId: row.book_id,
+        attemptToken,
+        controller: new AbortController(),
+        mode: 'run',
+        promise: Promise.resolve(),
+      };
+      activeTasks.set(nextJobId, task);
+      task.promise = executeJob(task);
+    }
+  }
+
+  function scheduleJob(jobId: string): void {
+    if (shuttingDown) {
+      return;
+    }
+    if (activeTasks.has(jobId)) {
+      pendingRestarts.add(jobId);
+      return;
+    }
+    if (scheduledSet.has(jobId)) {
+      return;
+    }
+    scheduledSet.add(jobId);
+    pendingQueue.push(jobId);
+    setImmediate(() => {
+      pumpQueue();
+    });
+  }
+
+  function enqueueParseJob(bookId: string): ParseJobSummary {
+    const jobId = `job_${randomBytes(8).toString('hex')}`;
+    const nowIso = clock.toIsoString();
+
+    function insertJob() {
+      db.prepare(
+        `INSERT INTO async_jobs (
+           id, job_type, book_id, status, stage, progress_percent,
+           processed_pages, total_pages, attempt, created_at, updated_at
+         )
+         VALUES (?, 'pdf_parse', ?, 'queued', 'upload', 5, 0, 0, 1, ?, ?)`,
+      ).run(jobId, bookId, nowIso, nowIso);
+
+      db.prepare(
+        `INSERT INTO parse_checkpoints (
+           job_id, book_id, stage, item_key, status, payload_json, updated_at
+         )
+         VALUES (?, ?, 'upload', 'original', 'completed', NULL, ?)
+         ON CONFLICT(book_id, stage, item_key) DO UPDATE SET
+           job_id = excluded.job_id,
+           status = excluded.status,
+           updated_at = excluded.updated_at`,
+      ).run(jobId, bookId, nowIso);
+
+      db.prepare(
+        `UPDATE books
+         SET import_status = 'parsing', updated_at = ?
+         WHERE id = ? AND deleted_at IS NULL`,
+      ).run(nowIso, bookId);
+    }
+    // A trash restore owns the transaction through checkpoint reset and enqueue.
+    if (db.isTransaction) insertJob();
+    else withImmediateTransaction(db, insertJob);
+
+    const created = mapJobRow(readJobRow(jobId)!);
+    scheduleJob(jobId);
+    return created;
+  }
+
+  function enqueueOcrJob(
+    bookId: string,
+    requestedPages?: readonly number[],
+  ): TriggerBookOcrResponse {
+    const book = bookService.getBook(bookId);
+
+    const gate = resolveOcrAvailabilityForBook(bookId);
+    if (!gate.allowed) {
+      if (gate.reason === 'provider_not_configured') {
+        throw new OcrServiceError({
+          statusCode: 400,
+          code: 'VALIDATION_ERROR',
+          category: 'network',
+          message:
+            'OCR provider is not configured (provider_not_configured). Configure baseUrl and apiKey first.',
+        });
+      }
+      throw new OcrServiceError({
+        statusCode: 403,
+        code: 'FORBIDDEN',
+        category: 'auth',
+        message: `OCR is currently unavailable for this book (${gate.reason}).`,
+      });
+    }
+
+    if (book.pageCount <= 0) {
+      throw new OcrServiceError({
+        statusCode: 409,
+        code: 'SUBMISSION_CONFLICT',
+        message:
+          'Book has not completed initial page count extraction yet. Wait for PDF parsing to finish before running OCR.',
+      });
+    }
+
+    let targetPages: number[];
+    if (requestedPages !== undefined) {
+      if (requestedPages.length === 0) {
+        throw new OcrServiceError({
+          statusCode: 400,
+          code: 'VALIDATION_ERROR',
+          message: 'Field "pages" must not be empty when specified.',
+        });
+      }
+      const unique = new Set<number>();
+      for (const page of requestedPages) {
+        if (
+          typeof page !== 'number' ||
+          !Number.isInteger(page) ||
+          page < 1 ||
+          page > book.pageCount
+        ) {
+          throw new OcrServiceError({
+            statusCode: 400,
+            code: 'VALIDATION_ERROR',
+            message: `Invalid page number "${String(page)}": expected an integer between 1 and ${book.pageCount}.`,
+          });
+        }
+        unique.add(page);
+      }
+      targetPages = Array.from(unique).sort((a, b) => a - b);
+    } else {
+      targetPages = Array.from({ length: book.pageCount }, (_, idx) => idx + 1);
+    }
+
+    const jobId = `job_${randomBytes(8).toString('hex')}`;
+    const nowIso = clock.toIsoString();
+
+    withImmediateTransaction(db, () => {
+      if (!isBookStillActive(bookId)) {
+        throw new LibraryServiceError({
+          statusCode: 404,
+          code: 'NOT_FOUND',
+          message: `Book not found or deleted: ${bookId}`,
+        });
+      }
+
+      const activeJob = db
+        .prepare(
+          `SELECT id, job_type, status
+           FROM async_jobs
+           WHERE book_id = ?
+             AND job_type IN ('pdf_parse', 'ocr')
+             AND status IN ('queued', 'running', 'retrying')
+           LIMIT 1`,
+        )
+        .get(bookId) as
+        | {
+            readonly id: string;
+            readonly job_type: AsyncJobType;
+            readonly status: JobStatus;
+          }
+        | undefined;
+      if (activeJob) {
+        throw new OcrServiceError({
+          statusCode: 409,
+          code: 'SUBMISSION_CONFLICT',
+          message: `Cannot start OCR while another "${activeJob.job_type}" job (${activeJob.id}, status: ${activeJob.status}) is already active for this book.`,
+        });
+      }
+
+      db.prepare(
+        `INSERT INTO async_jobs (
+           id, job_type, book_id, status, stage, progress_percent,
+           processed_pages, total_pages, attempt, created_at, updated_at
+         )
+         VALUES (?, 'ocr', ?, 'queued', 'parse', 5, 0, ?, 1, ?, ?)`,
+      ).run(jobId, bookId, targetPages.length, nowIso, nowIso);
+
+      if (hasTable('ocr_job_targets')) {
+        db.prepare(
+          `INSERT INTO ocr_job_targets (job_id, book_id, target_pages_json, created_at)
+           VALUES (?, ?, ?, ?)`,
+        ).run(jobId, bookId, JSON.stringify(targetPages), nowIso);
+      }
+
+      const deleteCheckpoint = db.prepare(
+        `DELETE FROM parse_checkpoints
+         WHERE book_id = ? AND stage = 'parse' AND item_key = ?`,
+      );
+      for (const page of targetPages) {
+        deleteCheckpoint.run(bookId, `ocr-page:${page}`);
+      }
+    });
+
+    const created = mapJobRow(readJobRow(jobId)!);
+    scheduleJob(jobId);
+    return {
+      bookId,
+      targetPages,
+      job: created,
+    };
+  }
+
+  function cancelJob(jobId: string): JobResponse {
+    const row = readJobRow(jobId);
+    if (!row) {
+      throw new LibraryServiceError({
+        statusCode: 404,
+        code: 'NOT_FOUND',
+        message: `Parse job not found: ${jobId}`,
+      });
+    }
+
+    if (row.status === 'canceled') {
+      return getJobSnapshot(jobId);
+    }
+
+    if (row.status === 'succeeded' || row.status === 'failed') {
+      throw new LibraryServiceError({
+        statusCode: 409,
+        code: 'SUBMISSION_CONFLICT',
+        message: `Cannot cancel job in terminal state "${row.status}".`,
+      });
+    }
+
+    // Remove from pending queue / pending restarts if not started yet.
+    pendingRestarts.delete(jobId);
+    const pendingIdx = pendingQueue.indexOf(jobId);
+    if (pendingIdx !== -1) {
+      pendingQueue.splice(pendingIdx, 1);
+      scheduledSet.delete(jobId);
+    }
+
+    // Invalidate active execution token before mutating DB and aborting the controller.
+    activeAttemptTokenByJob.delete(jobId);
+    const active = activeTasks.get(jobId);
+    if (active) {
+      active.mode = 'cancel';
+      active.controller.abort();
+    }
+
+    const canceledAt = clock.toIsoString();
+    const canceledSummary = withImmediateTransaction(db, () => {
+      // OCR jobs only enrich/rebuild the 'ocr' layer and must never overwrite books.import_status.
+      if (row.job_type !== 'ocr') {
+        db.prepare(
+          `UPDATE books
+           SET import_status = CASE WHEN import_status = 'readable' THEN 'readable' ELSE 'parse_canceled' END,
+               updated_at = ?
+           WHERE id = ? AND deleted_at IS NULL`,
+        ).run(canceledAt, row.book_id);
+      }
+
+      return updateJobRow(jobId, {
+        status: 'canceled',
+        finishedAt: canceledAt,
+      });
+    });
+
+    if (canceledSummary) {
+      sseHub.publish(canceledSummary);
+    }
+
+    return getJobSnapshot(jobId);
+  }
+
+  function cancelJobsForBook(bookId: string): void {
+    // Cancel pending queue entries for this book.
+    for (let i = pendingQueue.length - 1; i >= 0; i -= 1) {
+      const candidateJobId = pendingQueue[i]!;
+      const row = readJobRow(candidateJobId);
+      if (row && row.book_id === bookId) {
+        pendingQueue.splice(i, 1);
+        scheduledSet.delete(candidateJobId);
+        pendingRestarts.delete(candidateJobId);
+        activeAttemptTokenByJob.delete(candidateJobId);
+      }
+    }
+
+    for (const candidateJobId of [...pendingRestarts]) {
+      const row = readJobRow(candidateJobId);
+      if (row && row.book_id === bookId) {
+        pendingRestarts.delete(candidateJobId);
+        activeAttemptTokenByJob.delete(candidateJobId);
+      }
+    }
+
+    // Invalidate and abort any running task for this book.
+    for (const task of activeTasks.values()) {
+      if (task.bookId === bookId) {
+        activeAttemptTokenByJob.delete(task.jobId);
+        pendingRestarts.delete(task.jobId);
+        task.mode = 'cancel';
+        task.controller.abort();
+      }
+    }
+
+    if (!hasAsyncJobsTable()) {
+      return;
+    }
+
+    const canceledAt = clock.toIsoString();
+    const canceledSummaries = withImmediateTransaction(db, () => {
+      // Never leave a soft-deleted / canceled book stuck in 'uploading' or 'parsing'.
+      db.prepare(
+        `UPDATE books
+         SET import_status = 'parse_canceled',
+             updated_at = ?
+         WHERE id = ? AND import_status IN ('uploading', 'parsing')`,
+      ).run(canceledAt, bookId);
+
+      const nonTerminalRows = db
+        .prepare(
+          `SELECT id FROM async_jobs
+           WHERE book_id = ? AND job_type IN ('pdf_parse','ocr') AND status IN ('queued', 'running', 'retrying')`,
+        )
+        .all(bookId) as unknown as Array<{ readonly id: string }>;
+
+      const summaries: ParseJobSummary[] = [];
+      for (const jobRow of nonTerminalRows) {
+        activeAttemptTokenByJob.delete(jobRow.id);
+        pendingRestarts.delete(jobRow.id);
+        const updated = updateJobRow(jobRow.id, {
+          status: 'canceled',
+          finishedAt: canceledAt,
+        });
+        if (updated) {
+          summaries.push(updated);
+        }
+      }
+      return summaries;
+    });
+
+    for (const summary of canceledSummaries) {
+      sseHub.publish(summary);
+    }
+  }
+
+  function retryJob(jobId: string): JobResponse {
+    const row = readJobRow(jobId);
+    if (!row) {
+      throw new LibraryServiceError({
+        statusCode: 404,
+        code: 'NOT_FOUND',
+        message: `Parse job not found: ${jobId}`,
+      });
+    }
+
+    if (row.status !== 'failed' && row.status !== 'canceled') {
+      throw new LibraryServiceError({
+        statusCode: 409,
+        code: 'SUBMISSION_CONFLICT',
+        message: `Only failed or canceled jobs can be retried (current status: "${row.status}").`,
+      });
+    }
+
+    if (!isBookStillActive(row.book_id)) {
+      throw new LibraryServiceError({
+        statusCode: 404,
+        code: 'NOT_FOUND',
+        message: `Book not found or deleted: ${row.book_id}`,
+      });
+    }
+
+    const nowIso = clock.toIsoString();
+    const completedPages =
+      row.job_type === 'ocr'
+        ? loadCompletedOcrCheckpoints(row.book_id, jobId).size
+        : loadCompletedPageCheckpoints(row.book_id).size;
+
+    const updated = withImmediateTransaction(db, () => {
+      const conflictingJob = db
+        .prepare(
+          `SELECT id, job_type, status
+           FROM async_jobs
+           WHERE book_id = ?
+             AND id != ?
+             AND job_type IN ('pdf_parse', 'ocr')
+             AND status IN ('queued', 'running', 'retrying')
+           LIMIT 1`,
+        )
+        .get(row.book_id, jobId) as
+        | {
+            readonly id: string;
+            readonly job_type: AsyncJobType;
+            readonly status: JobStatus;
+          }
+        | undefined;
+      if (conflictingJob) {
+        throw new LibraryServiceError({
+          statusCode: 409,
+          code: 'SUBMISSION_CONFLICT',
+          message: `Cannot retry job while another "${conflictingJob.job_type}" job (${conflictingJob.id}, status: ${conflictingJob.status}) is already active for this book.`,
+        });
+      }
+
+      // Reserve a fresh token so any still-tearing-down previous attempt can never claim ownership.
+      activeAttemptTokenByJob.set(jobId, ++nextAttemptToken);
+
+      db.prepare(
+        `UPDATE async_jobs
+         SET status = 'retrying',
+             attempt = attempt + 1,
+             processed_pages = ?,
+             error_code = NULL,
+             error_message = NULL,
+             finished_at = NULL,
+             updated_at = ?
+         WHERE id = ?`,
+      ).run(completedPages, nowIso, jobId);
+
+      if (row.job_type !== 'ocr') {
+        db.prepare(
+          `UPDATE books
+           SET import_status = CASE WHEN import_status = 'readable' THEN 'readable' ELSE 'parsing' END,
+               updated_at = ?
+           WHERE id = ? AND deleted_at IS NULL`,
+        ).run(nowIso, row.book_id);
+      }
+
+      return readJobRow(jobId)!;
+    });
+
+    sseHub.publish(mapJobRow(updated));
+    scheduleJob(jobId);
+    return getJobSnapshot(jobId);
+  }
+
+  function recoverInterruptedJobs(): number {
+    if (!hasAsyncJobsTable()) {
+      return 0;
+    }
+
+    const rows = db
+      .prepare(
+        `SELECT j.id, j.job_type, j.status, j.book_id
+         FROM async_jobs j
+         INNER JOIN books b ON b.id = j.book_id
+         WHERE j.job_type IN ('pdf_parse', 'ocr')
+           AND b.deleted_at IS NULL
+           AND j.status IN ('queued', 'running', 'retrying')
+         ORDER BY j.created_at ASC, j.rowid ASC`,
+      )
+      .all() as unknown as Array<{
+      readonly id: string;
+      readonly job_type: AsyncJobType;
+      readonly status: JobStatus;
+      readonly book_id: string;
+    }>;
+
+    const nowIso = clock.toIsoString();
+    for (const row of rows) {
+      if (row.status === 'running') {
+        const completedPages =
+          row.job_type === 'ocr'
+            ? loadCompletedOcrCheckpoints(row.book_id, row.id).size
+            : loadCompletedPageCheckpoints(row.book_id).size;
+        db.prepare(
+          `UPDATE async_jobs
+           SET status = 'retrying',
+               attempt = attempt + 1,
+               processed_pages = ?,
+               updated_at = ?
+           WHERE id = ?`,
+        ).run(completedPages, nowIso, row.id);
+      }
+      scheduleJob(row.id);
+    }
+
+    return rows.length;
+  }
+
+  async function shutdown(): Promise<void> {
+    shuttingDown = true;
+    pendingQueue.length = 0;
+    scheduledSet.clear();
+    pendingRestarts.clear();
+    activeAttemptTokenByJob.clear();
+    sseHub.closeAll();
+
+    const inFlightPromises: Promise<void>[] = [];
+    for (const task of activeTasks.values()) {
+      task.mode = 'shutdown';
+      task.controller.abort();
+      inFlightPromises.push(task.promise);
+    }
+
+    if (inFlightPromises.length > 0) {
+      await Promise.allSettled(inFlightPromises);
+    }
+  }
+
+  return {
+    enqueueParseJob,
+    enqueueOcrJob,
+    getJobSnapshot,
+    getLatestJobForBook,
+    cancelJob,
+    cancelJobsForBook,
+    retryJob,
+    recoverInterruptedJobs,
+    shutdown,
+  };
+}
+
+export type ParseJobQueue = ReturnType<typeof createParseJobQueue>;

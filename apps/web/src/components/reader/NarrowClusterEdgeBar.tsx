@@ -1,0 +1,65 @@
+import type { BookChapterSummary, QuoteAnchor } from '@qiandu/shared';
+import {
+  clusterTrackAriaLabel,
+  clusterTrackTitle,
+} from './cluster-track-copy.ts';
+import { chapterEdgeGeometry } from './cluster-track-geometry.ts';
+import type { ClusterTracks } from './OuterClusterTrack.tsx';
+
+export function NarrowClusterEdgeBar({
+  tracks,
+  chapter,
+  currentPage,
+  pageLength,
+}: {
+  tracks: ClusterTracks;
+  chapter: BookChapterSummary;
+  currentPage: number;
+  pageLength: (anchor: QuoteAnchor) => number;
+}) {
+  const { segments, triangle } = chapterEdgeGeometry(
+    tracks.ranges,
+    chapter,
+    currentPage,
+    pageLength,
+  );
+  if (!segments.length) return null;
+  return (
+    <nav
+      aria-label="本章论证簇进度"
+      className="fixed right-0 top-[12dvh] z-20 h-[76dvh] w-[4px] bg-[var(--qiandu-border)] md:hidden"
+    >
+      {segments.map((segment) => (
+        <button
+          key={segment.questionId}
+          type="button"
+          data-cluster-edge={segment.questionId}
+          data-cluster-number={segment.clusterNumber}
+          title={clusterTrackTitle(segment.clusterNumber)}
+          aria-label={clusterTrackAriaLabel(segment.clusterNumber)}
+          onClick={() => tracks.select(segment)}
+          style={{
+            top: `${100 * segment.topFraction}%`,
+            height: `${100 * (segment.bottomFraction - segment.topFraction)}%`,
+          }}
+          className="absolute right-0 flex min-h-1 w-5 justify-end pb-px"
+        >
+          <span
+            className={`w-[4px] rounded-full ${segment.isCurrentActive ? 'bg-[var(--qiandu-accent)]' : 'bg-[var(--qiandu-sage)]/75'}`}
+          />
+          <span
+            data-cluster-badge={segment.clusterNumber}
+            className="pointer-events-none absolute right-2 top-0 inline-flex -translate-y-1/2 items-center whitespace-nowrap rounded-full border border-[var(--qiandu-accent)] bg-[var(--qiandu-tint)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--qiandu-accent)] shadow-sm"
+          >
+            簇 {segment.clusterNumber}
+          </span>
+        </button>
+      ))}
+      <span
+        aria-hidden
+        className="pointer-events-none absolute right-1 -translate-y-1/2 border-y-[5px] border-l-[6px] border-y-transparent border-l-[var(--qiandu-accent)]"
+        style={{ top: `${triangle * 100}%` }}
+      />
+    </nav>
+  );
+}

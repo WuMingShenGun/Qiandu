@@ -1,0 +1,241 @@
+import { describe, expect, it } from 'vitest';
+import {
+  classifyPageFeature,
+  classifySectionKind,
+  computeChapterPrepRanges,
+} from './section-classifier.ts';
+
+function chapter(
+  chapterIndex: number,
+  level: number,
+  startPhysicalPage: number,
+  endPhysicalPage: number,
+  source: 'outline' | 'heuristic' | 'fallback' = 'outline',
+) {
+  return {
+    chapterIndex,
+    level,
+    startPhysicalPage,
+    endPhysicalPage,
+    source,
+  };
+}
+
+function page(physicalPage: number, canonicalText: string) {
+  return { physicalPage, canonicalText };
+}
+
+describe('section classifier rules', () => {
+  it.each([
+    ['前言', 'content'],
+    ['序', 'content'],
+    ['序言', 'content'],
+    ['引言', 'content'],
+    ['后记', 'content'],
+    ['Preface', 'content'],
+    ['Foreword', 'content'],
+    ['Introduction', 'content'],
+    ['Epilogue', 'content'],
+    ['Afterword', 'content'],
+    ['推荐序', 'front_matter'],
+    ['译者序', 'front_matter'],
+    ['出版说明', 'front_matter'],
+    ['内容简介', 'front_matter'],
+    ['版权', 'front_matter'],
+    ['封面', 'front_matter'],
+    ['书名', 'front_matter'],
+    ["Translator's Preface", 'front_matter'],
+    ["Publisher's Note", 'front_matter'],
+    ['About the Book', 'front_matter'],
+    ['Copyright', 'front_matter'],
+    ['Cover', 'front_matter'],
+    ['Title Page', 'front_matter'],
+    ['致谢', 'back_matter'],
+    ['年表', 'back_matter'],
+    ['参考文献', 'back_matter'],
+    ['参考数据', 'back_matter'],
+    ['尾注', 'back_matter'],
+    ['注释', 'back_matter'],
+    ['索引', 'back_matter'],
+    ['Acknowledgments', 'back_matter'],
+    ['Chronology', 'back_matter'],
+    ['References', 'back_matter'],
+    ['Endnotes', 'back_matter'],
+    ['Index', 'back_matter'],
+    ['目录', 'toc'],
+    ['Contents', 'toc'],
+    ['Table of Contents', 'toc'],
+  ])('classifies title %s as %s', (title, kind) => {
+    expect(classifySectionKind({ title })).toMatchObject({ kind });
+    expect(classifySectionKind({ title }).confidence).toBeGreaterThan(0.5);
+  });
+
+  it('defaults unlisted titles to content with lower confidence', () => {
+    expect(classifySectionKind({ title: '第一部分 认知革命' })).toEqual({
+      kind: 'content',
+      confidence: 0.5,
+    });
+    expect(classifySectionKind({ title: 'Chapter 3 Memory' })).toEqual({
+      kind: 'content',
+      confidence: 0.5,
+    });
+  });
+
+  it('uses short-page publication features when the title is not decisive', () => {
+    const copyrightText =
+      'ISBN 978-7-5426-1234-5\n图书在版编目（CIP）数据\n开本：787×1092 1/16\n印次：2021年3月第3次印刷\n定价：68.00元\n© 2020 作者';
+    expect(classifyPageFeature(copyrightText)).toBe('copyright');
+    expect(
+      classifySectionKind({
+        title: 'Page 4',
+        pageTexts: [copyrightText],
+      }),
+    ).toEqual({ kind: 'front_matter', confidence: 0.8 });
+    expect(
+      classifySectionKind({
+        title: 'Page 3',
+        pageTexts: [
+          '目录\n第一章 认知革命 ........ 1\n第二章 农业革命 ........ 25',
+        ],
+      }),
+    ).toEqual({ kind: 'toc', confidence: 0.8 });
+  });
+
+  it('does not treat a long content page that mentions publication details as copyright', () => {
+    const text = '定价策略与印刷成本之间的关系是本章讨论的核心问题。'.repeat(
+      30,
+    );
+    expect(classifyPageFeature(text)).toBeNull();
+    expect(
+      classifySectionKind({ title: 'Chapter 4', pageTexts: [text] }),
+    ).toEqual({
+      kind: 'content',
+      confidence: 0.5,
+    });
+  });
+
+  it('detects copyright pages by each listed feature and English rights notices', () => {
+    for (const line of [
+      'ISBN 978-0-123456-78-9',
+      'CIP 核字（2020）第12345号',
+      '定价：45.00元',
+      '开本：880mm×1230mm',
+      '印次：第2次印刷',
+      '© 2019 Example Press',
+      'All rights reserved.',
+    ]) {
+      expect(classifyPageFeature(line)).toBe('copyright');
+    }
+  });
+
+  it('detects table of contents pages by an English heading or repeated dot leaders', () => {
+    expect(
+      classifyPageFeature('Contents\n1. Memory ...... 3\n2. Review ...... 17'),
+    ).toBe('toc');
+    expect(
+      classifyPageFeature(
+        'Chapter One Memory .... 1\nChapter Two Review .... 19\nChapter Three Forgetting .... 41',
+      ),
+    ).toBe('toc');
+  });
+});
+
+describe('chapter own-page ranges', () => {
+  it('gives a parent only the pages before its first child and leaves leaves unchanged', () => {
+    const chapters = [
+      chapter(0, 1, 4, 9, 'outline'),
+      chapter(1, 2, 6, 7, 'outline'),
+      chapter(2, 2, 8, 9, 'outline'),
+      chapter(3, 1, 10, 11, 'outline'),
+    ];
+    const ranges = computeChapterPrepRanges(chapters, []);
+    expect(ranges.get(0)).toEqual({
+      prepStartPhysicalPage: 4,
+      prepEndPhysicalPage: 5,
+    });
+    expect(ranges.get(1)).toEqual({
+      prepStartPhysicalPage: 6,
+      prepEndPhysicalPage: 7,
+    });
+    expect(ranges.get(2)).toEqual({
+      prepStartPhysicalPage: 8,
+      prepEndPhysicalPage: 9,
+    });
+    expect(ranges.get(3)).toEqual({
+      prepStartPhysicalPage: 10,
+      prepEndPhysicalPage: 11,
+    });
+  });
+
+  it('marks a parent with no own pages as having a null range', () => {
+    const chapters = [
+      chapter(0, 1, 4, 9, 'outline'),
+      chapter(1, 2, 4, 6, 'outline'),
+      chapter(2, 2, 7, 9, 'outline'),
+    ];
+    const ranges = computeChapterPrepRanges(chapters, []);
+    expect(ranges.get(0)).toEqual({
+      prepStartPhysicalPage: null,
+      prepEndPhysicalPage: null,
+    });
+    expect(ranges.get(1)).toEqual({
+      prepStartPhysicalPage: 4,
+      prepEndPhysicalPage: 6,
+    });
+  });
+
+  it('trims copyright and table-of-contents pages from fallback chunk ranges', () => {
+    const chapters = [chapter(0, 1, 1, 6, 'fallback')];
+    const pages = [
+      page(1, '封面'),
+      page(2, 'ISBN 978-0-123456-78-9\n定价：68.00元'),
+      page(3, '目录\n第一章 .... 1\n第二章 .... 9'),
+      page(4, 'Active recall strengthens memory.'),
+      page(5, 'Spaced reviews reduce forgetting.'),
+      page(6, '© 2020 Example Press'),
+    ];
+    expect(computeChapterPrepRanges(chapters, pages).get(0)).toEqual({
+      prepStartPhysicalPage: 1,
+      prepEndPhysicalPage: 5,
+    });
+  });
+
+  it('keeps interior excluded pages inside the recorded range for input filtering', () => {
+    const chapters = [chapter(0, 1, 1, 5, 'fallback')];
+    const pages = [
+      page(1, 'Active recall strengthens memory.'),
+      page(2, 'ISBN 978-0-123456-78-9'),
+      page(3, '目录\nChapter 1 .... 1'),
+      page(4, 'Spaced reviews reduce forgetting.'),
+      page(5, 'Feedback corrects errors.'),
+    ];
+    expect(computeChapterPrepRanges(chapters, pages).get(0)).toEqual({
+      prepStartPhysicalPage: 1,
+      prepEndPhysicalPage: 5,
+    });
+  });
+
+  it('produces a null range when every page of a fallback chunk is excluded', () => {
+    const chapters = [chapter(0, 1, 1, 2, 'fallback')];
+    const pages = [
+      page(1, 'ISBN 978-0-123456-78-9\n定价：68.00元'),
+      page(2, '目录\n第一章 .... 1\n第二章 .... 9'),
+    ];
+    expect(computeChapterPrepRanges(chapters, pages).get(0)).toEqual({
+      prepStartPhysicalPage: null,
+      prepEndPhysicalPage: null,
+    });
+  });
+
+  it('does not drop publication pages from outline chapters', () => {
+    const chapters = [chapter(0, 1, 1, 2, 'outline')];
+    const pages = [
+      page(1, 'ISBN 978-0-123456-78-9\n定价：68.00元'),
+      page(2, 'Body text.'),
+    ];
+    expect(computeChapterPrepRanges(chapters, pages).get(0)).toEqual({
+      prepStartPhysicalPage: 1,
+      prepEndPhysicalPage: 2,
+    });
+  });
+});

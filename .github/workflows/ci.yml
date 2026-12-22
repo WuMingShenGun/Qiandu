@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+      - main
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Typecheck, Lint, Architecture Gate, Test & Build
+    runs-on: ubuntu-latest
+    outputs:
+      node-version: ${{ steps.node.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Record build Node.js version
+        id: node
+        run: node -p '"version=" + process.versions.node' >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - uses: browser-actions/setup-chrome@v1
+        id: chrome
+        with:
+          chrome-version: stable
+      - name: Prepare PDF tools and fonts for browser tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils fonts-noto-cjk
+
+      - name: Run core verification and build once
+        env:
+          QIANDU_CHROMIUM_BIN: ${{ steps.chrome.outputs.chrome-path }}
+        run: pnpm check
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compiled-apps
+          if-no-files-found: error
+          retention-days: 1
+          include-hidden-files: true
+          path: |
+            apps/server/dist
+            apps/web/dist
+            packages/shared/dist
+
+  browser:
+    name: Chromium P0, P1, P2 and P3
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ needs.check.outputs.node-version }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: compiled-apps
+      - uses: browser-actions/setup-chrome@v1
+        id: chrome
+        with:
+          chrome-version: stable
+      - name: Run offline smoke suites against the verified build
+        env:
+          QIANDU_CHROMIUM_BIN: ${{ steps.chrome.outputs.chrome-path }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils fonts-noto-cjk
+          pnpm check:browser

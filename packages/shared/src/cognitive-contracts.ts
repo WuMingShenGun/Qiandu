@@ -1,0 +1,317 @@
+import type { FsrsCardState } from './fsrs-domain.ts';
+import type {
+  CheckpointHint,
+  PendingCheckpointVerdict,
+} from './cognitive-checkpoint-contracts.ts';
+import type { ChapterPrepDetails } from './cognitive-prep-contracts.ts';
+import type { ParseJobSummary, ReadingMode } from './library-contracts.ts';
+import type { ModelTier, ReasoningLevel } from './model-contracts.ts';
+import type { QuoteAnchor } from './note-contracts.ts';
+import type { PrepMode } from './reflective-contracts.ts';
+
+export const COGNITIVE_API_ROUTES = {
+  routingDefaults: '/v1/models/routing-defaults',
+  settings: '/v1/settings/cognitive',
+  bookPrep: '/v1/books/:bookId/prep',
+} as const;
+
+export interface BookPrepResponse {
+  outline?: readonly StructureCluster[];
+  bookId: string;
+  prepStatus: BookPrepStatus;
+  prepDenominatorLocked: boolean;
+  activeL2Denominator: number;
+  sourceLanguage: BookSourceLanguage;
+  qaLanguage: BookQaLanguage;
+  latestPrepJob: ParseJobSummary | null;
+  latestPrepMode?: PrepMode | null;
+  chapters: readonly (ChapterPrepDetails & {
+    structureState?: 'available' | 'needs_ocr' | 'missing';
+    chapterId: string;
+    chapterIndex: number;
+    title: string;
+    chapterPrepState: {
+      status: ChapterPrepStatus;
+      totalClusters: number;
+      usableClusters: number;
+      errorCode: string | null;
+    };
+    unitCount: number;
+    objectCount: number;
+    clusterCount: number;
+    questionCount: number;
+  })[];
+}
+
+export const STRUCTURE_ANCHOR_INVALID = 'STRUCTURE_ANCHOR_INVALID' as const;
+
+export interface StructureNode {
+  id: string;
+  text: string;
+  physicalPage: number;
+}
+
+export interface StructureCluster extends StructureNode {
+  kind?: 'chapter';
+  children: readonly StructureNode[];
+}
+
+export interface TriggerBookPrepResponse {
+  job: ParseJobSummary;
+}
+
+export type BookSourceLanguage = 'zh' | 'en' | 'other';
+export type BookQaLanguage = 'zh' | 'book';
+export type BookPrepStatus =
+  'not_started' | 'queued' | 'running' | 'partial' | 'completed' | 'failed';
+export type ChapterPrepStatus =
+  | 'not_started'
+  | 'queued'
+  | 'extracting'
+  | 'clustering'
+  | 'qc'
+  | 'ready'
+  | 'partial_available'
+  | 'needs_ocr'
+  | 'failed';
+type KnowledgeObjectType = 'claim' | 'concept' | 'relation';
+export type KnowledgeObjectStatus =
+  'candidate' | 'judged' | 'scheduled' | 'paused_quota' | 'disabled';
+type L1EdgeType =
+  'problem_answer' | 'premise_conclusion' | 'parallel' | 'rebuttal';
+type L2EdgeType =
+  'support' | 'causal' | 'example' | 'contrast' | 'dependency' | 'parallel';
+export type CheckpointStatus =
+  | 'not_reached'
+  | 'previewing'
+  | 'answering'
+  | 'answered'
+  | 'skipped'
+  | 'rescued';
+export type HintLevel =
+  'none' | 'direction' | 'keywords' | 'half_answer' | 'full_answer';
+export type PointVerdict = 'hit' | 'partial' | 'missed';
+export type FsrsRating = 'again' | 'hard' | 'good' | 'easy';
+export type RatingSource =
+  'model_default' | 'user_confirmed' | 'user_downgraded' | 'user_self_rated';
+type QuestionType =
+  | 'pre_reading'
+  | 'cluster_checkpoint'
+  | 'single_checkpoint'
+  | 'causal'
+  | 'relation'
+  | 'application'
+  | 'variant';
+type LearningEventType =
+  | 'pre_reading'
+  | 'checkpoint'
+  | 'post_free_recall'
+  | 'post_explain'
+  | 'post_apply'
+  | 'post_reclaim'
+  | 'review'
+  | 'variant';
+type LearningTriggerReason = 'cluster_end' | 'due' | 'manual';
+export type LearningSessionStatus = 'active' | 'closed';
+export type PointAdjustmentAction = 'accept' | 'downgrade_one' | 'disable';
+export type PrepRerunStrategy =
+  'keep_history' | 'clear_history' | 'questions_only';
+
+export interface TierModelDefaultSlot {
+  readonly tier: ModelTier;
+  readonly catalogModelId: string | null;
+  readonly missingBoundModelId: string | null;
+  readonly reasoningLevel: ReasoningLevel | null;
+  readonly updatedAt: string;
+}
+
+export interface TierRoutingDefaultsResponse {
+  readonly slots: readonly TierModelDefaultSlot[];
+}
+
+export interface UpdateTierRoutingDefaultsRequest {
+  readonly slots: readonly Pick<
+    TierModelDefaultSlot,
+    'tier' | 'catalogModelId' | 'reasoningLevel'
+  >[];
+}
+
+export const DEFAULT_PREP_IDLE_TIMEOUT_SECONDS = 90;
+export const DEFAULT_PREP_HARD_TIMEOUT_SECONDS = 900;
+export const DEFAULT_PREP_REASONING_LEVEL: ReasoningLevel = 'medium';
+export const PREP_IDLE_TIMEOUT_RANGE = { min: 30, max: 600 } as const;
+export const PREP_HARD_TIMEOUT_RANGE = { min: 120, max: 3600 } as const;
+
+export interface CognitiveRuntimeSettings {
+  readonly prepMaxParallel: number;
+  readonly prepIdleTimeoutSeconds: number;
+  readonly prepHardTimeoutSeconds: number;
+  readonly prepReasoningLevel: ReasoningLevel;
+  readonly allowAnswerPaste: boolean;
+  readonly timezone: string;
+  readonly dailyNew: number;
+  readonly dailyTotal: number;
+  readonly perBookRatio: number;
+  readonly targetRetention: number;
+  readonly updatedAt: string;
+}
+
+export type UpdateCognitiveSettingsRequest = Partial<
+  Omit<CognitiveRuntimeSettings, 'updatedAt'>
+>;
+
+interface BookRecordIdentity {
+  readonly id: string;
+  readonly bookId: string;
+  readonly createdAt: string;
+}
+
+export interface KnowledgeObjectRecord extends BookRecordIdentity {
+  readonly chapterId: string | null;
+  readonly chapterSeq: number;
+  readonly objectType: KnowledgeObjectType;
+  readonly statement: string;
+  readonly anchors: readonly QuoteAnchor[];
+  readonly status: KnowledgeObjectStatus;
+  readonly importance: number;
+  readonly isOrphaned: boolean;
+  readonly stateVersion: number;
+  readonly updatedAt: string;
+}
+
+export type KnowledgeEdgeRecord = BookRecordIdentity & {
+  readonly sourceId: string;
+  readonly targetId: string;
+  readonly evidenceAnchor: QuoteAnchor;
+} & (
+    | { readonly layer: 'l1'; readonly edgeType: L1EdgeType }
+    | { readonly layer: 'l2'; readonly edgeType: L2EdgeType }
+  );
+
+export interface ArgumentClusterRecord extends BookRecordIdentity {
+  readonly chapterId: string;
+  readonly clusterSeq: number;
+  readonly claim: string;
+  readonly anchors: readonly QuoteAnchor[];
+  readonly unitIds: readonly string[];
+  readonly childObjectIds: readonly string[];
+  readonly childSnapshots: readonly Pick<
+    KnowledgeObjectRecord,
+    'id' | 'statement' | 'objectType' | 'anchors' | 'stateVersion'
+  >[];
+  readonly importance: number;
+  readonly stale: boolean;
+  readonly isOrphaned: boolean;
+  readonly updatedAt: string;
+}
+
+export interface QuestionSnapshot {
+  readonly questionType: QuestionType;
+  readonly stem: string;
+  readonly answerPoints: readonly {
+    readonly objectId: string;
+    readonly text: string;
+  }[];
+  readonly coverageObjectIds: readonly string[];
+  readonly evidenceAnchors: readonly QuoteAnchor[];
+}
+
+export interface ReviewItemRecord extends BookRecordIdentity {
+  readonly knowledgeObjectId: string;
+  readonly fsrsState: FsrsCardState;
+  readonly baselineBeforeToday: FsrsCardState | null;
+  readonly lastJudgedLocalDay: string | null;
+  readonly dueAt: string;
+  readonly lastVerdict: PointVerdict | null;
+  readonly lastRating: FsrsRating | null;
+  readonly consecutiveEasy: number;
+  readonly isStabilized: boolean;
+  readonly stateVersion: number;
+  readonly updatedAt: string;
+}
+
+export interface ReviewLogRecord {
+  readonly id: string;
+  readonly bookId: string;
+  readonly reviewItemId: string;
+  readonly learningEventId: string | null;
+  readonly rating: FsrsRating;
+  readonly ratingSource: RatingSource;
+  readonly schedulerBefore: FsrsCardState;
+  readonly schedulerAfter: FsrsCardState;
+  readonly localDay: string;
+  readonly reviewedAt: string;
+}
+
+export interface LearningSessionRecord {
+  readonly id: string;
+  readonly bookId: string;
+  readonly chapterId: string | null;
+  readonly mode: ReadingMode;
+  readonly stage: string;
+  readonly status: LearningSessionStatus;
+  readonly resumePayload: Readonly<Record<string, unknown>> | null;
+  readonly startedAt: string;
+  readonly updatedAt: string;
+  readonly closedAt: string | null;
+}
+
+export interface PointJudgment {
+  readonly objectId: string;
+  readonly verdict: PointVerdict;
+  readonly explanation: string;
+  readonly modelSuggestedRating: Exclude<FsrsRating, 'easy'> | null;
+  readonly adjustment: PointAdjustmentAction | null;
+  readonly finalRating: FsrsRating | null;
+  readonly ratingSource: RatingSource | null;
+}
+
+export interface LearningEventRecord extends BookRecordIdentity {
+  readonly sessionId: string | null;
+  readonly chapterId: string | null;
+  readonly clusterId: string | null;
+  readonly objectIds: readonly string[];
+  readonly eventType: LearningEventType;
+  readonly triggerReason: LearningTriggerReason;
+  readonly questionId: string | null;
+  readonly questionSnapshot: QuestionSnapshot;
+  readonly questionVersion: number;
+  readonly answerText: string;
+  readonly answerMode: string;
+  readonly hintLevel: HintLevel;
+  readonly hintTrace: readonly {
+    readonly level: HintLevel;
+    readonly text: string;
+    readonly at: string;
+  }[];
+  readonly pointJudgments: readonly PointJudgment[];
+  readonly explicitExclusions: readonly {
+    readonly objectId: string;
+    readonly reason: string;
+  }[];
+  readonly modelSuggestedRating: FsrsRating | null;
+  readonly finalRating: FsrsRating | null;
+  readonly ratingSource: RatingSource | null;
+  readonly schedulerBefore: Readonly<Record<string, FsrsCardState>> | null;
+  readonly schedulerAfter: Readonly<Record<string, FsrsCardState>> | null;
+  readonly stateWrite: boolean;
+  readonly pendingDraft:
+    | readonly PointJudgment[]
+    | PendingCheckpointVerdict
+    | { rescueExplanation: CheckpointHint }
+    | { answerText: string; status: CheckpointStatus }
+    | null;
+  readonly confirmedAt: string | null;
+  readonly requestId: string | null;
+  readonly payloadHash: string | null;
+  readonly startedAt: string;
+  readonly submittedAt: string | null;
+  readonly elapsedMs: number;
+  readonly localDay: string;
+  readonly tzOffset: number;
+  readonly supersedes: string | null;
+  readonly supersededBy: string | null;
+  readonly mergeReason: string | null;
+}
+
+export type { ReadingProgressRecord } from './cognitive-session-contracts.ts';

@@ -1,0 +1,403 @@
+@import 'tailwindcss';
+
+@theme {
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: calc(1 / 0.6875);
+}
+
+.retrieval-settings {
+  padding: 1.5rem;
+  border: 1px solid var(--qiandu-border);
+  border-radius: 1rem;
+  background: var(--qiandu-surface);
+}
+
+.retrieval-settings h2 {
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+
+.retrieval-settings p,
+.retrieval-settings small {
+  color: var(--qiandu-muted);
+  font-size: 0.875rem;
+  line-height: 1.6;
+}
+
+.retrieval-settings fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 1rem;
+  margin-block: 1rem;
+}
+
+.retrieval-settings label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  font-size: 0.875rem;
+}
+
+.retrieval-settings input:not([type='checkbox']),
+.retrieval-settings select {
+  width: 100%;
+  border: 1px solid var(--qiandu-border);
+  border-radius: 0.5rem;
+  padding: 0.65rem;
+  background: var(--qiandu-paper);
+  font-family: var(--qiandu-sans);
+}
+
+.retrieval-settings .check-row {
+  flex-direction: row;
+  align-items: center;
+}
+
+.retrieval-settings input[type='checkbox'] {
+  accent-color: var(--qiandu-accent);
+}
+
+.retrieval-settings .service-actions {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+  gap: 0.6rem;
+  margin-block: 0.75rem;
+}
+
+.retrieval-settings button {
+  border: 1px solid var(--qiandu-border);
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.8rem;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.retrieval-settings button[aria-pressed='true'],
+.retrieval-settings button[type='submit'] {
+  background: var(--qiandu-accent);
+  color: var(--qiandu-contrast);
+}
+
+.retrieval-settings button:disabled,
+.retrieval-settings fieldset:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.retrieval-settings [role='alert'] {
+  color: var(--qiandu-danger-text);
+}
+
+.retrieval-settings progress {
+  width: 100%;
+  accent-color: var(--qiandu-sage);
+}
+
+:root {
+  color-scheme: light;
+  --qiandu-paper: #faf8f2;
+  --qiandu-surface: #fffdf8;
+  --qiandu-wash: #f1ede3;
+  --qiandu-canvas: #eeeae1;
+  --qiandu-hero-bg: #f1ebdc;
+  --qiandu-landscape: #4a6154;
+  --qiandu-ink: #2f2c26;
+  --qiandu-muted: #746e63;
+  --qiandu-border: #dfdacd;
+  --qiandu-accent: #a34426;
+  --qiandu-contrast: #fffaf1;
+  --qiandu-sage: #496759;
+  --qiandu-tint: #f4e6d9;
+  --qiandu-shadow: 0 10px 30px #49300c12, 0 2px 6px #49300c0a;
+  --qiandu-serif:
+    Georgia, 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC',
+    'Noto Serif CJK SC', 'STSong', 'SimSun', serif;
+  --qiandu-sans:
+    Inter, system-ui, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC',
+    sans-serif;
+  --qiandu-page: #fffef9;
+  --qiandu-print: #302e2a;
+  --qiandu-highlight: #efcc89a6;
+  --qiandu-highlight-solid: #e8bd68;
+  --qiandu-ok-bg: #eef5f0;
+  --qiandu-ok-border: #c5dccb;
+  --qiandu-ok-text: #2a533c;
+  --qiandu-warn-bg: #fdf5e6;
+  --qiandu-warn-border: #ead2a8;
+  --qiandu-warn-text: #7c4d12;
+  --qiandu-danger-bg: #fcf0ee;
+  --qiandu-danger-border: #ebc2bc;
+  --qiandu-danger-text: #962f25;
+  --qiandu-sidebar-scale: 1;
+  --qiandu-panel-text-2xs: calc(0.6875rem * var(--qiandu-sidebar-scale));
+  --qiandu-panel-text-xs: calc(0.75rem * var(--qiandu-sidebar-scale));
+  --qiandu-panel-text-sm: calc(0.875rem * var(--qiandu-sidebar-scale));
+  --qiandu-panel-text-base: calc(1rem * var(--qiandu-sidebar-scale));
+  --qiandu-panel-text-lg: calc(1.125rem * var(--qiandu-sidebar-scale));
+}
+
+[data-sidebar-font-size='sm'] {
+  --qiandu-sidebar-scale: 0.875;
+}
+
+[data-sidebar-font-size='md'] {
+  --qiandu-sidebar-scale: 1;
+}
+
+[data-sidebar-font-size='lg'] {
+  --qiandu-sidebar-scale: 1.15;
+}
+
+[data-sidebar-font-size='xl'] {
+  --qiandu-sidebar-scale: 1.35;
+}
+
+[data-qiandu-font-scope] {
+  --text-2xs: var(--qiandu-panel-text-2xs);
+  --text-xs: var(--qiandu-panel-text-xs);
+  --text-sm: var(--qiandu-panel-text-sm);
+  --text-base: var(--qiandu-panel-text-base);
+  --text-lg: var(--qiandu-panel-text-lg);
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --qiandu-paper: #262420;
+  --qiandu-surface: #302d28;
+  --qiandu-wash: #3a362e;
+  --qiandu-canvas: #201e1b;
+  --qiandu-hero-bg: #343029;
+  --qiandu-landscape: #a8b39d;
+  --qiandu-ink: #eee8d9;
+  --qiandu-muted: #b9b1a2;
+  --qiandu-border: #4e493f;
+  --qiandu-accent: #eda888;
+  --qiandu-contrast: #362017;
+  --qiandu-sage: #a6c4ad;
+  --qiandu-tint: #50382d;
+  --qiandu-shadow: 0 12px 32px #100e0b45, 0 2px 7px #100e0b22;
+  --qiandu-highlight: #e9aa4d85;
+  --qiandu-highlight-solid: #df9f3d;
+  --qiandu-ok-bg: #25342b;
+  --qiandu-ok-border: #3d5948;
+  --qiandu-ok-text: #b7d9c0;
+  --qiandu-warn-bg: #3b3022;
+  --qiandu-warn-border: #634d30;
+  --qiandu-warn-text: #f0ca93;
+  --qiandu-danger-bg: #3d2725;
+  --qiandu-danger-border: #6b3c37;
+  --qiandu-danger-text: #f2b4ad;
+}
+
+[data-theme='dark'][data-dim='true'] {
+  --qiandu-page: #c6bba6;
+  --qiandu-print: #332e27;
+  --qiandu-highlight: #e9aa4d80;
+  --qiandu-highlight-solid: #d99734;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--qiandu-paper);
+  color: var(--qiandu-ink);
+  font-family: var(--qiandu-serif);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+:focus-visible {
+  outline: 2px solid var(--qiandu-accent);
+  outline-offset: 2px;
+}
+
+.qiandu-scroll-screen {
+  height: 100dvh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-color: var(--qiandu-border) transparent;
+}
+
+/* Warm Paper editorial book jacket lighting & paper grain */
+.qiandu-cover {
+  display: block;
+  position: relative;
+  border-radius: 3px 6px 6px 3px;
+  overflow: hidden;
+  font-family: var(--qiandu-serif);
+  box-shadow:
+    1px 2px 2px #4433192e,
+    2px 8px 13px -4px #49321533,
+    inset -2px 0 2px #553e1614;
+  transition: transform 0.22s ease;
+}
+
+.qiandu-cover::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(
+      90deg,
+      #1e170b30,
+      #ffffff28 1.7%,
+      #241a0922 3%,
+      #281d0d26 4.4%,
+      #ffffff22 5.2%,
+      transparent 8%,
+      transparent 96%,
+      #ffffff14 99%,
+      #30210926
+    ),
+    repeating-linear-gradient(0deg, #ffffff11 0, transparent 1px, #19170f09 2px);
+}
+
+.qiandu-landscape-mask {
+  mask-image: linear-gradient(90deg, transparent, #211e18 40%);
+}
+
+/* Zen Focus Reader HUD: whisper-thin auto-receding bars */
+@media (min-width: 768px) {
+  .qiandu-zen-workbench {
+    margin-right: var(--dialogue-width, 0px);
+  }
+}
+.qiandu-zen-hud {
+  background: color-mix(in srgb, var(--qiandu-paper) 92%, transparent);
+  backdrop-filter: blur(12px);
+  opacity: 0.26;
+  transition: opacity 0.22s ease;
+}
+
+[data-reader-workbench-pane][data-pinned='true'] .qiandu-zen-hud,
+[data-reader-workbench-pane] .qiandu-zen-hud:hover,
+[data-reader-workbench-pane] .qiandu-zen-hud:focus-within {
+  opacity: 1;
+}
+
+/* Dark-mode PDF canvas dimming toggle: Original vs Soft Dim */
+.qiandu-pdf-canvas-surface {
+  transition: filter 0.2s ease;
+}
+
+[data-theme='dark'][data-dim='true'] .qiandu-pdf-canvas-surface {
+  filter: sepia(0.2) brightness(0.84) contrast(0.95);
+}
+
+/* PDF.js v6 selectable TextLayer alignment */
+.qiandu-pdf-stage {
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  position: relative;
+  background-color: var(--qiandu-page);
+  box-shadow:
+    var(--qiandu-shadow),
+    0 0 0 1px #8a77541c;
+}
+
+.qiandu-pdf-stage .textLayer {
+  color-scheme: only light;
+  position: absolute;
+  inset: 0;
+  text-align: initial;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  caret-color: CanvasText;
+  z-index: 2;
+  --min-font-size: 1;
+  --text-scale-factor: calc(
+    var(--total-scale-factor, 1) * var(--min-font-size)
+  );
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+
+.qiandu-pdf-stage .textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.qiandu-pdf-stage .textLayer > :not(.markedContent),
+.qiandu-pdf-stage .textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x))
+    scale(var(--min-font-size-inv));
+}
+
+.qiandu-pdf-stage .textLayer .markedContent {
+  display: contents;
+}
+
+.qiandu-pdf-stage .textLayer ::selection {
+  background: var(--qiandu-highlight);
+  color: transparent;
+}
+
+/* OCR word-box selectable overlay for scanned PDF pages */
+.qiandu-ocr-text-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.qiandu-ocr-text-layer span {
+  position: absolute;
+  color: transparent;
+  cursor: text;
+  line-height: 1;
+  white-space: pre;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.qiandu-ocr-text-layer ::selection {
+  background: var(--qiandu-highlight);
+  color: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qiandu-cover,
+  .qiandu-zen-hud,
+  .qiandu-pdf-canvas-surface {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+@keyframes reader-note-pulse {
+  0% {
+    opacity: 0;
+    transform: scaleX(0.88);
+  }
+  18% {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+  72% {
+    opacity: 0.82;
+  }
+  100% {
+    opacity: 0;
+  }
+}

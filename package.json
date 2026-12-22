@@ -1,0 +1,53 @@
+{
+  "name": "qiandu",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "packageManager": "pnpm@11.7.0",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm build:shared && pnpm --parallel --filter @qiandu/server --filter @qiandu/web dev",
+    "start": "node apps/server/dist/main.js",
+    "build": "node scripts/verify.ts build",
+    "build:shared": "node scripts/verify.ts build:shared",
+    "build:apps": "node scripts/verify.ts build:apps",
+    "typecheck": "pnpm build:shared && pnpm typecheck:source",
+    "typecheck:source": "pnpm -r typecheck && tsc --noEmit -p apps/web/tsconfig.test.json && tsc --noEmit -p scripts/tsconfig.json",
+    "lint:arch": "node scripts/check-architecture.ts",
+    "lint": "eslint . && pnpm lint:arch",
+    "test": "pnpm build:shared && vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "pnpm build && node scripts/e2e-p0-smoke.ts",
+    "test:e2e:p1": "pnpm build && node scripts/e2e-p1-smoke.ts",
+    "test:e2e:p2": "pnpm build && node scripts/e2e-p2-smoke.ts",
+    "test:e2e:p3": "pnpm build && node scripts/e2e-p3-smoke.ts",
+    "check": "node scripts/verify.ts core",
+    "check:fast": "node scripts/verify.ts fast",
+    "check:api": "node scripts/check-api.ts",
+    "check:worker": "node scripts/verify.ts worker",
+    "check:review": "node scripts/verify.ts review",
+    "check:full": "node scripts/verify.ts full",
+    "check:browser": "node scripts/verify.ts browser",
+    "check:contracts": "pnpm check:review apps/server/test/p0-contract-parity.test.ts",
+    "contracts:generate": "node scripts/generate-contracts.ts",
+    "diagnose:network": "node scripts/diagnose.ts network",
+    "diagnose:provider": "node scripts/diagnose.ts provider",
+    "diagnose:ocr": "node scripts/diagnose.ts ocr",
+    "prepare": "husky"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.19.5",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.7.0",
+    "prettier": "^3.10.2",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.75.0",
+    "vitest": "^5.1.2"
+  }
+}

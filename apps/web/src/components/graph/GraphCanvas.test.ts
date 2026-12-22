@@ -1,0 +1,481 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { expect, it } from 'vitest';
+import {
+  createInitialFsrsCardState,
+  type BookGraphResponse,
+  type GraphCluster,
+  type GraphObject,
+  type KnowledgeEdgeRecord,
+} from '@qiandu/shared';
+import { GraphView } from '../GraphPage.tsx';
+import { GraphDetails } from './GraphDetails.tsx';
+import { GraphCanvas } from './GraphCanvas.tsx';
+import { defaultExpanded, viewIds } from './graph-layout.ts';
+
+const anchor = {
+  kind: 'quote' as const,
+  physicalPage: 1,
+  printedPage: '1',
+  layerType: 'native' as const,
+  startOffset: 0,
+  endOffset: 5,
+  contextBefore: '',
+  contextAfter: '',
+  quote: '仅限初学者',
+};
+
+const object: GraphObject = {
+  id: 'object',
+  bookId: 'book',
+  createdAt: '2026-01-01T00:00:00Z',
+  chapterId: 'chapter',
+  chapterSeq: 0,
+  objectType: 'concept',
+  statement: '合成知识对象',
+  anchors: [],
+  status: 'scheduled',
+  importance: 1,
+  isOrphaned: false,
+  stateVersion: 1,
+  updatedAt: '2026-01-01T00:00:00Z',
+  masteryScore: 42,
+  masteryColor: 'red',
+  needsRelearn: false,
+  retrievability: 0.42,
+  lastVerdict: 'partial',
+  dueAt: null,
+  waitingForAdmission: false,
+  reviewHistory: [],
+};
+const cluster: GraphCluster = {
+  id: 'cluster',
+  bookId: 'book',
+  createdAt: '2026-01-01T00:00:00Z',
+  chapterId: 'chapter',
+  clusterSeq: 0,
+  claim: '合成论证簇',
+  anchors: [],
+  unitIds: [],
+  childObjectIds: ['object'],
+  childSnapshots: [],
+  importance: 1,
+  stale: false,
+  isOrphaned: false,
+  updatedAt: '2026-01-01T00:00:00Z',
+  coverage: 0.5,
+  hasRed: true,
+  hasYellow: false,
+};
+const chapter = {
+  chapterId: 'chapter',
+  chapterIndex: 0,
+  title: '第一章',
+  level: 1,
+  sectionKind: 'content' as const,
+  structureState: 'available' as const,
+  read: false,
+};
+const edge = (
+  id: string,
+  layer: 'l1' | 'l2',
+  edgeType: KnowledgeEdgeRecord['edgeType'],
+  sourceId: string,
+  targetId: string,
+): KnowledgeEdgeRecord =>
+  ({
+    id,
+    bookId: 'book',
+    createdAt: 'now',
+    layer,
+    edgeType,
+    sourceId,
+    targetId,
+    evidenceAnchor: anchor,
+  }) as KnowledgeEdgeRecord;
+
+function nodeMarkup(html: string, marker: string) {
+  const index = html.indexOf(marker);
+  const start = html.lastIndexOf('<button', index);
+  const end = html.indexOf('</button>', index) + '</button>'.length;
+  return html.slice(start, end);
+}
+
+function makeGraph(
+  overrides: Partial<BookGraphResponse> = {},
+): BookGraphResponse {
+  return {
+    bookId: 'book',
+    mode: 'cognitive',
+    targetRetention: 0.8,
+    redThreshold: 0.6,
+    chapters: [chapter],
+    clusters: [cluster],
+    objects: [object],
+    edges: [],
+    ...overrides,
+  };
+}
+
+const noop = () => undefined;
+function canvas(
+  graph: BookGraphResponse,
+  options: {
+    expanded?: ReadonlySet<string>;
+    selected?: string | null;
+    showAllRelations?: boolean;
+  } = {},
+) {
+  const expanded = options.expanded ?? defaultExpanded(graph);
+  return renderToStaticMarkup(
+    createElement(GraphCanvas, {
+      graph,
+      expanded,
+      selected: options.selected ?? null,
+      showAllRelations: options.showAllRelations ?? false,
+      onSelect: noop,
+      onToggleExpand: noop,
+      onExpandAll: noop,
+      onShowClustersOnly: noop,
+    }),
+  );
+}
+
+it('shows an unprepared content chapter as a dashed placeholder in the tree', () => {
+  const graph = makeGraph({
+    chapters: [{ ...chapter, structureState: 'missing' }],
+    clusters: [],
+    objects: [],
+  });
+  const html = canvas(graph);
+  expect(html).toContain('graph-node--unprepared');
+  expect(html).toContain('未备课');
+  expect(html).toContain('data-graph-kind="chapter"');
+  expect(html).toContain('第一章');
+  expect(html).toContain('data-graph-kind="root"');
+  expect(html).toMatch(
+    /<div[^>]*data-graph-node="chapter"[^>]*data-graph-kind="chapter"[^>]*role="note"/,
+  );
+  expect(html).not.toMatch(/<button[^>]*data-graph-node="chapter"/);
+  expect(html).not.toContain('data-graph-toggle');
+});
+
+it('applies the unprepared chapter state to its argument clusters and knowledge objects', () => {
+  const graph = makeGraph({
+    chapters: [{ ...chapter, structureState: 'missing' }],
+  });
+  const html = canvas(graph, {
+    expanded: new Set([...defaultExpanded(graph), viewIds.cluster('cluster')]),
+  });
+  expect(html).toContain('未备课');
+  expect(html).toContain('graph-node--cluster');
+  expect(html).toContain('graph-node--object');
+  expect(nodeMarkup(html, 'data-graph-node="cluster"')).toContain(
+    'graph-node--unprepared',
+  );
+  expect(nodeMarkup(html, 'data-graph-node="object"')).toContain(
+    'graph-node--unprepared',
+  );
+});
+
+it('keeps prepared unread objects gray and shows the last verdict quality badge', () => {
+  const graph = makeGraph();
+  const html = canvas(graph, {
+    expanded: new Set([...defaultExpanded(graph), viewIds.cluster('cluster')]),
+  });
+  const objectMarkup = nodeMarkup(html, 'data-graph-node="object"');
+  expect(objectMarkup).toContain('graph-node--gray');
+  expect(objectMarkup).not.toContain('graph-node--red');
+  expect(objectMarkup).toContain('部分掌握');
+  expect(objectMarkup).toContain('aria-label="上次作答质量：部分掌握"');
+});
+
+it('uses learned mastery colors after reading and neutral reflective nodes without mastery quality', () => {
+  const readGraph = makeGraph({ chapters: [{ ...chapter, read: true }] });
+  const expanded = new Set([
+    ...defaultExpanded(readGraph),
+    viewIds.cluster('cluster'),
+  ]);
+  expect(canvas(readGraph, { expanded })).toContain('graph-node--red');
+  const reflective = canvas(
+    makeGraph({
+      mode: 'reflective',
+      chapters: [{ ...chapter, read: true }],
+    }),
+    { expanded },
+  );
+  expect(reflective).toContain('graph-node--gray');
+  expect(reflective).not.toContain('部分掌握');
+  expect(reflective).not.toContain('掌握度');
+  expect(reflective).not.toContain('graph-node--red');
+  expect(reflective).not.toContain('graph-coverage');
+  expect(reflective).not.toContain('graph-risk');
+});
+
+it('labels again objects as red needs-relearn in the node and details without a score', () => {
+  const relearn = {
+    ...object,
+    masteryScore: null,
+    masteryColor: 'red' as const,
+    needsRelearn: true,
+  };
+  const graph = makeGraph({
+    chapters: [{ ...chapter, read: true }],
+    objects: [relearn],
+  });
+  const expanded = new Set([
+    ...defaultExpanded(graph),
+    viewIds.cluster('cluster'),
+  ]);
+  const objectMarkup = nodeMarkup(
+    canvas(graph, { expanded }),
+    'data-graph-node="object"',
+  );
+  expect(objectMarkup).toContain('graph-node--red');
+  expect(objectMarkup).toContain('待重学');
+  expect(objectMarkup).not.toContain('需复习');
+  expect(objectMarkup).not.toContain('100 分');
+  const details = renderToStaticMarkup(
+    createElement(GraphDetails, {
+      graph,
+      selected: relearn,
+      onExpand: noop,
+      onSelect: noop,
+    }),
+  );
+  expect(details).toContain('待重学');
+  expect(details).not.toContain('未评估');
+  expect(details).not.toContain('100 分');
+});
+
+it('keeps coverage rings and risk dots for cognitive clusters and marks shared objects per branch', () => {
+  const graph = makeGraph({
+    clusters: [
+      cluster,
+      { ...cluster, id: 'other', clusterSeq: 1, claim: '另一论证簇' },
+    ],
+    edges: [edge('l1', 'l1', 'rebuttal', 'cluster', 'other')],
+  });
+  const html = canvas(graph);
+  expect(html).toContain('graph-coverage');
+  expect(html).toContain('conic-gradient');
+  expect(html).toContain('50%');
+  expect(html).toContain('graph-risk--red');
+  expect(html).toContain('aria-label="包含需复习的知识对象"');
+  const expanded = new Set([
+    ...defaultExpanded(graph),
+    viewIds.cluster('cluster'),
+    viewIds.cluster('other'),
+  ]);
+  const shared = canvas(graph, { expanded });
+  expect(shared.match(/data-graph-node="object"/g)).toHaveLength(2);
+  expect(shared.match(/共属 2 论点/g)).toHaveLength(2);
+  expect(shared).not.toContain('未匹配知识对象');
+});
+
+it('groups isolated objects under a chapter branch and labels them as isolated knowledge points', () => {
+  const alone = { ...object, id: 'alone', statement: '孤立对象' };
+  const graph = makeGraph({ objects: [object, alone] });
+  const collapsed = canvas(graph);
+  expect(collapsed).toContain('孤立知识点');
+  expect(collapsed).toContain('data-graph-kind="isolated"');
+  expect(collapsed).not.toContain('data-graph-node="alone"');
+  const expanded = canvas(graph, {
+    expanded: new Set([
+      ...defaultExpanded(graph),
+      viewIds.cluster('cluster'),
+      viewIds.isolated('chapter'),
+    ]),
+  });
+  expect(expanded).toContain('data-graph-node="alone"');
+  expect(expanded).toContain('孤立对象');
+  expect(expanded).not.toContain('未匹配知识对象');
+});
+
+it('hides logical relation edges by default and highlights them for selection or show-all', () => {
+  const graph = makeGraph({
+    clusters: [
+      cluster,
+      {
+        ...cluster,
+        id: 'other',
+        clusterSeq: 1,
+        claim: '另一论证簇',
+        childObjectIds: ['object', 'other-object'],
+      },
+    ],
+    objects: [object, { ...object, id: 'other-object', statement: '另一对象' }],
+    edges: [
+      edge('l1', 'l1', 'rebuttal', 'cluster', 'other'),
+      edge('l2', 'l2', 'causal', 'object', 'other-object'),
+    ],
+  });
+  const expanded = new Set([
+    ...defaultExpanded(graph),
+    viewIds.cluster('cluster'),
+    viewIds.cluster('other'),
+  ]);
+  const hidden = canvas(graph, { expanded });
+  expect(hidden).not.toContain('graph-relations');
+  expect(hidden).not.toContain('反驳');
+  const selected = canvas(graph, { expanded, selected: 'cluster' });
+  expect(selected).toContain('graph-relations');
+  expect(selected).toContain('graph-relation--highlighted');
+  expect(selected).toContain('graph-relation-label');
+  expect(selected).toContain('反驳');
+  const showAll = canvas(graph, {
+    expanded,
+    showAllRelations: true,
+  });
+  expect(showAll).toContain('graph-relations');
+  expect(showAll).toContain('反驳');
+  expect(showAll).toContain('因果');
+});
+
+it('renders the tree inside GraphView with toolbar controls, precise legend and inline expansion details', () => {
+  const graph = makeGraph({
+    targetRetention: 0.75,
+    redThreshold: 0.5625,
+    chapters: [
+      { ...chapter, read: false },
+      {
+        ...chapter,
+        chapterId: 'second',
+        chapterIndex: 1,
+        title: '未备课章节',
+        structureState: 'missing',
+      },
+    ],
+    clusters: [cluster, { ...cluster, id: 'other', claim: '反例' }],
+    objects: [object],
+    edges: [edge('l1', 'l1', 'rebuttal', 'other', 'cluster')],
+  });
+  const html = renderToStaticMarkup(createElement(GraphView, { graph }));
+  expect(html).toContain('56.25%');
+  expect(html).toContain('显示全部关系线');
+  expect(html).toContain('aria-pressed="false"');
+  expect(html).toContain('放大');
+  expect(html).toContain('缩小');
+  expect(html).toContain('适应画布');
+  expect(html).toContain('仅看论点');
+  expect(html).toContain('全部展开');
+  expect(html).toContain('data-graph-zoom');
+  expect(html).toContain('100%');
+  expect(html).toContain('data-graph-kind="root"');
+  expect(html).toContain('第一章');
+  expect(html).toContain('未备课章节');
+  expect(html).toContain('graph-node--unprepared');
+  expect(html).toContain('合成论证簇');
+  expect(html).toContain('data-graph-toggle="chapter:chapter"');
+  expect(html).toContain('data-graph-toggle="cluster:cluster"');
+  expect(html).toMatch(
+    /<button[^>]*data-graph-node="chapter"[^>]*data-graph-kind="chapter"/,
+  );
+  expect(html).toMatch(
+    /<div[^>]*data-graph-node="second"[^>]*data-graph-kind="chapter"[^>]*role="note"/,
+  );
+  expect(html).not.toMatch(/<button[^>]*data-graph-node="second"/);
+  expect(html).not.toContain('未匹配知识对象');
+});
+
+it('keeps full L3 details with evidence limits, source jumps, review history and shared membership', () => {
+  const graph = makeGraph({
+    clusters: [
+      { ...cluster, childObjectIds: ['object', 'other-object'] },
+      {
+        ...cluster,
+        id: 'second',
+        clusterSeq: 1,
+        claim: '第二论证簇',
+        childObjectIds: ['object'],
+      },
+    ],
+    objects: [
+      {
+        ...object,
+        reviewHistory: [
+          {
+            id: 'log',
+            bookId: 'book',
+            reviewItemId: 'object',
+            learningEventId: null,
+            rating: 'easy',
+            ratingSource: 'user_self_rated',
+            schedulerBefore: createInitialFsrsCardState('2026-01-01T00:00:00Z'),
+            schedulerAfter: createInitialFsrsCardState('2026-01-01T00:00:00Z'),
+            localDay: '2026-01-01',
+            reviewedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      { ...object, id: 'other-object', statement: '另一对象' },
+    ],
+    edges: [edge('l1', 'l1', 'rebuttal', 'second', 'cluster')],
+  });
+  const clusterHtml = renderToStaticMarkup(
+    createElement(GraphDetails, {
+      graph,
+      selected: graph.clusters[0]!,
+      onExpand: noop,
+      onSelect: noop,
+    }),
+  );
+  expect(clusterHtml).toContain('论据');
+  expect(clusterHtml).toContain('合成知识对象');
+  expect(clusterHtml).toContain('适用边界');
+  expect(clusterHtml).toContain('仅限初学者');
+  expect(clusterHtml).toContain('展开知识对象');
+  expect(
+    renderToStaticMarkup(
+      createElement(GraphDetails, {
+        graph,
+        selected: graph.clusters[0]!,
+        expanded: true,
+        onExpand: noop,
+        onSelect: noop,
+      }),
+    ),
+  ).toContain('收起知识对象');
+  const objectHtml = renderToStaticMarkup(
+    createElement(GraphDetails, {
+      graph,
+      selected: { ...graph.objects[0]!, anchors: [anchor] },
+      onExpand: noop,
+      onSelect: noop,
+    }),
+  );
+  expect(objectHtml).toContain('共属 2 论点');
+  expect(objectHtml).toContain('合成论证簇');
+  expect(objectHtml).toContain('第二论证簇');
+  expect(objectHtml).toContain('掌握度 42 分');
+  expect(objectHtml).toContain('轻松');
+  expect(objectHtml).toContain('定位原文');
+});
+
+it('hides the cluster expand toggle when no member objects are visible', () => {
+  const emptyCluster = { ...cluster, childObjectIds: [] };
+  const emptyHtml = renderToStaticMarkup(
+    createElement(GraphDetails, {
+      graph: makeGraph({ clusters: [emptyCluster] }),
+      selected: emptyCluster,
+      onExpand: noop,
+      onSelect: noop,
+    }),
+  );
+  expect(emptyHtml).not.toContain('graph-action');
+  expect(emptyHtml).not.toContain('展开知识对象');
+  expect(emptyHtml).not.toContain('收起知识对象');
+
+  const missingCluster = { ...cluster, childObjectIds: ['missing'] };
+  const missingHtml = renderToStaticMarkup(
+    createElement(GraphDetails, {
+      graph: makeGraph({ clusters: [missingCluster] }),
+      selected: missingCluster,
+      expanded: true,
+      onExpand: noop,
+      onSelect: noop,
+    }),
+  );
+  expect(missingHtml).not.toContain('graph-action');
+  expect(missingHtml).not.toContain('收起知识对象');
+});
