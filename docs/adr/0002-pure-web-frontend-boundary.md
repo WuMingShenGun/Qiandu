@@ -1,6 +1,6 @@
 # 0002: Pure Web Frontend Boundary and Optional Thin Desktop Shell
 
-The frontend (`apps/web`) is strictly a pure Web application (React 19, Vite, Tailwind CSS, Radix UI, Lucide) using hash routing and communicating with the personal server exclusively through asynchronous HTTP/SSE contracts defined in `@qiandu/shared`. Business code is forbidden from importing Node built-ins, Electron APIs, or native database drivers, and must never branch on `isElectron`; any future desktop shell (planned for P5) is restricted to a closed six-capability shell surface (window, menu, file association, tray, native notification, shell auto-update) loading the identical Web build.
+The frontend (`apps/web`) is strictly a pure Web application (React 19, Vite, Tailwind CSS, Radix UI, Lucide) using hash routing and communicating with the personal server exclusively through asynchronous HTTP/SSE contracts defined in `@qiandu/shared`. Business code is forbidden from importing Node built-ins, Electron APIs, or native database drivers, and must never branch on `isElectron`; any desktop shell is restricted to shell-level concerns only and loads the identical Web build. The shell's scope is defined by the Amendment below, which supersedes the original closed six-capability shell surface (window, menu, file association, tray, native notification, shell auto-update).
 
 ## Considered Options
 
@@ -16,6 +16,8 @@ The frontend (`apps/web`) is strictly a pure Web application (React 19, Vite, Ta
 ## Amendment: Thin Local Desktop Shell Package
 
 Trial Feedback Round 4 adds a Windows portable desktop distribution. This amendment explicitly permits a **thin, independent local desktop shell workspace package** (for example, `apps/desktop`) to supervise and host the exact same backend HTTP server process over loopback HTTP and to load the identical `apps/web/dist` bundle in a native window.
+
+This amendment supersedes the original closed six-capability shell surface for local desktop packaging: the shell's permitted responsibilities are the supervision and hosting duties listed below rather than that legacy list. System tray residency, file association, and shell auto-update are intentionally omitted from the current scope; adding any of them later requires a further amendment.
 
 ### Permitted Desktop Shell Responsibilities
 

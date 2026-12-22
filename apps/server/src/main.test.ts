@@ -58,7 +58,7 @@ function waitForIpcType(
     const cleanup = () => {
       clearTimeout(timer);
       child.off('message', onMessage);
-      child.off('exit', onExit);
+      child.off('close', onClose);
     };
     const onMessage = (message: unknown) => {
       if (
@@ -71,7 +71,7 @@ function waitForIpcType(
         resolveMsg(message as Record<string, unknown>);
       }
     };
-    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+    const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
       cleanup();
       rejectMsg(
         new Error(
@@ -88,37 +88,53 @@ function waitForIpcType(
       );
     }, timeoutMs);
     child.on('message', onMessage);
-    child.once('exit', onExit);
+    child.once('close', onClose);
   });
 }
 
-function waitForExit(
+function waitForClose(
   child: ChildProcess,
   timeoutMs: number,
 ): Promise<{
   readonly code: number | null;
   readonly signal: NodeJS.Signals | null;
 }> {
-  if (child.exitCode !== null || child.signalCode !== null) {
+  const streamsEnded = () =>
+    (child.stdout === null || child.stdout.readableEnded) &&
+    (child.stderr === null || child.stderr.readableEnded);
+  if (
+    (child.exitCode !== null || child.signalCode !== null) &&
+    streamsEnded()
+  ) {
     return Promise.resolve({ code: child.exitCode, signal: child.signalCode });
   }
-  return new Promise((resolveExit, rejectExit) => {
+  return new Promise((resolveClose, rejectClose) => {
     const cleanup = () => {
       clearTimeout(timer);
-      child.off('exit', onExit);
+      child.off('close', onClose);
     };
-    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+    const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
       cleanup();
-      resolveExit({ code, signal });
+      resolveClose({ code, signal });
     };
     const timer = setTimeout(() => {
       cleanup();
-      rejectExit(
-        new Error(`Timed out after ${timeoutMs}ms waiting for child exit.`),
+      rejectClose(
+        new Error(`Timed out after ${timeoutMs}ms waiting for child close.`),
       );
     }, timeoutMs);
-    child.once('exit', onExit);
+    child.once('close', onClose);
   });
+}
+
+async function waitForCondition(
+  predicate: () => boolean,
+  timeoutMs: number,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate() && Date.now() < deadline) {
+    await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+  }
 }
 
 afterEach(() => {
@@ -192,6 +208,11 @@ describe('server entrypoint IPC runtime coordination', () => {
         schemaVersion: LATEST_SCHEMA_VERSION,
       });
       const url = String(ready.url);
+      // IPC and stdout are independent channels; wait briefly for stdout to flush.
+      await waitForCondition(
+        () => stdout.includes(`[qiandu] listening on ${url}`),
+        3000,
+      );
       expect(stdout).toContain(`[qiandu] listening on ${url}`);
 
       const catalogDeadline = Date.now() + 3000;
@@ -239,7 +260,8 @@ describe('server entrypoint IPC runtime coordination', () => {
       expect(typeof child.send).toBe('function');
       child.send({ type: 'qiandu:shutdown' });
 
-      const exit = await waitForExit(child, 8000);
+      // 'close' fires only after stdout/stderr finish flushing.
+      const exit = await waitForClose(child, 8000);
       expect(exit.signal).toBeNull();
       expect(exit.code).toBe(0);
       expect(stdout).toContain('[qiandu] received ipc:qiandu:shutdown');

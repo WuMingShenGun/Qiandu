@@ -477,6 +477,52 @@ describe('pdfjs runtime asset resolution', () => {
     });
   });
 
+  it('treats blank env and override values as unset and falls back to bundled pdfjs-dist assets', async () => {
+    const normalizedBundled = bundledPdfjsDir
+      .replace(/\\/g, '/')
+      .replace(/\/+$/, '');
+    const expectedBundled = {
+      standardFontDataUrl: `${normalizedBundled}/standard_fonts/`,
+      cMapUrl: `${normalizedBundled}/cmaps/`,
+      wasmUrl: `${normalizedBundled}/wasm/`,
+      iccUrl: `${normalizedBundled}/iccs/`,
+    };
+
+    for (const blank of ['', '   ', '\t\n']) {
+      expect(resolvePdfjsAssetUrls(blank, {})).toEqual(expectedBundled);
+      expect(
+        resolvePdfjsAssetUrls(undefined, { QIANDU_PDFJS_ASSETS_DIR: blank }),
+      ).toEqual(expectedBundled);
+      expect(
+        resolvePdfjsAssetUrls(blank, { QIANDU_PDFJS_ASSETS_DIR: '' }),
+      ).toEqual(expectedBundled);
+    }
+
+    // A blank env value must also fall back when decoding a CMap-dependent PDF.
+    const previous = process.env.QIANDU_PDFJS_ASSETS_DIR;
+    try {
+      for (const blank of ['', '   ']) {
+        process.env.QIANDU_PDFJS_ASSETS_DIR = blank;
+        const opened = await openPdfDocument(buildExternalCMapPdf(), {
+          pdfjsAssetsDir: blank,
+        });
+        try {
+          const page = await extractNativePdfPage(opened.doc, 1, null);
+          expect(page.hasNativeText).toBe(true);
+          expect(page.canonicalText).toContain('目录');
+        } finally {
+          await opened.destroy();
+        }
+      }
+    } finally {
+      if (previous === undefined) {
+        delete process.env.QIANDU_PDFJS_ASSETS_DIR;
+      } else {
+        process.env.QIANDU_PDFJS_ASSETS_DIR = previous;
+      }
+    }
+  });
+
   it('opens a CMap-dependent PDF through the explicitly configured asset root', async () => {
     const assetsRoot = makeTempDir('qiandu-pdfjs-open-override-');
     mkdirSync(join(assetsRoot, 'standard_fonts'), { recursive: true });

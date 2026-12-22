@@ -131,6 +131,21 @@ describe('server config loading', () => {
         .pdftoppmPath,
     ).toBe(absoluteBinary);
   });
+
+  it('ignores blank runtime path overrides instead of resolving them', () => {
+    const appRoot = makeTempDir('qiandu-app-root-blank-');
+    const configured = loadServerConfig(
+      {
+        QIANDU_PROMPTS_DIR: '   ',
+        QIANDU_PDFJS_ASSETS_DIR: '',
+        QIANDU_PDFTOPPM_PATH: '  ',
+      },
+      appRoot,
+    );
+    expect(configured.promptsDir).toBeUndefined();
+    expect(configured.pdfjsAssetsDir).toBeUndefined();
+    expect(configured.pdftoppmPath).toBeUndefined();
+  });
 });
 
 describe('single-port same-origin HTTP server', () => {

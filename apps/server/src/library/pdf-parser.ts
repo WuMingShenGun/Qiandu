@@ -83,7 +83,9 @@ export function resolvePdfjsAssetUrls(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): PdfjsAssetUrls {
   const override =
-    assetsDirOverride?.trim() || env.QIANDU_PDFJS_ASSETS_DIR?.trim();
+    assetsDirOverride?.trim() ||
+    env.QIANDU_PDFJS_ASSETS_DIR?.trim() ||
+    undefined;
   const baseDir =
     override !== undefined ? resolve(override) : resolveBundledPdfjsDir();
   if (baseDir === undefined) {
