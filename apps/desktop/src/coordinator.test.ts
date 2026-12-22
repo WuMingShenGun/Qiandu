@@ -1,0 +1,1196 @@
+import { execFileSync, spawn as nodeSpawn } from 'node:child_process';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  createServer as createHttpServer,
+  type Server as HttpServer,
+} from 'node:http';
+import {
+  createServer as createNetServer,
+  type AddressInfo,
+  type Server as NetServer,
+} from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  startDesktopApp,
+  type DesktopAppController,
+  type DesktopExitOutcome,
+  type DesktopHost,
+  type DesktopStartResult,
+  type DesktopWindow,
+} from './coordinator.ts';
+import { resolvePortablePaths, type PortablePaths } from './portable-paths.ts';
+
+const repoRoot = resolve(import.meta.dirname, '..', '..', '..');
+const DATA_URL_PREFIX = 'data:text/html;charset=utf-8,';
+
+const tempDirs: string[] = [];
+const controllers: DesktopAppController[] = [];
+const closers: Array<() => Promise<void> | void> = [];
+let compiledServerEntry: string | undefined;
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function track(controller: DesktopAppController): DesktopAppController {
+  controllers.push(controller);
+  return controller;
+}
+
+function decodeDataUrl(url: string): string {
+  expect(url.startsWith(DATA_URL_PREFIX)).toBe(true);
+  return decodeURIComponent(url.slice(DATA_URL_PREFIX.length));
+}
+
+function ensureCompiledServer(): string {
+  if (compiledServerEntry !== undefined) {
+    return compiledServerEntry;
+  }
+  const entry = join(repoRoot, 'apps', 'server', 'dist', 'main.js');
+  if (!existsSync(entry)) {
+    throw new Error(
+      'Missing compiled server at apps/server/dist/main.js. Run `pnpm build` (or `pnpm build:shared && pnpm build:apps`) before running the desktop coordinator tests.',
+    );
+  }
+  compiledServerEntry = entry;
+  return entry;
+}
+
+function cleanEnv(
+  extra: Record<string, string> = {},
+): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase().startsWith('QIANDU_')) {
+      delete env[key];
+    }
+  }
+  return { ...env, ...extra };
+}
+
+async function startCatalogStub(): Promise<{
+  readonly url: string;
+  readonly close: () => Promise<void>;
+}> {
+  const server: HttpServer = createHttpServer((_req, res) => {
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end('{"error":"NOT_FOUND"}');
+  });
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
+    server.listen(0, '127.0.0.1', () => resolveListen());
+  });
+  const address = server.address() as AddressInfo;
+  const close = () =>
+    new Promise<void>((resolveClose) => {
+      server.close(() => resolveClose());
+      server.closeAllConnections?.();
+    });
+  closers.push(close);
+  return { url: `http://127.0.0.1:${address.port}`, close };
+}
+
+async function reserveFreePort(): Promise<number> {
+  const probe = createNetServer();
+  await new Promise<void>((resolveListen, rejectListen) => {
+    probe.once('error', rejectListen);
+    probe.listen(0, '127.0.0.1', () => resolveListen());
+  });
+  const port = (probe.address() as AddressInfo).port;
+  await new Promise<void>((resolveClose, rejectClose) => {
+    probe.close((error) => (error ? rejectClose(error) : resolveClose()));
+  });
+  return port;
+}
+
+async function occupyPort(): Promise<{
+  readonly port: number;
+  readonly server: NetServer;
+}> {
+  const server = createNetServer();
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
+    server.listen(0, '127.0.0.1', () => resolveListen());
+  });
+  const port = (server.address() as AddressInfo).port;
+  closers.push(
+    () =>
+      new Promise<void>((resolveClose) => {
+        server.close(() => resolveClose());
+      }),
+  );
+  return { port, server };
+}
+
+function processProbeError(pid: number): NodeJS.ErrnoException | undefined {
+  try {
+    process.kill(pid, 0);
+    return undefined;
+  } catch (error) {
+    return error as NodeJS.ErrnoException;
+  }
+}
+
+function isProcessAlive(pid: number): boolean {
+  const error = processProbeError(pid);
+  return error === undefined || error.code !== 'ESRCH';
+}
+
+function expectProcessGone(pid: number): void {
+  expect(processProbeError(pid)?.code).toBe('ESRCH');
+}
+
+async function waitUntil(
+  predicate: () => boolean,
+  timeoutMs: number,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate() && Date.now() < deadline) {
+    await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+  }
+  return predicate();
+}
+
+class FakeWindow implements DesktopWindow {
+  readonly loadCalls: string[] = [];
+  showCount = 0;
+  focusCount = 0;
+  restoreCount = 0;
+  minimized = false;
+  private readonly timeline: string[];
+  private readonly closedListeners: Array<() => void> = [];
+  private willNavigateHandler?: (url: string) => boolean;
+  private windowOpenHandler?: (url: string) => 'allow' | 'deny';
+
+  constructor(timeline: string[]) {
+    this.timeline = timeline;
+  }
+
+  loadURL(url: string): Promise<void> {
+    this.loadCalls.push(url);
+    this.timeline.push('window:loadURL');
+    return Promise.resolve();
+  }
+
+  show(): void {
+    this.showCount += 1;
+    this.timeline.push('window:show');
+  }
+
+  focus(): void {
+    this.focusCount += 1;
+    this.timeline.push('window:focus');
+  }
+
+  restore(): void {
+    this.restoreCount += 1;
+    this.minimized = false;
+    this.timeline.push('window:restore');
+  }
+
+  isMinimized(): boolean {
+    return this.minimized;
+  }
+
+  setWindowOpenHandler(handler: (url: string) => 'allow' | 'deny'): void {
+    this.windowOpenHandler = handler;
+  }
+
+  onWillNavigate(handler: (url: string) => boolean): void {
+    this.willNavigateHandler = handler;
+  }
+
+  onClosed(listener: () => void): void {
+    this.closedListeners.push(listener);
+  }
+
+  simulateClose(): void {
+    for (const listener of [...this.closedListeners]) {
+      listener();
+    }
+  }
+
+  attemptNavigate(url: string): boolean {
+    if (!this.willNavigateHandler) {
+      throw new Error('will-navigate handler was not registered');
+    }
+    return this.willNavigateHandler(url);
+  }
+
+  attemptWindowOpen(url: string): 'allow' | 'deny' {
+    if (!this.windowOpenHandler) {
+      throw new Error('window open handler was not registered');
+    }
+    return this.windowOpenHandler(url);
+  }
+}
+
+interface FakeHostOptions {
+  readonly isPackaged?: boolean;
+  readonly execPath?: string;
+  readonly resourcesPath?: string;
+  readonly platform?: NodeJS.Platform;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly devRepoRoot?: string;
+  readonly portableRootOverride?: string;
+  readonly lockGranted?: boolean;
+}
+
+class FakeHost implements DesktopHost {
+  readonly isPackaged: boolean;
+  readonly execPath: string;
+  readonly resourcesPath?: string;
+  readonly platform: NodeJS.Platform;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly devRepoRoot?: string;
+  readonly portableRootOverride?: string;
+  lockGranted: boolean;
+  readonly timeline: string[] = [];
+  readonly setPathCalls: Array<{ name: string; path: string }> = [];
+  readonly windows: FakeWindow[] = [];
+  readonly externalUrls: string[] = [];
+  readonly exitCodes: number[] = [];
+  quitCalls = 0;
+  whenReadyCalled = false;
+  private readonly secondInstanceListeners: Array<() => void> = [];
+  private readonly windowAllClosedListeners: Array<() => void> = [];
+  private readonly beforeQuitListeners: Array<
+    (event: { preventDefault(): void }) => void
+  > = [];
+
+  constructor(options: FakeHostOptions = {}) {
+    this.isPackaged = options.isPackaged ?? false;
+    this.execPath = options.execPath ?? process.execPath;
+    this.resourcesPath = options.resourcesPath;
+    this.platform = options.platform ?? process.platform;
+    this.env = options.env ?? {};
+    this.devRepoRoot = options.devRepoRoot;
+    this.portableRootOverride = options.portableRootOverride;
+    this.lockGranted = options.lockGranted ?? true;
+  }
+
+  setPath(
+    name: 'userData' | 'sessionData' | 'crashDumps' | 'logs',
+    path: string,
+  ): void {
+    this.setPathCalls.push({ name, path });
+    this.timeline.push(`setPath:${name}`);
+  }
+
+  requestSingleInstanceLock(): boolean {
+    this.timeline.push('requestSingleInstanceLock');
+    return this.lockGranted;
+  }
+
+  onSecondInstance(listener: () => void): void {
+    this.secondInstanceListeners.push(listener);
+  }
+
+  whenReady(): Promise<void> {
+    this.whenReadyCalled = true;
+    this.timeline.push('whenReady');
+    return Promise.resolve();
+  }
+
+  onWindowAllClosed(listener: () => void): void {
+    this.windowAllClosedListeners.push(listener);
+  }
+
+  onBeforeQuit(listener: (event: { preventDefault(): void }) => void): void {
+    this.beforeQuitListeners.push(listener);
+  }
+
+  createMainWindow(): DesktopWindow {
+    this.timeline.push('createMainWindow');
+    const window = new FakeWindow(this.timeline);
+    this.windows.push(window);
+    return window;
+  }
+
+  openExternal(url: string): Promise<void> {
+    this.externalUrls.push(url);
+    this.timeline.push(`openExternal:${url}`);
+    return Promise.resolve();
+  }
+
+  quit(): void {
+    this.quitCalls += 1;
+    this.timeline.push('quit');
+  }
+
+  exit(code: number): void {
+    this.exitCodes.push(code);
+    this.timeline.push(`exit:${code}`);
+  }
+
+  lastWindow(): FakeWindow {
+    const window = this.windows[this.windows.length - 1];
+    if (!window) {
+      throw new Error('No main window was created');
+    }
+    return window;
+  }
+
+  emitSecondInstance(): void {
+    for (const listener of [...this.secondInstanceListeners]) {
+      listener();
+    }
+  }
+
+  emitWindowAllClosed(): void {
+    for (const listener of [...this.windowAllClosedListeners]) {
+      listener();
+    }
+  }
+
+  emitBeforeQuit(event: { preventDefault(): void }): void {
+    for (const listener of [...this.beforeQuitListeners]) {
+      listener(event);
+    }
+  }
+}
+
+interface SpawnRecord {
+  readonly file: string;
+  readonly args: readonly string[];
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly stdio: unknown;
+  readonly windowsHide: boolean;
+  readonly detached: boolean;
+}
+
+function createSpawnSpy(timeline: string[]): {
+  readonly spawnProcess: typeof nodeSpawn;
+  readonly count: () => number;
+  readonly calls: readonly SpawnRecord[];
+} {
+  let spawnCount = 0;
+  const calls: SpawnRecord[] = [];
+  const spawnProcess = ((
+    ...args: Parameters<typeof nodeSpawn>
+  ): ReturnType<typeof nodeSpawn> => {
+    spawnCount += 1;
+    timeline.push('spawn');
+    const rawArgs = args[1];
+    const normalizedArgs = Array.isArray(rawArgs)
+      ? rawArgs.map((value) => String(value))
+      : [];
+    const rawOptions = (args[2] ?? {}) as {
+      env?: Record<string, string | undefined>;
+      stdio?: unknown;
+      windowsHide?: boolean;
+      detached?: boolean;
+    };
+    calls.push({
+      file: String(args[0]),
+      args: normalizedArgs,
+      env: rawOptions.env ?? {},
+      stdio: rawOptions.stdio,
+      windowsHide: rawOptions.windowsHide === true,
+      detached: rawOptions.detached === true,
+    });
+    return nodeSpawn(...args);
+  }) as typeof nodeSpawn;
+  return { spawnProcess, count: () => spawnCount, calls };
+}
+
+function writeStubScript(dir: string, name: string, content: string): string {
+  const filePath = join(dir, name);
+  writeFileSync(filePath, content);
+  return filePath;
+}
+
+function pathsWithServerEntry(
+  portableRoot: string,
+  serverEntryPath: string,
+): PortablePaths {
+  return {
+    ...resolvePortablePaths({
+      isPackaged: false,
+      execPath: process.execPath,
+      devRepoRoot: repoRoot,
+      portableRootOverride: portableRoot,
+    }),
+    serverEntryPath,
+  };
+}
+
+afterEach(async () => {
+  while (controllers.length > 0) {
+    const controller = controllers.pop();
+    if (controller) {
+      await controller.quit().catch(() => undefined);
+    }
+  }
+  while (closers.length > 0) {
+    const close = closers.pop();
+    if (close) {
+      await Promise.resolve(close()).catch(() => undefined);
+    }
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe('desktop startup coordinator', () => {
+  it('quits a second instance before creating a window or spawning any backend', async () => {
+    const portableRoot = makeTempDir('qiandu-desktop-secondary-');
+    const host = new FakeHost({
+      portableRootOverride: portableRoot,
+      lockGranted: false,
+      env: cleanEnv(),
+    });
+    const spawn = createSpawnSpy(host.timeline);
+
+    const result = await startDesktopApp(host, {
+      spawnProcess: spawn.spawnProcess,
+    });
+
+    expect(result.status).toBe('secondary-instance');
+    expect(host.quitCalls).toBe(1);
+    expect(host.windows).toHaveLength(0);
+    expect(host.whenReadyCalled).toBe(false);
+    expect(spawn.count()).toBe(0);
+    expect(host.setPathCalls).toContainEqual({
+      name: 'userData',
+      path: join(portableRoot, 'data', 'electron-user-data'),
+    });
+    expect(host.setPathCalls).toContainEqual({
+      name: 'sessionData',
+      path: join(portableRoot, 'data', 'electron-user-data'),
+    });
+    expect(host.timeline.indexOf('setPath:userData')).toBeLessThan(
+      host.timeline.indexOf('requestSingleInstanceLock'),
+    );
+    expect(host.timeline.indexOf('setPath:sessionData')).toBeLessThan(
+      host.timeline.indexOf('requestSingleInstanceLock'),
+    );
+    expect(host.timeline.indexOf('setPath:sessionData')).toBeLessThan(
+      host.timeline.indexOf('quit'),
+    );
+    expect(existsSync(join(portableRoot, 'data', 'electron-user-data'))).toBe(
+      true,
+    );
+    expect(existsSync(join(portableRoot, 'data', 'logs'))).toBe(true);
+    expect(existsSync(join(portableRoot, 'data', 'db'))).toBe(false);
+  });
+
+  it('spawns the compiled server on a free preferred port, waits for health, loads the bound URL and exits cleanly when the window closes', async () => {
+    const serverEntry = ensureCompiledServer();
+    const catalog = await startCatalogStub();
+    const portableRoot = makeTempDir('qiandu-desktop-run-');
+    const preferredPort = await reserveFreePort();
+    const host = new FakeHost({
+      portableRootOverride: portableRoot,
+      devRepoRoot: repoRoot,
+      env: cleanEnv({ QIANDU_PI_CATALOG_REGISTRY_URL: catalog.url }),
+    });
+    const spawn = createSpawnSpy(host.timeline);
+    let result: DesktopStartResult | undefined;
+    try {
+      result = await startDesktopApp(host, {
+        preferredPort,
+        readyTimeoutMs: 30_000,
+        healthTimeoutMs: 10_000,
+        shutdownGraceMs: 8_000,
+        spawnProcess: spawn.spawnProcess,
+      });
+      expect(result.status).toBe('running');
+      if (result.status !== 'running') {
+        throw new Error(`expected running, got ${result.status}`);
+      }
+      const app = track(result.app);
+      const window = host.lastWindow();
+
+      expect(app.backendPort).toBe(preferredPort);
+      expect(app.backendUrl).toBe(`http://127.0.0.1:${preferredPort}`);
+      const loadedAppUrl = `http://127.0.0.1:${preferredPort}`;
+      expect(window.loadCalls.length).toBeGreaterThanOrEqual(2);
+      expect(window.loadCalls[0]).toContain(DATA_URL_PREFIX);
+      expect(decodeDataUrl(window.loadCalls[0] ?? '')).toContain('潜读');
+      expect(window.loadCalls[window.loadCalls.length - 1]).toBe(loadedAppUrl);
+      expect(window.showCount).toBeGreaterThanOrEqual(1);
+      expect(spawn.count()).toBe(1);
+      const spawnCall = spawn.calls[0];
+      expect(spawnCall?.file).toBe(process.execPath);
+      expect(spawnCall?.args).toEqual([serverEntry]);
+      expect(spawnCall?.windowsHide).toBe(true);
+      expect(spawnCall?.stdio).toEqual(['pipe', 'pipe', 'pipe', 'ipc']);
+      expect(spawnCall?.detached).toBe(process.platform !== 'win32');
+      expect(spawnCall?.env.ELECTRON_RUN_AS_NODE).toBe('1');
+      expect(spawnCall?.env.QIANDU_APP_ROOT).toBe(repoRoot);
+      expect(spawnCall?.env.QIANDU_DATA_DIR).toBe(join(portableRoot, 'data'));
+      expect(spawnCall?.env.QIANDU_WEB_DIST_DIR).toBe(
+        join(repoRoot, 'apps', 'web', 'dist'),
+      );
+      expect(spawnCall?.env.QIANDU_PROMPTS_DIR).toBe(
+        join(repoRoot, 'apps', 'server', 'prompts'),
+      );
+      expect(spawnCall?.env.QIANDU_PDFJS_ASSETS_DIR).toBe(
+        join(repoRoot, 'apps', 'web', 'dist', 'pdfjs'),
+      );
+      expect(spawnCall?.env.QIANDU_PDFTOPPM_PATH).toBeUndefined();
+      expect(spawnCall?.env.QIANDU_HOST).toBe('127.0.0.1');
+      expect(spawnCall?.env.QIANDU_PORT).toBe(String(preferredPort));
+      expect(spawnCall?.env.QIANDU_AUTH_MODE).toBe('none');
+      expect(host.timeline.indexOf('createMainWindow')).toBeLessThan(
+        host.timeline.indexOf('spawn'),
+      );
+      expect(host.timeline.indexOf('window:loadURL')).toBeLessThan(
+        host.timeline.indexOf('spawn'),
+      );
+      expect(serverEntry).toContain(join('apps', 'server', 'dist', 'main.js'));
+
+      const healthRes = await fetch(`${loadedAppUrl}/v1/health`);
+      expect(healthRes.status).toBe(200);
+      const health = (await healthRes.json()) as {
+        status?: unknown;
+        authMode?: unknown;
+      };
+      expect(health.status).toBe('ok');
+      expect(health.authMode).toBe('none');
+
+      const dataDir = join(portableRoot, 'data');
+      expect(existsSync(join(dataDir, 'db', 'qiandu.sqlite'))).toBe(true);
+      expect(existsSync(join(dataDir, 'secrets'))).toBe(true);
+      expect(existsSync(join(dataDir, 'books'))).toBe(true);
+      expect(existsSync(join(dataDir, 'derived'))).toBe(true);
+      expect(existsSync(join(dataDir, 'logs', 'desktop.log'))).toBe(true);
+      expect(existsSync(join(dataDir, 'logs', 'server.log'))).toBe(true);
+      expect(
+        readFileSync(join(dataDir, 'logs', 'server.log'), 'utf8'),
+      ).toContain(`[qiandu] listening on ${loadedAppUrl}`);
+
+      const pid = app.backendPid;
+      expect(typeof pid).toBe('number');
+      if (typeof pid !== 'number') {
+        throw new Error('expected backend pid');
+      }
+      expect(isProcessAlive(pid)).toBe(true);
+
+      window.simulateClose();
+      const outcome: DesktopExitOutcome = await app.whenExited();
+      expect(outcome).toEqual({
+        appExitCode: 0,
+        backendExitCode: 0,
+        backendSignal: null,
+        forcedKill: false,
+      });
+      expect(host.exitCodes).toEqual([0]);
+      expect(await waitUntil(() => !isProcessAlive(pid), 3000)).toBe(true);
+      expect(isProcessAlive(pid)).toBe(false);
+
+      const serverLog = readFileSync(
+        join(dataDir, 'logs', 'server.log'),
+        'utf8',
+      );
+      expect(serverLog).toContain('[qiandu] received ipc:qiandu:shutdown');
+      const desktopLog = readFileSync(
+        join(dataDir, 'logs', 'desktop.log'),
+        'utf8',
+      );
+      expect(desktopLog).toContain('[desktop] backend stopped');
+      expect(desktopLog).toContain('[desktop] exiting');
+    } finally {
+      if (result && result.status !== 'secondary-instance') {
+        await result.app.quit().catch(() => undefined);
+      }
+      await catalog.close();
+    }
+  }, 45_000);
+
+  it('falls back to an ephemeral local port when the preferred port is already occupied', async () => {
+    ensureCompiledServer();
+    const catalog = await startCatalogStub();
+    const occupied = await occupyPort();
+    const portableRoot = makeTempDir('qiandu-desktop-fallback-');
+    const host = new FakeHost({
+      portableRootOverride: portableRoot,
+      devRepoRoot: repoRoot,
+      env: cleanEnv({ QIANDU_PI_CATALOG_REGISTRY_URL: catalog.url }),
+    });
+    const spawn = createSpawnSpy(host.timeline);
+    let result: DesktopStartResult | undefined;
+    try {
+      result = await startDesktopApp(host, {
+        preferredPort: occupied.port,
+        readyTimeoutMs: 30_000,
+        healthTimeoutMs: 10_000,
+        shutdownGraceMs: 8_000,
+        spawnProcess: spawn.spawnProcess,
+      });
+      expect(result.status).toBe('running');
+      if (result.status !== 'running') {
+        throw new Error(`expected running, got ${result.status}`);
+      }
+      const app = track(result.app);
+      const window = host.lastWindow();
+
+      expect(spawn.calls).toHaveLength(1);
+      expect(spawn.calls[0]?.env.QIANDU_PORT).toBe('0');
+      expect(app.backendPort).toBeGreaterThan(0);
+      expect(app.backendPort).not.toBe(occupied.port);
+      expect(app.backendUrl).toBe(`http://127.0.0.1:${app.backendPort}`);
+      expect(window.loadCalls[window.loadCalls.length - 1]).toBe(
+        app.backendUrl,
+      );
+      const healthUrl = `${app.backendUrl}/v1/health`;
+      const healthRes = await fetch(healthUrl);
+      expect(healthRes.status).toBe(200);
+      expect(occupied.server.listening).toBe(true);
+      expect(
+        existsSync(join(portableRoot, 'data', 'db', 'qiandu.sqlite')),
+      ).toBe(true);
+    } finally {
+      if (result && result.status !== 'secondary-instance') {
+        await result.app.quit().catch(() => undefined);
+      }
+      await catalog.close();
+    }
+  }, 45_000);
+
+  it('restores and focuses the existing window when a second instance is launched', async () => {
+    ensureCompiledServer();
+    const catalog = await startCatalogStub();
+    const portableRoot = makeTempDir('qiandu-desktop-focus-');
+    const host = new FakeHost({
+      portableRootOverride: portableRoot,
+      devRepoRoot: repoRoot,
+      env: cleanEnv({ QIANDU_PI_CATALOG_REGISTRY_URL: catalog.url }),
+    });
+    let result: DesktopStartResult | undefined;
+    try {
+      result = await startDesktopApp(host, {
+        preferredPort: 0,
+        readyTimeoutMs: 30_000,
+        healthTimeoutMs: 10_000,
+        shutdownGraceMs: 8_000,
+      });
+      expect(result.status).toBe('running');
+      if (result.status !== 'running') {
+        throw new Error(`expected running, got ${result.status}`);
+      }
+      track(result.app);
+      const window = host.lastWindow();
+      const initialShows = window.showCount;
+      const initialFocus = window.focusCount;
+
+      window.minimized = true;
+      host.emitSecondInstance();
+      expect(window.restoreCount).toBe(1);
+      expect(window.showCount).toBe(initialShows + 1);
+      expect(window.focusCount).toBe(initialFocus + 1);
+      expect(window.minimized).toBe(false);
+
+      window.minimized = false;
+      host.emitSecondInstance();
+      expect(window.restoreCount).toBe(1);
+      expect(window.showCount).toBe(initialShows + 2);
+      expect(window.focusCount).toBe(initialFocus + 2);
+    } finally {
+      if (result && result.status !== 'secondary-instance') {
+        await result.app.quit().catch(() => undefined);
+      }
+      await catalog.close();
+    }
+  }, 45_000);
+
+  it('keeps same-origin navigation in the window, opens external http links externally and blocks other schemes', async () => {
+    ensureCompiledServer();
+    const catalog = await startCatalogStub();
+    const portableRoot = makeTempDir('qiandu-desktop-nav-');
+    const host = new FakeHost({
+      portableRootOverride: portableRoot,
+      devRepoRoot: repoRoot,
+      env: cleanEnv({ QIANDU_PI_CATALOG_REGISTRY_URL: catalog.url }),
+    });
+    let result: DesktopStartResult | undefined;
+    try {
+      result = await startDesktopApp(host, {
+        preferredPort: 0,
+        readyTimeoutMs: 30_000,
+        healthTimeoutMs: 10_000,
+        shutdownGraceMs: 8_000,
+      });
+      expect(result.status).toBe('running');
+      if (result.status !== 'running') {
+        throw new Error(`expected running, got ${result.status}`);
+      }
+      track(result.app);
+      const window = host.lastWindow();
+      const appUrl = result.app.backendUrl;
+      if (!appUrl) {
+        throw new Error('expected backend url');
+      }
+
+      expect(window.attemptNavigate(`${appUrl}/#/books/b1/read?page=3`)).toBe(
+        true,
+      );
+      expect(window.attemptNavigate(`${appUrl}/library`)).toBe(true);
+      expect(host.externalUrls).toEqual([]);
+
+      const externalHttps = 'https://example.com/reading-notes';
+      const externalHttp = 'http://example.org/page';
+      expect(window.attemptNavigate(externalHttps)).toBe(false);
+      expect(window.attemptNavigate(externalHttp)).toBe(false);
+      expect(window.attemptNavigate('file:///etc/passwd')).toBe(false);
+      expect(window.attemptNavigate('javascript:alert(1)')).toBe(false);
+      expect(window.attemptNavigate('mailto:reader@example.com')).toBe(false);
+      expect(host.externalUrls).toEqual([externalHttps, externalHttp]);
+
+      expect(window.attemptWindowOpen('https://example.net/popup')).toBe(
+        'deny',
+      );
+      expect(host.externalUrls).toEqual([
+        externalHttps,
+        externalHttp,
+        'https://example.net/popup',
+      ]);
+      expect(window.attemptWindowOpen('file:///etc/passwd')).toBe('deny');
+      expect(host.externalUrls).toHaveLength(3);
+
+      const sameOriginTarget = `${appUrl}/#/books/b2/read`;
+      expect(window.attemptWindowOpen(sameOriginTarget)).toBe('deny');
+      expect(window.loadCalls[window.loadCalls.length - 1]).toBe(
+        sameOriginTarget,
+      );
+    } finally {
+      if (result && result.status !== 'secondary-instance') {
+        await result.app.quit().catch(() => undefined);
+      }
+      await catalog.close();
+    }
+  }, 45_000);
+
+  it('shows a copyable diagnostic error page with details and logs path when the backend fails to start', async () => {
+    const portableRoot = makeTempDir('qiandu-desktop-fail-');
+    const stubDir = makeTempDir('qiandu-desktop-fail-stub-');
+    const failingServer = writeStubScript(
+      stubDir,
+      'failing-backend.mjs',
+      [
+        "process.stderr.write('fatal <boom> & exit\\n');",
+        'process.exit(7);',
+      ].join('\n'),
+    );
+    const paths = pathsWithServerEntry(portableRoot, failingServer);
+    const host = new FakeHost({
+      portableRootOverride: portableRoot,
+      env: cleanEnv(),
+    });
+
+    const result = await startDesktopApp(host, {
+      paths,
+      readyTimeoutMs: 5_000,
+      shutdownGraceMs: 500,
+    });
+
+    expect(result.status).toBe('startup-failed');
+    if (result.status !== 'startup-failed') {
+      throw new Error(`expected startup-failed, got ${result.status}`);
+    }
+    const app = track(result.app);
+    expect(result.error.message).toContain('退出码 7');
+
+    const window = host.lastWindow();
+    expect(window.loadCalls.length).toBeGreaterThanOrEqual(2);
+    expect(window.loadCalls[0]).toContain(DATA_URL_PREFIX);
+    const errorPageUrl = window.loadCalls[window.loadCalls.length - 1] ?? '';
+    const html = decodeDataUrl(errorPageUrl);
+    expect(html).toContain('潜读启动失败');
+    expect(html).toContain('fatal &lt;boom&gt; &amp; exit');
+    expect(html).not.toContain('<boom>');
+    expect(html).toContain(join(portableRoot, 'data', 'logs'));
+    expect(html).toContain(join(portableRoot, 'data'));
+
+    const logsDir = join(portableRoot, 'data', 'logs');
+    expect(readFileSync(join(logsDir, 'server.log'), 'utf8')).toContain(
+      'fatal <boom> & exit',
+    );
+    expect(readFileSync(join(logsDir, 'desktop.log'), 'utf8')).toContain(
+      '[desktop] backend startup failed',
+    );
+
+    window.simulateClose();
+    const outcome = await app.whenExited();
+    expect(outcome.appExitCode).toBe(0);
+    expect(host.exitCodes).toEqual([0]);
+  }, 20_000);
+
+  it('includes captured backend output in the diagnostic page when the health check fails', async () => {
+    const portableRoot = makeTempDir('qiandu-desktop-health-fail-');
+    const stubDir = makeTempDir('qiandu-desktop-health-fail-stub-');
+    const unhealthyServer = writeStubScript(
+      stubDir,
+      'unhealthy-backend.mjs',
+      [
+        "import { createServer } from 'node:http';",
+        "process.stderr.write('health stub output <tail>\\n');",
+        'const server = createServer((_req, res) => {',
+        "  res.writeHead(503, { 'content-type': 'application/json' });",
+        '  res.end(JSON.stringify({ error: "UNAVAILABLE" }));',
+        '});',
+        "server.listen(0, '127.0.0.1', () => {",
+        '  const address = server.address();',
+        "  const url = 'http://127.0.0.1:' + String(address.port);",
+        "  process.send?.({ type: 'qiandu:ready', host: '127.0.0.1', port: address.port, url });",
+        '});',
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+    );
+    const paths = pathsWithServerEntry(portableRoot, unhealthyServer);
+    const host = new FakeHost({
+      portableRootOverride: portableRoot,
+      env: cleanEnv(),
+    });
+
+    const result = await startDesktopApp(host, {
+      paths,
+      preferredPort: 0,
+      readyTimeoutMs: 5_000,
+      healthTimeoutMs: 500,
+      healthPollIntervalMs: 50,
+      shutdownGraceMs: 500,
+      forceKillWaitMs: 1_000,
+    });
+
+    expect(result.status).toBe('startup-failed');
+    if (result.status !== 'startup-failed') {
+      throw new Error(`expected startup-failed, got ${result.status}`);
+    }
+    const app = track(result.app);
+    expect(result.error.message).toContain('健康检查失败');
+    expect(result.error.message).toContain('HTTP 503');
+
+    const window = host.lastWindow();
+    const errorPageUrl = window.loadCalls[window.loadCalls.length - 1] ?? '';
+    const html = decodeDataUrl(errorPageUrl);
+    expect(html).toContain('潜读启动失败');
+    expect(html).toContain('health check failed: HTTP 503');
+    expect(html).toContain('health stub output &lt;tail&gt;');
+    expect(html).not.toContain('<tail>');
+
+    window.simulateClose();
+    const outcome = await app.whenExited();
+    expect(outcome.appExitCode).toBe(0);
+    expect(host.exitCodes).toEqual([0]);
+  }, 20_000);
+
+  it('force kills a stubborn backend process tree when graceful shutdown times out', async () => {
+    const portableRoot = makeTempDir('qiandu-desktop-stubborn-');
+    const stubDir = makeTempDir('qiandu-desktop-stubborn-stub-');
+    const markerPath = join(stubDir, 'shutdown-received.txt');
+    const stubbornServer = writeStubScript(
+      stubDir,
+      'stubborn-backend.mjs',
+      [
+        "import { createServer } from 'node:http';",
+        "import { writeFileSync } from 'node:fs';",
+        'const server = createServer((req, res) => {',
+        "  if (req.url === '/v1/health') {",
+        "    res.writeHead(200, { 'content-type': 'application/json' });",
+        '    res.end(JSON.stringify({ status: "ok" }));',
+        '    return;',
+        '  }',
+        '  res.writeHead(200);',
+        "  res.end('ok');",
+        '});',
+        "server.listen(0, '127.0.0.1', () => {",
+        '  const address = server.address();',
+        "  const url = 'http://127.0.0.1:' + String(address.port);",
+        "  process.send?.({ type: 'qiandu:ready', host: '127.0.0.1', port: address.port, url });",
+        '});',
+        "process.on('message', (message) => {",
+        "  if (message && message.type === 'qiandu:shutdown') {",
+        "    writeFileSync(process.env.DESKTOP_STUB_MARKER ?? '', 'received');",
+        '  }',
+        '});',
+        "process.on('SIGTERM', () => {});",
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+    );
+    const paths = pathsWithServerEntry(portableRoot, stubbornServer);
+    const host = new FakeHost({
+      portableRootOverride: portableRoot,
+      env: cleanEnv({ DESKTOP_STUB_MARKER: markerPath }),
+    });
+
+    const result = await startDesktopApp(host, {
+      paths,
+      preferredPort: 0,
+      readyTimeoutMs: 5_000,
+      healthTimeoutMs: 3_000,
+      shutdownGraceMs: 200,
+      forceKillWaitMs: 3_000,
+    });
+    expect(result.status).toBe('running');
+    if (result.status !== 'running') {
+      throw new Error(`expected running, got ${result.status}`);
+    }
+    const app = track(result.app);
+    const pid = app.backendPid;
+    if (typeof pid !== 'number') {
+      throw new Error('expected backend pid');
+    }
+    expect(isProcessAlive(pid)).toBe(true);
+
+    const window = host.lastWindow();
+    window.simulateClose();
+    const outcome = await app.whenExited();
+
+    expect(outcome.appExitCode).toBe(0);
+    expect(outcome.forcedKill).toBe(true);
+    expect(
+      outcome.backendExitCode !== 0 || outcome.backendSignal !== null,
+    ).toBe(true);
+    expect(existsSync(markerPath)).toBe(true);
+    expect(readFileSync(markerPath, 'utf8')).toBe('received');
+    expect(await waitUntil(() => !isProcessAlive(pid), 3000)).toBe(true);
+    expect(isProcessAlive(pid)).toBe(false);
+    const desktopLog = readFileSync(
+      join(portableRoot, 'data', 'logs', 'desktop.log'),
+      'utf8',
+    );
+    expect(desktopLog).toContain('forcing process tree termination');
+  }, 20_000);
+
+  it.skipIf(process.platform === 'win32')(
+    'force kills a stubborn backend and its same-group grandchild before exiting',
+    async () => {
+      const portableRoot = makeTempDir('qiandu-desktop-grandchild-');
+      const stubDir = makeTempDir('qiandu-desktop-grandchild-stub-');
+      const markerPath = join(stubDir, 'shutdown-received.txt');
+      const pidPath = join(stubDir, 'pids.json');
+      const stubbornServer = writeStubScript(
+        stubDir,
+        'stubborn-grandchild-backend.mjs',
+        [
+          "import { spawn } from 'node:child_process';",
+          "import { createServer } from 'node:http';",
+          "import { writeFileSync } from 'node:fs';",
+          'const server = createServer((req, res) => {',
+          "  if (req.url === '/v1/health') {",
+          "    res.writeHead(200, { 'content-type': 'application/json' });",
+          '    res.end(JSON.stringify({ status: "ok" }));',
+          '    return;',
+          '  }',
+          '  res.writeHead(200);',
+          "  res.end('ok');",
+          '});',
+          'const grandchild = spawn(',
+          '  process.execPath,',
+          "  ['-e', 'process.on(\"SIGTERM\", () => {}); setInterval(() => {}, 1000);'],",
+          "  { stdio: 'ignore' },",
+          ');',
+          "grandchild.once('spawn', () => {",
+          '  writeFileSync(',
+          '    process.env.DESKTOP_STUB_PID_FILE ?? "",',
+          '    JSON.stringify({ childPid: process.pid, grandchildPid: grandchild.pid }),',
+          '  );',
+          '});',
+          "server.listen(0, '127.0.0.1', () => {",
+          '  const address = server.address();',
+          "  const url = 'http://127.0.0.1:' + String(address.port);",
+          "  process.send?.({ type: 'qiandu:ready', host: '127.0.0.1', port: address.port, url });",
+          '});',
+          "process.on('message', (message) => {",
+          "  if (message && message.type === 'qiandu:shutdown') {",
+          "    writeFileSync(process.env.DESKTOP_STUB_MARKER ?? '', 'received');",
+          '  }',
+          '});',
+          "process.on('SIGTERM', () => {});",
+          'setInterval(() => {}, 1000);',
+        ].join('\n'),
+      );
+      const paths = pathsWithServerEntry(portableRoot, stubbornServer);
+      const host = new FakeHost({
+        portableRootOverride: portableRoot,
+        env: cleanEnv({
+          DESKTOP_STUB_MARKER: markerPath,
+          DESKTOP_STUB_PID_FILE: pidPath,
+        }),
+      });
+
+      let grandchildPid: number | undefined;
+      try {
+        const result = await startDesktopApp(host, {
+          paths,
+          preferredPort: 0,
+          readyTimeoutMs: 5_000,
+          healthTimeoutMs: 3_000,
+          shutdownGraceMs: 200,
+          forceKillWaitMs: 3_000,
+        });
+        expect(result.status).toBe('running');
+        if (result.status !== 'running') {
+          throw new Error(`expected running, got ${result.status}`);
+        }
+        const app = track(result.app);
+        const childPid = app.backendPid;
+        if (typeof childPid !== 'number') {
+          throw new Error('expected backend pid');
+        }
+        expect(await waitUntil(() => existsSync(pidPath), 3_000)).toBe(true);
+        const recorded = JSON.parse(readFileSync(pidPath, 'utf8')) as {
+          childPid: number;
+          grandchildPid: number;
+        };
+        expect(recorded.childPid).toBe(childPid);
+        grandchildPid = recorded.grandchildPid;
+        expect(isProcessAlive(childPid)).toBe(true);
+        expect(isProcessAlive(grandchildPid)).toBe(true);
+        const grandchildPgid = Number(
+          execFileSync('ps', ['-o', 'pgid=', '-p', String(grandchildPid)], {
+            encoding: 'utf8',
+          }).trim(),
+        );
+        expect(grandchildPgid).toBe(childPid);
+
+        const window = host.lastWindow();
+        window.simulateClose();
+        const outcome = await app.whenExited();
+
+        expect(outcome.appExitCode).toBe(0);
+        expect(outcome.forcedKill).toBe(true);
+        expect(existsSync(markerPath)).toBe(true);
+        expectProcessGone(childPid);
+        expectProcessGone(grandchildPid);
+      } finally {
+        if (grandchildPid !== undefined) {
+          try {
+            process.kill(grandchildPid, 'SIGKILL');
+          } catch {
+            // Already gone when the process-group wait succeeded.
+          }
+        }
+      }
+    },
+    20_000,
+  );
+
+  it('defers before-quit until the backend has shut down gracefully', async () => {
+    const portableRoot = makeTempDir('qiandu-desktop-beforequit-');
+    const stubDir = makeTempDir('qiandu-desktop-beforequit-stub-');
+    const minimalServer = writeStubScript(
+      stubDir,
+      'minimal-backend.mjs',
+      [
+        "import { createServer } from 'node:http';",
+        'const server = createServer((req, res) => {',
+        "  res.writeHead(200, { 'content-type': 'application/json' });",
+        '  res.end(JSON.stringify({ status: "ok" }));',
+        '});',
+        "server.listen(0, '127.0.0.1', () => {",
+        '  const address = server.address();',
+        "  const url = 'http://127.0.0.1:' + String(address.port);",
+        "  process.send?.({ type: 'qiandu:ready', host: '127.0.0.1', port: address.port, url });",
+        '});',
+        "process.on('message', (message) => {",
+        "  if (message && message.type === 'qiandu:shutdown') {",
+        '    server.close(() => process.exit(0));',
+        '    setTimeout(() => process.exit(0), 50).unref();',
+        '  }',
+        '});',
+      ].join('\n'),
+    );
+    const paths = pathsWithServerEntry(portableRoot, minimalServer);
+    const host = new FakeHost({
+      portableRootOverride: portableRoot,
+      env: cleanEnv(),
+    });
+    const result = await startDesktopApp(host, {
+      paths,
+      preferredPort: 0,
+      readyTimeoutMs: 5_000,
+      shutdownGraceMs: 2_000,
+    });
+    expect(result.status).toBe('running');
+    if (result.status !== 'running') {
+      throw new Error(`expected running, got ${result.status}`);
+    }
+    const app = track(result.app);
+
+    let prevented = false;
+    host.emitBeforeQuit({
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    expect(prevented).toBe(true);
+    const outcome = await app.whenExited();
+    expect(outcome).toEqual({
+      appExitCode: 0,
+      backendExitCode: 0,
+      backendSignal: null,
+      forcedKill: false,
+    });
+    expect(host.exitCodes).toEqual([0]);
+  }, 20_000);
+
+  it('gracefully stops the backend when the application reports all windows closed', async () => {
+    const portableRoot = makeTempDir('qiandu-desktop-allclosed-');
+    const stubDir = makeTempDir('qiandu-desktop-allclosed-stub-');
+    const minimalServer = writeStubScript(
+      stubDir,
+      'minimal-backend.mjs',
+      [
+        "import { createServer } from 'node:http';",
+        'const server = createServer((req, res) => {',
+        "  res.writeHead(200, { 'content-type': 'application/json' });",
+        '  res.end(JSON.stringify({ status: "ok" }));',
+        '});',
+        "server.listen(0, '127.0.0.1', () => {",
+        '  const address = server.address();',
+        "  const url = 'http://127.0.0.1:' + String(address.port);",
+        "  process.send?.({ type: 'qiandu:ready', host: '127.0.0.1', port: address.port, url });",
+        '});',
+        "process.on('message', (message) => {",
+        "  if (message && message.type === 'qiandu:shutdown') {",
+        '    server.close(() => process.exit(0));',
+        '    setTimeout(() => process.exit(0), 50).unref();',
+        '  }',
+        '});',
+      ].join('\n'),
+    );
+    const paths = pathsWithServerEntry(portableRoot, minimalServer);
+    const host = new FakeHost({
+      portableRootOverride: portableRoot,
+      env: cleanEnv(),
+    });
+    const result = await startDesktopApp(host, {
+      paths,
+      preferredPort: 0,
+      readyTimeoutMs: 5_000,
+      shutdownGraceMs: 2_000,
+    });
+    expect(result.status).toBe('running');
+    if (result.status !== 'running') {
+      throw new Error(`expected running, got ${result.status}`);
+    }
+    const app = track(result.app);
+
+    host.emitWindowAllClosed();
+    const outcome = await app.whenExited();
+    expect(outcome).toEqual({
+      appExitCode: 0,
+      backendExitCode: 0,
+      backendSignal: null,
+      forcedKill: false,
+    });
+    expect(host.exitCodes).toEqual([0]);
+  }, 20_000);
+});
