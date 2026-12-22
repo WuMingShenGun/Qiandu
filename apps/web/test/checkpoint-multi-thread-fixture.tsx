@@ -68,6 +68,8 @@ const catalogModel = {
   id: 'model-1',
   providerId: 'provider-1',
   providerKind: 'http',
+  providerDisplayName: '合成接入点',
+  providerSortOrder: 0,
   modelId: 'synth-model',
   displayName: '合成判定模型',
   protocol: 'openai-chat',

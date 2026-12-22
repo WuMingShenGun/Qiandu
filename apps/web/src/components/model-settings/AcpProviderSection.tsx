@@ -14,6 +14,7 @@ import { AcpAccountPoolSection } from './AcpAccountPoolSection.tsx';
 import { AcpProviderCard } from './AcpProviderCard.tsx';
 import { AcpProviderForm, type AcpFormState } from './AcpProviderForm.tsx';
 import { AcpSingleProviderGuidance } from './AcpSingleProviderGuidance.tsx';
+import { ManageModelsButton } from './ManageModelsButton.tsx';
 
 interface AcpProviderSectionProps {
   readonly formVersion: number;
@@ -25,6 +26,7 @@ interface AcpProviderSectionProps {
     index: number,
   ) => React.ReactNode;
   readonly renderCatalog: (provider: ModelProviderSummary) => React.ReactNode;
+  readonly modelCountByProvider?: Readonly<Record<string, number>>;
   readonly onMove: (index: number, delta: -1 | 1) => void;
   readonly showForm: boolean;
   readonly onEdit: () => void;
@@ -59,6 +61,7 @@ export function AcpProviderSection({
   expandedId,
   onExpand,
   renderCatalog,
+  modelCountByProvider = {},
   onMove,
   showForm,
   onEdit,
@@ -271,17 +274,15 @@ export function AcpProviderSection({
             }
             catalog={
               <>
-                <button
-                  type="button"
+                <ManageModelsButton
+                  providerName={provider.displayName}
+                  modelCount={modelCountByProvider[provider.id] ?? 0}
+                  expanded={expandedId === provider.id}
                   disabled={busy}
-                  aria-expanded={expandedId === provider.id}
-                  aria-label={`管理模型 ${provider.displayName}`}
-                  onClick={() =>
+                  onToggle={() =>
                     onExpand(expandedId === provider.id ? null : provider.id)
                   }
-                >
-                  {expandedId === provider.id ? '收起模型' : '管理模型'}
-                </button>
+                />
                 {expandedId === provider.id && renderCatalog(summary)}
               </>
             }

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowDown, ArrowUp, KeyRound, Loader2, Trash2 } from 'lucide-react';
 import type { ModelProviderSummary, UpstreamModelInfo } from '@qiandu/shared';
+import { ManageModelsButton } from './ManageModelsButton.tsx';
 
 export interface ProviderTestResultBanner {
   readonly ok: boolean;
@@ -18,6 +19,7 @@ interface ProviderListSectionProps {
   readonly expandedId: string | null;
   readonly onExpand: (id: string | null) => void;
   readonly renderCatalog: (provider: ModelProviderSummary) => React.ReactNode;
+  readonly modelCountByProvider?: Readonly<Record<string, number>>;
   readonly providers: readonly ModelProviderSummary[];
   readonly loading: boolean;
   readonly busy: boolean;
@@ -42,6 +44,7 @@ export function ProviderListSection({
   expandedId,
   onExpand,
   renderCatalog,
+  modelCountByProvider = {},
   providers,
   loading,
   busy,
@@ -202,18 +205,15 @@ export function ProviderListSection({
                   onPick={(item) => onPickDiscoveredModel(provider.id, item)}
                 />
               )}
-              <button
-                type="button"
-                aria-label={`管理模型 ${provider.displayName}`}
-                aria-expanded={expandedId === provider.id}
+              <ManageModelsButton
+                providerName={provider.displayName}
+                modelCount={modelCountByProvider[provider.id] ?? 0}
+                expanded={expandedId === provider.id}
                 disabled={busy}
-                onClick={() =>
+                onToggle={() =>
                   onExpand(expandedId === provider.id ? null : provider.id)
                 }
-                className="font-medium text-[var(--qiandu-accent)]"
-              >
-                {expandedId === provider.id ? '收起模型' : '管理模型'}
-              </button>
+              />
               {expandedId === provider.id && renderCatalog(provider)}
             </li>
           );

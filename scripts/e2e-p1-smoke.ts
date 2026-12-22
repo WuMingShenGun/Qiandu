@@ -189,7 +189,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
     `!!one('[data-dialogue-host="sidebar"]') && !!one('[aria-label="阅读侧栏"]') && !one('[data-dialogue-drawer]') && one('[data-sidebar-tab="dialogue"]')?.getAttribute('aria-pressed') === 'true' && !!one('[aria-label="对话模型"]')`,
   );
   await wait(
-    `one('[aria-label="对话模型"]').selectedOptions[0].textContent === '默认 · e2e-chat-model' && one('[aria-label="推理强度"]').selectedOptions[0].textContent === '推理 · 默认（中）' && !one('[aria-label="推理强度"]').matches(':disabled')`,
+    `one('[aria-label="对话模型"]').selectedOptions[0].textContent === '默认 · Loopback · e2e-chat-model' && one('[aria-label="推理强度"]').selectedOptions[0].textContent === '推理 · 默认（中）' && !one('[aria-label="推理强度"]').matches(':disabled')`,
   );
   await wait(`(() => {
     const drawer = one('[data-dialogue-host="sidebar"]');
@@ -262,7 +262,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
   );
   await press('开始回顾');
   await wait(
-    `one('[aria-label="判定模型"]').selectedOptions[0].textContent === '默认 · e2e-chat-model' && one('[aria-label="推理强度"]').selectedOptions[0].textContent === '推理 · 默认（中）' && !one('[aria-label="推理强度"]').matches(':disabled')`,
+    `one('[aria-label="判定模型"]').selectedOptions[0].textContent === '默认 · Loopback · e2e-chat-model' && one('[aria-label="推理强度"]').selectedOptions[0].textContent === '推理 · 默认（中）' && !one('[aria-label="推理强度"]').matches(':disabled')`,
   );
   await evaluate(
     `one('aside[aria-label="阅读侧栏"] [role=separator]').dispatchEvent(new KeyboardEvent('keydown',{key:'Home',bubbles:true}))`,
@@ -399,7 +399,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
     });
   })()`);
   await wait(
-    `one('[aria-label="判定模型"]').value === '' && one('[aria-label="推理强度"]').value === 'high' && one('[aria-label="判定模型"]').selectedOptions[0].textContent === '默认 · e2e-chat-model' && one('[aria-label="推理强度"]').selectedOptions[0].textContent === '推理 · 高' && one('[aria-label="推理强度"]').options[0].textContent === '推理 · 默认（中）'`,
+    `one('[aria-label="判定模型"]').value === '' && one('[aria-label="推理强度"]').value === 'high' && one('[aria-label="判定模型"]').selectedOptions[0].textContent === '默认 · Loopback · e2e-chat-model' && one('[aria-label="推理强度"]').selectedOptions[0].textContent === '推理 · 高' && one('[aria-label="推理强度"]').options[0].textContent === '推理 · 默认（中）'`,
   );
   await wait(`(() => {
     const aside = one('aside[aria-label="阅读侧栏"]');
@@ -607,7 +607,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
   await wait(`!one('[data-cluster-bracket]') && !one('[data-cluster-edge]')`);
   await press('完整版（4 步）');
   await wait(
-    `one('[aria-label="读后模型"]')?.selectedOptions[0].textContent === '默认 · e2e-chat-model' && one('[aria-label="推理强度"]')?.selectedOptions[0].textContent === '推理 · 默认（高）' && !one('[aria-label="推理强度"]').matches(':disabled')`,
+    `one('[aria-label="读后模型"]')?.selectedOptions[0].textContent === '默认 · Loopback · e2e-chat-model' && one('[aria-label="推理强度"]')?.selectedOptions[0].textContent === '推理 · 默认（高）' && !one('[aria-label="推理强度"]').matches(':disabled')`,
   );
   await wait(`(() => {
     const aside = one('aside[aria-label="阅读侧栏"]');

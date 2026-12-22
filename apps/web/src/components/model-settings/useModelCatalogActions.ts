@@ -8,11 +8,12 @@ import type {
 import { capabilitiesClient } from '../../lib/capabilities-client.ts';
 import { modelsClient } from '../../lib/models-client.ts';
 import { UNVERIFIED_MODEL_HINT } from './constants.ts';
-import type { ModelFormState } from './ModelCatalogSection.tsx';
+import type { ModelFormState } from './ModelFormFields.tsx';
 
 function createInitialModelForm(providerId = ''): ModelFormState {
   return {
     editingModelCatalogId: null,
+    confirmingCapabilities: false,
     providerId,
     modelIdInput: '',
     displayName: '',
@@ -22,6 +23,25 @@ function createInitialModelForm(providerId = ''): ModelFormState {
     maxOutput: '',
     modalities: ['text'],
     reasoningLevels: ['low', 'medium', 'high'],
+  };
+}
+
+function createModelEditForm(
+  model: ModelCatalogEntry,
+  confirmingCapabilities: boolean,
+): ModelFormState {
+  return {
+    editingModelCatalogId: model.id,
+    confirmingCapabilities,
+    providerId: model.providerId,
+    modelIdInput: model.modelId,
+    displayName: model.displayName,
+    protocolOverride: model.protocol ?? '',
+    tier: model.tier,
+    contextWindow: String(model.contextWindow),
+    maxOutput: String(model.maxOutput),
+    modalities: [...model.inputModalities],
+    reasoningLevels: [...model.reasoningLevels],
   };
 }
 
@@ -47,24 +67,30 @@ export function useModelCatalogActions(options: UseModelCatalogActionsOptions) {
   const [modelForm, setModelForm] = useState<ModelFormState>(() =>
     createInitialModelForm(),
   );
+  const [addFormOpen, setAddFormOpen] = useState(false);
 
   const resetModelForm = (providerId: string | null = modelForm.providerId) => {
     setModelForm(createInitialModelForm(providerId ?? ''));
+    setAddFormOpen(false);
+  };
+
+  const openAddForm = (providerId: string) => {
+    setModelForm(createInitialModelForm(providerId));
+    setAddFormOpen(true);
+    setNoticeMessage(null);
+    setErrorMessage(null);
   };
 
   const startEditModel = (model: ModelCatalogEntry) => {
-    setModelForm({
-      editingModelCatalogId: model.id,
-      providerId: model.providerId,
-      modelIdInput: model.modelId,
-      displayName: model.displayName,
-      protocolOverride: model.protocol ?? '',
-      tier: model.tier,
-      contextWindow: String(model.contextWindow),
-      maxOutput: String(model.maxOutput),
-      modalities: [...model.inputModalities],
-      reasoningLevels: [...model.reasoningLevels],
-    });
+    setAddFormOpen(false);
+    setModelForm(createModelEditForm(model, false));
+    setNoticeMessage(null);
+    setErrorMessage(null);
+  };
+
+  const startConfirmCapabilities = (model: ModelCatalogEntry) => {
+    setAddFormOpen(false);
+    setModelForm(createModelEditForm(model, true));
     setNoticeMessage(null);
     setErrorMessage(null);
   };
@@ -81,6 +107,9 @@ export function useModelCatalogActions(options: UseModelCatalogActionsOptions) {
       contextWindow: item.contextWindow ? String(item.contextWindow) : '',
       maxOutput: item.maxOutput ? String(item.maxOutput) : '',
     });
+    setAddFormOpen(true);
+    setNoticeMessage(null);
+    setErrorMessage(null);
   };
 
   const handleSaveModel = async (event: FormEvent<HTMLFormElement>) => {
@@ -101,44 +130,72 @@ export function useModelCatalogActions(options: UseModelCatalogActionsOptions) {
       modelForm.maxOutput.trim().length > 0
         ? Number(modelForm.maxOutput.trim())
         : undefined;
+    const inputModalities: readonly InputModality[] =
+      modelForm.modalities.length > 0 ? modelForm.modalities : ['text'];
+    const protocol =
+      modelForm.protocolOverride === '' ? null : modelForm.protocolOverride;
+    const displayName =
+      modelForm.displayName.trim() || modelForm.modelIdInput.trim();
 
     setBusyAction('save-model');
     try {
       if (modelForm.editingModelCatalogId) {
-        const res = await modelsClient.updateModel(
-          modelForm.editingModelCatalogId,
-          {
-            displayName:
-              modelForm.displayName.trim() || modelForm.modelIdInput.trim(),
-            protocol:
-              modelForm.protocolOverride === ''
-                ? null
-                : modelForm.protocolOverride,
+        const targetId = modelForm.editingModelCatalogId;
+        if (modelForm.confirmingCapabilities) {
+          const original = models.find((item) => item.id === targetId);
+          const confirmed = await modelsClient.confirmModelCapabilities(
+            targetId,
+            {
+              contextWindow: parsedCtx,
+              maxOutput: parsedOut,
+              inputModalities,
+              reasoningLevels: modelForm.reasoningLevels,
+              enable: true,
+            },
+          );
+          let finalModel = confirmed.model;
+          if (
+            !original ||
+            displayName !== original.displayName ||
+            protocol !== original.protocol ||
+            modelForm.tier !== original.tier
+          ) {
+            const updated = await modelsClient.updateModel(targetId, {
+              displayName,
+              protocol,
+              tier: modelForm.tier,
+            });
+            finalModel = updated.model;
+          }
+          capabilitiesClient.invalidate();
+          resetModelForm();
+          setNoticeMessage(
+            `已确认模型「${finalModel.displayName}」能力参数并启用（capabilitySource → manual）。`,
+          );
+        } else {
+          const res = await modelsClient.updateModel(targetId, {
+            displayName,
+            protocol,
             tier: modelForm.tier,
             contextWindow: parsedCtx,
             maxOutput: parsedOut,
-            inputModalities:
-              modelForm.modalities.length > 0 ? modelForm.modalities : ['text'],
+            inputModalities,
             reasoningLevels: modelForm.reasoningLevels,
-          },
-        );
-        capabilitiesClient.invalidate();
-        resetModelForm();
-        setNoticeMessage(`已更新模型「${res.model.displayName}」。`);
+          });
+          capabilitiesClient.invalidate();
+          resetModelForm();
+          setNoticeMessage(`已更新模型「${res.model.displayName}」。`);
+        }
       } else {
         const res = await modelsClient.createModel({
           providerId: modelForm.providerId,
           modelId: modelForm.modelIdInput.trim(),
           displayName: modelForm.displayName.trim() || undefined,
-          protocol:
-            modelForm.protocolOverride === ''
-              ? null
-              : modelForm.protocolOverride,
+          protocol,
           tier: modelForm.tier,
           contextWindow: parsedCtx,
           maxOutput: parsedOut,
-          inputModalities:
-            modelForm.modalities.length > 0 ? modelForm.modalities : ['text'],
+          inputModalities,
           reasoningLevels: modelForm.reasoningLevels,
         });
         capabilitiesClient.invalidate();
@@ -153,26 +210,6 @@ export function useModelCatalogActions(options: UseModelCatalogActionsOptions) {
     } catch (error) {
       setErrorMessage(
         error instanceof Error ? error.message : '保存模型配置失败。',
-      );
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleConfirmCapabilities = async (model: ModelCatalogEntry) => {
-    setBusyAction(`confirm:${model.id}`);
-    setErrorMessage(null);
-    setNoticeMessage(null);
-    try {
-      await modelsClient.confirmModelCapabilities(model.id, { enable: true });
-      capabilitiesClient.invalidate();
-      setNoticeMessage(
-        `已确认模型「${model.displayName}」能力参数并启用（capabilitySource → manual）。`,
-      );
-      refreshAll();
-    } catch (error) {
-      setErrorMessage(
-        error instanceof Error ? error.message : '确认模型参数失败。',
       );
     } finally {
       setBusyAction(null);
@@ -270,12 +307,14 @@ export function useModelCatalogActions(options: UseModelCatalogActionsOptions) {
 
   return {
     modelForm,
+    addFormOpen,
     setModelForm,
     resetModelForm,
+    openAddForm,
     startEditModel,
+    startConfirmCapabilities,
     pickDiscoveredModel,
     handleSaveModel,
-    handleConfirmCapabilities,
     handleToggleModel,
     handleMoveModel,
     handleDeleteModel,

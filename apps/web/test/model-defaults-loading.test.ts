@@ -23,7 +23,8 @@ import { useChapterCheckpoints } from '/src/components/reader/useChapterCheckpoi
 import { checkpointClient } from '/src/lib/checkpoint-client.ts';
 import { modelsClient } from '/src/lib/models-client.ts';
 const model = {
-  id: 'helium', providerId: 'prov-1', providerKind: 'acp', modelId: 'helium',
+  id: 'helium', providerId: 'prov-1', providerKind: 'acp',
+  providerDisplayName: 'Antigravity ACP', providerSortOrder: 0, modelId: 'helium',
   displayName: 'Gemini Helium', protocol: null, effectiveProtocol: null,
   tier: 'standard', contextWindow: 128000, maxOutput: 8192,
   inputModalities: ['text'], reasoningLevels: ['low', 'medium', 'high'],
@@ -189,13 +190,13 @@ it.skipIf(!hasBrowser())(
         );
         await browser.waitFor(
           'resolved defaults after both requests settle',
-          `window.probe?.label === '默认 · Gemini Helium' && window.probe?.routingLoaded === true`,
+          `window.probe?.label === '默认 · Antigravity ACP · Gemini Helium' && window.probe?.routingLoaded === true`,
           5000,
         );
         expect(
           await browser.evaluate<Record<string, unknown>>(`window.probe`),
         ).toMatchObject({
-          label: '默认 · Gemini Helium',
+          label: '默认 · Antigravity ACP · Gemini Helium',
           reasoningLabel: '推理 · 默认（中）',
           reasoningLevels: ['low', 'medium', 'high'],
           request: {},

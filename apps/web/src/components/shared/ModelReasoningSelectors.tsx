@@ -1,6 +1,8 @@
 import type { Ref } from 'react';
 import type { ModelCatalogEntry, ReasoningLevel } from '@qiandu/shared';
 import {
+  formatModelOptionLabel,
+  sortModelsByProvider,
   type ModelChoice,
   type ModelSelectorResolution,
 } from './model-defaults.ts';
@@ -48,9 +50,9 @@ export function ModelReasoningSelectors({
             所选模型已不可用
           </option>
         )}
-        {models.map((entry) => (
+        {sortModelsByProvider(models).map((entry) => (
           <option key={entry.id} value={entry.id}>
-            {entry.displayName} · {entry.providerKind}
+            {formatModelOptionLabel(entry)}
           </option>
         ))}
       </select>
