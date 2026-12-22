@@ -1,44 +1,22 @@
-import { ModelTrial } from './ModelTrial.tsx';
-import { ModelProbe } from './ModelProbe.tsx';
-import { AlertTriangle, ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowUp, Trash2 } from 'lucide-react';
 import type { FormEvent } from 'react';
-import {
-  D9_MODEL_DEFAULTS,
-  HTTP_PROTOCOLS,
-  INPUT_MODALITIES,
-  MODEL_TIERS,
-  REASONING_LEVELS,
-  type HttpProtocol,
-  type InputModality,
-  type ModelCatalogEntry,
-  type ModelProviderSummary,
-  type ModelTier,
-  type ReasoningLevel,
+import type {
+  InputModality,
+  ModelCatalogEntry,
+  ModelProviderSummary,
+  ReasoningLevel,
 } from '@qiandu/shared';
-import {
-  PROTOCOL_LABELS,
-  TIER_LABELS,
-  UNVERIFIED_MODEL_HINT,
-} from './constants.ts';
-
-export interface ModelFormState {
-  readonly editingModelCatalogId: string | null;
-  readonly providerId: string;
-  readonly modelIdInput: string;
-  readonly displayName: string;
-  readonly protocolOverride: '' | HttpProtocol;
-  readonly tier: ModelTier;
-  readonly contextWindow: string;
-  readonly maxOutput: string;
-  readonly modalities: readonly InputModality[];
-  readonly reasoningLevels: readonly ReasoningLevel[];
-}
+import { TIER_LABELS, UNVERIFIED_MODEL_HINT } from './constants.ts';
+import { ModelFormFields, type ModelFormState } from './ModelFormFields.tsx';
+import { ModelProbe } from './ModelProbe.tsx';
+import { ModelTrial } from './ModelTrial.tsx';
 
 interface ModelCatalogSectionProps {
   readonly provider: ModelProviderSummary;
   readonly available: readonly ModelCatalogEntry[];
   readonly models: readonly ModelCatalogEntry[];
   readonly form: ModelFormState;
+  readonly addFormOpen: boolean;
   readonly busy: boolean;
   readonly onChangeField: <K extends keyof ModelFormState>(
     key: K,
@@ -46,6 +24,7 @@ interface ModelCatalogSectionProps {
   ) => void;
   readonly onToggleModality: (mod: InputModality) => void;
   readonly onToggleReasoning: (level: ReasoningLevel) => void;
+  readonly onOpenAddForm: () => void;
   readonly onCancelEdit: () => void;
   readonly onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   readonly onMoveModel: (index: number, delta: -1 | 1) => void;
@@ -60,10 +39,12 @@ export function ModelCatalogSection({
   available,
   models,
   form,
+  addFormOpen,
   busy,
   onChangeField,
   onToggleModality,
   onToggleReasoning,
+  onOpenAddForm,
   onCancelEdit,
   onSubmit,
   onMoveModel,
@@ -72,164 +53,58 @@ export function ModelCatalogSection({
   onToggleModel,
   onDeleteModel,
 }: ModelCatalogSectionProps) {
+  const showTopAddForm = addFormOpen && form.editingModelCatalogId === null;
+
   return (
     <section
       aria-label={`${provider.displayName} 的模型`}
       className="space-y-4 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-4"
     >
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-sm font-medium">
-          {form.editingModelCatalogId
-            ? `编辑模型（${form.editingModelCatalogId}）`
-            : `已添加的模型（${models.length}）`}
-        </h3>
-        {form.editingModelCatalogId && (
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-medium">已添加的模型（{models.length}）</h3>
+        {showTopAddForm ? (
           <button
             type="button"
-            onClick={() => onCancelEdit()}
-            className="text-xs text-[var(--qiandu-muted)] underline"
+            disabled={busy}
+            aria-expanded={true}
+            onClick={onCancelEdit}
+            className="text-xs text-[var(--qiandu-muted)] underline hover:text-[var(--qiandu-ink)] disabled:opacity-50"
           >
-            取消编辑
+            收起添加表单
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            aria-expanded={false}
+            onClick={onOpenAddForm}
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--qiandu-accent)]/40 bg-[var(--qiandu-tint)] px-2.5 py-1 text-xs font-medium text-[var(--qiandu-accent)] transition hover:border-[var(--qiandu-accent)] hover:bg-[var(--qiandu-wash)] disabled:opacity-50"
+          >
+            + 添加模型
           </button>
         )}
       </div>
 
-      <form
-        onSubmit={onSubmit}
-        className="space-y-3 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-3"
-      >
-        <div className="grid gap-3 sm:grid-cols-3">
-          <label className="block space-y-1">
-            <span className="text-xs text-[var(--qiandu-muted)]">Model ID</span>
-            <input
-              type="text"
-              value={form.modelIdInput}
-              onChange={(e) => onChangeField('modelIdInput', e.target.value)}
-              disabled={form.editingModelCatalogId !== null}
-              required
-              placeholder="例如：claude-sonnet-4"
-              className="w-full rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-2.5 py-1.5 font-mono text-xs outline-none focus:border-[var(--qiandu-accent)] disabled:opacity-60"
-            />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs text-[var(--qiandu-muted)]">
-              显示名（可选）
-            </span>
-            <input
-              type="text"
-              value={form.displayName}
-              onChange={(e) => onChangeField('displayName', e.target.value)}
-              placeholder="默认同 Model ID"
-              className="w-full rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--qiandu-accent)]"
-            />
-          </label>
-          {provider.kind === 'http' && (
-            <label className="block space-y-1">
-              <span className="text-xs text-[var(--qiandu-muted)]">
-                协议覆盖
-              </span>
-              <select
-                value={form.protocolOverride}
-                onChange={(e) =>
-                  onChangeField(
-                    'protocolOverride',
-                    e.target.value as '' | HttpProtocol,
-                  )
-                }
-                className="w-full rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--qiandu-accent)]"
-              >
-                <option value="">跟随接入点默认协议</option>
-                {HTTP_PROTOCOLS.map((proto) => (
-                  <option key={proto} value={proto}>
-                    {PROTOCOL_LABELS[proto]}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}{' '}
-          <label className="block space-y-1">
-            <span className="text-xs text-[var(--qiandu-muted)]">模型分层</span>
-            <select
-              value={form.tier}
-              onChange={(e) =>
-                onChangeField('tier', e.target.value as ModelTier)
-              }
-              className="w-full rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--qiandu-accent)]"
-            >
-              {MODEL_TIERS.map((tier) => (
-                <option key={tier} value={tier}>
-                  {TIER_LABELS[tier]}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="grid grid-cols-2 gap-2">
-            <label className="block space-y-1">
-              <span className="text-xs text-[var(--qiandu-muted)]">
-                上下文长度（留空使用默认值）
-              </span>
-              <input
-                type="number"
-                min={1}
-                value={form.contextWindow}
-                onChange={(e) => onChangeField('contextWindow', e.target.value)}
-                placeholder={String(D9_MODEL_DEFAULTS.contextWindow)}
-                className="w-full rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-2 py-1.5 font-mono text-xs outline-none focus:border-[var(--qiandu-accent)]"
-              />
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-xs text-[var(--qiandu-muted)]">
-                最大输出（留空自动设置）
-              </span>
-              <input
-                type="number"
-                min={1}
-                value={form.maxOutput}
-                onChange={(e) => onChangeField('maxOutput', e.target.value)}
-                placeholder={String(D9_MODEL_DEFAULTS.maxOutput)}
-                className="w-full rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-2 py-1.5 font-mono text-xs outline-none focus:border-[var(--qiandu-accent)]"
-              />
-            </label>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="text-[var(--qiandu-muted)]">输入模态：</span>
-            {INPUT_MODALITIES.map((mod) => (
-              <label key={mod} className="inline-flex items-center gap-1">
-                <input
-                  type="checkbox"
-                  checked={form.modalities.includes(mod)}
-                  onChange={() => onToggleModality(mod)}
-                />
-                <span>{mod}</span>
-              </label>
-            ))}
-            <span className="ml-2 text-[var(--qiandu-muted)]">思考档位：</span>
-            {REASONING_LEVELS.map((lvl) => (
-              <label key={lvl} className="inline-flex items-center gap-1">
-                <input
-                  type="checkbox"
-                  checked={form.reasoningLevels.includes(lvl)}
-                  onChange={() => onToggleReasoning(lvl)}
-                />
-                <span>{lvl}</span>
-              </label>
-            ))}
-          </div>
-
-          <button
-            type="submit"
-            disabled={busy}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--qiandu-accent)] px-3 py-1.5 text-xs font-medium text-[var(--qiandu-contrast)] transition hover:opacity-90 disabled:opacity-50"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            {form.editingModelCatalogId ? '保存模型修改' : '添加模型'}
-          </button>
-        </div>
-      </form>
+      {showTopAddForm && (
+        <form
+          aria-label={`添加模型 ${provider.displayName}`}
+          onSubmit={onSubmit}
+          className="space-y-3 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-3"
+        >
+          <ModelFormFields
+            providerKind={provider.kind}
+            form={form}
+            busy={busy}
+            isEditing={false}
+            submitLabel="添加模型"
+            cancelLabel="取消"
+            onChangeField={onChangeField}
+            onToggleModality={onToggleModality}
+            onToggleReasoning={onToggleReasoning}
+            onCancel={onCancelEdit}
+          />
+        </form>
+      )}
 
       {models.length === 0 ? (
         <p className="text-xs text-[var(--qiandu-muted)]">暂无已配置模型。</p>
@@ -237,6 +112,9 @@ export function ModelCatalogSection({
         <ul className="space-y-2">
           {models.map((model, index) => {
             const isDefaultUnverified = model.capabilitySource === 'default';
+            const isEditingThis = form.editingModelCatalogId === model.id;
+            const isConfirmingThis =
+              isEditingThis && form.confirmingCapabilities;
             return (
               <li
                 key={model.id}
@@ -296,7 +174,12 @@ export function ModelCatalogSection({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onEditModel(model)}
+                      aria-expanded={isEditingThis && !isConfirmingThis}
+                      onClick={() =>
+                        isEditingThis && !isConfirmingThis
+                          ? onCancelEdit()
+                          : onEditModel(model)
+                      }
                       disabled={busy}
                       className="rounded-md border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-2 py-1 text-[11px] hover:bg-[var(--qiandu-wash)] disabled:opacity-50"
                     >
@@ -305,7 +188,12 @@ export function ModelCatalogSection({
                     {isDefaultUnverified && (
                       <button
                         type="button"
-                        onClick={() => onConfirmCapabilities(model)}
+                        aria-expanded={isConfirmingThis}
+                        onClick={() =>
+                          isConfirmingThis
+                            ? onCancelEdit()
+                            : onConfirmCapabilities(model)
+                        }
                         disabled={busy}
                         className="rounded-md bg-[var(--qiandu-accent)] px-2.5 py-1 text-[11px] font-medium text-[var(--qiandu-contrast)] transition hover:opacity-90 disabled:opacity-50"
                       >
@@ -355,6 +243,36 @@ export function ModelCatalogSection({
                     />
                     <span>{UNVERIFIED_MODEL_HINT}</span>
                   </div>
+                )}
+
+                {isEditingThis && (
+                  <form
+                    aria-label={`编辑模型 ${model.displayName}`}
+                    onSubmit={onSubmit}
+                    className="space-y-3 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-[var(--qiandu-ink)]">
+                        {isConfirmingThis
+                          ? `确认模型参数并启用（${model.modelId}）`
+                          : `编辑模型（${model.modelId}）`}
+                      </span>
+                    </div>
+                    <ModelFormFields
+                      providerKind={provider.kind}
+                      form={form}
+                      busy={busy}
+                      isEditing
+                      submitLabel={
+                        isConfirmingThis ? '确认并启用' : '保存模型修改'
+                      }
+                      cancelLabel="取消编辑"
+                      onChangeField={onChangeField}
+                      onToggleModality={onToggleModality}
+                      onToggleReasoning={onToggleReasoning}
+                      onCancel={onCancelEdit}
+                    />
+                  </form>
                 )}
               </li>
             );

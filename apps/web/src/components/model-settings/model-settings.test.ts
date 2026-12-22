@@ -16,6 +16,8 @@ import {
   isSwitchableModelUnavailableError,
 } from './constants.ts';
 import { CapabilityCatalogSection } from './CapabilityCatalogSection.tsx';
+import { ModelCatalogSection } from './ModelCatalogSection.tsx';
+import type { ModelFormState } from './ModelFormFields.tsx';
 import { ModelSettingsPanel } from './ModelSettingsPanel.tsx';
 import { AcpAccountList, acpAccountDisplayName } from './AcpAccountList.tsx';
 import { AcpAccountPoolSection } from './AcpAccountPoolSection.tsx';
@@ -117,6 +119,7 @@ describe('model-settings modular components and state helpers', () => {
         expandedId: null,
         onExpand: () => undefined,
         renderCatalog: () => null,
+        modelCountByProvider: { 'prov-1': 2, 'prov-2': 0 },
         providers: SAMPLE_PROVIDERS,
         loading: false,
         busy: true,
@@ -143,6 +146,181 @@ describe('model-settings modular components and state helpers', () => {
     expect(html).toContain('下移接入点 Backup Provider');
     expect(html).toContain('拉取并同步能力');
     expect(html).toMatch(/<button[^>]*disabled[^>]*>\+ choice-36<\/button>/);
+  });
+
+  it('renders prominent manage-models toggle buttons with counts, icons, semantic accent styling, and expanded state', () => {
+    const collapsedHtml = renderToStaticMarkup(
+      createElement(ProviderListSection, {
+        acpList: (renderHttp) => SAMPLE_PROVIDERS.map(renderHttp),
+        expandedId: null,
+        onExpand: () => undefined,
+        renderCatalog: () => null,
+        modelCountByProvider: { 'prov-1': 3 },
+        providers: SAMPLE_PROVIDERS,
+        loading: false,
+        busy: false,
+        testResults: {},
+        upstreamModelsByProvider: {},
+        onMoveProvider: () => undefined,
+        onTestProvider: () => undefined,
+        onSyncCapabilities: () => undefined,
+        onEditProvider: () => undefined,
+        onToggleProvider: () => undefined,
+        onDeleteProvider: () => undefined,
+        onPickDiscoveredModel: () => undefined,
+      }),
+    );
+
+    expect(collapsedHtml).toContain('aria-label="管理模型 Primary Provider"');
+    expect(collapsedHtml).toContain('管理模型（3）');
+    expect(collapsedHtml).toContain('aria-label="管理模型 Backup Provider"');
+    expect(collapsedHtml).toContain('管理模型（0）');
+    const primaryBtnMatch = collapsedHtml.match(
+      /<button[^>]*aria-label="管理模型 Primary Provider"[^>]*>.*?<\/button>/,
+    );
+    expect(primaryBtnMatch).not.toBeNull();
+    expect(primaryBtnMatch![0]).toContain('aria-expanded="false"');
+    expect(primaryBtnMatch![0]).toContain('bg-[var(--qiandu-tint)]');
+    expect(primaryBtnMatch![0]).toContain('border');
+    expect(primaryBtnMatch![0]).toContain('<svg');
+    expect(primaryBtnMatch![0]).not.toContain('rotate-180');
+
+    const expandedHtml = renderToStaticMarkup(
+      createElement(ProviderListSection, {
+        acpList: (renderHttp) => SAMPLE_PROVIDERS.map(renderHttp),
+        expandedId: 'prov-1',
+        onExpand: () => undefined,
+        renderCatalog: () => null,
+        modelCountByProvider: { 'prov-1': 3 },
+        providers: SAMPLE_PROVIDERS,
+        loading: false,
+        busy: false,
+        testResults: {},
+        upstreamModelsByProvider: {},
+        onMoveProvider: () => undefined,
+        onTestProvider: () => undefined,
+        onSyncCapabilities: () => undefined,
+        onEditProvider: () => undefined,
+        onToggleProvider: () => undefined,
+        onDeleteProvider: () => undefined,
+        onPickDiscoveredModel: () => undefined,
+      }),
+    );
+
+    const expandedBtnMatch = expandedHtml.match(
+      /<button[^>]*aria-label="管理模型 Primary Provider"[^>]*>.*?<\/button>/,
+    );
+    expect(expandedBtnMatch).not.toBeNull();
+    expect(expandedBtnMatch![0]).toContain('aria-expanded="true"');
+    expect(expandedBtnMatch![0]).toContain('收起模型');
+    expect(expandedBtnMatch![0]).toContain('rotate-180');
+  });
+
+  it('collapses top add-model form by default and renders inline accordion edit/confirm forms inside the target model card', () => {
+    const provider = SAMPLE_PROVIDERS[1]!;
+    const secondModel: ModelCatalogEntry = {
+      ...SAMPLE_MODELS[0]!,
+      id: 'prov-2/custom-unverified',
+      modelId: 'custom-unverified',
+      displayName: 'Custom Unverified',
+      capabilitySource: 'default',
+      enabled: false,
+      sortOrder: 1,
+    };
+    const twoModels = [SAMPLE_MODELS[0]!, secondModel];
+    const baseForm: ModelFormState = {
+      editingModelCatalogId: null,
+      confirmingCapabilities: false,
+      providerId: provider.id,
+      modelIdInput: '',
+      displayName: '',
+      protocolOverride: '',
+      tier: 'standard',
+      contextWindow: '',
+      maxOutput: '',
+      modalities: ['text'],
+      reasoningLevels: ['low', 'medium', 'high'],
+    };
+    const renderCatalog = (overrides: {
+      addFormOpen: boolean;
+      form?: Partial<ModelFormState>;
+    }) =>
+      renderToStaticMarkup(
+        createElement(ModelCatalogSection, {
+          provider,
+          available: SAMPLE_MODELS,
+          models: twoModels,
+          form: { ...baseForm, ...overrides.form },
+          addFormOpen: overrides.addFormOpen,
+          busy: false,
+          onChangeField: () => undefined,
+          onToggleModality: () => undefined,
+          onToggleReasoning: () => undefined,
+          onOpenAddForm: () => undefined,
+          onCancelEdit: () => undefined,
+          onSubmit: () => undefined,
+          onMoveModel: () => undefined,
+          onEditModel: () => undefined,
+          onConfirmCapabilities: () => undefined,
+          onToggleModel: () => undefined,
+          onDeleteModel: () => undefined,
+        }),
+      );
+
+    // 1. Default collapsed state: no form at all, + 添加模型 button visible
+    const collapsed = renderCatalog({ addFormOpen: false });
+    expect(collapsed).toContain('+ 添加模型');
+    expect(collapsed).not.toContain('<form');
+    expect(collapsed).toContain('Claude Sonnet 4');
+    expect(collapsed).toContain('Custom Unverified');
+
+    // 2. Expanded top add form: form renders before <ul>, no duplicate 添加模型 toggle
+    const adding = renderCatalog({
+      addFormOpen: true,
+      form: { modelIdInput: 'gpt-5-mini', displayName: 'GPT-5 Mini' },
+    });
+    expect(adding).toContain('<form');
+    expect(adding.indexOf('<form')).toBeLessThan(adding.indexOf('<ul'));
+    expect(adding).not.toContain('+ 添加模型');
+    expect(adding).toContain('value="gpt-5-mini"');
+    expect(adding).toContain('添加模型');
+
+    // 3. Inline edit on first model: no top form, form inside first <li> only
+    const editingFirst = renderCatalog({
+      addFormOpen: false,
+      form: {
+        editingModelCatalogId: SAMPLE_MODELS[0]!.id,
+        modelIdInput: SAMPLE_MODELS[0]!.modelId,
+        displayName: SAMPLE_MODELS[0]!.displayName,
+      },
+    });
+    expect(editingFirst.indexOf('<ul')).toBeLessThan(
+      editingFirst.indexOf('<form'),
+    );
+    const listItems = editingFirst.match(/<li[^>]*>[\s\S]*?<\/li>/g) ?? [];
+    expect(listItems).toHaveLength(2);
+    expect(listItems[0]).toContain('<form');
+    expect(listItems[0]).toContain('保存模型修改');
+    expect(listItems[0]).toContain('取消编辑');
+    expect(listItems[1]).not.toContain('<form');
+
+    // 4. Inline confirm capabilities on unverified second model: form inside second <li> only
+    const confirmingSecond = renderCatalog({
+      addFormOpen: false,
+      form: {
+        editingModelCatalogId: secondModel.id,
+        confirmingCapabilities: true,
+        modelIdInput: secondModel.modelId,
+        displayName: secondModel.displayName,
+      },
+    });
+    const confirmItems =
+      confirmingSecond.match(/<li[^>]*>[\s\S]*?<\/li>/g) ?? [];
+    expect(confirmItems).toHaveLength(2);
+    expect(confirmItems[0]).not.toContain('<form');
+    expect(confirmItems[1]).toContain('<form');
+    expect(confirmItems[1]).toContain('确认并启用');
+    expect(confirmItems[1]).toContain('取消编辑');
   });
 
   it('surfaces 「换一个模型」 action when MODEL_UNAVAILABLE has canSwitchModel=true and omits it when canSwitchModel=false', () => {
