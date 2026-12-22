@@ -62,7 +62,7 @@ export interface DesktopHost {
   exit(code: number): void;
 }
 
-export interface DesktopStartupOptions {
+interface DesktopStartupOptions {
   readonly paths?: PortablePaths;
   readonly preferredPort?: number;
   readonly readyTimeoutMs?: number;

@@ -1,4 +1,4 @@
-export type NavigationDecision =
+type NavigationDecision =
   | { readonly action: 'allow' }
   | { readonly action: 'open-external'; readonly url: string }
   | { readonly action: 'block' };

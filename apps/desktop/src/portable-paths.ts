@@ -4,9 +4,9 @@ import { dirname, join, resolve } from 'node:path';
 export const DEFAULT_PREFERRED_PORT = 3721;
 export const DESKTOP_DEFAULT_AUTH_MODE = 'none';
 export const DESKTOP_HOST = '127.0.0.1';
-export const DEV_PORTABLE_ROOT_ENV = 'QIANDU_DESKTOP_PORTABLE_ROOT';
+const DEV_PORTABLE_ROOT_ENV = 'QIANDU_DESKTOP_PORTABLE_ROOT';
 
-export interface ResolvePortablePathsInput {
+interface ResolvePortablePathsInput {
   readonly isPackaged: boolean;
   readonly execPath: string;
   readonly resourcesPath?: string;
@@ -141,7 +141,7 @@ export function preparePortableDirectories(paths: PortablePaths): void {
   }
 }
 
-export interface BuildBackendEnvInput {
+interface BuildBackendEnvInput {
   readonly paths: PortablePaths;
   readonly port: number;
   readonly parentEnv?: Readonly<Record<string, string | undefined>>;

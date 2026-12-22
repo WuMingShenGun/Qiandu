@@ -758,3 +758,60 @@ it('rolls back an unverified integration merge and reopens the ticket for a revi
     verified: true,
   });
 }, 20000);
+
+it('runs frozen install with stripped QIANDU env before check:full only when lockfile or manifest changes', async () => {
+  const { root, repo, git, run, init, report } = fixture({ perTicket: true });
+  const pnpmLog = join(repo, '.scratch', 'pnpm-calls.log');
+  writeFileSync(
+    join(root, 'pnpm'),
+    `#!/bin/sh
+echo "args=$* HUSKY=$HUSKY ELECTRON_SKIP_BINARY_DOWNLOAD=$ELECTRON_SKIP_BINARY_DOWNLOAD QIANDU_TEST_SECRET=$QIANDU_TEST_SECRET" >> ${JSON.stringify(pnpmLog)}
+exit 0
+`,
+    { mode: 0o700 },
+  );
+  vi.stubEnv('QIANDU_TEST_SECRET', 'should-be-stripped');
+  await init();
+
+  // Ticket 01: normal source change (no lockfile/manifest change) -> skips install.
+  await run('dispatch', '01');
+  const tree01 = join(root, 'sample-01');
+  writeFileSync(join(tree01, 'change.txt'), 'plain change');
+  git(tree01, 'add', 'change.txt');
+  git(tree01, 'commit', '-m', 'plain change');
+  await run('accept', '01', git(tree01, 'rev-parse', 'HEAD'));
+  await run('review', '01');
+  writeFileSync(report('01-r1', 'spec'), 'pass');
+  writeFileSync(report('01-r1', 'standards'), 'pass');
+  await run('record', '01', 'spec', 'pass');
+  await run('record', '01', 'standards', 'pass');
+  expect(await run('integrate', '01', '--merge')).toMatchObject({
+    verified: true,
+  });
+  const firstCalls = readFileSync(pnpmLog, 'utf8').trim().split('\n');
+  expect(firstCalls).toHaveLength(1);
+  expect(firstCalls[0]).toContain('args=check:full ');
+
+  // Ticket 02: pnpm-lock.yaml changes -> runs frozen install with HUSKY=0 and ELECTRON_SKIP_BINARY_DOWNLOAD=1.
+  writeFileSync(pnpmLog, '');
+  await run('dispatch', '02');
+  const tree02 = join(root, 'sample-02');
+  writeFileSync(join(tree02, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+  git(tree02, 'add', 'pnpm-lock.yaml');
+  git(tree02, 'commit', '-m', 'lockfile update');
+  await run('accept', '02', git(tree02, 'rev-parse', 'HEAD'));
+  await run('review', '02');
+  writeFileSync(report('02-r1', 'spec'), 'pass');
+  writeFileSync(report('02-r1', 'standards'), 'pass');
+  await run('record', '02', 'spec', 'pass');
+  await run('record', '02', 'standards', 'pass');
+  expect(await run('integrate', '02', '--merge')).toMatchObject({
+    verified: true,
+  });
+  const secondCalls = readFileSync(pnpmLog, 'utf8').trim().split('\n');
+  expect(secondCalls).toHaveLength(2);
+  expect(secondCalls[0]).toBe(
+    'args=install --frozen-lockfile --prefer-offline HUSKY=0 ELECTRON_SKIP_BINARY_DOWNLOAD=1 QIANDU_TEST_SECRET=',
+  );
+  expect(secondCalls[1]).toContain('args=check:full ');
+}, 20000);

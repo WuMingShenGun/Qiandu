@@ -52,7 +52,10 @@ const writing = !review && !browserOnly;
 const requested = args
   .filter((arg) => arg.startsWith('--e2e='))
   .map((arg) => arg.slice(6));
-const files = args.filter((arg) => !arg.startsWith('--e2e='));
+const withStatic = review && args.includes('--static');
+const files = args.filter(
+  (arg) => !arg.startsWith('--e2e=') && !(review && arg === '--static'),
+);
 if (
   (!buildOnly &&
     !fast &&
@@ -71,7 +74,7 @@ if (
   )
 ) {
   throw new Error(
-    'Use pnpm check[:fast|:worker|:full|:browser] or pnpm check:review <file.test.ts> [--e2e=p0|p1|p2|p3]',
+    'Use pnpm check[:fast|:worker|:full|:browser] or pnpm check:review [--static] [file.test.ts] [--e2e=p0|p1|p2|p3]',
   );
 }
 
@@ -247,11 +250,16 @@ async function quickChecks() {
   // fixtures read from disk require a full test run.
   const narrow = codePaths.every(
     (path) =>
-      /^(?:apps\/(?:server|web)\/(?:src|test)\/|scripts\/).*\.(?:ts|tsx)$/.test(
+      /^(?:apps\/(?:server|web|desktop)\/(?:src|test)\/|scripts\/).*\.(?:ts|tsx)$/.test(
         path,
       ) &&
       existsSync(resolve(root, path)) &&
       (!path.startsWith('scripts/') || path.endsWith('.test.ts')),
+  );
+  const needsAppDist = codePaths.some(
+    (path) =>
+      path.startsWith('apps/desktop/') ||
+      /^scripts\/(?:package-win|lib\/win-)/.test(path),
   );
   try {
     verifyArtifacts(false);
@@ -261,6 +269,13 @@ async function quickChecks() {
   const shared = verifyArtifacts(false);
   run('pnpm', 'typecheck:source');
   run('pnpm', 'lint');
+  if (needsAppDist) {
+    try {
+      verifyArtifacts(true);
+    } catch {
+      buildArtifacts(true, run);
+    }
+  }
   if (narrow) {
     runRelatedTests(codePaths);
   } else {
@@ -575,6 +590,10 @@ async function verify() {
     // Tests (desktop coordinator, portable packaging) consume compiled server
     // and web artifacts, so build both apps and gate them before Vitest.
     buildArtifacts(true, run);
+  } else if (withStatic) {
+    run('pnpm', 'typecheck:source');
+    run('pnpm', 'lint');
+    run('pnpm', 'exec', 'prettier', '--check', '.');
   }
   const sharedBeforeTests = verifyArtifacts(false);
   if (!browserOnly && (!review || files.length)) {

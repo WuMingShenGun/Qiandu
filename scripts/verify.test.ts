@@ -918,3 +918,97 @@ it('cleans up its build lease and temporary directory when terminated by SIGTERM
   );
   expect(readdirSync(join(root, 'scratch'))).toEqual([]);
 }, 15_000);
+
+it('keeps apps/desktop edits on narrow tests and builds missing apps dist before Vitest', () => {
+  const { root, run, git } = harness();
+  mkdirSync(join(root, 'apps/desktop/src'), { recursive: true });
+  writeFileSync(join(root, 'apps/desktop/src/portable-paths.ts'), '// desktop');
+  git('add', 'apps/desktop/src/portable-paths.ts');
+
+  const desktop = run(['commit']);
+  expect(desktop.status, desktop.stderr).toBe(0);
+  const serverBuild = desktop.steps.indexOf(
+    'pnpm --filter @qiandu/server build',
+  );
+  const webBuild = desktop.steps.indexOf('pnpm --filter @qiandu/web build');
+  const relatedIdx = desktop.steps.findIndex((step) =>
+    step.includes('pnpm exec vitest related'),
+  );
+  expect(serverBuild).toBeGreaterThan(-1);
+  expect(webBuild).toBeGreaterThan(serverBuild);
+  expect(relatedIdx).toBeGreaterThan(webBuild);
+  expect(desktop.steps[relatedIdx]).toContain(
+    './apps/desktop/src/portable-paths.ts',
+  );
+
+  // Second run reuses already-built apps dist without rebuilding.
+  const cached = run(['commit']);
+  expect(cached.status, cached.stderr).toBe(0);
+  expect(cached.steps).not.toContain('pnpm --filter @qiandu/server build');
+  expect(cached.steps).not.toContain('pnpm --filter @qiandu/web build');
+
+  // Packaging scripts also ensure apps dist exists when missing.
+  rmSync(join(root, 'apps/server/dist'), { recursive: true, force: true });
+  rmSync(join(root, 'apps/web/dist'), { recursive: true, force: true });
+  writeFileSync(join(root, 'scripts/package-win.ts'), '// win pack');
+  git('add', 'scripts/package-win.ts');
+  const pkg = run(['commit']);
+  expect(pkg.status, pkg.stderr).toBe(0);
+  expect(pkg.steps).toContain('pnpm --filter @qiandu/server build');
+  expect(pkg.steps).toContain('pnpm --filter @qiandu/web build');
+  expect(pkg.steps.at(-1)).toContain('vitest run');
+});
+
+it('reuses sibling verification receipt when ELECTRON_SKIP_BINARY_DOWNLOAD differs', () => {
+  const { root, run, git, environment } = harness(false);
+  const { runInSibling } = addSibling(
+    root,
+    git,
+    environment,
+    'sibling-electron-skip',
+  );
+
+  const worker = runInSibling(['worker'], {
+    ELECTRON_SKIP_BINARY_DOWNLOAD: '1',
+  });
+  expect(worker.status, worker.stderr).toBe(0);
+
+  const full = run(['full'], {
+    ELECTRON_SKIP_BINARY_DOWNLOAD: undefined,
+    ORCA_TERMINAL_HANDLE: 'term_parent',
+  });
+  expect(full.status, full.stderr).toBe(0);
+  expect(full.stdout).toContain('Reusing sibling worktree full verification');
+  expect(full.steps).not.toContain(
+    'pnpm exec vitest run --no-cache --no-fsModuleCache --maxWorkers=1',
+  );
+  expect(full.steps).not.toContain('p0');
+});
+
+it('supports --static in review mode without writing build artifacts', () => {
+  const { run } = harness(false);
+  expect(run(['build']).status).toBe(0);
+
+  const reviewWithTests = run(['review', '--static', 'subset.test.ts'], {
+    QIANDU_CHROMIUM_BIN: undefined,
+  });
+  expect(reviewWithTests.status, reviewWithTests.stderr).toBe(0);
+  expect(reviewWithTests.steps).toEqual([
+    'pnpm typecheck:source',
+    'pnpm lint',
+    'pnpm exec prettier --check .',
+    'pnpm exec vitest run --no-cache --no-fsModuleCache --maxWorkers=1 subset.test.ts',
+  ]);
+
+  const staticOnly = run(['review', '--static'], {
+    QIANDU_CHROMIUM_BIN: undefined,
+  });
+  expect(staticOnly.status, staticOnly.stderr).toBe(0);
+  expect(staticOnly.steps).toEqual([
+    'pnpm typecheck:source',
+    'pnpm lint',
+    'pnpm exec prettier --check .',
+  ]);
+
+  expect(run(['core', '--static']).status).not.toBe(0);
+});

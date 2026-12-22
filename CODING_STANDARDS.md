@@ -1,6 +1,6 @@
 # Coding Standards
 
-> Read during `/code-review` (Standards axis). Mechanical checks (`eslint`, `scripts/check-architecture.ts`, `scripts/check-build-artifacts.ts`, `p0-contract-parity.test.ts`, TypeScript strict) already guard imports, `< 500` LOC TSX files, native dialogs, ratio anchors, OSS privacy hygiene, double-casts in HTTP routers, and build artifacts — do not re-flag what tooling enforces.
+> Read during `/code-review` (Standards axis). Mechanical checks (`eslint`, `scripts/check-architecture.ts`, `scripts/check-build-artifacts.ts`, `p0-contract-parity.test.ts`, TypeScript strict) already guard imports, `< 500` LOC TSX files, native dialogs, ratio anchors, unused exports (including `apps/desktop`), unfiltered child-process `env`, new `fetch` doubles in `apps/web/test`, scattered `process.env.QIANDU_*` reads, OSS privacy hygiene, double-casts in HTTP routers, and build artifacts — do not re-flag what tooling enforces.
 
 ## 1. End-to-End Wiring Over Dead Helpers
 
@@ -23,6 +23,7 @@
 - Register only genuine high-entropy secrets (never common literals like `true`/`localhost` or short strings) in the global `SecretRedactor` so serialized JSON responses are never corrupted.
 - Spawn long-lived or external child processes in their own POSIX process group (`detached: true` on non-Windows) and wait briefly for process-group exit (`ESRCH`) after escalation to `SIGKILL` so grandchildren never leak.
 - Periodic timers and fire-and-forget background tasks that spawn subprocesses or write SQLite must accept the service shutdown `AbortSignal`, be tracked in an active set, and be aborted and awaited (`Promise.allSettled`) in `shutdown()` before the database closes; flag fixed teardown sleeps in tests as shutdown-leak smells.
+- Register signal/IPC shutdown handlers before awaiting async startup, and bind readiness/health polling loops to a shutdown `AbortSignal` so early termination never stalls on timeouts.
 
 ## 4. React State, Async Races & Offline Separation
 
@@ -30,6 +31,7 @@
 - Guard debounced autosave and async fetches with per-entity sequence numbers / `AbortSignal` / unmount checks so stale responses never clobber newer keystrokes, deleted items never emit trailing `404` error toasts over an undo bar, and inline callbacks never trigger unmount-flush effects on every re-render.
 - Distinguish genuine network failures from HTTP errors (`401`/`404`/`500`): never hijack `ApiClientError` responses into offline read-only mode.
 - Never share an error-swallowing background promise in a single-flight slot read by interactive callers; interactive paths need their own rejection and error handling.
+- When a UI action chains sequential mutations and a later step fails after an earlier write persisted, invalidate and refresh local state so the screen matches server truth before surfacing recovery feedback.
 
 ## 5. Non-Circular, Behaviour-Focused Tests
 

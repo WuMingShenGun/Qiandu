@@ -797,7 +797,32 @@ export async function runFlow(repo: string, args: string[]) {
       current.merged === sha(repo) && option === '--merge',
       'Expected --merge on the recorded integration commit',
     );
+    const changedFiles = git(repo, 'diff', '--name-only', 'HEAD^1', 'HEAD')
+      .split('\n')
+      .filter(Boolean);
+    const needsInstall = changedFiles.some(
+      (file) =>
+        file === 'pnpm-lock.yaml' ||
+        file === 'pnpm-workspace.yaml' ||
+        file === 'package.json' ||
+        file.endsWith('/package.json'),
+    );
     releaseFlow();
+    if (needsInstall) {
+      execFileSync(
+        'pnpm',
+        ['install', '--frozen-lockfile', '--prefer-offline'],
+        {
+          cwd: repo,
+          stdio: 'inherit',
+          env: {
+            ...stripQianduEnv(),
+            HUSKY: '0',
+            ELECTRON_SKIP_BINARY_DOWNLOAD: '1',
+          },
+        },
+      );
+    }
     execFileSync('pnpm', ['check:full'], { cwd: repo, stdio: 'inherit' });
     acquireFlow();
     state = JSON.parse(read(file));

@@ -104,7 +104,7 @@ export function renderLoadingPageHtml(): string {
 `;
 }
 
-export interface StartupErrorPageInput {
+interface StartupErrorPageInput {
   readonly message: string;
   readonly details?: string;
   readonly logsDir: string;

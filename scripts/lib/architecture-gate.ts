@@ -26,7 +26,10 @@ type GateRule =
   | 'tsx-component-size'
   | 'no-native-dialogs'
   | 'no-ratio-anchors'
-  | 'no-unused-exports';
+  | 'no-unused-exports'
+  | 'no-unfiltered-child-env'
+  | 'no-new-fetch-double-tests'
+  | 'no-scattered-qiandu-env';
 
 interface GateViolation {
   readonly rule: GateRule;
@@ -112,6 +115,42 @@ const BANNED_RATIO_ANCHOR_IDENTIFIERS = new Set([
   'horizontalRatio',
   'anchor_ratio',
   'horizontal_ratio',
+]);
+
+const SUBPROCESS_SPAWN_NAMES = new Set([
+  'spawn',
+  'spawnSync',
+  'execFile',
+  'execFileSync',
+]);
+
+// Minimal allowlist of internal/OS/harness callers that legitimately omit env filtering.
+const UNFILTERED_CHILD_ENV_ALLOWLIST = new Set([
+  'apps/server/src/acp/acp-process-kill.ts', // Windows taskkill teardown helper
+  'scripts/agent-edit.ts', // local git diff/rev-parse/apply CLI helper
+  'scripts/lib/cdp-browser.ts', // `which` binary lookup; browser launch strips QIANDU_*
+  'scripts/lib/flow.ts', // local git / pnpm check:full harness; orca uses stripQianduEnv()
+]);
+
+// Frozen legacy allowlist of web test/fixture files that predate the real-server rule.
+// New test files must drive a loopback createQianduServer instead of overriding fetch.
+const LEGACY_FETCH_DOUBLE_TEST_ALLOWLIST = new Set([
+  'apps/web/test/checkpoint-multi-thread-fixture.tsx',
+  'apps/web/test/checkpoint-streaming-fixture.tsx',
+  'apps/web/test/cognitive-settings.test.ts',
+  'apps/web/test/notes-page-e2e.test.ts',
+  'apps/web/test/notes-page-lifecycle.test.ts',
+  'apps/web/test/reader-layout-avoidance-fixture.tsx',
+  'apps/web/test/review-page.test.ts',
+]);
+
+// Minimal config/entry boundary allowed to read process.env.QIANDU_* directly in apps/server/src.
+const QIANDU_ENV_BOUNDARY_ALLOWLIST = new Set([
+  'apps/server/src/config.ts',
+  'apps/server/src/main.ts',
+  'apps/server/src/cli/reset-password.ts',
+  'apps/server/src/cognitive/prompt-registry.ts',
+  'apps/server/src/http/server.ts',
 ]);
 
 // One-way SHA-256 digest of the retired legacy codename (never stored in plaintext).
@@ -406,6 +445,9 @@ interface SourceAstChecks {
   readonly checkElectron: boolean;
   readonly checkNativeDialogs: boolean;
   readonly checkRatioAnchors: boolean;
+  readonly checkUnfilteredChildEnv: boolean;
+  readonly checkNewFetchDoubles: boolean;
+  readonly checkScatteredQianduEnv: boolean;
 }
 
 function countPhysicalLines(content: string): number {
@@ -429,6 +471,103 @@ function unwrapExpression(expr: ts.Expression): ts.Expression {
   return current;
 }
 
+function isProcessEnvExpression(expr: ts.Expression): boolean {
+  const inner = unwrapExpression(expr);
+  return (
+    ts.isPropertyAccessExpression(inner) &&
+    inner.name.text === 'env' &&
+    ts.isIdentifier(unwrapExpression(inner.expression)) &&
+    (unwrapExpression(inner.expression) as ts.Identifier).text === 'process'
+  );
+}
+
+function isUnfilteredEnvSpread(expr: ts.Expression): boolean {
+  const inner = unwrapExpression(expr);
+  return (
+    ts.isObjectLiteralExpression(inner) &&
+    inner.properties.some(
+      (prop) =>
+        ts.isSpreadAssignment(prop) && isProcessEnvExpression(prop.expression),
+    )
+  );
+}
+
+function isGlobalFetchTarget(expr: ts.Expression): boolean {
+  const target = unwrapExpression(expr);
+  if (ts.isPropertyAccessExpression(target) && target.name.text === 'fetch') {
+    const receiver = unwrapExpression(target.expression);
+    return (
+      ts.isIdentifier(receiver) && GLOBAL_DIALOG_RECEIVERS.has(receiver.text)
+    );
+  }
+  if (
+    ts.isElementAccessExpression(target) &&
+    target.argumentExpression &&
+    ts.isStringLiteralLike(target.argumentExpression) &&
+    target.argumentExpression.text === 'fetch'
+  ) {
+    const receiver = unwrapExpression(target.expression);
+    return (
+      ts.isIdentifier(receiver) && GLOBAL_DIALOG_RECEIVERS.has(receiver.text)
+    );
+  }
+  return false;
+}
+
+function collectChildProcessSpawnLocals(
+  sourceFile: ts.SourceFile,
+): Set<string> {
+  const locals = new Set<string>();
+  for (const statement of sourceFile.statements) {
+    if (
+      !ts.isImportDeclaration(statement) ||
+      !ts.isStringLiteralLike(statement.moduleSpecifier)
+    ) {
+      continue;
+    }
+    const spec = statement.moduleSpecifier.text;
+    if (spec !== 'node:child_process' && spec !== 'child_process') {
+      continue;
+    }
+    const namedBindings = statement.importClause?.namedBindings;
+    if (!namedBindings || !ts.isNamedImports(namedBindings)) {
+      continue;
+    }
+    for (const element of namedBindings.elements) {
+      const imported = element.propertyName
+        ? element.propertyName.text
+        : element.name.text;
+      if (SUBPROCESS_SPAWN_NAMES.has(imported)) {
+        locals.add(element.name.text);
+      }
+    }
+  }
+  return locals;
+}
+
+function getSubprocessOptionsArg(
+  call: ts.CallExpression,
+): ts.Expression | undefined {
+  const second = call.arguments[1];
+  if (second !== undefined) {
+    const unwrappedSecond = unwrapExpression(second);
+    if (ts.isObjectLiteralExpression(unwrappedSecond)) {
+      return unwrappedSecond;
+    }
+  }
+  const third = call.arguments[2];
+  if (third !== undefined) {
+    const unwrappedThird = unwrapExpression(third);
+    if (
+      !ts.isArrowFunction(unwrappedThird) &&
+      !ts.isFunctionExpression(unwrappedThird)
+    ) {
+      return unwrappedThird;
+    }
+  }
+  return undefined;
+}
+
 function inspectSourceAst(
   relPath: string,
   content: string,
@@ -442,6 +581,9 @@ function inspectSourceAst(
     true,
     scriptKindForExt(extname(relPath).toLowerCase()),
   );
+  const childProcessLocals = checks.checkUnfilteredChildEnv
+    ? collectChildProcessSpawnLocals(sourceFile)
+    : new Set<string>();
 
   function reportIfForbiddenImport(specifier: string, node: ts.Node): void {
     const reason = isForbiddenWebImport(specifier);
@@ -608,6 +750,96 @@ function inspectSourceAst(
       }
     }
 
+    if (
+      checks.checkUnfilteredChildEnv &&
+      childProcessLocals.size > 0 &&
+      ts.isCallExpression(node)
+    ) {
+      const callee = unwrapExpression(node.expression);
+      if (ts.isIdentifier(callee) && childProcessLocals.has(callee.text)) {
+        const optionsArg = getSubprocessOptionsArg(node);
+        if (optionsArg === undefined) {
+          violations.push({
+            rule: 'no-unfiltered-child-env',
+            file: relPath,
+            line: getLineNumber(sourceFile, node),
+            message: `Subprocess call "${callee.text}()" must pass an explicit filtered env (strip QIANDU_* via stripQianduEnv() or buildChildProcessEnv()).`,
+          });
+        } else if (ts.isObjectLiteralExpression(optionsArg)) {
+          const envProp = optionsArg.properties.find(
+            (prop) =>
+              (ts.isPropertyAssignment(prop) ||
+                ts.isShorthandPropertyAssignment(prop)) &&
+              ((ts.isIdentifier(prop.name) && prop.name.text === 'env') ||
+                (ts.isStringLiteralLike(prop.name) &&
+                  prop.name.text === 'env')),
+          );
+          if (envProp === undefined) {
+            violations.push({
+              rule: 'no-unfiltered-child-env',
+              file: relPath,
+              line: getLineNumber(sourceFile, node),
+              message: `Subprocess call "${callee.text}()" omits "env"; pass an explicit filtered env (strip QIANDU_* via stripQianduEnv() or buildChildProcessEnv()).`,
+            });
+          } else if (
+            ts.isPropertyAssignment(envProp) &&
+            (isProcessEnvExpression(envProp.initializer) ||
+              isUnfilteredEnvSpread(envProp.initializer))
+          ) {
+            violations.push({
+              rule: 'no-unfiltered-child-env',
+              file: relPath,
+              line: getLineNumber(sourceFile, node),
+              message: `Subprocess call "${callee.text}()" passes unfiltered process.env; strip QIANDU_* secrets first.`,
+            });
+          }
+        }
+      }
+    }
+
+    if (
+      checks.checkNewFetchDoubles &&
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      isGlobalFetchTarget(node.left)
+    ) {
+      violations.push({
+        rule: 'no-new-fetch-double-tests',
+        file: relPath,
+        line: getLineNumber(sourceFile, node),
+        message:
+          'New web tests must not override window/globalThis/self.fetch; drive a loopback createQianduServer instead.',
+      });
+    }
+
+    if (checks.checkScatteredQianduEnv) {
+      if (
+        ts.isPropertyAccessExpression(node) &&
+        node.name.text.startsWith('QIANDU_') &&
+        isProcessEnvExpression(node.expression)
+      ) {
+        violations.push({
+          rule: 'no-scattered-qiandu-env',
+          file: relPath,
+          line: getLineNumber(sourceFile, node),
+          message: `Direct read "process.env.${node.name.text}" is forbidden outside the config/entry boundary; normalize via apps/server/src/config.ts.`,
+        });
+      } else if (
+        ts.isElementAccessExpression(node) &&
+        node.argumentExpression &&
+        ts.isStringLiteralLike(node.argumentExpression) &&
+        node.argumentExpression.text.startsWith('QIANDU_') &&
+        isProcessEnvExpression(node.expression)
+      ) {
+        violations.push({
+          rule: 'no-scattered-qiandu-env',
+          file: relPath,
+          line: getLineNumber(sourceFile, node),
+          message: `Direct read "process.env['${node.argumentExpression.text}']" is forbidden outside the config/entry boundary; normalize via apps/server/src/config.ts.`,
+        });
+      }
+    }
+
     ts.forEachChild(node, visit);
   }
 
@@ -618,6 +850,7 @@ const UNUSED_EXPORT_ROOT_DIRS = ['apps', 'packages', 'scripts'] as const;
 const UNUSED_EXPORT_ENTRYPOINTS = new Set([
   'apps/server/src/main.ts',
   'apps/web/src/main.tsx',
+  'apps/desktop/src/main.ts',
 ]);
 const UNUSED_EXPORT_CONTRACT_DOCS = [
   'docs/p0-api-contract.md',
@@ -689,6 +922,7 @@ function isUnusedExportScannedFile(relPath: string): boolean {
   return (
     /^apps\/server\/src\/.*\.ts$/.test(relPath) ||
     /^apps\/web\/src\/.*\.(?:ts|tsx)$/.test(relPath) ||
+    /^apps\/desktop\/src\/.*\.ts$/.test(relPath) ||
     /^packages\/shared\/src\/.*\.ts$/.test(relPath) ||
     /^scripts\/lib\/.*\.ts$/.test(relPath)
   );
@@ -1383,6 +1617,11 @@ export function runArchitectureGate(
       }
     }
 
+    const isTestFile =
+      relPath.endsWith('.test.ts') ||
+      relPath.endsWith('.test.tsx') ||
+      /\/test\//.test(relPath);
+    const isDeclFile = relPath.endsWith('.d.ts');
     const checkImports =
       relPath.startsWith('apps/web/src/') ||
       relPath.startsWith('packages/shared/src/');
@@ -1391,12 +1630,29 @@ export function runArchitectureGate(
     const checkNativeDialogs = relPath.startsWith('apps/web/src/');
     const checkRatioAnchors =
       relPath.startsWith('apps/') || relPath.startsWith('packages/');
+    const checkUnfilteredChildEnv =
+      !isTestFile &&
+      !isDeclFile &&
+      (relPath.startsWith('apps/') || relPath.startsWith('scripts/')) &&
+      !UNFILTERED_CHILD_ENV_ALLOWLIST.has(relPath);
+    const checkNewFetchDoubles =
+      !isDeclFile &&
+      relPath.startsWith('apps/web/test/') &&
+      !LEGACY_FETCH_DOUBLE_TEST_ALLOWLIST.has(relPath);
+    const checkScatteredQianduEnv =
+      !isTestFile &&
+      !isDeclFile &&
+      relPath.startsWith('apps/server/src/') &&
+      !QIANDU_ENV_BOUNDARY_ALLOWLIST.has(relPath);
 
     if (
       checkImports ||
       checkElectron ||
       checkNativeDialogs ||
-      checkRatioAnchors
+      checkRatioAnchors ||
+      checkUnfilteredChildEnv ||
+      checkNewFetchDoubles ||
+      checkScatteredQianduEnv
     ) {
       inspectSourceAst(
         relPath,
@@ -1406,6 +1662,9 @@ export function runArchitectureGate(
           checkElectron,
           checkNativeDialogs,
           checkRatioAnchors,
+          checkUnfilteredChildEnv,
+          checkNewFetchDoubles,
+          checkScatteredQianduEnv,
         },
         violations,
       );

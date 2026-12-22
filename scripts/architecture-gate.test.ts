@@ -611,6 +611,169 @@ describe('static architecture and OSS hygiene gate', () => {
     ).toEqual([]);
   });
 
+  it('catches unused exports in apps/desktop/src while exempting apps/desktop/src/main.ts (no-unused-exports)', () => {
+    const root = createCleanFixtureRepo();
+    writeFixtureFile(
+      root,
+      'apps/desktop/src/main.ts',
+      'export const desktopRoot = true;\n',
+    );
+    writeFixtureFile(
+      root,
+      'apps/desktop/src/portable-paths.ts',
+      'export const UNUSED_DESKTOP_CONST = "x";\n',
+    );
+
+    const result = runArchitectureGate(root);
+    expect(result.ok).toBe(false);
+    expect(
+      result.violations.filter((v) => v.rule === 'no-unused-exports'),
+    ).toEqual([
+      expect.objectContaining({
+        rule: 'no-unused-exports',
+        file: 'apps/desktop/src/portable-paths.ts',
+        line: 1,
+        message: expect.stringContaining('UNUSED_DESKTOP_CONST'),
+      }),
+    ]);
+  });
+
+  it('flags child_process spawns without filtered env (no-unfiltered-child-env)', () => {
+    const root = createCleanFixtureRepo();
+    writeFixtureFile(
+      root,
+      'apps/server/src/safe-spawn.ts',
+      [
+        'import { spawn, execFileSync } from "node:child_process";',
+        'export function runSafe(env: NodeJS.ProcessEnv) {',
+        '  spawn("tool", [], { env });',
+        '  execFileSync("tool", [], { env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("QIANDU_"))) });',
+        '}',
+        'export function nonChildProcess() {',
+        '  const local = { spawn: (_c: string) => undefined };',
+        '  return local.spawn("ok");',
+        '}',
+      ].join('\n') + '\n',
+    );
+    writeFixtureFile(
+      root,
+      'apps/server/src/main.ts',
+      [
+        'import { runSafe, nonChildProcess } from "./safe-spawn.ts";',
+        'export { runSafe, nonChildProcess };',
+      ].join('\n') + '\n',
+    );
+    expect(
+      runArchitectureGate(root).violations.filter(
+        (v) => v.rule === 'no-unfiltered-child-env',
+      ),
+    ).toEqual([]);
+
+    writeFixtureFile(
+      root,
+      'apps/server/src/unsafe-spawn.ts',
+      [
+        'import { spawn, spawnSync, execFile, execFileSync } from "node:child_process";',
+        'export function runBad() {',
+        '  spawn("tool", ["--arg"]);',
+        '  spawnSync("tool", [], { encoding: "utf8" });',
+        '  execFile("tool", [], { env: process.env }, () => undefined);',
+        '  execFileSync("tool", { env: { ...process.env } });',
+        '}',
+      ].join('\n') + '\n',
+    );
+    writeFixtureFile(
+      root,
+      'apps/server/src/main.ts',
+      [
+        'import { runSafe, nonChildProcess } from "./safe-spawn.ts";',
+        'import { runBad } from "./unsafe-spawn.ts";',
+        'export { runSafe, nonChildProcess, runBad };',
+      ].join('\n') + '\n',
+    );
+
+    const result = runArchitectureGate(root);
+    const violations = result.violations.filter(
+      (v) => v.rule === 'no-unfiltered-child-env',
+    );
+    expect(violations).toHaveLength(4);
+    expect(violations.map((v) => v.line)).toEqual([3, 4, 5, 6]);
+  });
+
+  it('blocks new window/globalThis/self.fetch overrides in apps/web/test while allowing frozen legacy files (no-new-fetch-double-tests)', () => {
+    const root = createCleanFixtureRepo();
+    writeFixtureFile(
+      root,
+      'apps/web/test/notes-page-e2e.test.ts',
+      'window.fetch = async () => new Response("ok");\n',
+    );
+    expect(
+      runArchitectureGate(root).violations.filter(
+        (v) => v.rule === 'no-new-fetch-double-tests',
+      ),
+    ).toEqual([]);
+
+    writeFixtureFile(
+      root,
+      'apps/web/test/new-suite.test.ts',
+      [
+        'window.fetch = async () => new Response("ok");',
+        'globalThis.fetch = async () => new Response("ok");',
+        'self.fetch = async () => new Response("ok");',
+        'window["fetch"] = async () => new Response("ok");',
+      ].join('\n') + '\n',
+    );
+
+    const result = runArchitectureGate(root);
+    const violations = result.violations.filter(
+      (v) => v.rule === 'no-new-fetch-double-tests',
+    );
+    expect(violations).toHaveLength(4);
+    expect(new Set(violations.map((v) => v.file))).toEqual(
+      new Set(['apps/web/test/new-suite.test.ts']),
+    );
+  });
+
+  it('blocks scattered direct process.env.QIANDU_* reads outside the config/entry boundary (no-scattered-qiandu-env)', () => {
+    const root = createCleanFixtureRepo();
+    writeFixtureFile(
+      root,
+      'apps/server/src/config.ts',
+      'export const host = process.env.QIANDU_HOST;\n',
+    );
+    writeFixtureFile(
+      root,
+      'apps/server/src/main.ts',
+      'import { host } from "./config.ts";\nexport { host };\nexport const url = process.env["QIANDU_PI_CATALOG_REGISTRY_URL"];\n',
+    );
+    expect(
+      runArchitectureGate(root).violations.filter(
+        (v) => v.rule === 'no-scattered-qiandu-env',
+      ),
+    ).toEqual([]);
+
+    writeFixtureFile(
+      root,
+      'apps/server/src/some-service.ts',
+      [
+        'export const a = process.env.QIANDU_HOST;',
+        'export const b = process.env["QIANDU_PORT"];',
+      ].join('\n') + '\n',
+    );
+    writeFixtureFile(
+      root,
+      'apps/server/src/main.ts',
+      'import { host } from "./config.ts";\nimport { a, b } from "./some-service.ts";\nexport { host, a, b };\n',
+    );
+
+    const result = runArchitectureGate(root);
+    const violations = result.violations.filter(
+      (v) => v.rule === 'no-scattered-qiandu-env',
+    );
+    expect(violations).toHaveLength(2);
+    expect(violations.map((v) => v.line)).toEqual([1, 2]);
+  });
+
   it('passes cleanly on the actual qiandu repository', () => {
     const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
     const result = runArchitectureGate(repoRoot);
