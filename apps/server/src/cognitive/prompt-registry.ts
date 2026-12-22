@@ -1,5 +1,5 @@
 import { readFileSync, statSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import type { BookQaLanguage, BookSourceLanguage } from '@qiandu/shared';
 
 export const PROMPT_REGISTRY = [
@@ -157,8 +157,25 @@ export const PROMPT_REGISTRY = [
 
 export type PromptId = (typeof PROMPT_REGISTRY)[number]['promptId'];
 
-function resolvePromptsDir(appRoot: string): string {
+function resolvePromptsDir(
+  appRoot: string,
+  promptsDirOverride?: string,
+): string {
   if (!isAbsolute(appRoot)) throw new Error('Prompt appRoot must be absolute.');
+  const expectedFiles = PROMPT_REGISTRY.map((entry) => entry.filename).join(
+    ', ',
+  );
+  const explicitOverride =
+    promptsDirOverride?.trim() || process.env.QIANDU_PROMPTS_DIR?.trim();
+  if (explicitOverride) {
+    const directory = resolve(appRoot, explicitOverride);
+    if (!statSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error(
+        `Prompt directory not found: ${directory}. Expected directory containing ${expectedFiles}.`,
+      );
+    }
+    return directory;
+  }
   const candidates = [
     join(appRoot, 'apps', 'server', 'prompts'),
     join(appRoot, 'prompts'),
@@ -168,7 +185,7 @@ function resolvePromptsDir(appRoot: string): string {
   );
   if (!directory)
     throw new Error(
-      `Prompt directory not found for appRoot ${appRoot}. Expected ${candidates.join(' or ')} containing ${PROMPT_REGISTRY.map((entry) => entry.filename).join(', ')}.`,
+      `Prompt directory not found for appRoot ${appRoot}. Expected ${candidates.join(' or ')} containing ${expectedFiles}.`,
     );
   return directory;
 }
@@ -176,20 +193,21 @@ function resolvePromptsDir(appRoot: string): string {
 export function loadPromptTemplate(
   appRoot: string,
   promptId: PromptId,
+  promptsDir?: string,
 ): string {
   const entry = PROMPT_REGISTRY.find((prompt) => prompt.promptId === promptId);
   if (!entry) throw new Error(`Unknown prompt ${promptId}`);
   const text = readFileSync(
-    join(resolvePromptsDir(appRoot), entry.filename),
+    join(resolvePromptsDir(appRoot, promptsDir), entry.filename),
     'utf8',
   ).trim();
   if (!text) throw new Error(`Empty prompt ${entry.filename}`);
   return text;
 }
 
-export function verifyPromptRegistry(appRoot: string) {
+export function verifyPromptRegistry(appRoot: string, promptsDir?: string) {
   for (const entry of PROMPT_REGISTRY)
-    loadPromptTemplate(appRoot, entry.promptId);
+    loadPromptTemplate(appRoot, entry.promptId, promptsDir);
 }
 
 export function buildChapterContextPrefix(input: {

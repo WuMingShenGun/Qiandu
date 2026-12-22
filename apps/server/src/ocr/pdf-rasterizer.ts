@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { MAX_OCR_DPI, MIN_OCR_DPI } from '@qiandu/shared';
 import { OcrEngineError } from './ocr-engine.ts';
 import {
@@ -23,7 +23,64 @@ interface RasterizePdfPageInput {
   readonly tempDir: string;
   readonly signal?: AbortSignal;
   readonly binaryPath?: string;
+  readonly pdftoppmPath?: string;
+  readonly appRoot?: string;
   readonly timeoutMs?: number;
+}
+
+/**
+ * Resolves the pdftoppm executable in priority order: explicit binaryPath,
+ * configured pdftoppmPath / QIANDU_PDFTOPPM_PATH, bundled Poppler layouts
+ * relative to appRoot or the running executable directory, then system PATH.
+ */
+export function resolvePdftoppmBinary(
+  input: {
+    readonly binaryPath?: string;
+    readonly pdftoppmPath?: string;
+    readonly appRoot?: string;
+    readonly executableDir?: string;
+    readonly env?: Readonly<Record<string, string | undefined>>;
+    readonly platform?: NodeJS.Platform;
+  } = {},
+): string {
+  const explicit = input.binaryPath?.trim();
+  if (explicit) {
+    return explicit;
+  }
+
+  const env = input.env ?? process.env;
+  const configured =
+    input.pdftoppmPath?.trim() || env.QIANDU_PDFTOPPM_PATH?.trim();
+  if (configured) {
+    if (isAbsolute(configured) || !/[\\/]/.test(configured) || !input.appRoot) {
+      return configured;
+    }
+    return resolve(input.appRoot, configured);
+  }
+
+  const platform = input.platform ?? process.platform;
+  const binaryName = platform === 'win32' ? 'pdftoppm.exe' : 'pdftoppm';
+  const probeRoots: string[] = [];
+  for (const root of [
+    input.appRoot,
+    input.executableDir ?? dirname(process.execPath),
+  ]) {
+    if (root && !probeRoots.includes(root)) {
+      probeRoots.push(root);
+    }
+  }
+  for (const root of probeRoots) {
+    for (const relativeDir of [
+      join('poppler', 'bin'),
+      join('poppler', 'Library', 'bin'),
+    ]) {
+      const candidate = join(root, relativeDir, binaryName);
+      if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
+        return candidate;
+      }
+    }
+  }
+  return 'pdftoppm';
 }
 
 interface RasterizedPdfPage {
@@ -96,7 +153,11 @@ export async function rasterizePdfPage(
   input: RasterizePdfPageInput,
 ): Promise<RasterizedPdfPage> {
   const { pdfPath, pageNumber, dpi, tempDir, signal } = input;
-  const binaryPath = input.binaryPath ?? 'pdftoppm';
+  const binaryPath = resolvePdftoppmBinary({
+    binaryPath: input.binaryPath,
+    pdftoppmPath: input.pdftoppmPath,
+    appRoot: input.appRoot,
+  });
   const timeoutMs = input.timeoutMs ?? DEFAULT_RASTERIZE_TIMEOUT_MS;
 
   if (!Number.isInteger(pageNumber) || pageNumber < 1) {

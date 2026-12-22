@@ -1,6 +1,7 @@
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -16,7 +17,11 @@ import {
 } from '../library/pdf-parser.ts';
 import { buildValidPdfFixture } from '../../test/pdf-fixture.ts';
 import { OcrEngineError } from './ocr-engine.ts';
-import { rasterizePdfPage, readPngDimensions } from './pdf-rasterizer.ts';
+import {
+  rasterizePdfPage,
+  readPngDimensions,
+  resolvePdftoppmBinary,
+} from './pdf-rasterizer.ts';
 
 const tempDirs: string[] = [];
 
@@ -342,5 +347,142 @@ describe('real pdftoppm scanned-page rasterizer', () => {
     if (existsSync(ocrTmpDir)) {
       expect(readdirSync(ocrTmpDir)).toEqual([]);
     }
+  });
+});
+
+describe('bundled pdftoppm discovery', () => {
+  it('prefers explicit binaryPath, configured path, env override, bundled Poppler, then system PATH fallback', () => {
+    const appRoot = makeTempDir('qiandu-pdftoppm-root-');
+    const binaryName =
+      process.platform === 'win32' ? 'pdftoppm.exe' : 'pdftoppm';
+    const bundledDir = join(appRoot, 'poppler', 'bin');
+    mkdirSync(bundledDir, { recursive: true });
+    const bundled = join(bundledDir, binaryName);
+    writeFileSync(bundled, 'placeholder', 'utf8');
+
+    expect(
+      resolvePdftoppmBinary({
+        binaryPath: '/explicit/pdftoppm',
+        pdftoppmPath: '/configured/pdftoppm',
+        appRoot,
+        env: { QIANDU_PDFTOPPM_PATH: '/env/pdftoppm' },
+      }),
+    ).toBe('/explicit/pdftoppm');
+    expect(
+      resolvePdftoppmBinary({
+        pdftoppmPath: '/configured/pdftoppm',
+        appRoot,
+        env: { QIANDU_PDFTOPPM_PATH: '/env/pdftoppm' },
+      }),
+    ).toBe('/configured/pdftoppm');
+    expect(
+      resolvePdftoppmBinary({
+        appRoot,
+        env: { QIANDU_PDFTOPPM_PATH: '/env/pdftoppm' },
+      }),
+    ).toBe('/env/pdftoppm');
+    expect(resolvePdftoppmBinary({ appRoot, env: {} })).toBe(bundled);
+
+    const emptyRoot = makeTempDir('qiandu-pdftoppm-empty-');
+    const emptyExecutableDir = makeTempDir('qiandu-pdftoppm-exe-empty-');
+    expect(
+      resolvePdftoppmBinary({
+        appRoot: emptyRoot,
+        executableDir: emptyExecutableDir,
+        env: {},
+      }),
+    ).toBe('pdftoppm');
+  });
+
+  it('auto-probes the Library layout, executable directory, and platform-specific binary names', () => {
+    const appRoot = makeTempDir('qiandu-pdftoppm-library-');
+    const libraryBinDir = join(appRoot, 'poppler', 'Library', 'bin');
+    mkdirSync(libraryBinDir, { recursive: true });
+    const windowsExe = join(libraryBinDir, 'pdftoppm.exe');
+    writeFileSync(windowsExe, 'placeholder', 'utf8');
+    expect(resolvePdftoppmBinary({ appRoot, env: {}, platform: 'win32' })).toBe(
+      windowsExe,
+    );
+
+    const executableDir = makeTempDir('qiandu-pdftoppm-execdir-');
+    const execBinDir = join(executableDir, 'poppler', 'bin');
+    mkdirSync(execBinDir, { recursive: true });
+    const posixBin = join(execBinDir, 'pdftoppm');
+    writeFileSync(posixBin, 'placeholder', 'utf8');
+    const emptyRoot = makeTempDir('qiandu-pdftoppm-no-root-');
+    expect(
+      resolvePdftoppmBinary({
+        appRoot: emptyRoot,
+        executableDir,
+        env: {},
+        platform: 'linux',
+      }),
+    ).toBe(posixBin);
+    // A POSIX-named binary is not selected when probing for Windows executables.
+    expect(
+      resolvePdftoppmBinary({
+        appRoot: emptyRoot,
+        executableDir,
+        env: {},
+        platform: 'win32',
+      }),
+    ).toBe('pdftoppm');
+  });
+
+  it('spawns configured and bundled pdftoppm binaries resolved at runtime', async () => {
+    const workDir = makeTempDir('qiandu-raster-bundled-');
+    const marker = join(workDir, 'invoked.txt');
+    const fakeScript = [
+      '#!/bin/sh',
+      `echo invoked >> ${JSON.stringify(marker)}`,
+      'exit 1',
+    ].join('\n');
+    const ocrTmpDir = join(workDir, 'ocr-tmp');
+
+    const configuredBin = join(workDir, 'configured-pdftoppm.sh');
+    writeFileSync(configuredBin, fakeScript, 'utf8');
+    chmodSync(configuredBin, 0o755);
+    await expect(
+      rasterizePdfPage({
+        pdfPath: join(workDir, 'fixture.pdf'),
+        pageNumber: 1,
+        dpi: 150,
+        tempDir: ocrTmpDir,
+        pdftoppmPath: configuredBin,
+      }),
+    ).rejects.toThrow(/pdftoppm failed on page 1/);
+    expect(existsSync(marker)).toBe(true);
+    if (existsSync(ocrTmpDir)) {
+      expect(readdirSync(ocrTmpDir)).toEqual([]);
+    }
+
+    // Bundled poppler/bin discovery through appRoot also reaches spawn.
+    rmSync(marker);
+    const bundledRoot = makeTempDir('qiandu-raster-bundled-root-');
+    const bundledBinDir = join(bundledRoot, 'poppler', 'bin');
+    mkdirSync(bundledBinDir, { recursive: true });
+    const bundledBinary = join(
+      bundledBinDir,
+      process.platform === 'win32' ? 'pdftoppm.exe' : 'pdftoppm',
+    );
+    writeFileSync(bundledBinary, fakeScript, 'utf8');
+    chmodSync(bundledBinary, 0o755);
+    const previousEnv = process.env.QIANDU_PDFTOPPM_PATH;
+    delete process.env.QIANDU_PDFTOPPM_PATH;
+    try {
+      await expect(
+        rasterizePdfPage({
+          pdfPath: join(workDir, 'fixture.pdf'),
+          pageNumber: 1,
+          dpi: 150,
+          tempDir: ocrTmpDir,
+          appRoot: bundledRoot,
+        }),
+      ).rejects.toThrow(/pdftoppm failed on page 1/);
+    } finally {
+      if (previousEnv === undefined) delete process.env.QIANDU_PDFTOPPM_PATH;
+      else process.env.QIANDU_PDFTOPPM_PATH = previousEnv;
+    }
+    expect(readFileSync(marker, 'utf8')).toContain('invoked');
   });
 });

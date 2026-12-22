@@ -174,16 +174,18 @@ interface ChatServiceOptions {
   readonly retrieval: HybridRetrievalService;
   readonly webSearch?: WebSearchService;
   readonly appRoot: string;
+  readonly promptsDir?: string;
 }
 
 export function createChatService(options: ChatServiceOptions) {
-  const { db, clock, gateway, notes, appRoot } = options;
+  const { db, clock, gateway, notes, appRoot, promptsDir } = options;
   const gate = createCognitiveAiGate(db);
   const freeChat = createFreeChatService(
     db,
     appRoot,
     options.retrieval,
     options.webSearch,
+    promptsDir,
   );
   const active = new Map<
     string,
@@ -782,7 +784,7 @@ export function createChatService(options: ChatServiceOptions) {
         messages = [
           {
             role: 'system',
-            content: `${loadPromptTemplate(appRoot, 'selection-query')}\n第 ${input.physicalPage} 页 ${JSON.stringify(page?.text ?? '')}`,
+            content: `${loadPromptTemplate(appRoot, 'selection-query', promptsDir)}\n第 ${input.physicalPage} 页 ${JSON.stringify(page?.text ?? '')}`,
           },
           { role: 'user', content },
         ];
@@ -793,7 +795,7 @@ export function createChatService(options: ChatServiceOptions) {
         messages = [
           {
             role: 'system',
-            content: `${loadPromptTemplate(appRoot, 'reflective-dialogue')}\n\n${listeningGuidance[book.sub_genre ?? 'undecided']}`,
+            content: `${loadPromptTemplate(appRoot, 'reflective-dialogue', promptsDir)}\n\n${listeningGuidance[book.sub_genre ?? 'undecided']}`,
           },
           ...getMessages(threadId).map(({ role, content }) => ({
             role,

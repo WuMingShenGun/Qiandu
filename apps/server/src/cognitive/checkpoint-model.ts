@@ -158,7 +158,7 @@ export function learningModel(
   mode: 'checkpoint' | 'review' = 'checkpoint',
   reviewQuestion?: QuestionSnapshot,
 ) {
-  const { db, appRoot, gateway } = runtime;
+  const { db, appRoot, promptsDir, gateway } = runtime;
   const { prefix, chapter, sources, evidence } = chapterSources(
     runtime,
     bookId,
@@ -203,7 +203,7 @@ export function learningModel(
     options?: CheckpointStreamOptions,
   ) {
     const { requestId, model, providerId, reasoningLevel } = input;
-    const template = loadPromptTemplate(appRoot, promptId);
+    const template = loadPromptTemplate(appRoot, promptId, promptsDir);
     const payload = payloadFor(data);
     const streamsFeedback =
       promptId === 'learn-checkpoint-grade' && !!options?.onEvent;
@@ -309,7 +309,11 @@ export function learningModel(
     options?: CheckpointStreamOptions,
   ) {
     const { requestId, model, providerId, reasoningLevel } = input;
-    const template = loadPromptTemplate(appRoot, 'learn-checkpoint-followup');
+    const template = loadPromptTemplate(
+      appRoot,
+      'learn-checkpoint-followup',
+      promptsDir,
+    );
     createCognitiveAiGate(db).assertBookAiAllowed(bookId, requestId);
     const emit = (event: CheckpointStreamEvent) => {
       if (options?.signal?.aborted) return;

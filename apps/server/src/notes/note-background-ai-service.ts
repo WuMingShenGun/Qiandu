@@ -35,7 +35,7 @@ interface Job {
 export function createNoteBackgroundAiService(
   deps: ResearchDeps & { clock: Clock; debounceMs?: number },
 ) {
-  const { db, gateway, appRoot, clock, debounceMs = 10_000 } = deps;
+  const { db, gateway, appRoot, promptsDir, clock, debounceMs = 10_000 } = deps;
   const jobs = new Map<string, Job>();
   const running = new Set<Promise<void>>();
   let stopped = false;
@@ -117,7 +117,7 @@ export function createNoteBackgroundAiService(
         messages: [
           {
             role: 'system',
-            content: loadPromptTemplate(appRoot, 'note_classify'),
+            content: loadPromptTemplate(appRoot, 'note_classify', promptsDir),
           },
           {
             role: 'user',

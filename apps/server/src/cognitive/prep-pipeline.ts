@@ -141,6 +141,7 @@ export interface PrepRuntime {
   clock: Clock;
   gateway: ModelGatewayService;
   appRoot: string;
+  promptsDir?: string;
 }
 
 function readPrepCallSettings(db: DatabaseSync): {
@@ -246,6 +247,7 @@ export async function runPipeline(
     mutate,
     gateway,
     appRoot,
+    promptsDir,
   } = options;
   const { bookId } = job;
   let completed = 0;
@@ -389,7 +391,7 @@ export async function runPipeline(
       input: unknown,
       contextPages?: readonly { physicalPage: number; canonicalText: string }[],
     ): string {
-      const template = loadPromptTemplate(appRoot, promptId);
+      const template = loadPromptTemplate(appRoot, promptId, promptsDir);
       const contextPrefix = contextPages
         ? buildChapterContextPrefix({
             bookTitle: book.title,

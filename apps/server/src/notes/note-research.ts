@@ -35,6 +35,8 @@ const materialRules: Record<ReflectiveSubGenre, string> = {
 export interface ResearchDeps {
   db: DatabaseSync;
   appRoot: string;
+  promptsDir?: string;
+  pdftoppmPath?: string;
   gateway: ModelGatewayService;
   retrieval: HybridRetrievalService;
   books: BookService;
@@ -157,7 +159,7 @@ export async function researchAnnotation(
   signal: AbortSignal,
   isCurrent: () => boolean,
 ) {
-  const { retrieval, appRoot, gateway, db } = deps;
+  const { retrieval, appRoot, promptsDir, gateway, db } = deps;
   const { bookId, body, quote, category, subGenre, enhanced } = input;
   const results = await retrieval.searchBooks(searchQuery(input), {
     bookId,
@@ -168,8 +170,8 @@ export async function researchAnnotation(
   if (!isCurrent() || !hits.length) return null;
   const template =
     category === 'question'
-      ? loadPromptTemplate(appRoot, 'note_research_question')
-      : loadPromptTemplate(appRoot, 'note_research_disagree');
+      ? loadPromptTemplate(appRoot, 'note_research_question', promptsDir)
+      : loadPromptTemplate(appRoot, 'note_research_disagree', promptsDir);
   const system = `${template}\n${materialRules[subGenre]}`;
   const page = input.physicalPage ?? hits[0]!.physicalPage;
   const excerpts = hits.map(({ physicalPage, text }) => ({
@@ -217,6 +219,8 @@ export async function researchAnnotation(
         dpi: 120,
         tempDir: deps.dataDir.resolveRelative('derived', bookId, 'ocr-tmp')
           .absolutePath,
+        appRoot,
+        pdftoppmPath: deps.pdftoppmPath,
         signal,
       });
       if (!isCurrent()) return null;

@@ -132,10 +132,18 @@ export interface ServerLogger {
 
 export type QianduServerOptions = Pick<
   ServerConfig,
-  'host' | 'port' | 'dataDir' | 'webDistDir' | 'authMode'
+  | 'host'
+  | 'port'
+  | 'dataDir'
+  | 'webDistDir'
+  | 'authMode'
+  | 'promptsDir'
+  | 'pdfjsAssetsDir'
+  | 'pdftoppmPath'
 > & {
   readonly appVersion?: string;
   readonly appRoot?: string;
+  readonly httpCloseGraceMs?: number;
   readonly clock?: Clock;
   readonly migrations?: readonly DatabaseMigration[];
   readonly masterKey?: string;
@@ -240,6 +248,42 @@ const MIME_TYPES = STATIC_MIME_TYPES;
 
 const DEFAULT_PURGE_SWEEP_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
 const DEFAULT_ACP_USAGE_REFRESH_INTERVAL_MS = 20 * 60 * 1000; // 20 minutes
+const DEFAULT_HTTP_CLOSE_GRACE_MS = 1000;
+
+function closeHttpServer(server: Server, graceMs: number): Promise<void> {
+  return new Promise<void>((resolveClose, rejectClose) => {
+    let settled = false;
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    const settle = (error?: Error | null): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (graceTimer !== null) {
+        clearTimeout(graceTimer);
+      }
+      if (error) {
+        rejectClose(error);
+      } else {
+        resolveClose();
+      }
+    };
+
+    server.close((error) => {
+      settle(error);
+    });
+    server.closeIdleConnections?.();
+    const closeRemainingConnections = (): void => {
+      server.closeAllConnections?.();
+    };
+    if (graceMs <= 0) {
+      closeRemainingConnections();
+    } else {
+      graceTimer = setTimeout(closeRemainingConnections, graceMs);
+      graceTimer.unref?.();
+    }
+  });
+}
 
 const DEFAULT_LOGGER: ServerLogger = {
   debug: (msg) => console.debug(msg),
@@ -398,6 +442,10 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
   const clock = options.clock ?? createSystemClock();
   const appVersion = options.appVersion ?? '0.1.0';
   const appRoot = options.appRoot ?? resolveAppRoot();
+  const httpCloseGraceMs = Math.max(
+    0,
+    options.httpCloseGraceMs ?? DEFAULT_HTTP_CLOSE_GRACE_MS,
+  );
   const webDistRoot = resolve(options.webDistDir);
   const rawLogger = options.logger ?? DEFAULT_LOGGER;
   const redactor = createSecretRedactor(options.extraRedactedSecrets);
@@ -685,7 +733,13 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     getSessionContext: () => (database ? { db: database.db, clock } : null),
     getLearningRuntime: () =>
       database && gatewayService
-        ? { db: database.db, clock, appRoot, gateway: gatewayService }
+        ? {
+            db: database.db,
+            clock,
+            appRoot,
+            promptsDir: options.promptsDir,
+            gateway: gatewayService,
+          }
         : null,
     getAuthService: () => authService,
     getCapabilitiesService: () => capabilitiesService,
@@ -834,7 +888,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     }
 
     try {
-      verifyPromptRegistry(appRoot);
+      verifyPromptRegistry(appRoot, options.promptsDir);
       dataDir = initializeDataDir(options.dataDir);
       masterKeyHandle = loadOrCreateMasterKey({
         dataDir,
@@ -1014,6 +1068,8 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         clock,
         dataDir,
         appRoot,
+        promptsDir: options.promptsDir,
+        pdftoppmPath: options.pdftoppmPath,
         books: bookService,
         gateway: gatewayService,
         retrieval,
@@ -1039,6 +1095,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         clock,
         sseHub,
         appRoot,
+        promptsDir: options.promptsDir,
       });
       reflectiveEntryService = createReflectiveEntryService({
         db: database.db,
@@ -1046,6 +1103,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         gateway: gatewayService,
         clock,
         appRoot,
+        promptsDir: options.promptsDir,
       });
       chatService = createChatService({
         retrieval,
@@ -1055,6 +1113,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         gateway: gatewayService,
         notes: noteService,
         appRoot,
+        promptsDir: options.promptsDir,
       });
       const userParseQueueHooks = options.parseQueueHooks;
       function indexFinishedBook(bookId: string) {
@@ -1098,6 +1157,9 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         hooks: composedParseQueueHooks,
         gateway: gatewayService,
         appRoot,
+        promptsDir: options.promptsDir,
+        pdfjsAssetsDir: options.pdfjsAssetsDir,
+        pdftoppmPath: options.pdftoppmPath,
       });
 
       bookService.setHooks({
@@ -1247,6 +1309,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     if (hubToClose !== null) {
       hubToClose.closeAll();
     }
+    serverToClose?.closeIdleConnections?.();
 
     if (acpAuthToStop !== null) {
       await acpAuthToStop.shutdown();
@@ -1261,15 +1324,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     }
 
     if (serverToClose !== null) {
-      await new Promise<void>((resolveClose, rejectClose) => {
-        serverToClose.close((err) => {
-          if (err) {
-            rejectClose(err);
-            return;
-          }
-          resolveClose();
-        });
-      });
+      await closeHttpServer(serverToClose, httpCloseGraceMs);
     }
 
     await resetRuntimeState();

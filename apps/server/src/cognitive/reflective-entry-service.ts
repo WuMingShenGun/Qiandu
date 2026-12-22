@@ -28,7 +28,7 @@ const factsSchema = schema((root) =>
 export function createReflectiveEntryService(
   runtime: PrepRuntime & { books: BookService },
 ) {
-  const { db, books, gateway, clock, appRoot } = runtime;
+  const { db, books, gateway, clock, appRoot, promptsDir } = runtime;
   const gate = createCognitiveAiGate(db);
   const pending = new Map<
     string,
@@ -74,7 +74,7 @@ export function createReflectiveEntryService(
           messages: [
             {
               role: 'user',
-              content: `${loadPromptTemplate(appRoot, promptId)}\n\n${JSON.stringify(input)}`,
+              content: `${loadPromptTemplate(appRoot, promptId, promptsDir)}\n\n${JSON.stringify(input)}`,
             },
           ],
         },

@@ -87,6 +87,9 @@ interface ParseJobQueueOptions {
   readonly maxConcurrency?: number;
   readonly gateway?: ModelGatewayService;
   readonly appRoot?: string;
+  readonly promptsDir?: string;
+  readonly pdfjsAssetsDir?: string;
+  readonly pdftoppmPath?: string;
 }
 
 export interface AsyncJobRow {
@@ -551,6 +554,8 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       pageNumber: physicalPage,
       dpi,
       tempDir: ocrTmpDir,
+      appRoot: options.appRoot,
+      pdftoppmPath: options.pdftoppmPath,
       signal: task.controller.signal,
     });
 
@@ -1082,7 +1087,9 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       sseHub.publish(startedSummary);
 
       const pdfBytes = bookService.readActiveBookPdfBytes(bookId);
-      opened = await openPdfDocument(pdfBytes);
+      opened = await openPdfDocument(pdfBytes, {
+        pdfjsAssetsDir: options.pdfjsAssetsDir,
+      });
 
       if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
         return;
@@ -1315,6 +1322,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
         db,
         gateway: options.gateway,
         appRoot: options.appRoot,
+        promptsDir: options.promptsDir,
         bookId,
         bookTitle: bookRow.title,
         chapters: detectedChapters,
