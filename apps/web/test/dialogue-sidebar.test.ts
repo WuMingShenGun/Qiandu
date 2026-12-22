@@ -31,7 +31,7 @@ import { capabilitiesClient } from '/src/lib/capabilities-client.ts';
 import { modelsClient } from '/src/lib/models-client.ts';
 
 const model = {
-  id: 'm1', providerId: 'p', providerKind: 'http', modelId: 'model-one',
+  id: 'm1', providerId: 'p', providerKind: 'http', providerDisplayName: '测试接入点', providerSortOrder: 0, modelId: 'model-one',
   displayName: '模型一', protocol: 'openai-chat', effectiveProtocol: 'openai-chat',
   tier: 'standard', contextWindow: 32000, maxOutput: 4096,
   inputModalities: ['text'], reasoningLevels: ['low', 'medium', 'high'],

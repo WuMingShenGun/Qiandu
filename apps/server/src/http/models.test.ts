@@ -1271,4 +1271,192 @@ describe('HTTP model gateway endpoints, auth/CSRF guards, capabilities, probe, S
       'prov-sync',
     ]);
   });
+
+  it('returns providerDisplayName and providerSortOrder on /v1/models and aggregates models by provider priority then model priority', async () => {
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: makeTempDir('qiandu-models-order-data-'),
+      webDistDir: makeTempDir('qiandu-models-order-web-'),
+      authMode: 'none',
+    });
+    runningServers.push(server);
+    const { url } = await server.start();
+
+    const postJson = (path: string, body: unknown, method = 'POST') =>
+      fetch(`${url}${path}`, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    expect(
+      (
+        await postJson(MODEL_API_ROUTES.providers, {
+          id: 'prov-alpha',
+          displayName: 'Alpha Cloud',
+          defaultProtocol: 'openai-chat',
+          baseUrl: 'http://127.0.0.1:9001/v1',
+        })
+      ).status,
+    ).toBe(201);
+    expect(
+      (
+        await postJson(MODEL_API_ROUTES.providers, {
+          id: 'prov-beta',
+          displayName: 'Beta Studio',
+          defaultProtocol: 'anthropic-messages',
+          baseUrl: 'http://127.0.0.1:9002/v1',
+        })
+      ).status,
+    ).toBe(201);
+
+    const createModel = async (
+      providerId: string,
+      modelId: string,
+      displayName: string,
+    ) => {
+      const res = await postJson(MODEL_API_ROUTES.models, {
+        providerId,
+        modelId,
+        displayName,
+        tier: 'standard',
+        contextWindow: 128_000,
+        maxOutput: 8_192,
+      });
+      expect(res.status).toBe(201);
+      return ((await res.json()) as ModelResponse).model;
+    };
+
+    // Interleave creation order across providers so Beta models receive lower
+    // model sortOrder values (0, 2) than Alpha models (1, 3). Provider priority
+    // must still aggregate Alpha models first, then Beta models.
+    const betaFirst = await createModel(
+      'prov-beta',
+      'beta-first',
+      'Beta First',
+    );
+    const alphaFirst = await createModel(
+      'prov-alpha',
+      'alpha-first',
+      'Alpha First',
+    );
+    const betaSecond = await createModel(
+      'prov-beta',
+      'beta-second',
+      'Beta Second',
+    );
+    const alphaSecond = await createModel(
+      'prov-alpha',
+      'alpha-second',
+      'Alpha Second',
+    );
+
+    const initialRes = await fetch(`${url}${MODEL_API_ROUTES.models}`);
+    expect(initialRes.status).toBe(200);
+    const initialModels = ((await initialRes.json()) as ModelsListResponse)
+      .models;
+    expect(
+      initialModels.map((entry) => ({
+        id: entry.id,
+        providerDisplayName: entry.providerDisplayName,
+        providerSortOrder: entry.providerSortOrder,
+        sortOrder: entry.sortOrder,
+      })),
+    ).toEqual([
+      {
+        id: alphaFirst.id,
+        providerDisplayName: 'Alpha Cloud',
+        providerSortOrder: 0,
+        sortOrder: 1,
+      },
+      {
+        id: alphaSecond.id,
+        providerDisplayName: 'Alpha Cloud',
+        providerSortOrder: 0,
+        sortOrder: 3,
+      },
+      {
+        id: betaFirst.id,
+        providerDisplayName: 'Beta Studio',
+        providerSortOrder: 1,
+        sortOrder: 0,
+      },
+      {
+        id: betaSecond.id,
+        providerDisplayName: 'Beta Studio',
+        providerSortOrder: 1,
+        sortOrder: 2,
+      },
+    ]);
+
+    // Single-model endpoint also exposes providerDisplayName and providerSortOrder.
+    const singleRes = await fetch(
+      `${url}${MODEL_API_ROUTES.models}/${encodeURIComponent(betaFirst.id)}`,
+    );
+    expect(singleRes.status).toBe(200);
+    const singleModel = ((await singleRes.json()) as ModelResponse).model;
+    expect(singleModel.providerDisplayName).toBe('Beta Studio');
+    expect(singleModel.providerSortOrder).toBe(1);
+
+    // Reordering providers + renaming provider immediately updates ordering and metadata.
+    expect(
+      (
+        await postJson('/v1/providers/reorder', {
+          orderedIds: ['prov-beta', 'prov-alpha'],
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await postJson(
+          `${MODEL_API_ROUTES.providers}/prov-beta`,
+          { displayName: 'Beta Renamed' },
+          'PATCH',
+        )
+      ).status,
+    ).toBe(200);
+
+    // Reordering models inside prov-alpha swaps only within prov-alpha while keeping
+    // Beta (now providerSortOrder 0) aggregated ahead of Alpha (providerSortOrder 1).
+    const reorderedRes = await postJson(MODEL_API_ROUTES.modelsReorder, {
+      orderedIds: [alphaSecond.id, alphaFirst.id],
+    });
+    expect(reorderedRes.status).toBe(200);
+    const afterReorder = ((await reorderedRes.json()) as ModelsListResponse)
+      .models;
+    expect(
+      afterReorder.map((entry) => ({
+        id: entry.id,
+        providerDisplayName: entry.providerDisplayName,
+        providerSortOrder: entry.providerSortOrder,
+        sortOrder: entry.sortOrder,
+      })),
+    ).toEqual([
+      {
+        id: betaFirst.id,
+        providerDisplayName: 'Beta Renamed',
+        providerSortOrder: 0,
+        sortOrder: 0,
+      },
+      {
+        id: betaSecond.id,
+        providerDisplayName: 'Beta Renamed',
+        providerSortOrder: 0,
+        sortOrder: 2,
+      },
+      {
+        id: alphaSecond.id,
+        providerDisplayName: 'Alpha Cloud',
+        providerSortOrder: 1,
+        sortOrder: 0,
+      },
+      {
+        id: alphaFirst.id,
+        providerDisplayName: 'Alpha Cloud',
+        providerSortOrder: 1,
+        sortOrder: 1,
+      },
+    ]);
+  });
 });

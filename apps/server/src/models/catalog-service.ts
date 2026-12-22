@@ -60,6 +60,8 @@ interface ModelRow {
   readonly id: string;
   readonly provider_id: string;
   readonly provider_kind: ProviderKind;
+  readonly provider_display_name: string;
+  readonly provider_sort_order: number;
   readonly provider_default_protocol: HttpProtocol | null;
   readonly provider_enabled: number;
   readonly acp_auth_status: AcpAuthStatus | null;
@@ -505,6 +507,8 @@ function mapModelRow(row: ModelRow): ModelCatalogEntry {
     id: row.id,
     providerId: row.provider_id,
     providerKind: row.provider_kind,
+    providerDisplayName: row.provider_display_name,
+    providerSortOrder: row.provider_sort_order,
     modelId: row.model_id,
     displayName: row.display_name,
     protocol: row.protocol,
@@ -534,6 +538,8 @@ const MODEL_SELECT_SQL = `
     m.id,
     m.provider_id,
     p.kind AS provider_kind,
+    p.display_name AS provider_display_name,
+    p.sort_order AS provider_sort_order,
     p.default_protocol AS provider_default_protocol,
     p.enabled AS provider_enabled,
     acp.auth_status AS acp_auth_status,
@@ -1013,7 +1019,7 @@ export function createModelCatalogService(options: ModelCatalogServiceOptions) {
           .all(filter.providerId) as unknown as ModelRow[])
       : (db
           .prepare(
-            `${MODEL_SELECT_SQL} ORDER BY m.sort_order ASC, p.sort_order ASC, m.created_at ASC`,
+            `${MODEL_SELECT_SQL} ORDER BY p.sort_order ASC, m.sort_order ASC, m.created_at ASC`,
           )
           .all() as unknown as ModelRow[]);
 
@@ -1629,7 +1635,7 @@ export function createModelCatalogService(options: ModelCatalogServiceOptions) {
   function listCapabilityModels(): CapabilityModelSummary[] {
     const rows = db
       .prepare(
-        `${MODEL_SELECT_SQL} ORDER BY m.sort_order ASC, p.sort_order ASC, m.created_at ASC`,
+        `${MODEL_SELECT_SQL} ORDER BY p.sort_order ASC, m.sort_order ASC, m.created_at ASC`,
       )
       .all() as unknown as ModelRow[];
 

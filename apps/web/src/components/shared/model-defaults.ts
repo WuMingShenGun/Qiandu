@@ -43,17 +43,46 @@ const DEFAULT_MODEL_UNAVAILABLE_LABEL = '默认 · 默认模型不可用';
 const NO_DEFAULT_MODEL_LABEL = '默认 · 暂无可用默认模型';
 const DEFAULT_REASONING_LABEL = '推理 · 默认';
 
+export function formatModelOptionLabel(
+  model: Pick<
+    ModelCatalogEntry,
+    'providerId' | 'providerDisplayName' | 'displayName'
+  >,
+  providerDisplayNameOverride?: string,
+): string {
+  const providerName =
+    providerDisplayNameOverride?.trim() ||
+    model.providerDisplayName.trim() ||
+    model.providerId;
+  return `${providerName} · ${model.displayName}`;
+}
+
+export function sortModelsByProvider(
+  models: readonly ModelCatalogEntry[],
+  providerSortOrderById?: ReadonlyMap<string, number>,
+): readonly ModelCatalogEntry[] {
+  const providerOrder = (model: ModelCatalogEntry) =>
+    providerSortOrderById?.get(model.providerId) ?? model.providerSortOrder;
+  return models.toSorted(
+    (left, right) =>
+      providerOrder(left) - providerOrder(right) ||
+      left.sortOrder - right.sortOrder,
+  );
+}
+
 export function usableModels(
   catalog: readonly ModelCatalogEntry[],
   capabilities: Pick<CapabilitiesResponse, 'models'> | null | undefined,
 ): readonly ModelCatalogEntry[] {
-  return catalog.filter(
-    (model) =>
-      model.enabled &&
-      model.capabilitySource !== 'default' &&
-      !!capabilities?.models.some(
-        (entry) => entry.id === model.id && entry.available,
-      ),
+  return sortModelsByProvider(
+    catalog.filter(
+      (model) =>
+        model.enabled &&
+        model.capabilitySource !== 'default' &&
+        !!capabilities?.models.some(
+          (entry) => entry.id === model.id && entry.available,
+        ),
+    ),
   );
 }
 
@@ -100,7 +129,7 @@ function resolveTierDefault({
     model =
       boundId !== null
         ? models.find((entry) => entry.id === boundId)
-        : models.find((entry) => entry.tier === tier);
+        : sortModelsByProvider(models).find((entry) => entry.tier === tier);
   }
   let reasoningLevel: ReasoningLevel | undefined;
   if (model) {
@@ -116,7 +145,7 @@ function resolveTierDefault({
     }
   }
   const label = model
-    ? `默认 · ${model.displayName}`
+    ? `默认 · ${formatModelOptionLabel(model)}`
     : boundId !== null || missingBinding
       ? DEFAULT_MODEL_UNAVAILABLE_LABEL
       : NO_DEFAULT_MODEL_LABEL;

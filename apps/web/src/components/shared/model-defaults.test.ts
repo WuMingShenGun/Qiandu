@@ -19,6 +19,8 @@ function model(
   return {
     providerId: 'prov-1',
     providerKind: 'http',
+    providerDisplayName: 'Provider One',
+    providerSortOrder: 0,
     modelId: overrides.id,
     displayName: overrides.id,
     protocol: 'openai-chat',
@@ -110,7 +112,7 @@ describe('shared default model and reasoning resolution', () => {
       models: defaultModels,
     });
     expect(learn.effectiveModel?.id).toBe('helium');
-    expect(learn.defaultModelLabel).toBe('默认 · Gemini Helium');
+    expect(learn.defaultModelLabel).toBe('默认 · Provider One · Gemini Helium');
     expect(learn.defaultReasoningLabel).toBe('推理 · 默认（中）');
     expect(learn.reasoningLevels).toEqual(['low', 'medium', 'high']);
     expect(learn.reasoningLevel).toBeUndefined();
@@ -123,7 +125,7 @@ describe('shared default model and reasoning resolution', () => {
       models: defaultModels,
     });
     expect(post.effectiveModel?.id).toBe('depth');
-    expect(post.defaultModelLabel).toBe('默认 · Gemini Depth');
+    expect(post.defaultModelLabel).toBe('默认 · Provider One · Gemini Depth');
     expect(post.defaultReasoningLabel).toBe('推理 · 默认（高）');
 
     const chat = resolveModelSelector({
@@ -315,7 +317,9 @@ describe('shared default model and reasoning resolution', () => {
     expect(clamped.reasoningLevels).toEqual(['high', 'max']);
     expect(clamped.reasoningLevel).toBeUndefined();
     expect(clamped.defaultReasoningLabel).toBe('推理 · 默认');
-    expect(clamped.defaultModelLabel).toBe('默认 · Gemini Helium');
+    expect(clamped.defaultModelLabel).toBe(
+      '默认 · Provider One · Gemini Helium',
+    );
     expect(clamped.request).toEqual({ model: 'explicit' });
 
     const kept = resolveModelSelector({
@@ -446,5 +450,61 @@ describe('shared default model and reasoning resolution', () => {
         ],
       }),
     ).toEqual({ model: 'explicit', reasoningLevel: 'max' });
+  });
+
+  it('aggregates usable models and unbound auto-selection by provider priority then model priority', () => {
+    const betaFirst = model({
+      id: 'beta-1',
+      providerId: 'prov-beta',
+      providerDisplayName: 'Beta Cloud',
+      providerSortOrder: 1,
+      displayName: 'Beta One',
+      tier: 'standard',
+      sortOrder: 0,
+    });
+    const alphaSecond = model({
+      id: 'alpha-2',
+      providerId: 'prov-alpha',
+      providerDisplayName: 'Alpha Studio',
+      providerSortOrder: 0,
+      displayName: 'Alpha Two',
+      tier: 'standard',
+      sortOrder: 3,
+    });
+    const betaSecond = model({
+      id: 'beta-2',
+      providerId: 'prov-beta',
+      providerDisplayName: 'Beta Cloud',
+      providerSortOrder: 1,
+      displayName: 'Beta Two',
+      tier: 'standard',
+      sortOrder: 2,
+    });
+    const alphaFirst = model({
+      id: 'alpha-1',
+      providerId: 'prov-alpha',
+      providerDisplayName: 'Alpha Studio',
+      providerSortOrder: 0,
+      displayName: 'Alpha One',
+      tier: 'standard',
+      sortOrder: 1,
+    });
+    const interleaved = [betaFirst, alphaSecond, betaSecond, alphaFirst];
+    const sorted = usableModels(interleaved, capabilities(interleaved));
+    expect(sorted.map((entry) => entry.id)).toEqual([
+      'alpha-1',
+      'alpha-2',
+      'beta-1',
+      'beta-2',
+    ]);
+
+    const resolved = resolveModelSelector({
+      task: 'learn',
+      choice: {},
+      slots: [slot('standard', null, null)],
+      models: interleaved,
+    });
+    expect(resolved.effectiveModel?.id).toBe('alpha-1');
+    expect(resolved.defaultModelLabel).toBe('默认 · Alpha Studio · Alpha One');
   });
 });
