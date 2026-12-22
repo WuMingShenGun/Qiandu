@@ -3,9 +3,7 @@ import {
   existsSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import {
@@ -54,38 +52,15 @@ function decodeDataUrl(url: string): string {
   return decodeURIComponent(url.slice(DATA_URL_PREFIX.length));
 }
 
-function latestSourceMtimeMs(dir: string): number {
-  let latest = 0;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      latest = Math.max(latest, latestSourceMtimeMs(full));
-    } else if (entry.name.endsWith('.ts')) {
-      latest = Math.max(latest, statSync(full).mtimeMs);
-    }
-  }
-  return latest;
-}
-
 function ensureCompiledServer(): string {
   if (compiledServerEntry !== undefined) {
     return compiledServerEntry;
   }
-  const serverDir = join(repoRoot, 'apps', 'server');
-  const entry = join(serverDir, 'dist', 'main.js');
-  const needsBuild =
-    !existsSync(entry) ||
-    statSync(entry).mtimeMs < latestSourceMtimeMs(join(serverDir, 'src'));
-  if (needsBuild) {
-    const tsc = join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc');
-    execFileSync(
-      process.execPath,
-      [tsc, '-p', join(serverDir, 'tsconfig.build.json')],
-      { cwd: repoRoot, stdio: 'pipe' },
-    );
-  }
+  const entry = join(repoRoot, 'apps', 'server', 'dist', 'main.js');
   if (!existsSync(entry)) {
-    throw new Error('Failed to compile apps/server/dist/main.js');
+    throw new Error(
+      'Missing compiled server at apps/server/dist/main.js. Run `pnpm build` (or `pnpm build:shared && pnpm build:apps`) before running the desktop coordinator tests.',
+    );
   }
   compiledServerEntry = entry;
   return entry;
@@ -157,13 +132,22 @@ async function occupyPort(): Promise<{
   return { port, server };
 }
 
-function isProcessAlive(pid: number): boolean {
+function processProbeError(pid: number): NodeJS.ErrnoException | undefined {
   try {
     process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
+    return undefined;
+  } catch (error) {
+    return error as NodeJS.ErrnoException;
   }
+}
+
+function isProcessAlive(pid: number): boolean {
+  const error = processProbeError(pid);
+  return error === undefined || error.code !== 'ESRCH';
+}
+
+function expectProcessGone(pid: number): void {
+  expect(processProbeError(pid)?.code).toBe('ESRCH');
 }
 
 async function waitUntil(
@@ -847,6 +831,65 @@ describe('desktop startup coordinator', () => {
     expect(host.exitCodes).toEqual([0]);
   }, 20_000);
 
+  it('includes captured backend output in the diagnostic page when the health check fails', async () => {
+    const portableRoot = makeTempDir('qiandu-desktop-health-fail-');
+    const stubDir = makeTempDir('qiandu-desktop-health-fail-stub-');
+    const unhealthyServer = writeStubScript(
+      stubDir,
+      'unhealthy-backend.mjs',
+      [
+        "import { createServer } from 'node:http';",
+        "process.stderr.write('health stub output <tail>\\n');",
+        'const server = createServer((_req, res) => {',
+        "  res.writeHead(503, { 'content-type': 'application/json' });",
+        '  res.end(JSON.stringify({ error: "UNAVAILABLE" }));',
+        '});',
+        "server.listen(0, '127.0.0.1', () => {",
+        '  const address = server.address();',
+        "  const url = 'http://127.0.0.1:' + String(address.port);",
+        "  process.send?.({ type: 'qiandu:ready', host: '127.0.0.1', port: address.port, url });",
+        '});',
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+    );
+    const paths = pathsWithServerEntry(portableRoot, unhealthyServer);
+    const host = new FakeHost({
+      portableRootOverride: portableRoot,
+      env: cleanEnv(),
+    });
+
+    const result = await startDesktopApp(host, {
+      paths,
+      preferredPort: 0,
+      readyTimeoutMs: 5_000,
+      healthTimeoutMs: 500,
+      healthPollIntervalMs: 50,
+      shutdownGraceMs: 500,
+      forceKillWaitMs: 1_000,
+    });
+
+    expect(result.status).toBe('startup-failed');
+    if (result.status !== 'startup-failed') {
+      throw new Error(`expected startup-failed, got ${result.status}`);
+    }
+    const app = track(result.app);
+    expect(result.error.message).toContain('健康检查失败');
+    expect(result.error.message).toContain('HTTP 503');
+
+    const window = host.lastWindow();
+    const errorPageUrl = window.loadCalls[window.loadCalls.length - 1] ?? '';
+    const html = decodeDataUrl(errorPageUrl);
+    expect(html).toContain('潜读启动失败');
+    expect(html).toContain('health check failed: HTTP 503');
+    expect(html).toContain('health stub output &lt;tail&gt;');
+    expect(html).not.toContain('<tail>');
+
+    window.simulateClose();
+    const outcome = await app.whenExited();
+    expect(outcome.appExitCode).toBe(0);
+    expect(host.exitCodes).toEqual([0]);
+  }, 20_000);
+
   it('force kills a stubborn backend process tree when graceful shutdown times out', async () => {
     const portableRoot = makeTempDir('qiandu-desktop-stubborn-');
     const stubDir = makeTempDir('qiandu-desktop-stubborn-stub-');
@@ -924,6 +967,120 @@ describe('desktop startup coordinator', () => {
     );
     expect(desktopLog).toContain('forcing process tree termination');
   }, 20_000);
+
+  it.skipIf(process.platform === 'win32')(
+    'force kills a stubborn backend and its same-group grandchild before exiting',
+    async () => {
+      const portableRoot = makeTempDir('qiandu-desktop-grandchild-');
+      const stubDir = makeTempDir('qiandu-desktop-grandchild-stub-');
+      const markerPath = join(stubDir, 'shutdown-received.txt');
+      const pidPath = join(stubDir, 'pids.json');
+      const stubbornServer = writeStubScript(
+        stubDir,
+        'stubborn-grandchild-backend.mjs',
+        [
+          "import { spawn } from 'node:child_process';",
+          "import { createServer } from 'node:http';",
+          "import { writeFileSync } from 'node:fs';",
+          'const server = createServer((req, res) => {',
+          "  if (req.url === '/v1/health') {",
+          "    res.writeHead(200, { 'content-type': 'application/json' });",
+          '    res.end(JSON.stringify({ status: "ok" }));',
+          '    return;',
+          '  }',
+          '  res.writeHead(200);',
+          "  res.end('ok');",
+          '});',
+          'const grandchild = spawn(',
+          '  process.execPath,',
+          "  ['-e', 'process.on(\"SIGTERM\", () => {}); setInterval(() => {}, 1000);'],",
+          "  { stdio: 'ignore' },",
+          ');',
+          "grandchild.once('spawn', () => {",
+          '  writeFileSync(',
+          '    process.env.DESKTOP_STUB_PID_FILE ?? "",',
+          '    JSON.stringify({ childPid: process.pid, grandchildPid: grandchild.pid }),',
+          '  );',
+          '});',
+          "server.listen(0, '127.0.0.1', () => {",
+          '  const address = server.address();',
+          "  const url = 'http://127.0.0.1:' + String(address.port);",
+          "  process.send?.({ type: 'qiandu:ready', host: '127.0.0.1', port: address.port, url });",
+          '});',
+          "process.on('message', (message) => {",
+          "  if (message && message.type === 'qiandu:shutdown') {",
+          "    writeFileSync(process.env.DESKTOP_STUB_MARKER ?? '', 'received');",
+          '  }',
+          '});',
+          "process.on('SIGTERM', () => {});",
+          'setInterval(() => {}, 1000);',
+        ].join('\n'),
+      );
+      const paths = pathsWithServerEntry(portableRoot, stubbornServer);
+      const host = new FakeHost({
+        portableRootOverride: portableRoot,
+        env: cleanEnv({
+          DESKTOP_STUB_MARKER: markerPath,
+          DESKTOP_STUB_PID_FILE: pidPath,
+        }),
+      });
+
+      let grandchildPid: number | undefined;
+      try {
+        const result = await startDesktopApp(host, {
+          paths,
+          preferredPort: 0,
+          readyTimeoutMs: 5_000,
+          healthTimeoutMs: 3_000,
+          shutdownGraceMs: 200,
+          forceKillWaitMs: 3_000,
+        });
+        expect(result.status).toBe('running');
+        if (result.status !== 'running') {
+          throw new Error(`expected running, got ${result.status}`);
+        }
+        const app = track(result.app);
+        const childPid = app.backendPid;
+        if (typeof childPid !== 'number') {
+          throw new Error('expected backend pid');
+        }
+        expect(await waitUntil(() => existsSync(pidPath), 3_000)).toBe(true);
+        const recorded = JSON.parse(readFileSync(pidPath, 'utf8')) as {
+          childPid: number;
+          grandchildPid: number;
+        };
+        expect(recorded.childPid).toBe(childPid);
+        grandchildPid = recorded.grandchildPid;
+        expect(isProcessAlive(childPid)).toBe(true);
+        expect(isProcessAlive(grandchildPid)).toBe(true);
+        const grandchildPgid = Number(
+          execFileSync('ps', ['-o', 'pgid=', '-p', String(grandchildPid)], {
+            encoding: 'utf8',
+          }).trim(),
+        );
+        expect(grandchildPgid).toBe(childPid);
+
+        const window = host.lastWindow();
+        window.simulateClose();
+        const outcome = await app.whenExited();
+
+        expect(outcome.appExitCode).toBe(0);
+        expect(outcome.forcedKill).toBe(true);
+        expect(existsSync(markerPath)).toBe(true);
+        expectProcessGone(childPid);
+        expectProcessGone(grandchildPid);
+      } finally {
+        if (grandchildPid !== undefined) {
+          try {
+            process.kill(grandchildPid, 'SIGKILL');
+          } catch {
+            // Already gone when the process-group wait succeeded.
+          }
+        }
+      }
+    },
+    20_000,
+  );
 
   it('defers before-quit until the backend has shut down gracefully', async () => {
     const portableRoot = makeTempDir('qiandu-desktop-beforequit-');

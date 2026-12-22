@@ -29,7 +29,7 @@ pnpm install --frozen-lockfile
 pnpm build:shared
 pnpm build
 pnpm --filter @qiandu/desktop build
-pnpm exec electron apps/desktop
+pnpm --filter @qiandu/desktop exec electron .
 ```
 
 测试（无需 Electron 图形界面，使用真实进程与本地回环端口）：

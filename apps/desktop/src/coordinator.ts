@@ -24,6 +24,9 @@ const DEFAULT_SHUTDOWN_GRACE_MS = 5_000;
 const DEFAULT_FORCE_KILL_WAIT_MS = 3_000;
 const OUTPUT_TAIL_LIMIT = 16_384;
 const TASKKILL_TIMEOUT_MS = 5_000;
+const PROCESS_GROUP_EXIT_MIN_WAIT_MS = 250;
+const PROCESS_GROUP_EXIT_MAX_WAIT_MS = 1_000;
+const PROCESS_GROUP_EXIT_POLL_MS = 10;
 
 export interface DesktopWindow {
   loadURL(url: string): Promise<void> | void;
@@ -328,6 +331,7 @@ async function waitForBackendHealth(
   fetchImpl: typeof fetch,
   timeoutMs: number,
   pollIntervalMs: number,
+  outputTail: () => string,
 ): Promise<void> {
   const healthUrl = `${baseUrl}/v1/health`;
   const deadline = Date.now() + timeoutMs;
@@ -366,9 +370,14 @@ async function waitForBackendHealth(
     }
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
+      const tail = outputTail();
+      const details =
+        tail.trim().length > 0
+          ? `health check failed: ${failure}\n\n${tail}`
+          : `health check failed: ${failure}`;
       throw new StartupError(
         `内嵌本地服务健康检查失败（${healthUrl}）：${failure}`,
-        `health check failed: ${failure}`,
+        details,
       );
     }
     await new Promise<void>((resolveWait) => {
@@ -415,10 +424,33 @@ async function waitForHealthOrExit(
   });
 }
 
+function isProcessGroupAlive(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
+async function waitForProcessGroupExit(
+  pgid: number,
+  timeoutMs: number,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (isProcessGroupAlive(pgid) && Date.now() < deadline) {
+    await new Promise<void>((resolveWait) => {
+      const timer = setTimeout(resolveWait, PROCESS_GROUP_EXIT_POLL_MS);
+      timer.unref();
+    });
+  }
+}
+
 async function forceKillProcessTree(
   child: ChildProcess,
   platform: NodeJS.Platform,
   spawnProcess: typeof defaultSpawn,
+  waitMs: number,
 ): Promise<void> {
   const pid = child.pid;
   if (platform === 'win32') {
@@ -464,12 +496,25 @@ async function forceKillProcessTree(
   if (pid !== undefined && pid > 0) {
     try {
       process.kill(-pid, 'SIGKILL');
-      return;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
         return;
       }
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Child already exited.
+      }
+      return;
     }
+    await waitForProcessGroupExit(
+      pid,
+      Math.min(
+        Math.max(waitMs, PROCESS_GROUP_EXIT_MIN_WAIT_MS),
+        PROCESS_GROUP_EXIT_MAX_WAIT_MS,
+      ),
+    );
+    return;
   }
   try {
     child.kill('SIGKILL');
@@ -753,6 +798,7 @@ class DesktopController implements DesktopAppController {
         this.fetchImpl,
         this.healthTimeoutMs,
         this.healthPollIntervalMs,
+        capture.tail,
       );
       await waitForHealthOrExit(healthPromise, exitPromise, capture.tail);
     } catch (error) {
@@ -860,6 +906,19 @@ class DesktopController implements DesktopAppController {
     });
   }
 
+  private async forceKillAndWaitForExit(
+    child: ChildProcess,
+    exitPromise: Promise<RawExitInfo>,
+  ): Promise<RawExitInfo | null> {
+    await forceKillProcessTree(
+      child,
+      this.platform,
+      this.spawnProcess,
+      this.forceKillWaitMs,
+    );
+    return raceWithTimeout(exitPromise, this.forceKillWaitMs);
+  }
+
   private async terminateChildAfterFailure(
     child: ChildProcess,
     exitPromise: Promise<RawExitInfo>,
@@ -868,8 +927,7 @@ class DesktopController implements DesktopAppController {
       await raceWithTimeout(exitPromise, 500);
       return;
     }
-    await forceKillProcessTree(child, this.platform, this.spawnProcess);
-    await raceWithTimeout(exitPromise, this.forceKillWaitMs);
+    await this.forceKillAndWaitForExit(child, exitPromise);
   }
 
   private stopBackend(): Promise<BackendStopInfo> {
@@ -922,8 +980,7 @@ class DesktopController implements DesktopAppController {
     this.logger.warn(
       `[desktop] backend did not exit within ${this.shutdownGraceMs}ms; forcing process tree termination`,
     );
-    await forceKillProcessTree(child, this.platform, this.spawnProcess);
-    const killed = await raceWithTimeout(exitPromise, this.forceKillWaitMs);
+    const killed = await this.forceKillAndWaitForExit(child, exitPromise);
     this.logger.info(
       `[desktop] backend stopped (code=${String(killed?.code ?? null)}, signal=${String(killed?.signal ?? null)}, forcedKill=true)`,
     );
