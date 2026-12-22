@@ -78,8 +78,10 @@ if (
   );
 }
 
+// Colons in modes like build:shared are illegal in Windows NTFS filenames.
+const safeMode = mode.replace(/[^a-z0-9_-]/gi, '-');
 const temporary = mkdtempSync(
-  resolve(process.env.QIANDU_TMP_ROOT || homedir(), 'qiandu-' + mode + '-'),
+  resolve(process.env.QIANDU_TMP_ROOT || homedir(), 'qiandu-' + safeMode + '-'),
 );
 const env: NodeJS.ProcessEnv = {
   ...process.env,
@@ -488,7 +490,7 @@ async function verify() {
       : mode;
   const source = verificationInputs();
   const allArtifacts = writing || selected.length > 0;
-  const cache = resolve(locks, 'passed-' + mode + '.json');
+  const cache = resolve(locks, 'passed-' + safeMode + '.json');
   const cacheable =
     writing && !process.env.CI && (mode !== 'worker' || selected.length);
   const toolsForKey = cacheable

@@ -1012,3 +1012,39 @@ it('supports --static in review mode without writing build artifacts', () => {
 
   expect(run(['core', '--static']).status).not.toBe(0);
 });
+
+it('sanitizes colon-containing modes for Windows-safe temp directory names', () => {
+  const { root, run } = harness();
+  const pnpmPath = join(root, 'pnpm');
+  const recorded = join(root, 'tmpdirs');
+  writeFileSync(recorded, '');
+  writeFileSync(
+    pnpmPath,
+    readFileSync(pnpmPath, 'utf8').replace(
+      'echo "pnpm $*" >> steps',
+      `echo "pnpm $*" >> steps
+if test "$RECORD_TMPDIR" = '1'; then
+  basename "$TMPDIR" >> tmpdirs
+fi`,
+    ),
+    { mode: 0o700 },
+  );
+
+  const shared = run(['build:shared'], { RECORD_TMPDIR: '1' });
+  expect(shared.status, shared.stderr).toBe(0);
+  const apps = run(['build:apps'], { RECORD_TMPDIR: '1' });
+  expect(apps.status, apps.stderr).toBe(0);
+
+  const dirs = readFileSync(recorded, 'utf8')
+    .trim()
+    .split('\n')
+    .filter(Boolean);
+  expect(dirs.length).toBeGreaterThanOrEqual(3);
+  for (const name of dirs) {
+    expect(name).not.toMatch(/[<>:"/\\|?*]/);
+  }
+  expect(dirs.some((name) => name.startsWith('qiandu-build-shared-'))).toBe(
+    true,
+  );
+  expect(dirs.some((name) => name.startsWith('qiandu-build-apps-'))).toBe(true);
+});
