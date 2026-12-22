@@ -229,3 +229,32 @@ it('loads a Markdown-only Socratic follow-up tutor prompt', () => {
     expect(prompt).toContain(term);
   expect(prompt).not.toContain('```json');
 });
+
+it('guides reader-facing feedback and follow-up prompts to cite physical pages as PDF 第 X 页 without inventing pages', () => {
+  for (const promptId of [
+    'learn-checkpoint-grade',
+    'learn-checkpoint-followup',
+    'learn-checkpoint-hint',
+    'learn-checkpoint-rescue',
+    'post-free-recall-grade',
+    'post-explain-followup',
+    'post-apply-scenario',
+    'review-grade',
+    'review-variant-grade',
+  ] as const) {
+    const prompt = loadPromptTemplate(appRoot, promptId);
+    expect(prompt, `${promptId} should specify PDF 第 X 页`).toContain(
+      'PDF 第 X 页',
+    );
+    expect(prompt, `${promptId} should mention optional printed page`).toMatch(
+      /printed page/i,
+    );
+    expect(
+      prompt,
+      `${promptId} should anchor to supplied [Page X] markers`,
+    ).toContain('[Page X]');
+    expect(prompt, `${promptId} should forbid inventing page numbers`).toMatch(
+      /never\b.*\binvent\b/i,
+    );
+  }
+});

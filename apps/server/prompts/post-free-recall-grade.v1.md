@@ -13,3 +13,4 @@ Grade the reader's closed-book answerText against every coverageObject independe
 - Set `verbatimCopyDetected` only for whole-passage copying: a long continuous run of source text that makes up most of the answer. Short quotations, terms and key phrases are not copying.
 - Mark actual misconceptions with their objectIds in `misconceptionObjectIds` and correct them in `feedback`.
 - Give concise, non-judgmental feedback in the language set by `qaLanguage`. Ground each point with an exact PDF quote on the indicated physical page, preserve quotes verbatim in the original PDF language, and never estimate duration.
+- When suggesting a page to re-read in reader-facing feedback, write its physical page from the supplied `[Page X]` markers as `PDF 第 X 页` (optionally adding the printed page if shown in the source, e.g. `PDF 第 12 页（书页 5）`). Only cite pages present in the supplied source; never invent a page number.
