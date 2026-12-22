@@ -1,0 +1,1083 @@
+import { spawn as defaultSpawn, type ChildProcess } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { join } from 'node:path';
+import {
+  DESKTOP_HOST,
+  DEFAULT_PREFERRED_PORT,
+  buildBackendEnv,
+  preparePortableDirectories,
+  resolvePortablePaths,
+  type PortablePaths,
+} from './portable-paths.ts';
+import {
+  htmlToDataUrl,
+  renderErrorPageHtml,
+  renderLoadingPageHtml,
+} from './diagnostic-pages.ts';
+import { classifyNavigation } from './navigation.ts';
+
+const DEFAULT_READY_TIMEOUT_MS = 30_000;
+const DEFAULT_HEALTH_TIMEOUT_MS = 10_000;
+const DEFAULT_HEALTH_POLL_INTERVAL_MS = 60;
+const DEFAULT_SHUTDOWN_GRACE_MS = 5_000;
+const DEFAULT_FORCE_KILL_WAIT_MS = 3_000;
+const OUTPUT_TAIL_LIMIT = 16_384;
+const TASKKILL_TIMEOUT_MS = 5_000;
+
+export interface DesktopWindow {
+  loadURL(url: string): Promise<void> | void;
+  show(): void;
+  focus(): void;
+  restore(): void;
+  isMinimized(): boolean;
+  setWindowOpenHandler(handler: (url: string) => 'allow' | 'deny'): void;
+  onWillNavigate(handler: (url: string) => boolean): void;
+  onClosed(listener: () => void): void;
+}
+
+export interface DesktopHost {
+  readonly isPackaged: boolean;
+  readonly execPath: string;
+  readonly resourcesPath?: string;
+  readonly platform?: NodeJS.Platform;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly devRepoRoot?: string;
+  readonly portableRootOverride?: string;
+  setPath(
+    name: 'userData' | 'sessionData' | 'crashDumps' | 'logs',
+    path: string,
+  ): void;
+  requestSingleInstanceLock(): boolean;
+  onSecondInstance(listener: () => void): void;
+  whenReady(): Promise<void>;
+  onWindowAllClosed(listener: () => void): void;
+  onBeforeQuit(listener: (event: { preventDefault(): void }) => void): void;
+  createMainWindow(): DesktopWindow;
+  openExternal(url: string): Promise<void> | void;
+  quit(): void;
+  exit(code: number): void;
+}
+
+export interface DesktopStartupOptions {
+  readonly paths?: PortablePaths;
+  readonly preferredPort?: number;
+  readonly readyTimeoutMs?: number;
+  readonly healthTimeoutMs?: number;
+  readonly healthPollIntervalMs?: number;
+  readonly shutdownGraceMs?: number;
+  readonly forceKillWaitMs?: number;
+  readonly spawnProcess?: typeof defaultSpawn;
+  readonly fetchImpl?: typeof fetch;
+}
+
+export interface DesktopExitOutcome {
+  readonly appExitCode: number;
+  readonly backendExitCode: number | null;
+  readonly backendSignal: NodeJS.Signals | null;
+  readonly forcedKill: boolean;
+}
+
+export interface DesktopAppController {
+  readonly backendUrl?: string | undefined;
+  readonly backendPort?: number | undefined;
+  readonly backendPid?: number | undefined;
+  focusMainWindow(): void;
+  quit(): Promise<DesktopExitOutcome>;
+  whenExited(): Promise<DesktopExitOutcome>;
+}
+
+export type DesktopStartResult =
+  | { readonly status: 'secondary-instance'; readonly paths: PortablePaths }
+  | {
+      readonly status: 'running';
+      readonly paths: PortablePaths;
+      readonly app: DesktopAppController;
+    }
+  | {
+      readonly status: 'startup-failed';
+      readonly paths: PortablePaths;
+      readonly app: DesktopAppController;
+      readonly error: Error;
+    };
+
+interface DesktopLogger {
+  info(message: string): void;
+  warn(message: string): void;
+  error(message: string): void;
+}
+
+interface RawExitInfo {
+  readonly code: number | null;
+  readonly signal: NodeJS.Signals | null;
+}
+
+interface BackendStopInfo extends RawExitInfo {
+  readonly forcedKill: boolean;
+}
+
+interface ReadyAddress {
+  readonly url: string;
+  readonly port: number;
+}
+
+interface ActiveBackend {
+  readonly child: ChildProcess;
+  readonly exitPromise: Promise<RawExitInfo>;
+  readonly outputTail: () => string;
+  url?: string;
+  port?: number;
+  ready: boolean;
+}
+
+class StartupError extends Error {
+  readonly details: string;
+
+  constructor(message: string, details = '') {
+    super(message);
+    this.name = 'StartupError';
+    this.details = details;
+  }
+}
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function normalizeError(error: unknown): Error {
+  return error instanceof Error ? error : new Error(String(error));
+}
+
+function formatExitDescription(exit: RawExitInfo): string {
+  const codePart =
+    exit.code === null ? '退出码 无' : `退出码 ${String(exit.code)}`;
+  return exit.signal ? `${codePart}，信号 ${exit.signal}` : codePart;
+}
+
+function createDesktopLogger(logsDir: string): DesktopLogger {
+  const write = (level: string, message: string): void => {
+    const line = `${new Date().toISOString()} ${level} ${message}\n`;
+    try {
+      appendFileSync(join(logsDir, 'desktop.log'), line);
+    } catch {
+      // Logging must never take down desktop startup or shutdown.
+    }
+  };
+  return {
+    info: (message) => write('INFO', message),
+    warn: (message) => write('WARN', message),
+    error: (message) => write('ERROR', message),
+  };
+}
+
+function createOutputCapture(logPath: string): {
+  readonly attach: (child: ChildProcess) => void;
+  readonly tail: () => string;
+} {
+  let tail = '';
+  const append = (chunk: Buffer | string): void => {
+    const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    tail += text;
+    if (tail.length > OUTPUT_TAIL_LIMIT) {
+      tail = tail.slice(tail.length - OUTPUT_TAIL_LIMIT);
+    }
+    try {
+      appendFileSync(logPath, chunk);
+    } catch {
+      // Best-effort log tee; keep supervising the backend even if disk fills.
+    }
+  };
+  return {
+    attach(child) {
+      child.stdout?.on('data', (chunk: Buffer | string) => append(chunk));
+      child.stderr?.on('data', (chunk: Buffer | string) => append(chunk));
+    },
+    tail: () => tail,
+  };
+}
+
+/**
+ * Resolves on the child's `close` event (after stdio has flushed) so error
+ * diagnostics and shutdown logs always include the backend's final output.
+ */
+function createExitWatcher(child: ChildProcess): Promise<RawExitInfo> {
+  return new Promise<RawExitInfo>((resolveExit) => {
+    let settled = false;
+    const finish = (info: RawExitInfo): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      resolveExit(info);
+    };
+    child.once('close', (code, signal) => finish({ code, signal }));
+    child.once('error', () => finish({ code: null, signal: null }));
+  });
+}
+
+function raceWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+): Promise<T | null> {
+  return new Promise<T | null>((resolveRace) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      resolveRace(null);
+    }, timeoutMs);
+    timer.unref?.();
+    promise.then(
+      (value) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolveRace(value);
+      },
+      () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolveRace(null);
+      },
+    );
+  });
+}
+
+function isLocalPortAvailable(
+  port: number,
+  host: string = DESKTOP_HOST,
+): Promise<boolean> {
+  return new Promise<boolean>((resolveAvailable) => {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      resolveAvailable(false);
+      return;
+    }
+    const probe = createServer();
+    probe.unref();
+    probe.once('error', () => resolveAvailable(false));
+    probe.listen({ port, host }, () => {
+      probe.close((error) => resolveAvailable(error === undefined));
+    });
+  });
+}
+
+function resolvePreferredPort(value: number | undefined): number {
+  const port = value ?? DEFAULT_PREFERRED_PORT;
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(
+      `Invalid preferred desktop port: ${String(value)} (expected 0-65535).`,
+    );
+  }
+  return port;
+}
+
+function parseReadyMessage(message: unknown): ReadyAddress | null {
+  if (typeof message !== 'object' || message === null) {
+    return null;
+  }
+  const record = message as {
+    type?: unknown;
+    port?: unknown;
+    url?: unknown;
+  };
+  if (record.type !== 'qiandu:ready') {
+    return null;
+  }
+  const port = record.port;
+  const url = record.url;
+  if (
+    typeof port !== 'number' ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65535 ||
+    typeof url !== 'string'
+  ) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:') {
+    return null;
+  }
+  if (
+    parsed.hostname !== '127.0.0.1' &&
+    parsed.hostname !== 'localhost' &&
+    parsed.hostname !== '[::1]'
+  ) {
+    return null;
+  }
+  if (parsed.port !== String(port)) {
+    return null;
+  }
+  return { url: parsed.origin, port };
+}
+
+async function waitForBackendHealth(
+  baseUrl: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+  pollIntervalMs: number,
+): Promise<void> {
+  const healthUrl = `${baseUrl}/v1/health`;
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    let failure: string;
+    try {
+      const response = await fetchImpl(healthUrl, {
+        signal: AbortSignal.timeout(Math.max(500, Math.min(2000, timeoutMs))),
+      });
+      if (response.status === 200) {
+        let payload: unknown;
+        try {
+          payload = await response.json();
+        } catch {
+          payload = undefined;
+        }
+        if (
+          typeof payload === 'object' &&
+          payload !== null &&
+          'status' in payload &&
+          (payload as { status?: unknown }).status === 'ok'
+        ) {
+          return;
+        }
+        failure = 'unexpected /v1/health payload';
+      } else {
+        failure = `HTTP ${String(response.status)}`;
+        try {
+          await response.arrayBuffer();
+        } catch {
+          // Ignore body drain errors before retrying.
+        }
+      }
+    } catch (error) {
+      failure = describeError(error);
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new StartupError(
+        `内嵌本地服务健康检查失败（${healthUrl}）：${failure}`,
+        `health check failed: ${failure}`,
+      );
+    }
+    await new Promise<void>((resolveWait) => {
+      setTimeout(resolveWait, Math.min(pollIntervalMs, remaining));
+    });
+  }
+}
+
+async function waitForHealthOrExit(
+  healthPromise: Promise<void>,
+  exitPromise: Promise<RawExitInfo>,
+  outputTail: () => string,
+): Promise<void> {
+  return new Promise<void>((resolveWait, rejectWait) => {
+    let settled = false;
+    healthPromise.then(
+      () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        resolveWait();
+      },
+      (error: unknown) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        rejectWait(error);
+      },
+    );
+    void exitPromise.then((exit) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      rejectWait(
+        new StartupError(
+          `内嵌本地服务在健康检查期间退出（${formatExitDescription(exit)}）。`,
+          outputTail(),
+        ),
+      );
+    });
+  });
+}
+
+async function forceKillProcessTree(
+  child: ChildProcess,
+  platform: NodeJS.Platform,
+  spawnProcess: typeof defaultSpawn,
+): Promise<void> {
+  const pid = child.pid;
+  if (platform === 'win32') {
+    if (pid !== undefined && pid > 0) {
+      await new Promise<void>((resolveKill) => {
+        let settled = false;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const finish = (): void => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          if (timer !== null) {
+            clearTimeout(timer);
+          }
+          resolveKill();
+        };
+        try {
+          const killer = spawnProcess(
+            'taskkill',
+            ['/PID', String(pid), '/T', '/F'],
+            { stdio: 'ignore', windowsHide: true },
+          );
+          killer.once('error', finish);
+          killer.once('close', finish);
+          timer = setTimeout(finish, TASKKILL_TIMEOUT_MS);
+          timer.unref?.();
+        } catch {
+          finish();
+        }
+      });
+    }
+    try {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGKILL');
+      }
+    } catch {
+      // Child already exited.
+    }
+    return;
+  }
+
+  if (pid !== undefined && pid > 0) {
+    try {
+      process.kill(-pid, 'SIGKILL');
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+        return;
+      }
+    }
+  }
+  try {
+    child.kill('SIGKILL');
+  } catch {
+    // Child already exited.
+  }
+}
+
+class DesktopController implements DesktopAppController {
+  private readonly host: DesktopHost;
+  private readonly paths: PortablePaths;
+  private readonly platform: NodeJS.Platform;
+  private readonly spawnProcess: typeof defaultSpawn;
+  private readonly fetchImpl: typeof fetch;
+  private readonly preferredPort: number;
+  private readonly readyTimeoutMs: number;
+  private readonly healthTimeoutMs: number;
+  private readonly healthPollIntervalMs: number;
+  private readonly shutdownGraceMs: number;
+  private readonly forceKillWaitMs: number;
+  private readonly logger: DesktopLogger;
+  private window: DesktopWindow | null = null;
+  private appOrigin: string | null = null;
+  private pendingFocus = false;
+  private active: ActiveBackend | null = null;
+  private stopping = false;
+  private stopPromise: Promise<BackendStopInfo> | null = null;
+  private quitPromise: Promise<DesktopExitOutcome> | null = null;
+  private exited = false;
+  private unexpectedExitShown = false;
+  private exitOutcomeResolve: ((outcome: DesktopExitOutcome) => void) | null =
+    null;
+  private readonly exitOutcomePromise: Promise<DesktopExitOutcome>;
+
+  constructor(
+    host: DesktopHost,
+    paths: PortablePaths,
+    options: DesktopStartupOptions,
+    logger: DesktopLogger,
+    platform: NodeJS.Platform,
+  ) {
+    this.host = host;
+    this.paths = paths;
+    this.platform = platform;
+    this.spawnProcess = options.spawnProcess ?? defaultSpawn;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.preferredPort = resolvePreferredPort(options.preferredPort);
+    this.readyTimeoutMs = options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
+    this.healthTimeoutMs = options.healthTimeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS;
+    this.healthPollIntervalMs =
+      options.healthPollIntervalMs ?? DEFAULT_HEALTH_POLL_INTERVAL_MS;
+    this.shutdownGraceMs = options.shutdownGraceMs ?? DEFAULT_SHUTDOWN_GRACE_MS;
+    this.forceKillWaitMs =
+      options.forceKillWaitMs ?? DEFAULT_FORCE_KILL_WAIT_MS;
+    this.logger = logger;
+    this.exitOutcomePromise = new Promise<DesktopExitOutcome>((resolveExit) => {
+      this.exitOutcomeResolve = resolveExit;
+    });
+  }
+
+  get backendUrl(): string | undefined {
+    return this.active?.url;
+  }
+
+  get backendPort(): number | undefined {
+    return this.active?.port;
+  }
+
+  get backendPid(): number | undefined {
+    return this.active?.child.pid;
+  }
+
+  isStopping(): boolean {
+    return this.stopping || this.quitPromise !== null;
+  }
+
+  hasExited(): boolean {
+    return this.exited;
+  }
+
+  attachWindow(window: DesktopWindow): void {
+    this.window = window;
+    window.onWillNavigate((url) => this.handleWillNavigate(url));
+    window.setWindowOpenHandler((url) => this.handleWindowOpen(url));
+    window.onClosed(() => {
+      void this.quit();
+    });
+  }
+
+  async presentLoadingPage(): Promise<void> {
+    const window = this.window;
+    if (!window) {
+      return;
+    }
+    try {
+      await window.loadURL(htmlToDataUrl(renderLoadingPageHtml()));
+    } catch (error) {
+      this.logger.warn(
+        `[desktop] failed to load loading page: ${describeError(error)}`,
+      );
+    }
+    if (this.pendingFocus) {
+      this.pendingFocus = false;
+      this.focusMainWindow();
+    } else {
+      window.show();
+    }
+  }
+
+  focusMainWindow(): void {
+    const window = this.window;
+    if (!window) {
+      this.pendingFocus = true;
+      return;
+    }
+    try {
+      if (window.isMinimized()) {
+        window.restore();
+      }
+      window.show();
+      window.focus();
+    } catch (error) {
+      this.logger.warn(
+        `[desktop] failed to focus main window: ${describeError(error)}`,
+      );
+    }
+  }
+
+  private handleWillNavigate(rawUrl: string): boolean {
+    const origin = this.appOrigin;
+    if (origin === null) {
+      return false;
+    }
+    const decision = classifyNavigation(rawUrl, origin);
+    if (decision.action === 'allow') {
+      return true;
+    }
+    if (decision.action === 'open-external') {
+      this.openExternalSafely(decision.url);
+    }
+    return false;
+  }
+
+  private handleWindowOpen(rawUrl: string): 'allow' | 'deny' {
+    const origin = this.appOrigin;
+    if (origin === null) {
+      return 'deny';
+    }
+    const decision = classifyNavigation(rawUrl, origin);
+    if (decision.action === 'allow') {
+      this.loadInWindow(rawUrl);
+      return 'deny';
+    }
+    if (decision.action === 'open-external') {
+      this.openExternalSafely(decision.url);
+    }
+    return 'deny';
+  }
+
+  private loadInWindow(url: string): void {
+    const window = this.window;
+    if (!window) {
+      return;
+    }
+    try {
+      void Promise.resolve(window.loadURL(url)).catch((error: unknown) => {
+        this.logger.warn(
+          `[desktop] failed to load URL ${url}: ${describeError(error)}`,
+        );
+      });
+    } catch (error) {
+      this.logger.warn(
+        `[desktop] failed to load URL ${url}: ${describeError(error)}`,
+      );
+    }
+  }
+
+  private openExternalSafely(url: string): void {
+    try {
+      const result = this.host.openExternal(url);
+      if (result !== undefined && typeof result.then === 'function') {
+        void result.catch((error: unknown) => {
+          this.logger.warn(
+            `[desktop] failed to open external URL ${url}: ${describeError(error)}`,
+          );
+        });
+      }
+    } catch (error) {
+      this.logger.warn(
+        `[desktop] failed to open external URL ${url}: ${describeError(error)}`,
+      );
+    }
+  }
+
+  setAppOrigin(url: string): void {
+    try {
+      this.appOrigin = new URL(url).origin;
+    } catch (error) {
+      this.logger.warn(
+        `[desktop] invalid backend URL origin: ${describeError(error)}`,
+      );
+    }
+  }
+
+  markReady(): void {
+    if (this.active) {
+      this.active.ready = true;
+    }
+  }
+
+  async startBackend(): Promise<ReadyAddress> {
+    const preferred = this.preferredPort;
+    const preferredAvailable =
+      preferred > 0
+        ? await isLocalPortAvailable(preferred, DESKTOP_HOST)
+        : false;
+    const initialPort = preferred > 0 && preferredAvailable ? preferred : 0;
+    if (preferred > 0 && !preferredAvailable) {
+      this.logger.warn(
+        `[desktop] preferred port ${preferred} is unavailable; using an ephemeral local port`,
+      );
+    }
+    try {
+      return await this.spawnAndWaitForBackend(initialPort);
+    } catch (error) {
+      if (
+        !this.stopping &&
+        initialPort !== 0 &&
+        error instanceof StartupError &&
+        /EADDRINUSE|address already in use/i.test(
+          `${error.message}\n${error.details}`,
+        )
+      ) {
+        this.logger.warn(
+          `[desktop] port ${initialPort} became unavailable during startup; retrying on an ephemeral port`,
+        );
+        return await this.spawnAndWaitForBackend(0);
+      }
+      throw error;
+    }
+  }
+
+  private async spawnAndWaitForBackend(port: number): Promise<ReadyAddress> {
+    const env = buildBackendEnv({
+      paths: this.paths,
+      port,
+      parentEnv: this.host.env ?? process.env,
+    });
+    this.logger.info(
+      `[desktop] starting backend ${this.paths.serverEntryPath} on ${DESKTOP_HOST}:${port === 0 ? 'auto' : String(port)}`,
+    );
+    const child = this.spawnProcess(
+      this.paths.backendExecPath,
+      [this.paths.serverEntryPath],
+      {
+        env,
+        cwd: this.paths.portableRoot,
+        stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+        windowsHide: true,
+        detached: this.platform !== 'win32',
+      },
+    );
+    const exitPromise = createExitWatcher(child);
+    const capture = createOutputCapture(join(this.paths.logsDir, 'server.log'));
+    capture.attach(child);
+    const active: ActiveBackend = {
+      child,
+      exitPromise,
+      outputTail: capture.tail,
+      ready: false,
+    };
+    this.active = active;
+
+    let ready: ReadyAddress;
+    try {
+      ready = await this.waitForReady(child, exitPromise, capture.tail);
+      active.url = ready.url;
+      active.port = ready.port;
+      const healthPromise = waitForBackendHealth(
+        ready.url,
+        this.fetchImpl,
+        this.healthTimeoutMs,
+        this.healthPollIntervalMs,
+      );
+      await waitForHealthOrExit(healthPromise, exitPromise, capture.tail);
+    } catch (error) {
+      if (!this.stopping && this.active === active) {
+        await this.terminateChildAfterFailure(child, exitPromise);
+        if (this.active === active) {
+          this.active = null;
+        }
+      }
+      if (error instanceof StartupError) {
+        throw error;
+      }
+      throw new StartupError(
+        `内嵌本地服务启动失败：${describeError(error)}`,
+        capture.tail(),
+      );
+    }
+
+    this.attachExitSupervisor(active);
+    return ready;
+  }
+
+  private waitForReady(
+    child: ChildProcess,
+    exitPromise: Promise<RawExitInfo>,
+    outputTail: () => string,
+  ): Promise<ReadyAddress> {
+    return new Promise<ReadyAddress>((resolveReady, rejectReady) => {
+      let settled = false;
+      const cleanup = (): void => {
+        clearTimeout(timer);
+        child.off('message', onMessage);
+        child.off('error', onError);
+      };
+      const succeed = (ready: ReadyAddress): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        resolveReady(ready);
+      };
+      const fail = (error: Error): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        rejectReady(error);
+      };
+      const onMessage = (message: unknown): void => {
+        const ready = parseReadyMessage(message);
+        if (ready !== null) {
+          succeed(ready);
+        }
+      };
+      const onError = (error: Error): void => {
+        fail(
+          new StartupError(
+            `无法启动内嵌本地服务进程：${error.message}`,
+            outputTail(),
+          ),
+        );
+      };
+      const timer = setTimeout(() => {
+        fail(
+          new StartupError(
+            `内嵌本地服务启动超时（${this.readyTimeoutMs}ms）。`,
+            outputTail(),
+          ),
+        );
+      }, this.readyTimeoutMs);
+      child.on('message', onMessage);
+      child.once('error', onError);
+      void exitPromise.then((exit) => {
+        fail(
+          new StartupError(
+            `内嵌本地服务在启动完成前退出（${formatExitDescription(exit)}）。`,
+            outputTail(),
+          ),
+        );
+      });
+    });
+  }
+
+  private attachExitSupervisor(active: ActiveBackend): void {
+    void active.exitPromise.then((exit) => {
+      if (this.stopping || this.quitPromise !== null) {
+        return;
+      }
+      if (!active.ready || this.active !== active || this.unexpectedExitShown) {
+        return;
+      }
+      this.unexpectedExitShown = true;
+      this.logger.error(
+        `[desktop] backend exited unexpectedly (${formatExitDescription(exit)})`,
+      );
+      const html = renderErrorPageHtml({
+        message: `内嵌本地服务已意外退出（${formatExitDescription(exit)}）。请关闭窗口后重新启动潜读。`,
+        details: active.outputTail(),
+        logsDir: this.paths.logsDir,
+        dataDir: this.paths.dataDir,
+      });
+      this.loadInWindow(htmlToDataUrl(html));
+    });
+  }
+
+  private async terminateChildAfterFailure(
+    child: ChildProcess,
+    exitPromise: Promise<RawExitInfo>,
+  ): Promise<void> {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      await raceWithTimeout(exitPromise, 500);
+      return;
+    }
+    await forceKillProcessTree(child, this.platform, this.spawnProcess);
+    await raceWithTimeout(exitPromise, this.forceKillWaitMs);
+  }
+
+  private stopBackend(): Promise<BackendStopInfo> {
+    if (this.stopPromise !== null) {
+      return this.stopPromise;
+    }
+    this.stopPromise = this.performStopBackend();
+    return this.stopPromise;
+  }
+
+  private async performStopBackend(): Promise<BackendStopInfo> {
+    this.stopping = true;
+    const active = this.active;
+    if (active === null) {
+      this.logger.info(
+        '[desktop] backend stopped (code=null, signal=null, forcedKill=false)',
+      );
+      return { code: null, signal: null, forcedKill: false };
+    }
+    const { child, exitPromise } = active;
+    let sentIpc = false;
+    if (child.connected && typeof child.send === 'function') {
+      try {
+        child.send({ type: 'qiandu:shutdown' });
+        sentIpc = true;
+      } catch {
+        sentIpc = false;
+      }
+    }
+    if (!sentIpc && this.platform !== 'win32') {
+      try {
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill('SIGTERM');
+        }
+      } catch {
+        // Child already exited.
+      }
+    }
+    const graceful = await raceWithTimeout(exitPromise, this.shutdownGraceMs);
+    if (graceful !== null) {
+      this.logger.info(
+        `[desktop] backend stopped (code=${String(graceful.code)}, signal=${String(graceful.signal)}, forcedKill=false)`,
+      );
+      return {
+        code: graceful.code,
+        signal: graceful.signal,
+        forcedKill: false,
+      };
+    }
+    this.logger.warn(
+      `[desktop] backend did not exit within ${this.shutdownGraceMs}ms; forcing process tree termination`,
+    );
+    await forceKillProcessTree(child, this.platform, this.spawnProcess);
+    const killed = await raceWithTimeout(exitPromise, this.forceKillWaitMs);
+    this.logger.info(
+      `[desktop] backend stopped (code=${String(killed?.code ?? null)}, signal=${String(killed?.signal ?? null)}, forcedKill=true)`,
+    );
+    return {
+      code: killed?.code ?? null,
+      signal: killed?.signal ?? null,
+      forcedKill: true,
+    };
+  }
+
+  quit(): Promise<DesktopExitOutcome> {
+    if (this.quitPromise !== null) {
+      return this.quitPromise;
+    }
+    this.quitPromise = (async (): Promise<DesktopExitOutcome> => {
+      let stopInfo: BackendStopInfo = {
+        code: null,
+        signal: null,
+        forcedKill: false,
+      };
+      try {
+        stopInfo = await this.stopBackend();
+      } catch (error) {
+        this.logger.error(
+          `[desktop] error while stopping backend: ${describeError(error)}`,
+        );
+      }
+      const outcome: DesktopExitOutcome = {
+        appExitCode: 0,
+        backendExitCode: stopInfo.code,
+        backendSignal: stopInfo.signal,
+        forcedKill: stopInfo.forcedKill,
+      };
+      this.logger.info(
+        `[desktop] exiting (backend code=${String(outcome.backendExitCode)}, signal=${String(outcome.backendSignal)}, forcedKill=${String(outcome.forcedKill)})`,
+      );
+      this.exited = true;
+      try {
+        this.host.exit(0);
+      } catch (error) {
+        this.logger.error(
+          `[desktop] failed to exit application: ${describeError(error)}`,
+        );
+      }
+      this.exitOutcomeResolve?.(outcome);
+      return outcome;
+    })();
+    return this.quitPromise;
+  }
+
+  whenExited(): Promise<DesktopExitOutcome> {
+    return this.exitOutcomePromise;
+  }
+}
+
+export async function startDesktopApp(
+  host: DesktopHost,
+  options: DesktopStartupOptions = {},
+): Promise<DesktopStartResult> {
+  const platform = host.platform ?? process.platform;
+  const paths =
+    options.paths ??
+    resolvePortablePaths({
+      isPackaged: host.isPackaged,
+      execPath: host.execPath,
+      resourcesPath: host.resourcesPath,
+      platform,
+      devRepoRoot: host.devRepoRoot,
+      portableRootOverride: host.portableRootOverride,
+      env: host.env,
+    });
+
+  preparePortableDirectories(paths);
+  host.setPath('userData', paths.electronUserDataDir);
+  host.setPath('sessionData', paths.electronUserDataDir);
+  host.setPath('crashDumps', paths.electronCrashDumpsDir);
+  host.setPath('logs', paths.electronLogsDir);
+
+  const logger = createDesktopLogger(paths.logsDir);
+  logger.info(
+    `[desktop] portable root=${paths.portableRoot} dataDir=${paths.dataDir}`,
+  );
+
+  const hasLock = host.requestSingleInstanceLock();
+  if (!hasLock) {
+    logger.info('[desktop] another instance is already running; exiting');
+    host.quit();
+    return { status: 'secondary-instance', paths };
+  }
+
+  const controller = new DesktopController(
+    host,
+    paths,
+    options,
+    logger,
+    platform,
+  );
+  host.onSecondInstance(() => controller.focusMainWindow());
+  host.onWindowAllClosed(() => {
+    void controller.quit();
+  });
+  host.onBeforeQuit((event) => {
+    if (!controller.hasExited()) {
+      event.preventDefault();
+      void controller.quit();
+    }
+  });
+
+  await host.whenReady();
+  const window = host.createMainWindow();
+  controller.attachWindow(window);
+  await controller.presentLoadingPage();
+
+  try {
+    const backend = await controller.startBackend();
+    controller.setAppOrigin(backend.url);
+    await window.loadURL(backend.url);
+    controller.markReady();
+    logger.info(`[desktop] loaded UI at ${backend.url}`);
+    return { status: 'running', paths, app: controller };
+  } catch (error) {
+    const startupError = normalizeError(error);
+    if (controller.isStopping()) {
+      logger.info(
+        `[desktop] startup interrupted by quit: ${startupError.message}`,
+      );
+      return {
+        status: 'startup-failed',
+        paths,
+        app: controller,
+        error: startupError,
+      };
+    }
+    logger.error(`[desktop] backend startup failed: ${startupError.message}`);
+    const details =
+      startupError instanceof StartupError ? startupError.details : '';
+    const errorHtml = renderErrorPageHtml({
+      message: startupError.message,
+      details,
+      logsDir: paths.logsDir,
+      dataDir: paths.dataDir,
+    });
+    try {
+      await window.loadURL(htmlToDataUrl(errorHtml));
+    } catch (loadError) {
+      logger.error(
+        `[desktop] failed to load diagnostic page: ${describeError(loadError)}`,
+      );
+    }
+    return {
+      status: 'startup-failed',
+      paths,
+      app: controller,
+      error: startupError,
+    };
+  }
+}
