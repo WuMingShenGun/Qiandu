@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import type {
   InputModality,
   ModelCatalogEntry,
+  ModelTier,
   ReasoningLevel,
   UpstreamModelInfo,
 } from '@qiandu/shared';
@@ -45,13 +46,92 @@ function createModelEditForm(
   };
 }
 
+interface ConfirmAndUpdateDeps {
+  readonly confirmModelCapabilities: typeof modelsClient.confirmModelCapabilities;
+  readonly updateModel: typeof modelsClient.updateModel;
+  readonly invalidateCapabilities: () => void;
+  readonly refreshAll: () => void | Promise<void>;
+}
+
+interface ConfirmAndUpdateResult {
+  readonly ok: boolean;
+  readonly model: ModelCatalogEntry;
+  readonly message: string;
+}
+
+export async function confirmAndUpdateModel(
+  input: {
+    readonly targetId: string;
+    readonly original: ModelCatalogEntry | undefined;
+    readonly displayName: string;
+    readonly protocol: ModelCatalogEntry['protocol'];
+    readonly tier: ModelTier;
+    readonly contextWindow: number | undefined;
+    readonly maxOutput: number | undefined;
+    readonly inputModalities: readonly InputModality[];
+    readonly reasoningLevels: readonly ReasoningLevel[];
+  },
+  deps: ConfirmAndUpdateDeps = {
+    confirmModelCapabilities: (id, body) =>
+      modelsClient.confirmModelCapabilities(id, body),
+    updateModel: (id, body) => modelsClient.updateModel(id, body),
+    invalidateCapabilities: () => capabilitiesClient.invalidate(),
+    refreshAll: () => undefined,
+  },
+): Promise<ConfirmAndUpdateResult> {
+  const { original } = input;
+  const confirmed = await deps.confirmModelCapabilities(input.targetId, {
+    contextWindow: input.contextWindow,
+    maxOutput: input.maxOutput,
+    inputModalities: input.inputModalities,
+    reasoningLevels: input.reasoningLevels,
+    enable: true,
+  });
+  let finalModel = confirmed.model;
+  if (
+    !original ||
+    input.displayName !== original.displayName ||
+    input.protocol !== original.protocol ||
+    input.tier !== original.tier
+  ) {
+    try {
+      const updated = await deps.updateModel(input.targetId, {
+        displayName: input.displayName,
+        protocol: input.protocol,
+        tier: input.tier,
+      });
+      finalModel = updated.model;
+    } catch (updateError) {
+      deps.invalidateCapabilities();
+      try {
+        await deps.refreshAll();
+      } catch {
+        // Keep the partial-failure recovery error visible even if refresh fails.
+      }
+      const detail =
+        updateError instanceof Error ? updateError.message : '未知错误';
+      return {
+        ok: false,
+        model: confirmed.model,
+        message: `模型「${confirmed.model.displayName}」的能力参数已确认并启用，但更新模型信息失败：${detail}。请刷新列表或重新编辑保存。`,
+      };
+    }
+  }
+  deps.invalidateCapabilities();
+  return {
+    ok: true,
+    model: finalModel,
+    message: `已确认模型「${finalModel.displayName}」能力参数并启用（capabilitySource → manual）。`,
+  };
+}
+
 interface UseModelCatalogActionsOptions {
   readonly models: readonly ModelCatalogEntry[];
   readonly setModels: (next: readonly ModelCatalogEntry[]) => void;
   readonly setBusyAction: (action: string | null) => void;
   readonly setErrorMessage: (message: string | null) => void;
   readonly setNoticeMessage: (message: string | null) => void;
-  readonly refreshAll: () => void;
+  readonly refreshAll: () => void | Promise<void>;
 }
 
 export function useModelCatalogActions(options: UseModelCatalogActionsOptions) {
@@ -143,35 +223,32 @@ export function useModelCatalogActions(options: UseModelCatalogActionsOptions) {
         const targetId = modelForm.editingModelCatalogId;
         if (modelForm.confirmingCapabilities) {
           const original = models.find((item) => item.id === targetId);
-          const confirmed = await modelsClient.confirmModelCapabilities(
-            targetId,
+          const result = await confirmAndUpdateModel(
             {
+              targetId,
+              original,
+              displayName,
+              protocol,
+              tier: modelForm.tier,
               contextWindow: parsedCtx,
               maxOutput: parsedOut,
               inputModalities,
               reasoningLevels: modelForm.reasoningLevels,
-              enable: true,
+            },
+            {
+              confirmModelCapabilities: (id, body) =>
+                modelsClient.confirmModelCapabilities(id, body),
+              updateModel: (id, body) => modelsClient.updateModel(id, body),
+              invalidateCapabilities: () => capabilitiesClient.invalidate(),
+              refreshAll,
             },
           );
-          let finalModel = confirmed.model;
-          if (
-            !original ||
-            displayName !== original.displayName ||
-            protocol !== original.protocol ||
-            modelForm.tier !== original.tier
-          ) {
-            const updated = await modelsClient.updateModel(targetId, {
-              displayName,
-              protocol,
-              tier: modelForm.tier,
-            });
-            finalModel = updated.model;
+          if (!result.ok) {
+            setErrorMessage(result.message);
+            return;
           }
-          capabilitiesClient.invalidate();
           resetModelForm();
-          setNoticeMessage(
-            `已确认模型「${finalModel.displayName}」能力参数并启用（capabilitySource → manual）。`,
-          );
+          setNoticeMessage(result.message);
         } else {
           const res = await modelsClient.updateModel(targetId, {
             displayName,

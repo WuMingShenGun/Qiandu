@@ -12,6 +12,7 @@ import {
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { stripQianduEnv } from './child-env.ts';
 
 const FINAL_FIX = 'final-fix';
 const axes = ['standards', 'spec'] as const;
@@ -89,11 +90,7 @@ async function orca(...args: string[]) {
     binary,
     ['orchestration', ...args, '--environment', 'local', '--json'],
     {
-      env: Object.fromEntries(
-        Object.entries(process.env).filter(
-          ([name]) => !name.startsWith('QIANDU_'),
-        ),
-      ),
+      env: stripQianduEnv(),
     },
   ).catch((error: Error & { stdout?: string; stderr?: string }) => {
     throw new Error(

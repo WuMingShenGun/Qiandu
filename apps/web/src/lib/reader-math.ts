@@ -50,6 +50,57 @@ function normalizePageJumpToken(raw: string): string {
   return withoutPrefix;
 }
 
+export function matchPrintedPagePhysicalPage(
+  rawLabel: string,
+  pages: readonly PrintedPageEntry[],
+  totalPages: number,
+): number | null {
+  const safeTotal = Math.floor(totalPages);
+  if (!Number.isFinite(safeTotal) || safeTotal <= 0 || pages.length === 0) {
+    return null;
+  }
+
+  const normalized = rawLabel.trim();
+  if (normalized.length === 0) {
+    return null;
+  }
+
+  const inRange = (entry: PrintedPageEntry) =>
+    entry.physicalPage >= 1 && entry.physicalPage <= safeTotal;
+
+  // 1. Exact trimmed printed page match
+  for (const entry of pages) {
+    if (inRange(entry) && entry.printedPage.trim() === normalized) {
+      return entry.physicalPage;
+    }
+  }
+
+  // 2. Case-insensitive printed page match (e.g. Roman numerals "iv" / "IV", "a-1" / "A-1")
+  const lower = normalized.toLowerCase();
+  for (const entry of pages) {
+    if (inRange(entry) && entry.printedPage.trim().toLowerCase() === lower) {
+      return entry.physicalPage;
+    }
+  }
+
+  // 3. Leading-zero-insensitive numeric printed page match (e.g. "011" <-> "11")
+  if (/^\d+$/.test(normalized)) {
+    const canonical = String(Number(normalized));
+    for (const entry of pages) {
+      const candidate = entry.printedPage.trim();
+      if (
+        /^\d+$/.test(candidate) &&
+        String(Number(candidate)) === canonical &&
+        inRange(entry)
+      ) {
+        return entry.physicalPage;
+      }
+    }
+  }
+
+  return null;
+}
+
 export function resolvePrintedPageJump(
   rawInput: string,
   pages: readonly PrintedPageEntry[],
@@ -82,46 +133,12 @@ export function resolvePrintedPageJump(
     return null;
   }
 
-  // 1. Exact trimmed printed page match
-  for (const entry of pages) {
-    if (
-      entry.printedPage.trim() === normalized &&
-      entry.physicalPage >= 1 &&
-      entry.physicalPage <= safeTotal
-    ) {
-      return entry.physicalPage;
-    }
+  const matched = matchPrintedPagePhysicalPage(normalized, pages, safeTotal);
+  if (matched !== null) {
+    return matched;
   }
 
-  // 2. Case-insensitive printed page match (e.g. Roman numerals "iv" / "IV", "a-1" / "A-1")
-  const lower = normalized.toLowerCase();
-  for (const entry of pages) {
-    if (
-      entry.printedPage.trim().toLowerCase() === lower &&
-      entry.physicalPage >= 1 &&
-      entry.physicalPage <= safeTotal
-    ) {
-      return entry.physicalPage;
-    }
-  }
-
-  // 2.5 Leading-zero-insensitive numeric printed page match (e.g. "011" <-> "11")
-  if (/^\d+$/.test(normalized)) {
-    const canonical = String(Number(normalized));
-    for (const entry of pages) {
-      const candidate = entry.printedPage.trim();
-      if (
-        /^\d+$/.test(candidate) &&
-        String(Number(candidate)) === canonical &&
-        entry.physicalPage >= 1 &&
-        entry.physicalPage <= safeTotal
-      ) {
-        return entry.physicalPage;
-      }
-    }
-  }
-
-  // 3. Fallback to physical page number if positive integer within range
+  // Fallback to physical page number if positive integer within range
   if (/^\d+$/.test(normalized)) {
     const physical = Number(normalized);
     if (physical >= 1 && physical <= safeTotal) {

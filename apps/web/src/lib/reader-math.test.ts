@@ -6,6 +6,7 @@ import {
   computeScrollTopForPosition,
   computeVirtualWindow,
   findChapterForPage,
+  matchPrintedPagePhysicalPage,
   resolvePrintedPageJump,
   resolveReaderKeyAction,
   resolveViewportPagePosition,
@@ -92,6 +93,19 @@ describe('reader-math pure helpers', () => {
       expect(resolvePrintedPageJump('21', pages, 20)).toBeNull();
       expect(resolvePrintedPageJump('#99', pages, 20)).toBeNull();
       expect(resolvePrintedPageJump('xyz', pages, 20)).toBeNull();
+    });
+
+    it('matchPrintedPagePhysicalPage matches labels without falling back to physical page numbers', () => {
+      expect(matchPrintedPagePhysicalPage('iv', pages, 20)).toBe(4);
+      expect(matchPrintedPagePhysicalPage('IV', pages, 20)).toBe(4);
+      expect(matchPrintedPagePhysicalPage('11', pages, 20)).toBe(15);
+      expect(matchPrintedPagePhysicalPage('012', pages, 20)).toBe(16);
+      expect(matchPrintedPagePhysicalPage('a-1', pages, 20)).toBe(17);
+      // No physical page fallback when no printed label matches or list is empty.
+      expect(matchPrintedPagePhysicalPage('19', pages, 20)).toBeNull();
+      expect(matchPrintedPagePhysicalPage('10', [], 20)).toBeNull();
+      expect(matchPrintedPagePhysicalPage('12', pages, 10)).toBeNull();
+      expect(matchPrintedPagePhysicalPage('  ', pages, 20)).toBeNull();
     });
   });
 

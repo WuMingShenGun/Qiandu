@@ -429,6 +429,38 @@ describe('bundled pdftoppm discovery', () => {
     ).toBe('pdftoppm');
   });
 
+  it('auto-probes the flat poppler/ layout staged for Windows portable bundles', () => {
+    const appRoot = makeTempDir('qiandu-pdftoppm-flat-');
+    const flatDir = join(appRoot, 'poppler');
+    mkdirSync(flatDir, { recursive: true });
+    const windowsFlatExe = join(flatDir, 'pdftoppm.exe');
+    writeFileSync(windowsFlatExe, 'placeholder', 'utf8');
+    expect(resolvePdftoppmBinary({ appRoot, env: {}, platform: 'win32' })).toBe(
+      windowsFlatExe,
+    );
+
+    const posixFlatRoot = makeTempDir('qiandu-pdftoppm-flat-posix-');
+    const posixFlatDir = join(posixFlatRoot, 'poppler');
+    mkdirSync(posixFlatDir, { recursive: true });
+    const posixFlatBin = join(posixFlatDir, 'pdftoppm');
+    writeFileSync(posixFlatBin, 'placeholder', 'utf8');
+    expect(
+      resolvePdftoppmBinary({
+        appRoot: posixFlatRoot,
+        env: {},
+        platform: 'linux',
+      }),
+    ).toBe(posixFlatBin);
+
+    // Flat layout takes precedence over nested layouts (matching portable-paths.ts).
+    const nestedBinDir = join(appRoot, 'poppler', 'bin');
+    mkdirSync(nestedBinDir, { recursive: true });
+    writeFileSync(join(nestedBinDir, 'pdftoppm.exe'), 'placeholder', 'utf8');
+    expect(resolvePdftoppmBinary({ appRoot, env: {}, platform: 'win32' })).toBe(
+      windowsFlatExe,
+    );
+  });
+
   it('spawns configured and bundled pdftoppm binaries resolved at runtime', async () => {
     const workDir = makeTempDir('qiandu-raster-bundled-');
     const marker = join(workDir, 'invoked.txt');

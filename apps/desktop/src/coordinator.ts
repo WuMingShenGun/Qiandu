@@ -128,6 +128,7 @@ interface ActiveBackend {
   readonly child: ChildProcess;
   readonly exitPromise: Promise<RawExitInfo>;
   readonly outputTail: () => string;
+  readonly healthAbortController: AbortController;
   url?: string;
   port?: number;
   ready: boolean;
@@ -332,14 +333,21 @@ async function waitForBackendHealth(
   timeoutMs: number,
   pollIntervalMs: number,
   outputTail: () => string,
+  signal: AbortSignal,
 ): Promise<void> {
   const healthUrl = `${baseUrl}/v1/health`;
   const deadline = Date.now() + timeoutMs;
   for (;;) {
+    if (signal.aborted) {
+      throw new StartupError(`内嵌本地服务健康检查已取消（${healthUrl}）。`);
+    }
     let failure: string;
     try {
       const response = await fetchImpl(healthUrl, {
-        signal: AbortSignal.timeout(Math.max(500, Math.min(2000, timeoutMs))),
+        signal: AbortSignal.any([
+          signal,
+          AbortSignal.timeout(Math.max(500, Math.min(2000, timeoutMs))),
+        ]),
       });
       if (response.status === 200) {
         let payload: unknown;
@@ -366,7 +374,13 @@ async function waitForBackendHealth(
         }
       }
     } catch (error) {
+      if (signal.aborted) {
+        throw new StartupError(`内嵌本地服务健康检查已取消（${healthUrl}）。`);
+      }
       failure = describeError(error);
+    }
+    if (signal.aborted) {
+      throw new StartupError(`内嵌本地服务健康检查已取消（${healthUrl}）。`);
     }
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
@@ -381,7 +395,22 @@ async function waitForBackendHealth(
       );
     }
     await new Promise<void>((resolveWait) => {
-      setTimeout(resolveWait, Math.min(pollIntervalMs, remaining));
+      if (signal.aborted) {
+        resolveWait();
+        return;
+      }
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolveWait();
+      };
+      const timer = setTimeout(
+        () => {
+          signal.removeEventListener('abort', onAbort);
+          resolveWait();
+        },
+        Math.min(pollIntervalMs, remaining),
+      );
+      signal.addEventListener('abort', onAbort, { once: true });
     });
   }
 }
@@ -389,6 +418,7 @@ async function waitForBackendHealth(
 async function waitForHealthOrExit(
   healthPromise: Promise<void>,
   exitPromise: Promise<RawExitInfo>,
+  healthAbortController: AbortController,
   outputTail: () => string,
 ): Promise<void> {
   return new Promise<void>((resolveWait, rejectWait) => {
@@ -410,6 +440,7 @@ async function waitForHealthOrExit(
       },
     );
     void exitPromise.then((exit) => {
+      healthAbortController.abort();
       if (settled) {
         return;
       }
@@ -780,10 +811,12 @@ class DesktopController implements DesktopAppController {
     const exitPromise = createExitWatcher(child);
     const capture = createOutputCapture(join(this.paths.logsDir, 'server.log'));
     capture.attach(child);
+    const healthAbortController = new AbortController();
     const active: ActiveBackend = {
       child,
       exitPromise,
       outputTail: capture.tail,
+      healthAbortController,
       ready: false,
     };
     this.active = active;
@@ -799,9 +832,16 @@ class DesktopController implements DesktopAppController {
         this.healthTimeoutMs,
         this.healthPollIntervalMs,
         capture.tail,
+        healthAbortController.signal,
       );
-      await waitForHealthOrExit(healthPromise, exitPromise, capture.tail);
+      await waitForHealthOrExit(
+        healthPromise,
+        exitPromise,
+        healthAbortController,
+        capture.tail,
+      );
     } catch (error) {
+      healthAbortController.abort();
       if (!this.stopping && this.active === active) {
         await this.terminateChildAfterFailure(child, exitPromise);
         if (this.active === active) {
@@ -947,6 +987,7 @@ class DesktopController implements DesktopAppController {
       );
       return { code: null, signal: null, forcedKill: false };
     }
+    active.healthAbortController.abort();
     const { child, exitPromise } = active;
     let sentIpc = false;
     if (child.connected && typeof child.send === 'function') {

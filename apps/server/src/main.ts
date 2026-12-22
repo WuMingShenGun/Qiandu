@@ -77,18 +77,10 @@ async function main(): Promise<void> {
   });
   activeRedactor = server.getRedactor();
 
-  const address = await server.start();
-  const db = server.getDatabase();
-  const schemaVersion = db?.schemaVersion ?? 0;
-
-  logger.info?.(
-    activeRedactor.redact(
-      `[qiandu] listening on ${address.url} (authMode=${config.authMode}, schemaVersion=${schemaVersion})`,
-    ),
-  );
-
+  let started = false;
   let shuttingDown = false;
-  const shutdown = (signal: string) => {
+  let pendingShutdownSignal: string | null = null;
+  const performStop = (signal: string) => {
     if (shuttingDown) {
       return;
     }
@@ -104,11 +96,25 @@ async function main(): Promise<void> {
       },
     );
   };
+  const shutdown = (signal: string) => {
+    if (shuttingDown || pendingShutdownSignal !== null) {
+      return;
+    }
+    if (!started) {
+      pendingShutdownSignal = signal;
+      logger.info?.(
+        `[qiandu] received ${signal} during startup; shutting down once start finishes...`,
+      );
+      return;
+    }
+    performStop(signal);
+  };
 
   process.once('SIGINT', () => shutdown('SIGINT'));
   process.once('SIGTERM', () => shutdown('SIGTERM'));
 
-  if (typeof process.send === 'function') {
+  const hasIpc = typeof process.send === 'function';
+  if (hasIpc) {
     process.on('message', (message: unknown) => {
       if (
         typeof message === 'object' &&
@@ -120,6 +126,25 @@ async function main(): Promise<void> {
       }
     });
     process.once('disconnect', () => shutdown('ipc:disconnect'));
+  }
+
+  const address = await server.start();
+  started = true;
+  if (pendingShutdownSignal !== null) {
+    performStop(pendingShutdownSignal);
+    return;
+  }
+
+  const db = server.getDatabase();
+  const schemaVersion = db?.schemaVersion ?? 0;
+
+  logger.info?.(
+    activeRedactor.redact(
+      `[qiandu] listening on ${address.url} (authMode=${config.authMode}, schemaVersion=${schemaVersion})`,
+    ),
+  );
+
+  if (hasIpc) {
     sendIpcMessage({
       type: 'qiandu:ready',
       host: address.host,

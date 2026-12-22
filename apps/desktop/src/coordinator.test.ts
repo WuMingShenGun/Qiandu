@@ -1193,4 +1193,70 @@ describe('desktop startup coordinator', () => {
     });
     expect(host.exitCodes).toEqual([0]);
   }, 20_000);
+
+  it('aborts backend health polling promptly when quit() runs during startup health checks', async () => {
+    const portableRoot = makeTempDir('qiandu-desktop-abort-health-');
+    const stubDir = makeTempDir('qiandu-desktop-abort-health-stub-');
+    const minimalServer = writeStubScript(
+      stubDir,
+      'slow-health-backend.mjs',
+      [
+        "process.send?.({ type: 'qiandu:ready', host: '127.0.0.1', port: 45123, url: 'http://127.0.0.1:45123' });",
+        "process.on('message', (message) => {",
+        "  if (message && message.type === 'qiandu:shutdown') process.exit(0);",
+        '});',
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+    );
+    const paths = pathsWithServerEntry(portableRoot, minimalServer);
+    const host = new FakeHost({
+      portableRootOverride: portableRoot,
+      env: cleanEnv(),
+    });
+
+    let fetchCalls = 0;
+    let firstSignal: AbortSignal | null = null;
+    let firstFetchStarted!: () => void;
+    const fetchStartedPromise = new Promise<void>((resolveStarted) => {
+      firstFetchStarted = resolveStarted;
+    });
+
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      fetchCalls += 1;
+      if (fetchCalls === 1) {
+        firstSignal = init?.signal ?? null;
+        firstFetchStarted();
+      }
+      return new Response(JSON.stringify({ status: 'starting' }), {
+        status: 503,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+
+    const startPromise = startDesktopApp(host, {
+      paths,
+      preferredPort: 0,
+      readyTimeoutMs: 5_000,
+      healthTimeoutMs: 5_000,
+      healthPollIntervalMs: 30,
+      shutdownGraceMs: 2_000,
+      fetchImpl,
+    });
+
+    await fetchStartedPromise;
+    expect(firstSignal).not.toBeNull();
+    host.lastWindow().simulateClose();
+    const result = await startPromise;
+    expect(result.status).toBe('startup-failed');
+    if (result.status !== 'startup-failed') {
+      throw new Error(`expected startup-failed, got ${result.status}`);
+    }
+    const outcome = await result.app.whenExited();
+    expect(outcome.appExitCode).toBe(0);
+    expect(firstSignal!.aborted).toBe(true);
+
+    const callsAfterQuit = fetchCalls;
+    await new Promise((resolveWait) => setTimeout(resolveWait, 200));
+    expect(fetchCalls).toBe(callsAfterQuit);
+  }, 15_000);
 });

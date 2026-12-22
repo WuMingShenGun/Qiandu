@@ -76,8 +76,14 @@ jobs:
           Expand-Archive -Path $zip.FullName -DestinationPath $extractDir -Force
           $pdftoppm = Get-ChildItem -Path $extractDir -Recurse -Filter 'pdftoppm.exe' | Select-Object -First 1
           if (-not $pdftoppm) { throw 'pdftoppm.exe not found inside packaged zip' }
-          $versionOutput = & $pdftoppm.FullName -v 2>&1
-          $exitCode = $LASTEXITCODE
+          $previousNativeErrorPref = $PSNativeCommandUseErrorActionPreference
+          $PSNativeCommandUseErrorActionPreference = $false
+          try {
+            $versionOutput = & $pdftoppm.FullName -v 2>&1
+            $exitCode = $LASTEXITCODE
+          } finally {
+            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPref
+          }
           $versionOutput | Write-Host
           if ($exitCode -ne 0) { throw "pdftoppm.exe -v failed with exit code $exitCode" }
           if (-not $versionOutput) { throw 'pdftoppm.exe -v produced no version output' }

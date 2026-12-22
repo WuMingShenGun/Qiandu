@@ -8,6 +8,7 @@ import {
 import { connect, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { API_ROUTES, type HealthResponse } from '@qiandu/shared';
 import { LATEST_SCHEMA_VERSION } from './db/migrations.ts';
@@ -274,4 +275,103 @@ describe('server entrypoint IPC runtime coordination', () => {
       await catalogStub.close();
     }
   }, 20000);
+
+  it('records an early IPC shutdown sent during startup, skips qiandu:ready, and exits cleanly', async () => {
+    const appRoot = makeTempDir('qiandu-main-early-shutdown-');
+    cpSync(
+      resolve(import.meta.dirname, '../prompts'),
+      join(appRoot, 'prompts'),
+      {
+        recursive: true,
+      },
+    );
+    const webRoot = join(appRoot, 'apps', 'web', 'dist');
+    mkdirSync(webRoot, { recursive: true });
+    writeFileSync(
+      join(webRoot, 'index.html'),
+      '<!doctype html><html><body>Qiandu Early Shutdown</body></html>',
+    );
+
+    const catalogStub = await startCatalogStub();
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (key.startsWith('QIANDU_')) delete env[key];
+    }
+    Object.assign(env, {
+      QIANDU_APP_ROOT: appRoot,
+      QIANDU_PORT: '0',
+      QIANDU_AUTH_MODE: 'none',
+      QIANDU_LOG_LEVEL: 'info',
+      QIANDU_PI_CATALOG_REGISTRY_URL: catalogStub.url,
+    });
+
+    const preloadPath = join(appRoot, 'delay-listen.mjs');
+    writeFileSync(
+      preloadPath,
+      [
+        "import http from 'node:http';",
+        'const origListen = http.Server.prototype.listen;',
+        'let delayed = false;',
+        'http.Server.prototype.listen = function (...args) {',
+        '  if (!delayed) {',
+        '    delayed = true;',
+        "    process.stdout.write('[test-preload] listen-delayed\\n');",
+        '    setTimeout(() => {',
+        '      origListen.apply(this, args);',
+        '    }, 200);',
+        '    return this;',
+        '  }',
+        '  return origListen.apply(this, args);',
+        '};',
+      ].join('\n'),
+    );
+
+    const child = fork(resolve(import.meta.dirname, 'main.ts'), [], {
+      env,
+      execArgv: ['--import', pathToFileURL(preloadPath).href],
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let sawReady = false;
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr?.on('data', (chunk: string) => {
+      stderr += chunk;
+    });
+    child.on('message', (message: unknown) => {
+      if (
+        typeof message === 'object' &&
+        message !== null &&
+        'type' in message &&
+        (message as { type?: unknown }).type === 'qiandu:ready'
+      ) {
+        sawReady = true;
+      }
+    });
+
+    try {
+      await waitForCondition(
+        () => stdout.includes('[test-preload] listen-delayed'),
+        5000,
+      );
+      expect(stdout).toContain('[test-preload] listen-delayed');
+      expect(typeof child.send).toBe('function');
+      child.send({ type: 'qiandu:shutdown' });
+
+      const exit = await waitForClose(child, 5000);
+      expect(exit.signal, stderr).toBeNull();
+      expect(exit.code, stderr).toBe(0);
+      expect(sawReady).toBe(false);
+      expect(stdout).toContain('ipc:qiandu:shutdown');
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGKILL');
+      }
+      await catalogStub.close();
+    }
+  }, 15000);
 });

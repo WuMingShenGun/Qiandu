@@ -58,6 +58,76 @@ interface LoadedBookPages {
   readonly pages: readonly PrintedPageEntry[];
 }
 
+interface BookPageJumpLoaderClient {
+  readonly getBookDetail: (
+    bookId: string,
+    signal?: AbortSignal,
+  ) => Promise<{
+    readonly book?: { readonly pageCount?: number } | null;
+  } | null>;
+  readonly getBookPages: (
+    bookId: string,
+    layer: 'native' | 'ocr',
+    signal?: AbortSignal,
+  ) => Promise<{
+    readonly pages?: ReadonlyArray<{
+      readonly physicalPage: number;
+      readonly printedPage?: string | null;
+    }>;
+  } | null>;
+}
+
+export async function loadBookPageJumpData(
+  bookId: string,
+  signal: AbortSignal,
+  client: BookPageJumpLoaderClient = libraryClient,
+): Promise<LoadedBookPages | null> {
+  const detailPromise = client.getBookDetail(bookId, signal);
+  const pagesPromise = client
+    .getBookPages(bookId, 'native', signal)
+    .catch(() => null)
+    .then(async (nativeResponse) => {
+      const nativePages = Array.isArray(nativeResponse?.pages)
+        ? nativeResponse.pages
+        : [];
+      const hasPrintedPages = nativePages.some(
+        (entry) =>
+          typeof entry.printedPage === 'string' &&
+          entry.printedPage.trim().length > 0,
+      );
+      if (nativePages.length > 0 && hasPrintedPages) {
+        return nativePages;
+      }
+      if (signal.aborted) {
+        return nativePages;
+      }
+      const ocrResponse = await client
+        .getBookPages(bookId, 'ocr', signal)
+        .catch(() => null);
+      const ocrPages = Array.isArray(ocrResponse?.pages)
+        ? ocrResponse.pages
+        : [];
+      return ocrPages.length > 0 ? ocrPages : nativePages;
+    });
+
+  const [detail, rawPages] = await Promise.all([detailPromise, pagesPromise]);
+  if (signal.aborted) return null;
+  const pageCount =
+    typeof detail?.book?.pageCount === 'number' ? detail.book.pageCount : 0;
+  const totalPages = Math.max(pageCount, rawPages.length);
+  if (totalPages <= 0) {
+    return null;
+  }
+  return {
+    bookId,
+    totalPages,
+    pages: rawPages.map((entry) => ({
+      physicalPage: entry.physicalPage,
+      printedPage: entry.printedPage || String(entry.physicalPage),
+    })),
+  };
+}
+
 export function BookPageJumpProvider({
   bookId,
   onBeforeNavigate,
@@ -73,34 +143,10 @@ export function BookPageJumpProvider({
     if (!bookId) return;
     const controller = new AbortController();
     let active = true;
-    void Promise.all([
-      libraryClient.getBookDetail(bookId, controller.signal),
-      libraryClient
-        .getBookPages(bookId, 'native', controller.signal)
-        .catch(() => null),
-    ])
-      .then(([detail, pagesResponse]) => {
+    void loadBookPageJumpData(bookId, controller.signal)
+      .then((result) => {
         if (!active || controller.signal.aborted) return;
-        const rawPages = Array.isArray(pagesResponse?.pages)
-          ? pagesResponse.pages
-          : [];
-        const pageCount =
-          typeof detail?.book?.pageCount === 'number'
-            ? detail.book.pageCount
-            : 0;
-        const totalPages = Math.max(pageCount, rawPages.length);
-        if (totalPages <= 0) {
-          setLoaded(null);
-          return;
-        }
-        setLoaded({
-          bookId,
-          totalPages,
-          pages: rawPages.map((entry) => ({
-            physicalPage: entry.physicalPage,
-            printedPage: entry.printedPage || String(entry.physicalPage),
-          })),
-        });
+        setLoaded(result);
       })
       .catch(() => {
         if (active && !controller.signal.aborted) setLoaded(null);

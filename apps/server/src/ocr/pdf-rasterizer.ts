@@ -71,6 +71,7 @@ export function resolvePdftoppmBinary(
   }
   for (const root of probeRoots) {
     for (const relativeDir of [
+      'poppler',
       join('poppler', 'bin'),
       join('poppler', 'Library', 'bin'),
     ]) {
