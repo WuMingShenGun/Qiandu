@@ -15,6 +15,7 @@ Tracked collaboration guidance for every worktree. Machine-specific notes may li
 ## Model orchestration
 
 - Antigravity exploration: `gemini helium`
+- Antigravity non-prompt execution: delegate execution tasks that do not edit prompt templates to an Antigravity subagent using `Gemini Helium (High)` (`gemini helium high`)
 - Claude Code exploration: `claude-haiku-5.5`
 - Orca Claude Code implementation: `deepseek v4.1 flash` (`max` effort)
-- Prompt modification (any task that edits prompt templates, for example `apps/server/prompts/`): in Antigravity (AGY), dispatch directly as an Antigravity subagent using `Gemini Neon (High)` (`neon high`); in Claude Code / Orca, use Claude Code `claude-opus-5.5` (`high` effort). Other implementation models (`deepseek v4.1 flash`) do not edit prompt files.
+- Prompt modification (any task that edits prompt templates, for example `apps/server/prompts/`): in Antigravity (AGY), dispatch directly as an Antigravity subagent using `Gemini Neon (High)` (`neon high`); in Claude Code / Orca, use Claude Code `claude-opus-5.5` (`high` effort). Other implementation models (`deepseek v4.1 flash`, `gemini helium`) do not edit prompt files.
