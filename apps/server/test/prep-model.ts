@@ -52,6 +52,7 @@ export function prepAnswer(prompt: string, rejectSecond = false) {
         answerableFromBook: true,
         noAnswerLeakage: !(rejectSecond && question.questionKey === 'check2'),
         guessableBeforeReading: true,
+        textAnswerable: true,
         reason: 'The stem discloses the mechanism.',
       })),
     };

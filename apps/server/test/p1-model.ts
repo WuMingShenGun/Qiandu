@@ -129,6 +129,7 @@ export function cognitiveModel() {
           answerableFromBook: true,
           noAnswerLeakage: !(options.rejectSecond && questionKey === 'check1'),
           guessableBeforeReading: true,
+          textAnswerable: true,
           reason: 'Stem reveals the solution',
         })),
       };

@@ -239,8 +239,11 @@ function verifyQuestion(
 }
 
 function verdictFailureReason(verdict: Verdicts[number]) {
-  const details = `answerableFromBook=${verdict.answerableFromBook}, noAnswerLeakage=${verdict.noAnswerLeakage}, guessableBeforeReading=${verdict.guessableBeforeReading}`;
-  return verdict.reason ? `${verdict.reason} (${details})` : details;
+  const details = `answerableFromBook=${verdict.answerableFromBook}, noAnswerLeakage=${verdict.noAnswerLeakage}, guessableBeforeReading=${verdict.guessableBeforeReading}, textAnswerable=${verdict.textAnswerable}`;
+  const base = verdict.reason ? `${verdict.reason} (${details})` : details;
+  return verdict.textAnswerable
+    ? base
+    : `${base}. Rewrite as a focused plain-text question answerable in 3–5 sentences without drawing, tables, timelines, mind maps, or checklist-style multi-part prompts.`;
 }
 
 interface Repair extends Target {
@@ -338,13 +341,13 @@ export async function qualityGate(options: {
         (verdict) => verdict.questionKey === questionKey,
       );
       const verdict = matches.length === 1 ? matches[0] : undefined;
-      if (
+      const hardPass = Boolean(
         verdict?.answerableFromBook &&
         verdict.noAnswerLeakage &&
         (question.questionType !== 'pre_reading' ||
-          verdict.guessableBeforeReading === true)
-      )
-        passed.push(question);
+          verdict.guessableBeforeReading === true),
+      );
+      if (hardPass && (verdict!.textAnswerable || retry)) passed.push(question);
       else if (!retry)
         failures.push({
           ...selected.get(questionKey)!,

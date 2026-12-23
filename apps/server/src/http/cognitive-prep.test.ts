@@ -3689,3 +3689,91 @@ it('disambiguates duplicate normalized outline entries deterministically on repa
   await events(server.getParseJobQueue()!.enqueueParseJob(book.id).id);
   expect(ids()).toEqual(first);
 });
+
+it('repairs non-textAnswerable questions via HTTP prep, soft-retains borderline rewrites, and drops hard failures', async () => {
+  const { model, upload, request, finish, db } = await setup();
+  const drawingStem = '请画一张演化流程图并列出五个要素。';
+  const cleanRewrite = '主动回忆如何强化记忆？';
+  const borderlineRewrite = '请结合练习过程说明主动回忆与记忆巩固的关系。';
+  let topic1QcCalls = 0;
+  const calls = await model((prompt) => {
+    const answer = prepAnswer(prompt);
+    if (prompt.includes('Task prep-questions') && answer.questions) {
+      const check = answer.questions.find(
+        (question) => question.questionKey === 'check',
+      );
+      if (check) {
+        if (!prompt.includes('repairFailures')) check.stem = drawingStem;
+        else if (prompt.includes('Topic 1')) check.stem = cleanRewrite;
+        else if (prompt.includes('Topic 2')) check.stem = borderlineRewrite;
+      }
+    }
+    if (prompt.includes('Task prep-qc') && answer.verdicts) {
+      const check = answer.verdicts.find(
+        (verdict) => verdict.questionKey === 'check',
+      );
+      if (check) {
+        if (prompt.includes('Topic 1')) {
+          topic1QcCalls++;
+          if (topic1QcCalls === 1) {
+            check.textAnswerable = false;
+            check.reason = 'Requires drawing a flowchart.';
+          }
+        } else if (prompt.includes('Topic 2')) {
+          check.textAnswerable = false;
+          check.reason = 'Still borderline multi-part phrasing.';
+        } else if (prompt.includes('Topic 3')) {
+          check.textAnswerable = false;
+          check.answerableFromBook = false;
+          check.reason = 'Requires drawing and unsupported external facts.';
+        }
+      }
+    }
+    return answer;
+  });
+  const id = await upload(3);
+  const result = await finish(id);
+  const repairPrompts = calls.filter((prompt) =>
+    prompt.includes('repairFailures'),
+  );
+  expect(repairPrompts).toHaveLength(3);
+  for (const repairPrompt of repairPrompts)
+    expect(repairPrompt).toContain('textAnswerable=false');
+  expect(
+    result.chapters.map((chapter) => chapter.chapterPrepState?.status),
+  ).toEqual(['ready', 'ready', 'partial_available']);
+  expect(
+    result.chapters.map((chapter) => chapter.chapterPrepState?.usableClusters),
+  ).toEqual([1, 1, 0]);
+  const chapterStems = await Promise.all(
+    result.chapters.map(async (chapter) => {
+      const response = await request(
+        `/v1/books/${id}/chapters/${chapter.chapterId}/checkpoints`,
+      );
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as {
+        checkpoints: { stem: string }[];
+      };
+      return body.checkpoints.map((item) => item.stem);
+    }),
+  );
+  expect(chapterStems).toEqual([[cleanRewrite], [borderlineRewrite], []]);
+  const storedCheckpoints = db
+    .prepare(
+      `SELECT ch.chapter_index AS chapterIndex, q.stem
+       FROM questions q
+       JOIN book_chapters ch ON ch.id = q.chapter_id
+       WHERE q.book_id = ? AND q.question_type = 'cluster_checkpoint'
+       ORDER BY ch.chapter_index`,
+    )
+    .all(id);
+  expect(storedCheckpoints).toEqual([
+    { chapterIndex: 0, stem: cleanRewrite },
+    { chapterIndex: 1, stem: borderlineRewrite },
+  ]);
+  expect(
+    db
+      .prepare('SELECT count(*) AS n FROM argument_clusters WHERE book_id=?')
+      .get(id)?.n,
+  ).toBe(2);
+});
