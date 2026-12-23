@@ -288,7 +288,6 @@ export function createAcpAccountStore(options: AcpAccountStoreOptions) {
     providerId: string,
     accountId: string,
     snapshot: AcpAccountUsageSnapshot,
-    options?: { readonly markExpiredOnNotLoggedIn?: boolean },
   ): AcpAccountRow | null {
     return withImmediateTransaction(db, () => {
       const existing = getAccountRow(providerId, accountId);
@@ -298,29 +297,13 @@ export function createAcpAccountStore(options: AcpAccountStoreOptions) {
       const nowIso = clock.toIsoString();
       const snapshotJson = JSON.stringify(snapshot);
       const updatedAt = snapshot.fetchedAt;
-      const shouldExpire =
-        options?.markExpiredOnNotLoggedIn === true &&
-        (existing.auth_status === 'logged_in' ||
-          existing.auth_status === 'expired');
-      const nextStatus: AcpAuthStatus = shouldExpire
-        ? 'expired'
-        : existing.auth_status;
       db.prepare(
         `UPDATE acp_provider_accounts
-         SET usage_snapshot_json = ?, usage_updated_at = ?, auth_status = ?,
-             updated_at = ?
+         SET usage_snapshot_json = ?, usage_updated_at = ?, updated_at = ?
          WHERE provider_id = ? AND id = ?`,
-      ).run(snapshotJson, updatedAt, nextStatus, nowIso, providerId, accountId);
-      if (shouldExpire && existing.is_active === 1) {
-        db.prepare(
-          `UPDATE acp_provider_configs
-           SET auth_status = ?, updated_at = ?
-           WHERE provider_id = ?`,
-        ).run('expired', nowIso, providerId);
-      }
+      ).run(snapshotJson, updatedAt, nowIso, providerId, accountId);
       return {
         ...existing,
-        auth_status: nextStatus,
         usage_snapshot_json: snapshotJson,
         usage_updated_at: updatedAt,
         updated_at: nowIso,

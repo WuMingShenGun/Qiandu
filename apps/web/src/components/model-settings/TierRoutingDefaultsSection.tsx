@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   MODEL_TIERS,
   REASONING_LEVELS,
+  type AcpAuthStatus,
   type ModelCatalogEntry,
   type ModelProviderSummary,
   type TierModelDefaultSlot,
@@ -24,13 +25,21 @@ const labels: Record<ModelTier, string> = {
 const selectClass =
   'min-w-0 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-2 py-2 text-sm disabled:opacity-60';
 
+const acpAuthHintLabels: Partial<Record<AcpAuthStatus, string>> = {
+  logged_out: '未登录',
+  expired: '登录已过期',
+  logging_in: '登录中',
+};
+
 export function TierRoutingDefaultsSection({
   models,
   providers,
+  acpAuthStatusByProvider,
   disabled,
 }: {
   models: readonly ModelCatalogEntry[];
   providers: readonly ModelProviderSummary[];
+  acpAuthStatusByProvider?: Readonly<Record<string, AcpAuthStatus>>;
   disabled: boolean;
 }) {
   const [slots, setSlots] = useState<readonly TierModelDefaultSlot[]>([]);
@@ -52,6 +61,11 @@ export function TierRoutingDefaultsSection({
     ),
     providerSortOrderById,
   );
+  const acpAuthHint = (model: ModelCatalogEntry | undefined): string | null => {
+    if (!model || model.providerKind !== 'acp') return null;
+    const status = acpAuthStatusByProvider?.[model.providerId];
+    return status ? (acpAuthHintLabels[status] ?? null) : null;
+  };
   useEffect(() => {
     const guard = saveGuard.current;
     guard.mounted = true;
@@ -113,93 +127,117 @@ export function TierRoutingDefaultsSection({
         const missing =
           missingBoundModelId ?? (selected ? null : catalogModelId);
         const levels = selected?.reasoningLevels ?? REASONING_LEVELS;
+        const effectiveModel =
+          selected ??
+          (catalogModelId === null && !missing
+            ? available.find((model) => model.tier === tier)
+            : undefined);
+        const selectedAuthHint = acpAuthHint(effectiveModel);
+        const showAuthWarning =
+          selectedAuthHint === '未登录' || selectedAuthHint === '登录已过期';
         return (
-          <fieldset
-            disabled={disabled || saving}
-            key={tier}
-            className="grid grid-cols-[minmax(0,1fr)_7rem] items-center gap-2 sm:grid-cols-[4rem_minmax(0,1fr)_9rem]"
-          >
-            <span className="col-span-2 text-sm font-medium sm:col-span-1">
-              {labels[tier]}
-            </span>
-            <select
-              aria-label={`${labels[tier]}默认模型`}
-              className={selectClass}
-              value={
-                missing ? 'missing' : selected ? `model:${selected.id}` : ''
-              }
-              onChange={(event) => {
-                const model = available.find(
-                  (entry) => `model:${entry.id}` === event.currentTarget.value,
-                );
-                void save(
-                  tier,
-                  model?.id ?? null,
-                  model &&
-                    reasoningLevel &&
-                    !model.reasoningLevels.includes(reasoningLevel)
-                    ? null
-                    : reasoningLevel,
-                );
-              }}
+          <div key={tier} className="space-y-1">
+            <fieldset
+              disabled={disabled || saving}
+              className="grid grid-cols-[minmax(0,1fr)_7rem] items-center gap-2 sm:grid-cols-[4rem_minmax(0,1fr)_9rem]"
             >
-              <option value="">自动选择同档模型</option>
-              {missing && (
-                <option disabled value="missing">
-                  不可用 · {missing}
-                </option>
-              )}
-              {[tier, ...MODEL_TIERS.filter((group) => group !== tier)].map(
-                (group) => {
-                  const entries = available.filter(
-                    (model) => model.tier === group,
+              <span className="col-span-2 text-sm font-medium sm:col-span-1">
+                {labels[tier]}
+              </span>
+              <select
+                aria-label={`${labels[tier]}默认模型`}
+                className={selectClass}
+                value={
+                  missing ? 'missing' : selected ? `model:${selected.id}` : ''
+                }
+                onChange={(event) => {
+                  const model = available.find(
+                    (entry) => `model:${entry.id}` === event.currentTarget.value,
                   );
-                  return (
-                    entries.length > 0 && (
-                      <optgroup
-                        key={group}
-                        label={
-                          group === tier
-                            ? `★ ${labels[group]} · 同档`
-                            : labels[group]
-                        }
-                      >
-                        {entries.map((model) => (
-                          <option key={model.id} value={`model:${model.id}`}>
-                            {formatModelOptionLabel(
+                  void save(
+                    tier,
+                    model?.id ?? null,
+                    model &&
+                      reasoningLevel &&
+                      !model.reasoningLevels.includes(reasoningLevel)
+                      ? null
+                      : reasoningLevel,
+                  );
+                }}
+              >
+                <option value="">自动选择同档模型</option>
+                {missing && (
+                  <option disabled value="missing">
+                    不可用 · {missing}
+                  </option>
+                )}
+                {[tier, ...MODEL_TIERS.filter((group) => group !== tier)].map(
+                  (group) => {
+                    const entries = available.filter(
+                      (model) => model.tier === group,
+                    );
+                    return (
+                      entries.length > 0 && (
+                        <optgroup
+                          key={group}
+                          label={
+                            group === tier
+                              ? `★ ${labels[group]} · 同档`
+                              : labels[group]
+                          }
+                        >
+                          {entries.map((model) => {
+                            const baseLabel = formatModelOptionLabel(
                               model,
                               providerById.get(model.providerId)?.displayName,
-                            )}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )
-                  );
-                },
-              )}
-            </select>
-            <select
-              disabled={missing !== null}
-              aria-label={`${labels[tier]}思考强度`}
-              className={selectClass}
-              value={reasoningLevel ?? ''}
-              onChange={(event) =>
-                void save(
-                  tier,
-                  catalogModelId,
-                  levels.find((level) => level === event.currentTarget.value) ??
-                    null,
-                )
-              }
-            >
-              <option value="">默认强度</option>
-              {levels.map((level) => (
-                <option key={level} value={level}>
-                  思考 · {reasoningLabels[level]}
-                </option>
-              ))}
-            </select>
-          </fieldset>
+                            );
+                            const authHint = acpAuthHint(model);
+                            return (
+                              <option key={model.id} value={`model:${model.id}`}>
+                                {authHint
+                                  ? `${baseLabel}（${authHint}）`
+                                  : baseLabel}
+                              </option>
+                            );
+                          })}
+                        </optgroup>
+                      )
+                    );
+                  },
+                )}
+              </select>
+              <select
+                disabled={missing !== null}
+                aria-label={`${labels[tier]}思考强度`}
+                className={selectClass}
+                value={reasoningLevel ?? ''}
+                onChange={(event) =>
+                  void save(
+                    tier,
+                    catalogModelId,
+                    levels.find((level) => level === event.currentTarget.value) ??
+                      null,
+                  )
+                }
+              >
+                <option value="">默认强度</option>
+                {levels.map((level) => (
+                  <option key={level} value={level}>
+                    思考 · {reasoningLabels[level]}
+                  </option>
+                ))}
+              </select>
+            </fieldset>
+            {showAuthWarning && (
+              <p
+                role="status"
+                className="text-xs text-[var(--qiandu-warn-text)] sm:pl-[4.5rem]"
+              >
+                {selected ? '所选' : '自动选用的'} ACP 接入点{selectedAuthHint}
+                ，请先在下方完成登录或刷新模型。
+              </p>
+            )}
+          </div>
         );
       })}
       {error && (
