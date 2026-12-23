@@ -15,6 +15,7 @@ import type {
   QuestionSnapshot,
   QuoteAnchor,
 } from '@qiandu/shared';
+import { compareAnchorStart } from './anchor-order.ts';
 import { masteryAt } from './fsrs-write-service.ts';
 import {
   activeBook,
@@ -134,11 +135,8 @@ export function confirmedEventSummary(
   };
 }
 
-function compare(left: QuoteAnchor, right: QuoteAnchor) {
-  return (
-    left.physicalPage - right.physicalPage ||
-    left.startOffset - right.startOffset
-  );
+function compareOrderNumber(left: number, right: number) {
+  return left === right ? 0 : left - right;
 }
 
 export function createCheckpointStore(context: SessionContext) {
@@ -242,19 +240,21 @@ export function createCheckpointStore(context: SessionContext) {
         if (!anchors.length) anchors.push(...snapshot.evidenceAnchors);
         if (!anchors.length)
           anchors.push(...coverageObjects.flatMap((object) => object.anchors));
-        anchors.sort(compare);
-        const span = units.filter((unit) =>
-          unitIds.length
-            ? unitIds.includes(unit.id)
-            : anchors.some(
-                (anchor) =>
-                  compare(unit.start, anchor) <= 0 &&
-                  compare(anchor, {
-                    ...unit.end,
-                    startOffset: unit.end.endOffset,
-                  }) <= 0,
-              ),
-        );
+        anchors.sort(compareAnchorStart);
+        const span = units
+          .filter((unit) =>
+            unitIds.length
+              ? unitIds.includes(unit.id)
+              : anchors.some(
+                  (anchor) =>
+                    compareAnchorStart(unit.start, anchor) <= 0 &&
+                    compareAnchorStart(anchor, {
+                      ...unit.end,
+                      startOffset: unit.end.endOffset,
+                    }) <= 0,
+                ),
+          )
+          .sort((left, right) => compareAnchorStart(left.start, right.start));
         const event = latest.get(bookId, chapterId, row.id) as
           CheckpointEvent | undefined;
         const trace: (CheckpointHint & { at: string })[] = JSON.parse(
@@ -412,14 +412,21 @@ export function createCheckpointStore(context: SessionContext) {
           seq: row.cluster_seq ?? Infinity,
         };
       })
-      .sort(
-        (left, right) =>
-          left.unit - right.unit ||
-          left.seq - right.seq ||
-          (left.view.startAnchor && right.view.startAnchor
-            ? compare(left.view.startAnchor, right.view.startAnchor)
-            : 0),
-      );
+      .sort((left, right) => {
+        const startDiff =
+          left.view.startAnchor && right.view.startAnchor
+            ? compareAnchorStart(left.view.startAnchor, right.view.startAnchor)
+            : left.view.startAnchor
+              ? -1
+              : right.view.startAnchor
+                ? 1
+                : 0;
+        return (
+          startDiff ||
+          compareOrderNumber(left.unit, right.unit) ||
+          compareOrderNumber(left.seq, right.seq)
+        );
+      });
   }
   function get(bookId: string, questionId: string) {
     activeBook(db, bookId);

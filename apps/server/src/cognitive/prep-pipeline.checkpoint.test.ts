@@ -765,3 +765,290 @@ it('recomputes a persisted chunk when its input hash no longer matches', async (
       .get('chapter-1'),
   ).toEqual({ status: 'ready' });
 });
+
+it('sorts stage 1 reading units strictly by start anchor (then end anchor) before assigning unit_index', async () => {
+  const page1 = 'First sentence opens chapter. Second sentence continues idea.';
+  const page2 = 'Third sentence closes chapter.';
+  const { db, run } = setupPipeline([page1, page2]);
+  const calls: Call[] = [];
+  const gateway = makeGateway((prompt) => {
+    if (prompt.includes('Task prep-extract')) {
+      return {
+        readingUnits: [
+          {
+            title: 'Page 2 unit',
+            startAnchor: { physicalPage: 2, quote: 'Third sentence' },
+            endAnchor: { physicalPage: 2, quote: 'closes chapter.' },
+          },
+          {
+            title: 'Page 1 wider unit',
+            startAnchor: { physicalPage: 1, quote: 'First sentence' },
+            endAnchor: { physicalPage: 1, quote: 'Second sentence' },
+          },
+          {
+            title: 'Page 1 later offset',
+            startAnchor: { physicalPage: 1, quote: 'Second sentence' },
+            endAnchor: { physicalPage: 1, quote: 'continues idea.' },
+          },
+          {
+            title: 'Page 1 shorter unit',
+            startAnchor: { physicalPage: 1, quote: 'First sentence' },
+            endAnchor: { physicalPage: 1, quote: 'opens chapter.' },
+          },
+        ],
+        objects: ['Concept A', 'Concept B', 'Concept C'].map(
+          (statement, index) => ({
+            statement,
+            objectKey: `o${index}`,
+            objectType: 'concept',
+            importance: 5 - index,
+            anchors: [{ physicalPage: 1, quote: 'First sentence' }],
+          }),
+        ),
+        edges: [],
+      };
+    }
+    if (prompt.includes('Task prep-structure'))
+      return { clusters: [], edges: [] };
+    const input = JSON.parse(prompt.split('INPUT JSON\n')[1]!.split('\n')[0]!);
+    if (prompt.includes('Task prep-qc')) {
+      return {
+        verdicts: input.questions.map((q: { questionKey: string }) => ({
+          questionKey: q.questionKey,
+          answerableFromBook: true,
+          noAnswerLeakage: true,
+          guessableBeforeReading: true,
+          reason: 'ok',
+        })),
+      };
+    }
+    const objId = input.objects[0].objectId;
+    return {
+      questions: [
+        {
+          questionKey: 'warmup',
+          questionType: 'pre_reading',
+          stem: 'What might happen?',
+          answerPoints: [{ objectId: objId, text: 'ans' }],
+          coverageObjectIds: [objId],
+          evidenceAnchors: [{ physicalPage: 1, quote: 'First sentence' }],
+        },
+        {
+          questionKey: 'single',
+          questionType: 'single_checkpoint',
+          stem: 'Explain the idea.',
+          answerPoints: [{ objectId: objId, text: 'ans' }],
+          coverageObjectIds: [objId],
+          evidenceAnchors: [{ physicalPage: 1, quote: 'First sentence' }],
+        },
+        ...input.objects.map(
+          (object: { objectId: string }, index: number) => ({
+            questionKey: `v${index}`,
+            questionType: 'variant',
+            stem: `Variant ${index}?`,
+            answerPoints: [{ objectId: object.objectId, text: 'ans' }],
+            coverageObjectIds: [object.objectId],
+            evidenceAnchors: [{ physicalPage: 1, quote: 'First sentence' }],
+          }),
+        ),
+      ],
+    };
+  }, calls);
+  await run(gateway, 1);
+  const units = db
+    .prepare(
+      'SELECT id, unit_index, title, start_physical_page, end_physical_page FROM reading_units ORDER BY unit_index',
+    )
+    .all();
+  expect(units).toEqual([
+    {
+      id: 'chapter-1_u0',
+      unit_index: 0,
+      title: 'Page 1 shorter unit',
+      start_physical_page: 1,
+      end_physical_page: 1,
+    },
+    {
+      id: 'chapter-1_u1',
+      unit_index: 1,
+      title: 'Page 1 wider unit',
+      start_physical_page: 1,
+      end_physical_page: 1,
+    },
+    {
+      id: 'chapter-1_u2',
+      unit_index: 2,
+      title: 'Page 1 later offset',
+      start_physical_page: 1,
+      end_physical_page: 1,
+    },
+    {
+      id: 'chapter-1_u3',
+      unit_index: 3,
+      title: 'Page 2 unit',
+      start_physical_page: 2,
+      end_physical_page: 2,
+    },
+  ]);
+});
+
+it('sorts stage 2 argument clusters strictly by earliest anchor (then end anchor, importance desc) and assigns continuous cluster_seq', async () => {
+  const page1 = 'Alpha opens the proof. Beta refines the mechanism.';
+  const page2 = 'Gamma concludes the argument.';
+  const { db, run } = setupPipeline([page1, page2]);
+  const calls: Call[] = [];
+  const gateway = makeGateway((prompt) => {
+    const input = JSON.parse(prompt.split('INPUT JSON\n')[1]!.split('\n')[0]!);
+    if (prompt.includes('Task prep-extract')) {
+      return {
+        readingUnits: [
+          {
+            title: 'U1',
+            startAnchor: { physicalPage: 1, quote: 'Alpha opens' },
+            endAnchor: { physicalPage: 2, quote: 'concludes the argument.' },
+          },
+        ],
+        objects: ['Obj 1', 'Obj 2', 'Obj 3'].map((statement, index) => ({
+          statement,
+          objectKey: `o${index}`,
+          objectType: 'concept',
+          importance: 5,
+          anchors: [{ physicalPage: 1, quote: 'Alpha opens' }],
+        })),
+        edges: [],
+      };
+    }
+    if (prompt.includes('Task prep-qc')) {
+      return {
+        verdicts: input.questions.map((q: { questionKey: string }) => ({
+          questionKey: q.questionKey,
+          answerableFromBook: true,
+          noAnswerLeakage: q.questionKey !== 'q_beta',
+          guessableBeforeReading: true,
+          reason: q.questionKey === 'q_beta' ? 'leaks answer' : 'ok',
+        })),
+      };
+    }
+    const objIds: string[] = input.objects.map(
+      (object: { objectId: string }) => object.objectId,
+    );
+    if (prompt.includes('Task prep-structure')) {
+      return {
+        clusters: [
+          {
+            clusterKey: 'c_page2_high',
+            claim: 'Page 2 high importance claim',
+            importance: 5,
+            childObjectIds: objIds,
+            unitIds: input.units.map((u: { unitId: string }) => u.unitId),
+            anchors: [{ physicalPage: 2, quote: 'Gamma concludes' }],
+          },
+          {
+            clusterKey: 'c_page1_alpha_low',
+            claim: 'Page 1 alpha low importance claim',
+            importance: 3,
+            childObjectIds: objIds,
+            unitIds: input.units.map((u: { unitId: string }) => u.unitId),
+            anchors: [{ physicalPage: 1, quote: 'Alpha opens' }],
+          },
+          {
+            clusterKey: 'c_page1_alpha_high',
+            claim: 'Page 1 alpha high importance claim',
+            importance: 5,
+            childObjectIds: objIds,
+            unitIds: input.units.map((u: { unitId: string }) => u.unitId),
+            anchors: [{ physicalPage: 1, quote: 'Alpha opens' }],
+          },
+          {
+            clusterKey: 'c_page1_alpha_wider',
+            claim: 'Page 1 alpha wider span claim',
+            importance: 5,
+            childObjectIds: objIds,
+            unitIds: input.units.map((u: { unitId: string }) => u.unitId),
+            anchors: [
+              { physicalPage: 1, quote: 'Alpha opens the proof.' },
+              { physicalPage: 1, quote: 'Beta refines the mechanism.' },
+            ],
+          },
+          {
+            clusterKey: 'c_page1_beta',
+            claim: 'Page 1 beta mid claim',
+            importance: 4,
+            childObjectIds: objIds,
+            unitIds: input.units.map((u: { unitId: string }) => u.unitId),
+            anchors: [{ physicalPage: 1, quote: 'Beta refines' }],
+          },
+        ],
+        edges: [],
+      };
+    }
+    return {
+      questions: [
+        {
+          questionKey: 'warmup',
+          questionType: 'pre_reading',
+          stem: 'What might happen?',
+          answerPoints: [{ objectId: objIds[0], text: 'ans' }],
+          coverageObjectIds: [objIds[0]],
+          evidenceAnchors: [{ physicalPage: 1, quote: 'Alpha opens' }],
+        },
+        ...(input.clusters ?? []).map(
+          (cluster: { clusterKey: string }) => ({
+            questionKey:
+              cluster.clusterKey === 'c_page1_beta'
+                ? 'q_beta'
+                : `q_${cluster.clusterKey}`,
+            questionType: 'cluster_checkpoint',
+            clusterKey: cluster.clusterKey,
+            stem: `Explain ${cluster.clusterKey}`,
+            answerPoints: [{ objectId: objIds[0], text: 'ans' }],
+            coverageObjectIds: [objIds[0]],
+            evidenceAnchors: [{ physicalPage: 1, quote: 'Alpha opens' }],
+          }),
+        ),
+        ...objIds.map((objectId, index) => ({
+          questionKey: `v${index}`,
+          questionType: 'variant',
+          stem: `Variant ${index}?`,
+          answerPoints: [{ objectId, text: 'ans' }],
+          coverageObjectIds: [objectId],
+          evidenceAnchors: [{ physicalPage: 1, quote: 'Alpha opens' }],
+        })),
+      ],
+    };
+  }, calls);
+  await run(gateway, 1);
+  expect(
+    db
+      .prepare('SELECT status, error_code FROM chapter_prep_states')
+      .get(),
+  ).toMatchObject({ status: 'partial_available' });
+  const rows = db
+    .prepare(
+      'SELECT cluster_seq, claim, importance FROM argument_clusters ORDER BY cluster_seq',
+    )
+    .all();
+  // c_page1_beta is rejected by QC, so the remaining 4 clusters must have contiguous cluster_seq 0..3.
+  expect(rows).toEqual([
+    {
+      cluster_seq: 0,
+      claim: 'Page 1 alpha high importance claim',
+      importance: 5,
+    },
+    {
+      cluster_seq: 1,
+      claim: 'Page 1 alpha low importance claim',
+      importance: 3,
+    },
+    {
+      cluster_seq: 2,
+      claim: 'Page 1 alpha wider span claim',
+      importance: 5,
+    },
+    {
+      cluster_seq: 3,
+      claim: 'Page 2 high importance claim',
+      importance: 5,
+    },
+  ]);
+});

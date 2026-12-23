@@ -218,6 +218,46 @@ export function allExpanded(graph: BookGraphResponse): ReadonlySet<string> {
   return expanded;
 }
 
+function clusterAnchorBounds(anchors: GraphCluster['anchors']) {
+  if (!anchors.length) return null;
+  let start = anchors[0]!;
+  let end = anchors[0]!;
+  for (let index = 1; index < anchors.length; index++) {
+    const anchor = anchors[index]!;
+    if (
+      anchor.physicalPage < start.physicalPage ||
+      (anchor.physicalPage === start.physicalPage &&
+        anchor.startOffset < start.startOffset)
+    )
+      start = anchor;
+    if (
+      anchor.physicalPage > end.physicalPage ||
+      (anchor.physicalPage === end.physicalPage &&
+        anchor.endOffset > end.endOffset)
+    )
+      end = anchor;
+  }
+  return { start, end };
+}
+
+function compareGraphClusters(a: GraphCluster, b: GraphCluster) {
+  const left = clusterAnchorBounds(a.anchors);
+  const right = clusterAnchorBounds(b.anchors);
+  if (left && right) {
+    const diff =
+      left.start.physicalPage - right.start.physicalPage ||
+      left.start.startOffset - right.start.startOffset ||
+      left.end.physicalPage - right.end.physicalPage ||
+      left.end.endOffset - right.end.endOffset ||
+      Number(b.importance ?? 0) - Number(a.importance ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return (
+    Number(a.clusterSeq ?? 0) - Number(b.clusterSeq ?? 0) ||
+    a.id.localeCompare(b.id)
+  );
+}
+
 export function layoutGraphTree(
   graph: BookGraphResponse,
   options: { expanded?: ReadonlySet<string> } = {},
@@ -237,11 +277,7 @@ export function layoutGraphTree(
     clustersByChapter.set(cluster.chapterId, list);
   }
   for (const list of clustersByChapter.values())
-    list.sort(
-      (a, b) =>
-        Number(a.clusterSeq ?? 0) - Number(b.clusterSeq ?? 0) ||
-        a.id.localeCompare(b.id),
-    );
+    list.sort(compareGraphClusters);
 
   const isolatedByChapter = new Map<string, GraphObject[]>();
   const rootIsolated: GraphObject[] = [];
