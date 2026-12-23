@@ -41,6 +41,13 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Verify release tag matches desktop package version
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+        shell: bash
+        env:
+          QIANDU_RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: node scripts/package-win.ts --check-tag-only
+
       - name: Build apps and run static gates
         shell: bash
         run: |
@@ -56,14 +63,23 @@ jobs:
       - name: Package Windows x64 portable zip
         env:
           QIANDU_PACKAGE_SKIP_BUILD: '1'
+          QIANDU_RELEASE_TAG: ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}
         run: pnpm package:win
 
-      - name: Verify portable zip completeness
+      - name: Verify portable zip completeness and update manifest
         shell: pwsh
+        env:
+          QIANDU_RELEASE_TAG: ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}
         run: |
           $zip = Get-ChildItem -Path apps/desktop/dist/package -Filter *.zip | Select-Object -First 1
           if (-not $zip) { throw 'Portable zip artifact not found in apps/desktop/dist/package' }
-          pnpm verify:win-zip $zip.FullName
+          $manifest = Join-Path $zip.DirectoryName 'latest-win-x64.json'
+          if (-not (Test-Path $manifest)) { throw 'Update manifest latest-win-x64.json not found in apps/desktop/dist/package' }
+          $verifyArgs = @($zip.FullName, '--manifest', $manifest)
+          if ($env:QIANDU_RELEASE_TAG) {
+            $verifyArgs += @('--expected-tag', $env:QIANDU_RELEASE_TAG)
+          }
+          pnpm verify:win-zip @verifyArgs
           if ($LASTEXITCODE -ne 0) { throw "verify:win-zip failed with exit code $LASTEXITCODE" }
 
       - name: Smoke test bundled pdftoppm.exe with packaged DLLs
@@ -88,16 +104,20 @@ jobs:
           if ($exitCode -ne 0) { throw "pdftoppm.exe -v failed with exit code $exitCode" }
           if (-not $versionOutput) { throw 'pdftoppm.exe -v produced no version output' }
 
-      - name: Generate SHA256SUMS.txt
+      - name: Verify SHA256SUMS.txt
         shell: pwsh
         run: |
           $zip = Get-ChildItem -Path apps/desktop/dist/package -Filter *.zip | Select-Object -First 1
           if (-not $zip) { throw 'Portable zip artifact not found in apps/desktop/dist/package' }
-          $hash = (Get-FileHash -Algorithm SHA256 -Path $zip.FullName).Hash.ToLowerInvariant()
-          $line = "$hash  $($zip.Name)`n"
           $sumsPath = Join-Path $zip.DirectoryName 'SHA256SUMS.txt'
-          [System.IO.File]::WriteAllText($sumsPath, $line, [System.Text.Encoding]::ASCII)
-          Get-Content $sumsPath
+          if (-not (Test-Path $sumsPath)) { throw 'SHA256SUMS.txt not found in apps/desktop/dist/package' }
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $zip.FullName).Hash.ToLowerInvariant()
+          $expectedLine = "$hash  $($zip.Name)"
+          $actualLine = (Get-Content -Path $sumsPath -Raw).Trim()
+          if ($actualLine -ne $expectedLine) {
+            throw "SHA256SUMS.txt mismatch: expected '$expectedLine', got '$actualLine'"
+          }
+          Write-Host $actualLine
 
       - name: Upload portable zip artifacts
         uses: actions/upload-artifact@v4
@@ -108,6 +128,7 @@ jobs:
           path: |
             apps/desktop/dist/package/*.zip
             apps/desktop/dist/package/SHA256SUMS.txt
+            apps/desktop/dist/package/latest-win-x64.json
 
       - name: Publish GitHub Release assets
         if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
@@ -120,5 +141,6 @@ jobs:
           files: |
             apps/desktop/dist/package/*.zip
             apps/desktop/dist/package/SHA256SUMS.txt
+            apps/desktop/dist/package/latest-win-x64.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

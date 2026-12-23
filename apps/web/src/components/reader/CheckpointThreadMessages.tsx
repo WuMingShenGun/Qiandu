@@ -1,25 +1,18 @@
 import type {
   CheckpointMessageIntent,
-  CheckpointMessageRecord,
   CheckpointThreadView,
   QuoteAnchor,
 } from '@qiandu/shared';
 import { CitationBlock } from '../shared/CitationBlock.tsx';
 import { SafeMarkdown } from '../shared/SafeMarkdown.tsx';
 import { ThoughtBlock } from '../shared/ThoughtBlock.tsx';
+import { CompanionAiCard, CompanionUserBubble } from './CompanionChatMessage.tsx';
 
 const readerIntentLabel: Partial<Record<CheckpointMessageIntent, string>> = {
   answer: '我的回答',
   followup: '追问',
   supplement_regrade: '补充',
 };
-
-function readerLine(message: CheckpointMessageRecord) {
-  const label =
-    (message.role === 'user' ? readerIntentLabel[message.intent] : null) ??
-    '我的回答';
-  return `${label} · ${message.content}`;
-}
 
 export function CheckpointThreadMessages({
   thread,
@@ -37,35 +30,31 @@ export function CheckpointThreadMessages({
     <div data-checkpoint-messages="" className="space-y-3">
       {thread.messages.map((message) =>
         message.role === 'user' ? (
-          <div
+          <CompanionUserBubble
             key={message.id}
-            data-checkpoint-message={message.id}
-            data-message-intent={message.intent}
-            className="space-y-1 rounded-lg bg-[var(--qiandu-wash)] px-3 py-2"
-          >
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <p className="min-w-0 whitespace-pre-wrap text-sm text-[var(--qiandu-ink)]">
-                {readerLine(message)}
-              </p>
+            messageId={message.id}
+            messageIntent={message.intent}
+            label={readerIntentLabel[message.intent] ?? '我的回答'}
+            content={message.content}
+            action={
               <button
                 type="button"
                 data-checkpoint-backtrack={message.id}
                 disabled={busy}
-                className="shrink-0 text-xs text-[var(--qiandu-accent)] hover:underline disabled:opacity-50"
+                className="shrink-0 text-2xs text-[var(--qiandu-accent)] hover:underline disabled:opacity-50"
                 onClick={() => onBacktrack(message.id)}
               >
                 从此回溯
               </button>
-            </div>
-          </div>
+            }
+          />
         ) : (
-          <div
+          <CompanionAiCard
             key={message.id}
-            data-checkpoint-message={message.id}
-            data-message-intent={message.intent}
-            className="space-y-2 rounded-lg border border-[var(--qiandu-border)] px-3 py-2"
+            messageId={message.id}
+            messageIntent={message.intent}
           >
-            <ThoughtBlock thought={message.thought} />
+            <ThoughtBlock thought={message.thought} subtle />
             {message.content && <SafeMarkdown>{message.content}</SafeMarkdown>}
             {message.evidenceAnchors.map((anchor, index) => (
               <CitationBlock
@@ -74,7 +63,7 @@ export function CheckpointThreadMessages({
                 onJumpToAnchor={onJump}
               />
             ))}
-          </div>
+          </CompanionAiCard>
         ),
       )}
     </div>

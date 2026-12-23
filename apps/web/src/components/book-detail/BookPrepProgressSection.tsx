@@ -288,7 +288,7 @@ export function BookPrepProgressSection({
                   取消
                 </button>
               ) : setupRequired ? (
-                <AiUnavailableInlineCard />
+                <AiUnavailableInlineCard reason={reason} />
               ) : (
                 <>
                   {!job && (

@@ -8,7 +8,6 @@ import { ModelReasoningSelectors } from '../shared/ModelReasoningSelectors.tsx';
 import { AnswerComposer } from '../shared/AnswerComposer.tsx';
 import { CitationBlock } from '../shared/CitationBlock.tsx';
 import { SafeMarkdown } from '../shared/SafeMarkdown.tsx';
-import { ThoughtBlock } from '../shared/ThoughtBlock.tsx';
 import { checkpointPhase } from './checkpoint-ui-state.ts';
 import {
   CheckpointVerdictConfirm,
@@ -18,6 +17,10 @@ import { CheckpointComposer } from './CheckpointComposer.tsx';
 import { CheckpointConsequenceControls } from './CheckpointConsequenceControls.tsx';
 import { CheckpointThreadBar } from './CheckpointThreadBar.tsx';
 import { CheckpointThreadMessages } from './CheckpointThreadMessages.tsx';
+import {
+  CompanionStreamingCard,
+  CompanionUserBubble,
+} from './CompanionChatMessage.tsx';
 import {
   threadDraftKey,
   type ChapterCheckpoints,
@@ -156,23 +159,12 @@ export function CheckpointPanel({
       ? controller.focusRequest.nonce
       : undefined;
   const streamingBlock = streamingHere ? (
-    <div className="space-y-2" data-checkpoint-streaming="">
-      <ThoughtBlock thought={streaming.thought} streaming />
-      {streaming.feedback && <SafeMarkdown>{streaming.feedback}</SafeMarkdown>}
-      <p
-        role="status"
-        className="animate-pulse text-xs text-[var(--qiandu-muted)]"
-      >
-        {streaming.status || '正在生成…'}
-      </p>
-      <button
-        type="button"
-        className={link}
-        onClick={() => controller.cancelSubmit?.()}
-      >
-        停止生成
-      </button>
-    </div>
+    <CompanionStreamingCard
+      thought={streaming.thought}
+      feedback={streaming.feedback}
+      status={streaming.status}
+      onCancel={() => controller.cancelSubmit?.()}
+    />
   ) : null;
   return (
     <section
@@ -363,9 +355,7 @@ export function CheckpointPanel({
       )}
       {!renderThread && phase === 'pending' && pendingVerdict && (
         <>
-          <p className="whitespace-pre-wrap text-[var(--qiandu-muted)]">
-            我的回答 · {draftAnswerText}
-          </p>
+          <CompanionUserBubble label="我的回答" content={draftAnswerText} />
           <CheckpointVerdictConfirm
             key={pendingVerdict.eventId}
             bookId={controller.bookId}

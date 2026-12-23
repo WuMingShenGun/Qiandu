@@ -35,3 +35,21 @@ The rejected option above embedded a second local backend inside an Electron app
 - `apps/server` retains zero Electron dependencies and zero `isElectron` checks. It remains pure Node and runs standalone without the desktop shell.
 - Every existing rule enforced by `scripts/check-architecture.ts` remains 100% in force and unrelaxed for `apps/web`, `packages/shared`, and `apps/server`; adding a desktop shell package must not weaken or bypass any static architecture gate.
 - Shared business logic, contracts, and persistence stay in the server and shared packages and are reached exclusively through the loopback HTTP/SSE API, never reimplemented in the shell.
+
+## Amendment 2: Minimal Chinese Native Menu and In-Place Portable Self-Updater
+
+Trial Feedback Round 5 adds an in-place portable self-updater and a minimal Chinese native menu bar to the Windows desktop shell (`apps/desktop`). This amendment supersedes the earlier omission of shell auto-update in Amendment 1 while keeping system tray residency, file association, and NSIS/MSI installers out of scope.
+
+### Additional Permitted Desktop Shell Responsibilities
+
+- Present a minimal Chinese native menu bar (`帮助 → 检查更新 / 重启并安装 vX.Y.Z`, `打开数据目录`, `关于潜读（vX.Y.Z）`) and shell-owned update dialogs/progress UI (discovery prompt, download progress with cancel, restart confirmation) without adding Electron UI branches to the Web app.
+- Check GitHub Releases stable manifests (`latest-win-x64.json`, ignoring draft and prerelease entries), download the portable `.zip` with system/environment proxy support, precheck install-directory write permissions, and verify SHA-256 integrity before staging.
+- Stage downloaded archives, extracted files, and rollback backups exclusively under same-volume `<exeDir>/data/updater/`, launch an external helper after graceful main-process and server shutdown to replace all program files except `<exeDir>/data/`, hard-forbid touching business data under `<exeDir>/data/`, automatically roll back on failure, and clean up staging artifacts after the updated version starts cleanly.
+- Persist updater-only preferences (such as skipped version) inside `<exeDir>/data/updater/`, never mixing them into server business tables or changing HTTP/SSE contracts.
+
+### Unchanged Boundaries (100% Unrelaxed)
+
+- `apps/web` remains strictly pure Web: zero Node built-in, Electron, or native database imports, and zero `isElectron` branches, `window.electron` references, or updater UI inside Web business pages.
+- `packages/shared` remains strictly pure TypeScript contracts and types with zero Node or Electron dependencies.
+- `apps/server` retains zero Electron dependencies, zero `isElectron` checks, and zero auto-update endpoints; it remains pure Node and runs identically standalone.
+- Every static architecture check in `scripts/check-architecture.ts` remains 100% in force and unrelaxed across `apps/web`, `packages/shared`, and `apps/server`.

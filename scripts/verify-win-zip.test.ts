@@ -1,9 +1,11 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -531,5 +533,78 @@ describe('Windows portable zip completeness smoke verifier', () => {
     expect(invalidRun.stderr).toContain('FAILED');
     expect(invalidRun.stderr).toContain('Missing required executable');
     expect(invalidRun.stderr).toContain('Qiandu.exe');
+  });
+
+  it('CLI verifies sibling latest-win-x64.json when --manifest is passed', () => {
+    const cliPath = join(repoRoot, 'scripts', 'verify-win-zip.ts');
+    const validZip = writeTempZip(baseEntries());
+    const zipBytes = readFileSync(validZip);
+    const zipSha = createHash('sha256').update(zipBytes).digest('hex');
+    const zipDir = makeTempDir('qiandu-win-manifest-');
+    const manifestPath = join(zipDir, 'latest-win-x64.json');
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        version: '0.1.0',
+        tag: 'v0.1.0',
+        assetName: 'Qiandu-test.zip',
+        sha256: zipSha,
+        size: statSync(validZip).size,
+        releaseNotes: 'notes',
+        publishedAt: '2026-12-23T09:30:00.000Z',
+      }),
+    );
+
+    const validRun = spawnSync(
+      process.execPath,
+      [
+        cliPath,
+        validZip,
+        '--manifest',
+        manifestPath,
+        '--expected-version',
+        '0.1.0',
+        '--expected-tag',
+        'v0.1.0',
+      ],
+      { cwd: repoRoot, encoding: 'utf8' },
+    );
+    expect(validRun.status).toBe(0);
+    expect(validRun.stdout).toContain('manifest');
+
+    const badTagRun = spawnSync(
+      process.execPath,
+      [
+        cliPath,
+        validZip,
+        '--manifest',
+        manifestPath,
+        '--expected-tag',
+        'v0.2.0',
+      ],
+      { cwd: repoRoot, encoding: 'utf8' },
+    );
+    expect(badTagRun.status).toBe(1);
+    expect(badTagRun.stderr).toContain('does not match expected tag');
+
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        version: '0.1.0',
+        tag: 'v0.1.0',
+        assetName: 'Qiandu-test.zip',
+        sha256: 'f'.repeat(64),
+        size: statSync(validZip).size,
+        releaseNotes: 'notes',
+        publishedAt: '2026-12-23T09:30:00.000Z',
+      }),
+    );
+    const badShaRun = spawnSync(
+      process.execPath,
+      [cliPath, validZip, '--manifest', manifestPath],
+      { cwd: repoRoot, encoding: 'utf8' },
+    );
+    expect(badShaRun.status).toBe(1);
+    expect(badShaRun.stderr).toContain('sha256');
   });
 });
