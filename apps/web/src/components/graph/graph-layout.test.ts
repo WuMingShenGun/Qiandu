@@ -584,3 +584,36 @@ it('orders chapter clusters by earliest anchor ascending even when clusterSeq is
     .map((node) => node.id);
   expect(ordered).toEqual(['c_early', 'c_mid', 'c_late']);
 });
+
+it('orders anchored clusters strictly before unanchored clusters for transitive sorting', () => {
+  const makeAnchor = (physicalPage: number) => ({
+    kind: 'quote' as const,
+    physicalPage,
+    printedPage: String(physicalPage),
+    layerType: 'native' as const,
+    startOffset: 0,
+    endOffset: 5,
+    quote: 'q',
+    contextBefore: '',
+    contextAfter: '',
+  });
+  const base = sampleGraph();
+  const cNoAnchor = { ...cluster('c_none', 'ch1', 0, ['o1']), anchors: [] };
+  const cAnchoredLate = {
+    ...cluster('c_late', 'ch1', 2, ['o2']),
+    anchors: [makeAnchor(5)],
+  };
+  const cAnchoredEarly = {
+    ...cluster('c_early', 'ch1', 1, ['o3']),
+    anchors: [makeAnchor(1)],
+  };
+  const layout = layoutGraphTree({
+    ...base,
+    clusters: [cNoAnchor, cAnchoredLate, cAnchoredEarly],
+  });
+  const ordered = layout.nodes
+    .filter((node) => node.kind === 'cluster')
+    .sort((left, right) => left.y - right.y)
+    .map((node) => node.id);
+  expect(ordered).toEqual(['c_early', 'c_late', 'c_none']);
+});

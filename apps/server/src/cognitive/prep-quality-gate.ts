@@ -352,7 +352,8 @@ export async function qualityGate(options: {
         (question.questionType !== 'pre_reading' ||
           verdict.guessableBeforeReading === true),
       );
-      if (hardPass && (verdict!.textAnswerable || retry)) passed.push(question);
+      if (verdict && hardPass && (verdict.textAnswerable || retry))
+        passed.push(question);
       else if (!retry)
         failures.push({
           ...selected.get(questionKey)!,

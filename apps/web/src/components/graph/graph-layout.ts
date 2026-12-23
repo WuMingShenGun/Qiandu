@@ -251,6 +251,10 @@ function compareGraphClusters(a: GraphCluster, b: GraphCluster) {
       left.end.endOffset - right.end.endOffset ||
       Number(b.importance ?? 0) - Number(a.importance ?? 0);
     if (diff !== 0) return diff;
+  } else if (left) {
+    return -1;
+  } else if (right) {
+    return 1;
   }
   return (
     Number(a.clusterSeq ?? 0) - Number(b.clusterSeq ?? 0) ||

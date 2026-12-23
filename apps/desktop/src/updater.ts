@@ -65,6 +65,11 @@ interface StagedUpdateRecord {
   readonly stagedAt: string;
 }
 
+export interface DesktopProgressWindowOptions {
+  readonly title: string;
+  readonly version: string;
+}
+
 interface DesktopUpdaterOptions {
   readonly currentVersion: string;
   readonly portableRoot: string;
@@ -75,7 +80,9 @@ interface DesktopUpdaterOptions {
   readonly fetchImpl: typeof fetch;
   readonly showMessageBox: (options: DesktopMessageBoxOptions) => Promise<number>;
   readonly openExternal: (url: string) => Promise<void> | void;
-  readonly createProgressWindow?: (title: string) => DesktopProgressWindow;
+  readonly createProgressWindow?: (
+    options: DesktopProgressWindowOptions,
+  ) => DesktopProgressWindow;
   readonly onStagedVersionChanged?: (version: string | undefined) => void;
   readonly requestInstallRestart: () => void;
 }
@@ -119,6 +126,9 @@ export class DesktopUpdater {
   private staged: StagedUpdateRecord | null = null;
   private pendingInstall = false;
   private activeAbortController: AbortController | null = null;
+  private activeCheckPromise: Promise<void> | null = null;
+  private activeCheckManual = false;
+  private activeCheckPrompted = false;
   private busy = false;
   private closePromptShown = false;
 
@@ -238,10 +248,12 @@ export class DesktopUpdater {
       this.updaterDir,
       this.options.currentVersion,
     );
-    if (result.cleaned) {
+    if (result.cleaned || result.rollbackError !== undefined) {
       this.staged = null;
       this.options.onStagedVersionChanged?.(undefined);
-      this.log('INFO', 'cleaned up historical updater staging and backup files');
+      if (result.cleaned) {
+        this.log('INFO', 'cleaned up historical updater staging and backup files');
+      }
     }
     if (result.rollbackError) {
       this.log(
@@ -263,7 +275,7 @@ export class DesktopUpdater {
     if (this.staged !== null || this.busy) {
       return;
     }
-    await this.runCheck({ manual: false });
+    await this.startCheck({ manual: false });
   }
 
   async checkManually(): Promise<void> {
@@ -272,9 +284,36 @@ export class DesktopUpdater {
       return;
     }
     if (this.busy) {
-      return;
+      if (this.activeCheckManual) {
+        return;
+      }
+      const inFlight = this.activeCheckPromise;
+      const inFlightPrompted = () => this.activeCheckPrompted;
+      if (inFlight) {
+        await inFlight;
+      }
+      if (this.staged !== null) {
+        await this.promptInstallStaged();
+        return;
+      }
+      if (inFlightPrompted() || this.busy) {
+        return;
+      }
     }
-    await this.runCheck({ manual: true });
+    await this.startCheck({ manual: true });
+  }
+
+  private startCheck(input: { readonly manual: boolean }): Promise<void> {
+    this.activeCheckManual = input.manual;
+    this.activeCheckPrompted = false;
+    const promise = this.runCheck(input).finally(() => {
+      if (this.activeCheckPromise === promise) {
+        this.activeCheckPromise = null;
+        this.activeCheckManual = false;
+      }
+    });
+    this.activeCheckPromise = promise;
+    return promise;
   }
 
   private async runCheck(input: { readonly manual: boolean }): Promise<void> {
@@ -318,6 +357,7 @@ export class DesktopUpdater {
         }
       }
 
+      this.activeCheckPrompted = true;
       const choice = await this.options.showMessageBox({
         type: 'info',
         title: `发现新版本 v${manifest.version}`,
@@ -408,9 +448,10 @@ export class DesktopUpdater {
     rmSync(zipPath, { force: true });
 
     let canceled = false;
-    const progressWindow = this.options.createProgressWindow?.(
-      `正在下载潜读 v${manifest.version}`,
-    );
+    const progressWindow = this.options.createProgressWindow?.({
+      title: `正在下载潜读 v${manifest.version}`,
+      version: manifest.version,
+    });
     progressWindow?.onCancel(() => {
       canceled = true;
       abortController.abort();
@@ -522,6 +563,10 @@ export class DesktopUpdater {
 
       rmSync(stagingContainerDir, { recursive: true, force: true });
       extractZipArchive(zipPath, stagingContainerDir);
+      if (canceled || abortController.signal.aborted) {
+        rmSync(stagingContainerDir, { recursive: true, force: true });
+        throw new DOMException('Download canceled', 'AbortError');
+      }
       const stagingRoot = resolveExtractedRoot(stagingContainerDir);
 
       progressWindow?.close();

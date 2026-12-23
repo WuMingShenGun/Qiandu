@@ -127,10 +127,19 @@ export function TierRoutingDefaultsSection({
         const missing =
           missingBoundModelId ?? (selected ? null : catalogModelId);
         const levels = selected?.reasoningLevels ?? REASONING_LEVELS;
+        const sameTierModels = available.filter((model) => model.tier === tier);
+        const hasReadySameTierModel = sameTierModels.some(
+          (model) =>
+            model.providerKind !== 'acp' ||
+            acpAuthStatusByProvider?.[model.providerId] === 'logged_in',
+        );
         const effectiveModel =
           selected ??
-          (catalogModelId === null && !missing
-            ? available.find((model) => model.tier === tier)
+          (catalogModelId === null && !missing && !hasReadySameTierModel
+            ? sameTierModels.find((model) => {
+                const hint = acpAuthHint(model);
+                return hint === '未登录' || hint === '登录已过期';
+              })
             : undefined);
         const selectedAuthHint = acpAuthHint(effectiveModel);
         const showAuthWarning =

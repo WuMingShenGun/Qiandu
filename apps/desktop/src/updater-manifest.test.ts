@@ -238,9 +238,59 @@ describe('updater manifest and version checks', () => {
     ).toBe('http://127.0.0.1:9999/releases');
   });
 
-  it('rejects manifest with path-traversal assetName or invalid sha256', async () => {
-    const baseUrl = await startMockServer((_req, res) => {
+  it('rejects manifest with path-traversal assetName, invalid sha256, or non-positive size', async () => {
+    const baseUrl = await startMockServer((req, res) => {
       res.writeHead(200, { 'content-type': 'application/json' });
+      if (req.url === '/zero-size.json') {
+        res.end(
+          JSON.stringify({
+            version: '0.2.0',
+            tag: 'v0.2.0',
+            assetName: 'Qiandu-0.2.0-win-x64-portable.zip',
+            sha256: SAMPLE_SHA256,
+            size: 0,
+            releaseNotes: '',
+            publishedAt: '2026-12-23T00:00:00.000Z',
+          }),
+        );
+        return;
+      }
+      if (req.url === '/single-release') {
+        res.end(
+          JSON.stringify({
+            tag_name: 'v0.2.0',
+            draft: false,
+            prerelease: false,
+            html_url: 'https://example.com/release/v0.2.0',
+            body: 'single release notes',
+            assets: [
+              {
+                name: 'latest-win-x64.json',
+                browser_download_url: `${baseUrl}/valid-manifest.json`,
+              },
+              {
+                name: 'Qiandu-0.2.0-win-x64-portable.zip',
+                browser_download_url: `${baseUrl}/Qiandu-0.2.0-win-x64-portable.zip`,
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (req.url === '/valid-manifest.json') {
+        res.end(
+          JSON.stringify({
+            version: '0.2.0',
+            tag: 'v0.2.0',
+            assetName: 'Qiandu-0.2.0-win-x64-portable.zip',
+            sha256: SAMPLE_SHA256,
+            size: 123,
+            releaseNotes: '',
+            publishedAt: '2026-12-23T00:00:00.000Z',
+          }),
+        );
+        return;
+      }
       res.end(
         JSON.stringify({
           version: '0.2.0',
@@ -261,6 +311,27 @@ describe('updater manifest and version checks', () => {
         fetchImpl: fetch,
       }),
     ).rejects.toThrow();
+
+    await expect(
+      checkForUpdate({
+        currentVersion: '0.1.0',
+        sourceUrl: `${baseUrl}/zero-size.json`,
+        fetchImpl: fetch,
+      }),
+    ).rejects.toThrow(/大小/);
+
+    const singleRelease = await checkForUpdate({
+      currentVersion: '0.1.0',
+      sourceUrl: `${baseUrl}/single-release`,
+      fetchImpl: fetch,
+    });
+    expect(singleRelease.status).toBe('update-available');
+    if (singleRelease.status === 'update-available') {
+      expect(singleRelease.manifest.releaseNotes).toBe('single release notes');
+      expect(singleRelease.manifest.downloadUrl).toBe(
+        `${baseUrl}/Qiandu-0.2.0-win-x64-portable.zip`,
+      );
+    }
   });
 
   it('detects writable vs read-only install directories before downloading', () => {

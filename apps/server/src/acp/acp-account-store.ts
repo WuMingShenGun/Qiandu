@@ -217,11 +217,15 @@ export function createAcpAccountStore(options: AcpAccountStoreOptions) {
     accountId: string,
     status: AcpAuthStatus,
     accountLabel?: string | null,
+    shouldUpdate?: (current: AcpAccountRow) => boolean,
   ): AcpAccountRow | null {
     return withImmediateTransaction(db, () => {
       const existing = getAccountRow(providerId, accountId);
       if (!existing) {
         return null;
+      }
+      if (shouldUpdate && !shouldUpdate(existing)) {
+        return existing;
       }
       const nowIso = clock.toIsoString();
       const nextLabel =

@@ -21,6 +21,7 @@ import {
 import type {
   DesktopMessageBoxOptions,
   DesktopProgressWindow,
+  DesktopProgressWindowOptions,
 } from './updater.ts';
 
 let activeMainWindow: BrowserWindow | null = null;
@@ -94,7 +95,10 @@ function createMainWindowAdapter(): DesktopWindow {
   };
 }
 
-function createProgressWindowAdapter(title: string): DesktopProgressWindow {
+function createProgressWindowAdapter({
+  title,
+  version,
+}: DesktopProgressWindowOptions): DesktopProgressWindow {
   const win = new BrowserWindow({
     width: 440,
     height: 230,
@@ -115,8 +119,6 @@ function createProgressWindowAdapter(title: string): DesktopProgressWindow {
     },
   });
 
-  const versionMatch = /v?([0-9]+\.[0-9]+\.[0-9]+[^\s]*)/.exec(title);
-  const version = versionMatch?.[1] ?? '';
   let cancelListener: (() => void) | null = null;
   let closingProgrammatically = false;
   let lastRenderAt = 0;

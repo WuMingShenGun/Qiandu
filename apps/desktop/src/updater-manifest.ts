@@ -217,9 +217,8 @@ function parseManifestObject(
   const size = record.size;
   if (
     typeof size !== 'number' ||
-    !Number.isFinite(size) ||
-    !Number.isInteger(size) ||
-    size < 0
+    !Number.isSafeInteger(size) ||
+    size <= 0
   ) {
     throw new Error('更新清单文件大小字段无效。');
   }
@@ -339,6 +338,41 @@ async function fetchJsonWithTimeout(
   return response.json();
 }
 
+async function resolveReleaseManifest(
+  release: GitHubReleaseRecord,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal,
+): Promise<ResolvedUpdateManifest> {
+  const manifestUrl = findAssetUrl(release, UPDATE_MANIFEST_FILENAME);
+  if (!manifestUrl) {
+    throw new Error(`正式版本缺少更新清单 ${UPDATE_MANIFEST_FILENAME}。`);
+  }
+  const rawManifest = await fetchJsonWithTimeout(
+    assertHttpUrl(manifestUrl, '更新清单地址'),
+    fetchImpl,
+    signal,
+  );
+  const releasePageUrl =
+    typeof release.html_url === 'string' && release.html_url.trim().length > 0
+      ? release.html_url.trim()
+      : DEFAULT_RELEASES_PAGE_URL;
+  const releaseBody = typeof release.body === 'string' ? release.body : '';
+  const tempName =
+    typeof (rawManifest as Record<string, unknown> | null)?.assetName ===
+    'string'
+      ? ((rawManifest as Record<string, unknown>).assetName as string).trim()
+      : '';
+  const explicitDownloadUrl =
+    tempName.length > 0 ? findAssetUrl(release, tempName) : undefined;
+  return parseManifestObject(
+    rawManifest,
+    manifestUrl,
+    releasePageUrl,
+    releaseBody,
+    explicitDownloadUrl,
+  );
+}
+
 export async function checkForUpdate(input: {
   readonly currentVersion: string;
   readonly sourceUrl: string;
@@ -361,33 +395,10 @@ export async function checkForUpdate(input: {
         latestVersion: input.currentVersion.replace(/^v/i, ''),
       };
     }
-    const manifestUrl = findAssetUrl(release, UPDATE_MANIFEST_FILENAME);
-    if (!manifestUrl) {
-      throw new Error(`正式版本缺少更新清单 ${UPDATE_MANIFEST_FILENAME}。`);
-    }
-    const rawManifest = await fetchJsonWithTimeout(
-      assertHttpUrl(manifestUrl, '更新清单地址'),
+    manifest = await resolveReleaseManifest(
+      release,
       input.fetchImpl,
       input.signal,
-    );
-    const releasePageUrl =
-      typeof release.html_url === 'string' && release.html_url.trim().length > 0
-        ? release.html_url.trim()
-        : DEFAULT_RELEASES_PAGE_URL;
-    const releaseBody = typeof release.body === 'string' ? release.body : '';
-    const tempName =
-      typeof (rawManifest as Record<string, unknown> | null)?.assetName ===
-      'string'
-        ? ((rawManifest as Record<string, unknown>).assetName as string).trim()
-        : '';
-    const explicitDownloadUrl =
-      tempName.length > 0 ? findAssetUrl(release, tempName) : undefined;
-    manifest = parseManifestObject(
-      rawManifest,
-      manifestUrl,
-      releasePageUrl,
-      releaseBody,
-      explicitDownloadUrl,
     );
   } else if (isGitHubReleaseObject(payload)) {
     if (payload.draft === true || payload.prerelease === true) {
@@ -396,33 +407,10 @@ export async function checkForUpdate(input: {
         latestVersion: input.currentVersion.replace(/^v/i, ''),
       };
     }
-    const manifestUrl = findAssetUrl(payload, UPDATE_MANIFEST_FILENAME);
-    if (!manifestUrl) {
-      throw new Error(`正式版本缺少更新清单 ${UPDATE_MANIFEST_FILENAME}。`);
-    }
-    const rawManifest = await fetchJsonWithTimeout(
-      assertHttpUrl(manifestUrl, '更新清单地址'),
+    manifest = await resolveReleaseManifest(
+      payload,
       input.fetchImpl,
       input.signal,
-    );
-    const releasePageUrl =
-      typeof payload.html_url === 'string' && payload.html_url.trim().length > 0
-        ? payload.html_url.trim()
-        : DEFAULT_RELEASES_PAGE_URL;
-    const releaseBody = typeof payload.body === 'string' ? payload.body : '';
-    const tempName =
-      typeof (rawManifest as Record<string, unknown> | null)?.assetName ===
-      'string'
-        ? ((rawManifest as Record<string, unknown>).assetName as string).trim()
-        : '';
-    const explicitDownloadUrl =
-      tempName.length > 0 ? findAssetUrl(payload, tempName) : undefined;
-    manifest = parseManifestObject(
-      rawManifest,
-      manifestUrl,
-      releasePageUrl,
-      releaseBody,
-      explicitDownloadUrl,
     );
   } else {
     manifest = parseManifestObject(

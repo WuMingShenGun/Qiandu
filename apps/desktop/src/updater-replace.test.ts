@@ -331,7 +331,138 @@ describe('updater archive extraction and in-place replace helper', () => {
     expect(script).toContain('Assert-NotDataPath');
     expect(script).toContain('pending-cleanup.json');
     expect(script).toContain('last-error.json');
+    expect(script).toContain('UTF8Encoding]::new($false)');
+    expect(script).not.toContain('Set-Content -Path $pendingCleanupPath');
+    expect(script).not.toContain('Set-Content -Path $lastErrorPath');
     expect(script).toContain('Start-Process');
     expect(script).toContain('catch');
+  });
+
+  it('escapes Unicode smart single quotes in PowerShell single-quoted paths', () => {
+    const exeDir = makeTempDir('qiandu-smart-quote-');
+    const pathWithSmartQuotes = join(exeDir, 'Reader\u2019s\u2018Book\u201A\u201B');
+    const dataDir = join(pathWithSmartQuotes, 'data');
+    const updaterDir = join(dataDir, 'updater');
+    const stagingDir = join(updaterDir, 'staging', '0.2.0');
+    mkdirSync(stagingDir, { recursive: true });
+
+    const helper = materializeReplaceHelper({
+      platform: 'win32',
+      exeDir: pathWithSmartQuotes,
+      dataDir,
+      updaterDir,
+      stagingRoot: stagingDir,
+      stagingContainerDir: stagingDir,
+      exePath: join(pathWithSmartQuotes, 'Qiandu.exe'),
+      parentPid: 12345,
+      fromVersion: '0.1.0',
+      toVersion: '0.2.0',
+    });
+
+    const script = readFileSync(helper.scriptPath).subarray(3).toString('utf8');
+    expect(script).toContain("Reader\u2019\u2019s\u2018\u2018Book\u201A\u201A\u201B\u201B");
+  });
+
+  it('parses UTF-8 BOM-prefixed last-error.json and cleans staged artifacts, backups, and failed-new on rollback while keeping state.json and updater.log', () => {
+    const fixture = createPortableFixture();
+    const downloadsDir = join(fixture.updaterDir, 'downloads');
+    const stagingDir = join(fixture.updaterDir, 'staging', '0.2.0');
+    const backupDir = join(fixture.updaterDir, 'backup-123');
+    const failedNewDir = join(fixture.updaterDir, 'failed-new-123');
+    mkdirSync(downloadsDir, { recursive: true });
+    mkdirSync(stagingDir, { recursive: true });
+    mkdirSync(backupDir, { recursive: true });
+    mkdirSync(failedNewDir, { recursive: true });
+    writeFileSync(join(fixture.updaterDir, 'staged.json'), '{"version":"0.2.0"}');
+    writeFileSync(join(fixture.updaterDir, 'apply-update.ps1'), 'script');
+    writeFileSync(join(fixture.updaterDir, 'updater.log'), 'rollback log\n');
+    const bomErrorJson = JSON.stringify({
+      fromVersion: '0.1.0',
+      toVersion: '0.2.0',
+      message: 'File locked by antivirus',
+      logPath: join(fixture.updaterDir, 'updater.log'),
+      timestamp: '2026-12-23T00:00:00.000Z',
+    });
+    writeFileSync(
+      join(fixture.updaterDir, 'last-error.json'),
+      Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(bomErrorJson, 'utf8')]),
+    );
+
+    const startup = cleanupUpdaterArtifactsAfterStartup(
+      fixture.updaterDir,
+      '0.1.0',
+    );
+    expect(startup.cleaned).toBe(true);
+    expect(startup.rollbackError?.toVersion).toBe('0.2.0');
+    expect(startup.rollbackError?.message).toBe('File locked by antivirus');
+    expect(existsSync(join(fixture.updaterDir, 'last-error.json'))).toBe(false);
+    expect(existsSync(join(fixture.updaterDir, 'staged.json'))).toBe(false);
+    expect(existsSync(join(fixture.updaterDir, 'staging'))).toBe(false);
+    expect(existsSync(downloadsDir)).toBe(false);
+    expect(existsSync(backupDir)).toBe(false);
+    expect(existsSync(failedNewDir)).toBe(false);
+    expect(existsSync(join(fixture.updaterDir, 'apply-update.ps1'))).toBe(false);
+    // state.json and updater.log must survive.
+    expect(
+      JSON.parse(readFileSync(join(fixture.updaterDir, 'state.json'), 'utf8')),
+    ).toEqual({ skippedVersion: '0.1.9' });
+    expect(existsSync(join(fixture.updaterDir, 'updater.log'))).toBe(true);
+  });
+
+  it('preserves backup-* and pending-cleanup.json when currentVersion does not match pending-cleanup toVersion', () => {
+    const fixture = createPortableFixture();
+    const backupDir = join(fixture.updaterDir, 'backup-456');
+    mkdirSync(backupDir, { recursive: true });
+    writeFileSync(join(backupDir, 'Qiandu.exe'), 'OLD_EXE');
+    const bomCleanup = JSON.stringify({
+      fromVersion: '0.1.0',
+      toVersion: '0.2.0',
+      backupDir,
+      stagingContainerDir: join(fixture.updaterDir, 'staging', '0.2.0'),
+      completedAt: '2026-12-23T00:00:00.000Z',
+    });
+    writeFileSync(
+      join(fixture.updaterDir, 'pending-cleanup.json'),
+      Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(bomCleanup, 'utf8')]),
+    );
+
+    // Still running old 0.1.0: must NOT delete backup-*.
+    const mismatch = cleanupUpdaterArtifactsAfterStartup(
+      fixture.updaterDir,
+      '0.1.0',
+    );
+    expect(mismatch.cleaned).toBe(false);
+    expect(existsSync(backupDir)).toBe(true);
+    expect(existsSync(join(fixture.updaterDir, 'pending-cleanup.json'))).toBe(true);
+
+    // Once 0.2.0 actually starts (even with leading v): cleans up backup-*.
+    const matched = cleanupUpdaterArtifactsAfterStartup(
+      fixture.updaterDir,
+      'v0.2.0',
+    );
+    expect(matched.cleaned).toBe(true);
+    expect(existsSync(backupDir)).toBe(false);
+    expect(existsSync(join(fixture.updaterDir, 'pending-cleanup.json'))).toBe(false);
+  });
+
+  it('fails promptly on EPERM instead of spinning 30s in POSIX waitForParentExit script', () => {
+    const fixture = createPortableFixture();
+    const stagingDir = join(fixture.updaterDir, 'staging', '0.2.0');
+    mkdirSync(stagingDir, { recursive: true });
+    const helper = materializeReplaceHelper({
+      platform: 'linux',
+      exeDir: fixture.exeDir,
+      dataDir: fixture.dataDir,
+      updaterDir: fixture.updaterDir,
+      stagingRoot: stagingDir,
+      stagingContainerDir: stagingDir,
+      exePath: join(fixture.exeDir, 'Qiandu.exe'),
+      parentPid: 99999,
+      fromVersion: '0.1.0',
+      toVersion: '0.2.0',
+      skipRelaunch: true,
+    });
+    const script = readFileSync(helper.scriptPath, 'utf8');
+    expect(script).toContain("err.code === 'EPERM'");
   });
 });

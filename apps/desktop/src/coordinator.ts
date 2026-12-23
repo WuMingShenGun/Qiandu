@@ -24,7 +24,9 @@ import {
   DesktopUpdater,
   type DesktopMessageBoxOptions,
   type DesktopProgressWindow,
+  type DesktopProgressWindowOptions,
 } from './updater.ts';
+import type { MaterializedReplaceHelper } from './updater-replace.ts';
 
 const DEFAULT_READY_TIMEOUT_MS = 30_000;
 const DEFAULT_HEALTH_TIMEOUT_MS = 10_000;
@@ -72,7 +74,9 @@ export interface DesktopHost {
   showMessageBox?(options: DesktopMessageBoxOptions): Promise<number>;
   openPath?(path: string): Promise<string> | string;
   setApplicationMenu?(template: readonly DesktopMenuItem[]): void;
-  createProgressWindow?(title: string): DesktopProgressWindow;
+  createProgressWindow?(
+    options: DesktopProgressWindowOptions,
+  ): DesktopProgressWindow;
   openExternal(url: string): Promise<void> | void;
   quit(): void;
   exit(code: number): void;
@@ -584,6 +588,7 @@ class DesktopController implements DesktopAppController {
   private readonly forceKillWaitMs: number;
   private readonly logger: DesktopLogger;
   private updater: DesktopUpdater | null = null;
+  private readonly backgroundTasks = new Set<Promise<void>>();
   private closingFromPrompt = false;
   private window: DesktopWindow | null = null;
   private appOrigin: string | null = null;
@@ -648,6 +653,21 @@ class DesktopController implements DesktopAppController {
     this.updater = updater;
   }
 
+  trackBackgroundTask(promise: Promise<unknown>, label: string): void {
+    const tracked = promise.then(
+      () => undefined,
+      (error: unknown) => {
+        this.logger.warn(
+          `[desktop] background task "${label}" failed: ${describeError(error)}`,
+        );
+      },
+    );
+    this.backgroundTasks.add(tracked);
+    void tracked.finally(() => {
+      this.backgroundTasks.delete(tracked);
+    });
+  }
+
   attachWindow(window: DesktopWindow): void {
     this.window = window;
     window.onWillNavigate((url) => this.handleWillNavigate(url));
@@ -664,12 +684,15 @@ class DesktopController implements DesktopAppController {
         return;
       }
       event.preventDefault();
-      void this.updater.promptOnCloseIfStaged().then((decision) => {
-        if (decision === 'allow-close') {
-          this.closingFromPrompt = true;
-          void this.quit();
-        }
-      });
+      this.trackBackgroundTask(
+        this.updater.promptOnCloseIfStaged().then((decision) => {
+          if (decision === 'allow-close') {
+            this.closingFromPrompt = true;
+            void this.quit();
+          }
+        }),
+        'promptOnCloseIfStaged',
+      );
     });
     window.onClosed(() => {
       void this.quit();
@@ -1079,6 +1102,9 @@ class DesktopController implements DesktopAppController {
     }
     this.quitPromise = (async (): Promise<DesktopExitOutcome> => {
       this.updater?.abortActive();
+      if (this.backgroundTasks.size > 0) {
+        await Promise.allSettled([...this.backgroundTasks]);
+      }
       let stopInfo: BackendStopInfo = {
         code: null,
         signal: null,
@@ -1091,7 +1117,14 @@ class DesktopController implements DesktopAppController {
           `[desktop] error while stopping backend: ${describeError(error)}`,
         );
       }
-      const pendingHelper = this.updater?.preparePendingInstallHelper() ?? null;
+      let pendingHelper: MaterializedReplaceHelper | null = null;
+      try {
+        pendingHelper = this.updater?.preparePendingInstallHelper() ?? null;
+      } catch (error) {
+        this.logger.error(
+          `[desktop] failed to prepare pending install helper: ${describeError(error)}`,
+        );
+      }
       if (pendingHelper !== null) {
         this.updater?.launchPreparedHelper(pendingHelper);
       }
@@ -1188,7 +1221,10 @@ export async function startDesktopApp(
       stagedVersion: updater?.getStagedVersion(),
       onCheckOrInstallUpdate: () => {
         if (updater) {
-          void updater.checkManually();
+          controller.trackBackgroundTask(
+            updater.checkManually(),
+            'manual update check',
+          );
         }
       },
       onOpenDataDir: () => {
@@ -1204,14 +1240,20 @@ export async function startDesktopApp(
       },
       onShowAbout: () => {
         if (host.showMessageBox) {
-          void host.showMessageBox({
-            type: 'info',
-            title: '关于潜读',
-            message: `潜读（Qiandu）v${appVersion.replace(/^v/i, '')}`,
-            detail: `本地数据目录：${paths.dataDir}\n\n所有书籍、笔记、AI 配置与复习记录均保存在程序同级的 data 目录中。`,
-            buttons: ['确定'],
-            defaultId: 0,
-          });
+          void host
+            .showMessageBox({
+              type: 'info',
+              title: '关于潜读',
+              message: `潜读（Qiandu）v${appVersion.replace(/^v/i, '')}`,
+              detail: `本地数据目录：${paths.dataDir}\n\n所有书籍、笔记、AI 配置与复习记录均保存在程序同级的 data 目录中。`,
+              buttons: ['确定'],
+              defaultId: 0,
+            })
+            .catch((error: unknown) => {
+              logger.warn(
+                `[desktop] failed to show about dialog: ${describeError(error)}`,
+              );
+            });
         }
       },
     });
@@ -1231,8 +1273,9 @@ export async function startDesktopApp(
       openExternal: (url) => host.openExternal(url),
       ...(host.createProgressWindow
         ? {
-            createProgressWindow: (title: string) =>
-              host.createProgressWindow!(title),
+            createProgressWindow: (
+              progressOptions: DesktopProgressWindowOptions,
+            ) => host.createProgressWindow!(progressOptions),
           }
         : {}),
       onStagedVersionChanged: () => {
@@ -1261,7 +1304,10 @@ export async function startDesktopApp(
     controller.markReady();
     logger.info(`[desktop] loaded UI at ${backend.url}`);
     if (updater) {
-      void updater.checkOnStartup();
+      controller.trackBackgroundTask(
+        updater.checkOnStartup(),
+        'startup update check',
+      );
     }
     return { status: 'running', paths, app: controller };
   } catch (error) {

@@ -1367,4 +1367,77 @@ describe('desktop startup coordinator', () => {
     const outcome = await result.app.quit();
     expect(outcome.appExitCode).toBe(0);
   }, 15_000);
+
+  it('aborts and awaits an in-flight startup update check before quitting', async () => {
+    const portableRoot = makeTempDir('qiandu-desktop-quit-updater-');
+    const serverPath = ensureCompiledServer();
+    const paths = pathsWithServerEntry(portableRoot, serverPath);
+
+    let checkStarted = false;
+    let checkAborted = false;
+    const updateServer = createHttpServer((req, res) => {
+      checkStarted = true;
+      req.on('close', () => {
+        checkAborted = true;
+        res.destroy();
+      });
+    });
+    await new Promise<void>((resolveListen, rejectListen) => {
+      updateServer.once('error', rejectListen);
+      updateServer.listen(0, '127.0.0.1', () => resolveListen());
+    });
+    const updatePort = (updateServer.address() as AddressInfo).port;
+    closers.push(
+      () =>
+        new Promise<void>((resolveClose) => {
+          updateServer.close(() => resolveClose());
+          updateServer.closeAllConnections?.();
+        }),
+    );
+
+    const baseHost = new FakeHost({
+      portableRootOverride: portableRoot,
+      env: cleanEnv({
+        QIANDU_UPDATE_URL: `http://127.0.0.1:${updatePort}/latest-win-x64.json`,
+      }),
+    });
+    const host: DesktopHost = {
+      isPackaged: baseHost.isPackaged,
+      execPath: baseHost.execPath,
+      platform: baseHost.platform,
+      env: baseHost.env,
+      devRepoRoot: baseHost.devRepoRoot,
+      portableRootOverride: baseHost.portableRootOverride,
+      appVersion: '0.1.0',
+      updateFetchImpl: fetch,
+      setPath: (name, path) => baseHost.setPath(name, path),
+      requestSingleInstanceLock: () => baseHost.requestSingleInstanceLock(),
+      onSecondInstance: (listener) => baseHost.onSecondInstance(listener),
+      whenReady: () => baseHost.whenReady(),
+      onWindowAllClosed: (listener) => baseHost.onWindowAllClosed(listener),
+      onBeforeQuit: (listener) => baseHost.onBeforeQuit(listener),
+      createMainWindow: () => baseHost.createMainWindow(),
+      showMessageBox: async () => 0,
+      openExternal: (url) => baseHost.openExternal(url),
+      quit: () => baseHost.quit(),
+      exit: (code) => baseHost.exit(code),
+    };
+
+    const result = await startDesktopApp(host, {
+      paths,
+      preferredPort: 0,
+      readyTimeoutMs: 10_000,
+      healthTimeoutMs: 5_000,
+    });
+    expect(result.status).toBe('running');
+    if (result.status !== 'running') {
+      throw new Error(`expected running, got ${result.status}`);
+    }
+    track(result.app);
+
+    expect(await waitUntil(() => checkStarted, 3_000)).toBe(true);
+    const outcome = await result.app.quit();
+    expect(outcome.appExitCode).toBe(0);
+    expect(await waitUntil(() => checkAborted, 2_000)).toBe(true);
+  }, 15_000);
 });

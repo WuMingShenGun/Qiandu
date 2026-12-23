@@ -78,6 +78,7 @@ afterEach(async () => {
 interface FakeUi {
   readonly dialogs: DesktopMessageBoxOptions[];
   readonly openedUrls: string[];
+  readonly progressWindowOptions: Array<{ title: string; version: string }>;
   readonly progressUpdates: Array<{
     receivedBytes: number;
     totalBytes: number;
@@ -89,7 +90,15 @@ interface FakeUi {
   readonly installRequests: number[];
   readonly createUpdater: (
     sourceUrl: string,
-    opts?: { portableRoot?: string; currentVersion?: string },
+    opts?: {
+      portableRoot?: string;
+      currentVersion?: string;
+      onProgressUpdate?: (progress: {
+        receivedBytes: number;
+        totalBytes: number;
+        statusText: string;
+      }) => void;
+    },
   ) => { updater: DesktopUpdater; portableRoot: string; updaterDir: string };
 }
 
@@ -101,6 +110,7 @@ function createFakeUi(
 ): FakeUi {
   const dialogs: DesktopMessageBoxOptions[] = [];
   const openedUrls: string[] = [];
+  const progressWindowOptions: Array<{ title: string; version: string }> = [];
   const progressUpdates: Array<{
     receivedBytes: number;
     totalBytes: number;
@@ -110,12 +120,24 @@ function createFakeUi(
   const installRequests: number[] = [];
   let closed = false;
   let cancelHandler: (() => void) | null = null;
+  let onProgressUpdateHook:
+    | ((progress: {
+        receivedBytes: number;
+        totalBytes: number;
+        statusText: string;
+      }) => void)
+    | undefined;
 
-  const createProgressWindow = (): DesktopProgressWindow => {
+  const createProgressWindow = (options: {
+    readonly title: string;
+    readonly version: string;
+  }): DesktopProgressWindow => {
+    progressWindowOptions.push(options);
     closed = false;
     return {
       updateProgress: (progress) => {
         progressUpdates.push(progress);
+        onProgressUpdateHook?.(progress);
       },
       onCancel: (listener) => {
         cancelHandler = listener;
@@ -129,6 +151,7 @@ function createFakeUi(
   return {
     dialogs,
     openedUrls,
+    progressWindowOptions,
     progressUpdates,
     stagedEvents,
     installRequests,
@@ -137,6 +160,7 @@ function createFakeUi(
       cancelHandler?.();
     },
     createUpdater: (sourceUrl, opts) => {
+      onProgressUpdateHook = opts?.onProgressUpdate;
       const portableRoot =
         opts?.portableRoot ?? makeTempDir('qiandu-updater-root-');
       const dataDir = join(portableRoot, 'data');
@@ -460,8 +484,103 @@ describe('DesktopUpdater coordinator flows', () => {
     // Clicking "重启并安装 v0.2.0" prepares materialized helper and requests restart.
     await updater.promptInstallStaged();
     expect(ui.installRequests).toHaveLength(1);
+    expect(ui.progressWindowOptions).toEqual([
+      { title: '正在下载潜读 v0.2.0', version: '0.2.0' },
+    ]);
     const prepared = updater.preparePendingInstallHelper();
     expect(prepared).not.toBeNull();
     expect(prepared?.scriptPath.startsWith(updaterDir)).toBe(true);
+  });
+
+  it('does not silently drop checkManually() when a silent startup check is still in flight', async () => {
+    let releaseFirstRequest!: () => void;
+    let firstRequestStarted!: () => void;
+    let hits = 0;
+    const baseUrl = await startServer((_req, res) => {
+      hits += 1;
+      const send = () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            version: '0.1.0',
+            tag: 'v0.1.0',
+            assetName: 'Qiandu-0.1.0-win-x64-portable.zip',
+            sha256: 'a'.repeat(64),
+            size: 100,
+            releaseNotes: '',
+            publishedAt: '2026-12-23T00:00:00.000Z',
+          }),
+        );
+      };
+      if (hits === 1) {
+        firstRequestStarted();
+        new Promise<void>((r) => {
+          releaseFirstRequest = r;
+        }).then(send);
+        return;
+      }
+      send();
+    });
+
+    const started = new Promise<void>((r) => {
+      firstRequestStarted = r;
+    });
+    const ui = createFakeUi(() => 0);
+    const { updater } = ui.createUpdater(`${baseUrl}/latest-win-x64.json`);
+
+    const startupPromise = updater.checkOnStartup();
+    await started;
+    const manualPromise = updater.checkManually();
+    releaseFirstRequest();
+    await Promise.all([startupPromise, manualPromise]);
+
+    expect(ui.dialogs).toHaveLength(1);
+    expect(ui.dialogs[0]?.message).toContain('已是最新版本');
+  });
+
+  it('does not stage or prompt if canceled right before/during zip extraction', async () => {
+    const zip = buildUpdateZip('0.2.0');
+    const baseUrl = await startServer((req, res) => {
+      if (req.url === '/latest-win-x64.json') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            version: '0.2.0',
+            tag: 'v0.2.0',
+            assetName: 'Qiandu-0.2.0-win-x64-portable.zip',
+            sha256: sha256Hex(zip),
+            size: zip.length,
+            releaseNotes: '',
+            publishedAt: '2026-12-23T00:00:00.000Z',
+          }),
+        );
+        return;
+      }
+      res.writeHead(200, {
+        'content-type': 'application/zip',
+        'content-length': String(zip.length),
+      });
+      res.end(zip);
+    });
+
+    const ui = createFakeUi(() => 0);
+    const { updater, updaterDir } = ui.createUpdater(
+      `${baseUrl}/latest-win-x64.json`,
+      {
+        onProgressUpdate: (progress) => {
+          if (progress.statusText.includes('解压')) {
+            ui.cancelProgress();
+          }
+        },
+      },
+    );
+
+    await updater.checkManually();
+    expect(ui.progressClosed()).toBe(true);
+    expect(updater.getStagedVersion()).toBeUndefined();
+    expect(existsSync(join(updaterDir, 'staged.json'))).toBe(false);
+    expect(existsSync(join(updaterDir, 'staging', '0.2.0'))).toBe(false);
+    // Only the initial "发现新版本" dialog, no restart prompt.
+    expect(ui.dialogs).toHaveLength(1);
   });
 });
