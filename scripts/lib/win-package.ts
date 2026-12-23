@@ -373,6 +373,33 @@ export async function stageWindowsResources(
   return { stageDir, popplerSource };
 }
 
+export const UPDATE_MANIFEST_FILENAME = 'latest-win-x64.json';
+
+interface WinUpdateManifest {
+  readonly version: string;
+  readonly tag: string;
+  readonly assetName: string;
+  readonly sha256: string;
+  readonly size: number;
+  readonly releaseNotes: string;
+  readonly publishedAt: string;
+}
+
+interface WriteUpdateManifestOptions {
+  readonly zipPath: string;
+  readonly version: string;
+  readonly tag?: string;
+  readonly sha256?: string;
+  readonly releaseNotes?: string;
+  readonly publishedAt?: string;
+}
+
+interface VerifyUpdateManifestResult {
+  readonly ok: boolean;
+  readonly violations: readonly string[];
+  readonly manifest?: WinUpdateManifest;
+}
+
 export function writeSha256Sums(zipPath: string): {
   readonly checksumsPath: string;
   readonly checksum: string;
@@ -389,6 +416,239 @@ export function writeSha256Sums(zipPath: string): {
     'utf8',
   );
   return { checksumsPath, checksum };
+}
+
+export function writeUpdateManifest(options: WriteUpdateManifestOptions): {
+  readonly manifestPath: string;
+  readonly manifest: WinUpdateManifest;
+} {
+  const resolvedZip = resolve(options.zipPath);
+  if (!existsSync(resolvedZip) || !statSync(resolvedZip).isFile()) {
+    throw new Error(`Packaged zip archive not found: ${resolvedZip}`);
+  }
+  const rawVersion = options.version.trim();
+  if (rawVersion.length === 0) {
+    throw new Error('Update manifest version is empty.');
+  }
+  const validated = assertReleaseTagMatchesVersion(
+    options.tag ?? `v${rawVersion}`,
+    rawVersion,
+  );
+  const publishedAt = options.publishedAt ?? new Date().toISOString();
+  if (Number.isNaN(Date.parse(publishedAt))) {
+    throw new Error(
+      `Invalid publishedAt timestamp for update manifest: "${publishedAt}".`,
+    );
+  }
+  const sha256 = (options.sha256 ?? computeFileSha256(resolvedZip))
+    .trim()
+    .toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(sha256)) {
+    throw new Error(`Invalid SHA-256 digest for update manifest: "${sha256}".`);
+  }
+  const manifest: WinUpdateManifest = {
+    version: validated.version,
+    tag: validated.tag,
+    assetName: basename(resolvedZip),
+    sha256,
+    size: statSync(resolvedZip).size,
+    releaseNotes: options.releaseNotes ?? '',
+    publishedAt,
+  };
+  const manifestPath = join(dirname(resolvedZip), UPDATE_MANIFEST_FILENAME);
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  return { manifestPath, manifest };
+}
+
+export function verifyUpdateManifest(options: {
+  readonly manifestPath: string;
+  readonly zipPath: string;
+  readonly expectedVersion?: string;
+  readonly expectedTag?: string;
+}): VerifyUpdateManifestResult {
+  const resolvedManifest = resolve(options.manifestPath);
+  const resolvedZip = resolve(options.zipPath);
+  const violations: string[] = [];
+
+  if (!existsSync(resolvedZip) || !statSync(resolvedZip).isFile()) {
+    return {
+      ok: false,
+      violations: [`Packaged zip archive not found: ${resolvedZip}`],
+    };
+  }
+  if (!existsSync(resolvedManifest) || !statSync(resolvedManifest).isFile()) {
+    return {
+      ok: false,
+      violations: [`Update manifest not found: ${resolvedManifest}`],
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(resolvedManifest, 'utf8'));
+  } catch (error) {
+    return {
+      ok: false,
+      violations: [
+        `Invalid JSON in update manifest ${resolvedManifest}: ${errorMessage(error)}`,
+      ],
+    };
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return {
+      ok: false,
+      violations: [
+        `Expected a JSON object update manifest at ${resolvedManifest}.`,
+      ],
+    };
+  }
+
+  const record = parsed as Record<string, unknown>;
+  const version =
+    typeof record.version === 'string' ? record.version.trim() : '';
+  const tag = typeof record.tag === 'string' ? record.tag.trim() : '';
+  const assetName =
+    typeof record.assetName === 'string' ? record.assetName : '';
+  const sha256 = typeof record.sha256 === 'string' ? record.sha256.trim() : '';
+  const size = record.size;
+  const releaseNotes = record.releaseNotes;
+  const publishedAt =
+    typeof record.publishedAt === 'string' ? record.publishedAt.trim() : '';
+
+  if (version.length === 0) {
+    violations.push(
+      'Update manifest field "version" must be a non-empty string.',
+    );
+  } else if (
+    options.expectedVersion !== undefined &&
+    version !== options.expectedVersion.trim()
+  ) {
+    violations.push(
+      `Update manifest version "${version}" does not match expected version "${options.expectedVersion.trim()}".`,
+    );
+  }
+
+  if (tag.length === 0) {
+    violations.push('Update manifest field "tag" must be a non-empty string.');
+  } else {
+    if (version.length > 0) {
+      try {
+        assertReleaseTagMatchesVersion(tag, version);
+      } catch (error) {
+        violations.push(
+          `Update manifest tag/version mismatch: ${errorMessage(error)}`,
+        );
+      }
+    }
+    if (
+      options.expectedTag !== undefined &&
+      tag !== options.expectedTag.trim()
+    ) {
+      violations.push(
+        `Update manifest tag "${tag}" does not match expected tag "${options.expectedTag.trim()}".`,
+      );
+    }
+  }
+
+  const actualAssetName = basename(resolvedZip);
+  if (assetName !== actualAssetName) {
+    violations.push(
+      `Update manifest assetName "${assetName}" does not match packaged zip filename "${actualAssetName}".`,
+    );
+  }
+
+  if (!/^[0-9a-f]{64}$/.test(sha256)) {
+    violations.push(
+      `Update manifest field "sha256" must be a 64-character lowercase hex digest (got "${sha256}").`,
+    );
+  } else {
+    const actualSha = computeFileSha256(resolvedZip);
+    if (sha256 !== actualSha) {
+      violations.push(
+        `Update manifest sha256 "${sha256}" does not match actual zip SHA-256 "${actualSha}".`,
+      );
+    }
+  }
+
+  const actualSize = statSync(resolvedZip).size;
+  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0) {
+    violations.push(
+      `Update manifest field "size" must be a positive integer byte count (got ${JSON.stringify(size)}).`,
+    );
+  } else if (size !== actualSize) {
+    violations.push(
+      `Update manifest size ${String(size)} does not match actual zip byte size ${String(actualSize)}.`,
+    );
+  }
+
+  if (typeof releaseNotes !== 'string') {
+    violations.push('Update manifest field "releaseNotes" must be a string.');
+  }
+
+  if (publishedAt.length === 0 || Number.isNaN(Date.parse(publishedAt))) {
+    violations.push(
+      `Update manifest field "publishedAt" must be a valid ISO timestamp (got "${publishedAt}").`,
+    );
+  }
+
+  if (violations.length > 0) {
+    return { ok: false, violations };
+  }
+
+  return {
+    ok: true,
+    violations: [],
+    manifest: {
+      version,
+      tag,
+      assetName,
+      sha256,
+      size: size as number,
+      releaseNotes: releaseNotes as string,
+      publishedAt,
+    },
+  };
+}
+
+export function readDesktopPackageVersion(repoRoot: string): string {
+  const manifestPath = join(
+    resolve(repoRoot),
+    'apps',
+    'desktop',
+    'package.json',
+  );
+  const manifest = readPackageManifest(manifestPath);
+  const version = manifest.version?.trim();
+  if (version === undefined || version.length === 0) {
+    throw new Error(`Missing "version" field in ${manifestPath}.`);
+  }
+  return version;
+}
+
+export function assertReleaseTagMatchesVersion(
+  releaseTag: string,
+  packageVersion: string,
+): { readonly version: string; readonly tag: string } {
+  const normalizedVersion = packageVersion.trim();
+  if (normalizedVersion.length === 0) {
+    throw new Error('Package version is empty.');
+  }
+  const normalizedTag = releaseTag.trim();
+  if (normalizedTag.length === 0) {
+    throw new Error(`Release tag is empty (expected "v${normalizedVersion}").`);
+  }
+  if (!normalizedTag.startsWith('v')) {
+    throw new Error(
+      `Release tag "${normalizedTag}" must start with "v" (expected "v${normalizedVersion}").`,
+    );
+  }
+  const tagVersion = normalizedTag.slice(1);
+  if (tagVersion !== normalizedVersion) {
+    throw new Error(
+      `Release tag "${normalizedTag}" (version "${tagVersion}") does not match @qiandu/desktop package.json version "${normalizedVersion}".`,
+    );
+  }
+  return { version: normalizedVersion, tag: normalizedTag };
 }
 
 export function findPackagedZip(outputDir: string): string {

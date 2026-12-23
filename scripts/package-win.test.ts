@@ -1,4 +1,4 @@
-import { fork, type ChildProcess } from 'node:child_process';
+import { fork, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
@@ -19,9 +19,14 @@ import { join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { stripQianduEnv } from './lib/child-env.ts';
 import {
+  assertReleaseTagMatchesVersion,
   findPackagedZip,
+  readDesktopPackageVersion,
   stageWindowsResources,
+  UPDATE_MANIFEST_FILENAME,
+  verifyUpdateManifest,
   writeSha256Sums,
+  writeUpdateManifest,
 } from './lib/win-package.ts';
 import {
   stagePopplerFromArchive,
@@ -625,6 +630,205 @@ describe('Windows portable resource staging', () => {
     expect(() => findPackagedZip(emptyDir)).toThrow(
       /No Windows portable \.zip/,
     );
+  });
+
+  it('validates release tags strictly against the desktop package version', () => {
+    expect(readDesktopPackageVersion(repoRoot)).toBe('0.1.0');
+    expect(assertReleaseTagMatchesVersion('v0.1.0', '0.1.0')).toEqual({
+      version: '0.1.0',
+      tag: 'v0.1.0',
+    });
+    expect(
+      assertReleaseTagMatchesVersion('  v1.2.3-rc.1  ', '1.2.3-rc.1'),
+    ).toEqual({
+      version: '1.2.3-rc.1',
+      tag: 'v1.2.3-rc.1',
+    });
+    expect(() => assertReleaseTagMatchesVersion('0.1.0', '0.1.0')).toThrow(
+      /must start with "v"/,
+    );
+    expect(() => assertReleaseTagMatchesVersion('v0.2.0', '0.1.0')).toThrow(
+      /does not match/,
+    );
+    expect(() =>
+      assertReleaseTagMatchesVersion('v0.1.0-beta.1', '0.1.0'),
+    ).toThrow(/does not match/);
+    expect(() => assertReleaseTagMatchesVersion('', '0.1.0')).toThrow(
+      /Release tag is empty/,
+    );
+    expect(() => assertReleaseTagMatchesVersion('v0.1.0', '')).toThrow(
+      /Package version is empty/,
+    );
+  });
+
+  it('writes and verifies latest-win-x64.json matching the packaged zip', () => {
+    const outputDir = makeTempDir('qiandu-manifest-output-');
+    const zipPath = join(outputDir, 'Qiandu-0.1.0-win-x64-portable.zip');
+    const bytes = Buffer.from('portable-zip-manifest-bytes');
+    writeFileSync(zipPath, bytes);
+    const expectedSha = createHash('sha256').update(bytes).digest('hex');
+
+    const result = writeUpdateManifest({
+      zipPath,
+      version: '0.1.0',
+      tag: 'v0.1.0',
+      releaseNotes: 'Fix ACP sync and add auto-updater.',
+      publishedAt: '2026-12-23T09:30:00.000Z',
+    });
+    expect(UPDATE_MANIFEST_FILENAME).toBe('latest-win-x64.json');
+    expect(result.manifestPath).toBe(join(outputDir, 'latest-win-x64.json'));
+    const written = JSON.parse(
+      readFileSync(result.manifestPath, 'utf8'),
+    ) as Record<string, unknown>;
+    expect(written).toEqual({
+      version: '0.1.0',
+      tag: 'v0.1.0',
+      assetName: 'Qiandu-0.1.0-win-x64-portable.zip',
+      sha256: expectedSha,
+      size: bytes.byteLength,
+      releaseNotes: 'Fix ACP sync and add auto-updater.',
+      publishedAt: '2026-12-23T09:30:00.000Z',
+    });
+
+    expect(
+      verifyUpdateManifest({
+        manifestPath: result.manifestPath,
+        zipPath,
+        expectedVersion: '0.1.0',
+        expectedTag: 'v0.1.0',
+      }),
+    ).toEqual({
+      ok: true,
+      violations: [],
+      manifest: written,
+    });
+
+    expect(() =>
+      writeUpdateManifest({ zipPath, version: '0.1.0', tag: 'v0.2.0' }),
+    ).toThrow(/does not match/);
+
+    expect(
+      verifyUpdateManifest({
+        manifestPath: result.manifestPath,
+        zipPath,
+        expectedVersion: '0.2.0',
+        expectedTag: 'v0.2.0',
+      }).ok,
+    ).toBe(false);
+
+    // Tampered asset name, hash, size, and publishedAt are rejected
+    const badManifestPath = join(outputDir, 'bad-manifest.json');
+    writeFileSync(
+      badManifestPath,
+      JSON.stringify({
+        version: '0.1.0',
+        tag: 'v0.1.0',
+        assetName: 'Other.zip',
+        sha256: '0'.repeat(64),
+        size: bytes.byteLength + 10,
+        releaseNotes: '',
+        publishedAt: 'not-a-date',
+      }),
+    );
+    const badCheck = verifyUpdateManifest({
+      manifestPath: badManifestPath,
+      zipPath,
+    });
+    expect(badCheck.ok).toBe(false);
+    const combined = badCheck.violations.join('\n');
+    expect(combined).toContain('assetName');
+    expect(combined).toContain('sha256');
+    expect(combined).toContain('size');
+    expect(combined).toContain('publishedAt');
+
+    // Tampered zip bytes fail verification against the original manifest
+    writeFileSync(zipPath, Buffer.from('tampered-zip-bytes'));
+    const tamperedZipCheck = verifyUpdateManifest({
+      manifestPath: result.manifestPath,
+      zipPath,
+    });
+    expect(tamperedZipCheck.ok).toBe(false);
+    expect(tamperedZipCheck.violations.join('\n')).toContain('sha256');
+
+    // Malformed JSON fails cleanly
+    writeFileSync(badManifestPath, '{not json');
+    const parseFail = verifyUpdateManifest({
+      manifestPath: badManifestPath,
+      zipPath,
+    });
+    expect(parseFail.ok).toBe(false);
+    expect(parseFail.violations.join('\n')).toContain('Invalid JSON');
+  });
+
+  it('package-win CLI enforces tag vs desktop version match with --check-tag-only', () => {
+    const cliPath = join(repoRoot, 'scripts', 'package-win.ts');
+    const okRun = spawnSync(
+      process.execPath,
+      [cliPath, '--tag', 'v0.1.0', '--check-tag-only'],
+      { cwd: repoRoot, encoding: 'utf8' },
+    );
+    expect(okRun.status).toBe(0);
+    expect(okRun.stdout).toContain('v0.1.0');
+    expect(okRun.stdout).toContain('0.1.0');
+
+    const mismatchRun = spawnSync(
+      process.execPath,
+      [cliPath, '--tag', 'v9.9.9', '--check-tag-only'],
+      { cwd: repoRoot, encoding: 'utf8' },
+    );
+    expect(mismatchRun.status).toBe(1);
+    expect(mismatchRun.stderr).toContain('does not match');
+
+    const noPrefixRun = spawnSync(
+      process.execPath,
+      [cliPath, '--check-tag-only'],
+      {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        env: { ...process.env, QIANDU_RELEASE_TAG: '0.1.0' },
+      },
+    );
+    expect(noPrefixRun.status).toBe(1);
+    expect(noPrefixRun.stderr).toContain('must start with "v"');
+
+    const missingRun = spawnSync(
+      process.execPath,
+      [cliPath, '--check-tag-only'],
+      {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        env: stripQianduEnv(process.env),
+      },
+    );
+    expect(missingRun.status).toBe(1);
+    expect(missingRun.stderr).toContain('--tag');
+  });
+
+  it('release-windows workflow enforces version gate, verifies manifest, and uploads all 3 artifacts', () => {
+    const workflow = readFileSync(
+      join(repoRoot, '.github', 'workflows', 'release-windows.yml'),
+      'utf8',
+    );
+    expect(workflow).toContain('package-win.ts --check-tag-only');
+    expect(workflow).toContain('--manifest');
+    expect(workflow).toContain('latest-win-x64.json');
+    expect(workflow).toContain('QIANDU_RELEASE_TAG');
+
+    const checkTagIndex = workflow.indexOf('package-win.ts --check-tag-only');
+    const packageIndex = workflow.indexOf('pnpm package:win');
+    expect(checkTagIndex).toBeGreaterThan(-1);
+    expect(packageIndex).toBeGreaterThan(checkTagIndex);
+
+    const artifactMatches = workflow.match(
+      /apps\/desktop\/dist\/package\/latest-win-x64\.json/g,
+    );
+    expect(artifactMatches?.length ?? 0).toBeGreaterThanOrEqual(2);
+    const checksumMatches = workflow.match(
+      /apps\/desktop\/dist\/package\/SHA256SUMS\.txt/g,
+    );
+    expect(checksumMatches?.length ?? 0).toBeGreaterThanOrEqual(2);
+    const zipMatches = workflow.match(/apps\/desktop\/dist\/package\/\*\.zip/g);
+    expect(zipMatches?.length ?? 0).toBeGreaterThanOrEqual(2);
   });
 
   it('configures electron-builder for Windows x64 portable zip only', () => {
