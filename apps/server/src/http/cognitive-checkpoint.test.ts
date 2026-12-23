@@ -2747,7 +2747,9 @@ it('orders legacy checkpoints by startAnchor ascending even when cluster_seq is 
       },
     ]);
   // Remove reading_units so every cluster relies strictly on its own anchors (missing unit mapping).
-  db.exec(`DELETE FROM reading_units WHERE book_id='book' AND chapter_id='chapter'`);
+  db.exec(
+    `DELETE FROM reading_units WHERE book_id='book' AND chapter_id='chapter'`,
+  );
   // Move existing 'cluster' (linked to 'group' checkpoint) to page 3 with cluster_seq = 0.
   db.prepare(
     `UPDATE argument_clusters SET cluster_seq=0, anchors_json=?, unit_ids_json='[]' WHERE id='cluster'`,
@@ -2798,4 +2800,123 @@ it('orders legacy checkpoints by startAnchor ascending even when cluster_seq is 
   ]);
   expect(clusterItems[2]!.confirmedSummary?.eventId).toBe(confirmed.eventId);
   expect(count('review_items')).toBeGreaterThan(0);
+});
+
+it('isolates multi-round deepening-question replies over followup SSE from pending verdicts, confirmed summaries, learning_events and FSRS review_items', async () => {
+  fenced = true;
+  const verdict = await submit('group');
+  expect(hits).toHaveLength(1);
+  expect(hits[0]!.prompt).toMatch(/optional.*deepening question/i);
+  const thread = (await list())[0]!.threads[0]!;
+  const beforePendingEvent = db
+    .prepare(
+      'SELECT id,pending_draft_json,confirmed_at,state_write FROM learning_events ORDER BY rowid',
+    )
+    .all();
+  expect(beforePendingEvent).toHaveLength(1);
+  expect(count('review_items')).toBe(0);
+  expect(count('review_logs')).toBe(0);
+
+  // Round 1 reply to the optional deepening question (even if mistaken) must not mutate pending verdict or FSRS.
+  followupText =
+    '思路很接近，但这里被动重读不会触发提取效应。（PDF 第 1 页）如果把间隔拉长再测，你觉得会怎样？';
+  const round1 = await followupStreamRequest('group', {
+    threadId: thread.id,
+    question: '我觉得多读几遍原文应该和主动回忆效果一样？',
+  });
+  expect(round1.status).toBe(200);
+  expect(hits).toHaveLength(2);
+  expect(hits[1]!.prompt).toMatch(/1[–-]2\s+rounds/i);
+  const round1Input = JSON.parse(
+    hits[1]!.prompt.split('INPUT JSON\n')[1]!.split('\n')[0]!,
+  );
+  expect(round1Input.data.conversationHistory).toHaveLength(2);
+  expect(round1Input.data.verdict.eventId).toBe(verdict.eventId);
+
+  // Round 2 reply sees cumulative history and wraps up while still leaving verdict & FSRS untouched.
+  followupText =
+    '没错，间隔提取能进一步加固记忆。这两轮辨析已经很清楚了，可以直接确认完成继续往后读。';
+  const round2 = await followupStreamRequest('group', {
+    threadId: thread.id,
+    question: '拉长间隔后提取更费力，但记住的时间会更久。',
+  });
+  expect(round2.status).toBe(200);
+  expect(hits).toHaveLength(3);
+  const round2Input = JSON.parse(
+    hits[2]!.prompt.split('INPUT JSON\n')[1]!.split('\n')[0]!,
+  );
+  expect(round2Input.data.conversationHistory).toHaveLength(4);
+
+  const pendingItem = (await list())[0]!;
+  expect(pendingItem.pendingVerdict).toEqual(verdict);
+  expect(pendingItem.confirmedSummary).toBeNull();
+  expect(
+    pendingItem.threads[0]!.messages.map((message) => [
+      message.role,
+      message.intent,
+    ]),
+  ).toEqual([
+    ['user', 'answer'],
+    ['assistant', 'grade_feedback'],
+    ['user', 'followup'],
+    ['assistant', 'tutor_reply'],
+    ['user', 'followup'],
+    ['assistant', 'tutor_reply'],
+  ]);
+  expect(
+    db
+      .prepare(
+        'SELECT id,pending_draft_json,confirmed_at,state_write FROM learning_events ORDER BY rowid',
+      )
+      .all(),
+  ).toEqual(beforePendingEvent);
+  expect(count('review_items')).toBe(0);
+  expect(count('review_logs')).toBe(0);
+  expect(
+    db.prepare("SELECT used_count FROM questions WHERE id='group'").get()!
+      .used_count,
+  ).toBe(0);
+
+  // Confirm verdict to establish FSRS review_items and review_logs, then send another deepening reply.
+  await request<ConfirmCheckpointResponse>(confirm, {
+    eventId: verdict.eventId,
+    requestId: 'deepening-confirm',
+  });
+  const confirmedBefore = (await list())[0]!.confirmedSummary;
+  expect(confirmedBefore).not.toBeNull();
+  const reviewItemsBefore = db
+    .prepare('SELECT * FROM review_items ORDER BY id')
+    .all();
+  const reviewLogsBefore = db
+    .prepare('SELECT * FROM review_logs ORDER BY id')
+    .all();
+  const eventsBefore = db
+    .prepare('SELECT * FROM learning_events ORDER BY rowid')
+    .all();
+  expect(reviewItemsBefore).toHaveLength(3);
+  expect(reviewLogsBefore).toHaveLength(3);
+
+  followupText = '这个反例点到了关键边界，可以继续阅读下一部分了。';
+  const postConfirm = await followupStreamRequest('group', {
+    threadId: thread.id,
+    question: '那如果只是抄写笔记而不闭卷回忆呢？',
+  });
+  expect(postConfirm.status).toBe(200);
+  const confirmedAfterItem = (await list())[0]!;
+  expect(confirmedAfterItem.threads[0]!.messages).toHaveLength(8);
+  expect(confirmedAfterItem.confirmedSummary).toEqual(confirmedBefore);
+  expect(confirmedAfterItem.pendingVerdict).toBeNull();
+  expect(db.prepare('SELECT * FROM review_items ORDER BY id').all()).toEqual(
+    reviewItemsBefore,
+  );
+  expect(db.prepare('SELECT * FROM review_logs ORDER BY id').all()).toEqual(
+    reviewLogsBefore,
+  );
+  expect(
+    db.prepare('SELECT * FROM learning_events ORDER BY rowid').all(),
+  ).toEqual(eventsBefore);
+  expect(
+    db.prepare("SELECT used_count FROM questions WHERE id='group'").get()!
+      .used_count,
+  ).toBe(1);
 });

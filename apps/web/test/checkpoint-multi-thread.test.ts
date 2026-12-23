@@ -138,7 +138,7 @@ it.skipIf(!hasBrowser())(
       );
       await run(`window.multiThreadHarness.submits[0].complete();`);
       await wait(
-        `!one('[data-checkpoint-streaming]') && !!one('[aria-label="待确认判定"]') && all('[data-checkpoint-message]').length === 2 && one('[data-checkpoint-message] [data-thought-block] button')?.getAttribute('aria-expanded') === 'false' && !!one('textarea[aria-label="继续追问"]') && !one('textarea[aria-label="检查点回答"]') && all('[aria-label="待确认判定"] [data-point]').length === 2`,
+        `!one('[data-checkpoint-streaming]') && !!one('[aria-label="待确认判定"]') && all('[data-checkpoint-message]').length === 2 && one('[data-checkpoint-message] [data-thought-block] button')?.getAttribute('aria-expanded') === 'false' && !!one('textarea[aria-label="发送回复"]') && !one('textarea[aria-label="检查点回答"]') && all('[aria-label="待确认判定"] [data-point]').length === 2 && all('button').some((node) => node.innerText.trim() === '发送回复') && all('button').some((node) => node.innerText.trim() === '补充并重判') && !all('button').some((node) => node.innerText.trim() === '继续追问') && one('[data-checkpoint-reply-hint]')?.innerText.trim() === '直接回复不改动上方判定'`,
       );
       const firstPendingText = await bodyText();
       expect(firstPendingText).toContain('我的回答');
@@ -204,8 +204,11 @@ it.skipIf(!hasBrowser())(
         `all('[aria-label="待确认判定"] button').filter((node) => node.innerText.trim() === '这个不用记').length === 2`,
       );
 
-      await fill('继续追问', '为什么提取有效？');
-      await clickButton('继续追问');
+      const pendingPointsBeforeFollowup = await run<unknown>(
+        `return window.multiThreadHarness.state().threads.find((thread) => thread.id === ${JSON.stringify(thread1Id)}).pendingVerdict.pointJudgments;`,
+      );
+      await fill('发送回复', '为什么提取有效？');
+      await clickButton('发送回复');
       await wait(`window.multiThreadHarness.followups.length === 1`);
       const followupBody = await run<Record<string, unknown>>(
         `return window.multiThreadHarness.followups[0].body;`,
@@ -222,9 +225,9 @@ it.skipIf(!hasBrowser())(
       );
       await clickButton('停止生成');
       await wait(
-        `window.multiThreadHarness.aborted === 1 && !one('[data-checkpoint-streaming]') && document.body.innerText.includes('已停止生成，回答已保留，可重新提交。') && one('textarea[aria-label="继续追问"]')?.value === '为什么提取有效？' && all('[data-checkpoint-message]').length === 2`,
+        `window.multiThreadHarness.aborted === 1 && !one('[data-checkpoint-streaming]') && document.body.innerText.includes('已停止生成，回答已保留，可重新提交。') && one('textarea[aria-label="发送回复"]')?.value === '为什么提取有效？' && all('[data-checkpoint-message]').length === 2`,
       );
-      await clickButton('继续追问');
+      await clickButton('发送回复');
       await wait(`window.multiThreadHarness.followups.length === 2`);
       await run(`
         const handle = window.multiThreadHarness.followups[1];
@@ -236,20 +239,29 @@ it.skipIf(!hasBrowser())(
       );
       await run(`window.multiThreadHarness.followups[1].complete();`);
       await wait(
-        `!one('[data-checkpoint-streaming]') && all('[data-checkpoint-message]').length === 4 && (() => { const msg = all('[data-checkpoint-message]').find((node) => node.dataset.messageIntent === 'followup'); return !!msg && msg.innerText.includes('追问') && msg.innerText.includes('为什么提取有效？'); })() && document.body.innerText.includes('追问回答：为什么提取有效？（p. 1）') && !!one('[aria-label="待确认判定"]') && one('textarea[aria-label="继续追问"]')?.value === ''`,
+        `!one('[data-checkpoint-streaming]') && all('[data-checkpoint-message]').length === 4 && (() => { const msg = all('[data-checkpoint-message]').find((node) => node.dataset.messageIntent === 'followup'); return !!msg && msg.innerText.includes('追问') && msg.innerText.includes('为什么提取有效？'); })() && document.body.innerText.includes('追问回答：为什么提取有效？（p. 1）') && !!one('[aria-label="待确认判定"]') && one('textarea[aria-label="发送回复"]')?.value === ''`,
       );
       expect(await bodyText()).not.toContain('先解释提取机制。');
-      const pendingAfterFollowup = await run<string>(
-        `return window.multiThreadHarness.state().threads.find((thread) => thread.id === ${JSON.stringify(thread1Id)}).pendingVerdict.eventId;`,
+      const pendingAfterFollowup = await run<{
+        eventId: string;
+        pointJudgments: unknown;
+      }>(
+        `const pending = window.multiThreadHarness.state().threads.find((thread) => thread.id === ${JSON.stringify(thread1Id)}).pendingVerdict; return { eventId: pending.eventId, pointJudgments: pending.pointJudgments };`,
       );
-      expect(pendingAfterFollowup).toBe(firstVerdictId);
+      expect(pendingAfterFollowup.eventId).toBe(firstVerdictId);
+      expect(pendingAfterFollowup.pointJudgments).toEqual(
+        pendingPointsBeforeFollowup,
+      );
+      expect(
+        await run<number>(`return window.multiThreadHarness.submits.length;`),
+      ).toBe(1);
 
       await run(`
         const message = all('[data-checkpoint-message]').find((node) => node.dataset.messageIntent === 'followup');
         message.querySelector('[data-checkpoint-backtrack]').click();
       `);
       await wait(
-        `all('[data-checkpoint-thread]').length === 2 && one('[data-checkpoint-thread] button[aria-pressed="true"]')?.innerText.trim() === '对话 2' && all('[data-checkpoint-message]').length === 2 && one('textarea[aria-label="继续追问"]')?.value === '为什么提取有效？' && document.activeElement === one('textarea[aria-label="继续追问"]')`,
+        `all('[data-checkpoint-thread]').length === 2 && one('[data-checkpoint-thread] button[aria-pressed="true"]')?.innerText.trim() === '对话 2' && all('[data-checkpoint-message]').length === 2 && one('textarea[aria-label="发送回复"]')?.value === '为什么提取有效？' && document.activeElement === one('textarea[aria-label="发送回复"]')`,
       );
       expect(
         await run<number>(
@@ -283,6 +295,29 @@ it.skipIf(!hasBrowser())(
         ),
       ).toBe(0);
       expect(await bodyText()).not.toContain('100 分');
+      // After confirmation, the bottom composer keeps 「发送回复」 + hint + 「补充并重判」 and replying does not alter the confirmed verdict above.
+      await wait(
+        `!!one('textarea[aria-label="发送回复"]') && one('[data-checkpoint-reply-hint]')?.innerText.trim() === '直接回复不改动上方判定' && all('button').some((node) => node.innerText.trim() === '发送回复') && all('button').some((node) => node.innerText.trim() === '补充并重判')`,
+      );
+      const confirmedSummaryBeforeReply = await run<unknown>(
+        `return window.multiThreadHarness.state().confirmedSummary;`,
+      );
+      await fill('发送回复', '顺手回答加深小问：间隔拉长更有效。');
+      await clickButton('发送回复');
+      await wait(`window.multiThreadHarness.followups.length === 3`);
+      await run(`window.multiThreadHarness.followups[2].complete();`);
+      await wait(
+        `!one('[data-checkpoint-streaming]') && all('[data-checkpoint-message]').length === 6 && document.body.innerText.includes('追问回答：顺手回答加深小问：间隔拉长更有效。（p. 1）')`,
+      );
+      expect(
+        await run<unknown>(
+          `return window.multiThreadHarness.state().confirmedSummary;`,
+        ),
+      ).toEqual(confirmedSummaryBeforeReply);
+      expect(
+        await run<number>(`return window.multiThreadHarness.submits.length;`),
+      ).toBe(1);
+
       await run(`
         const tab = all('[data-checkpoint-thread]').find((node) => node.querySelector('button')?.innerText.trim() === '对话 2');
         tab.querySelector('button[aria-label^="删除"]').click();
@@ -331,7 +366,7 @@ it.skipIf(!hasBrowser())(
         `return one('[data-checkpoint-thread] button[aria-pressed="true"]').closest('[data-checkpoint-thread]').dataset.checkpointThread;`,
       );
 
-      await fill('继续追问', '补充：主动提取还能暴露漏洞。');
+      await fill('发送回复', '补充：主动提取还能暴露漏洞。');
       await clickButton('补充并重判');
       await wait(`window.multiThreadHarness.submits.length === 3`);
       const regradeBody = await run<Record<string, unknown>>(
@@ -393,7 +428,7 @@ it.skipIf(!hasBrowser())(
       );
       await selectThread('对话 2');
       await wait(
-        `window.multiThreadHarness.aborted === 1 && !one('[data-checkpoint-streaming]') && one('[data-checkpoint-thread] button[aria-pressed="true"]')?.innerText.trim() === '对话 2' && one('textarea[aria-label="继续追问"]')?.value === ''`,
+        `window.multiThreadHarness.aborted === 1 && !one('[data-checkpoint-streaming]') && one('[data-checkpoint-thread] button[aria-pressed="true"]')?.innerText.trim() === '对话 2' && one('textarea[aria-label="发送回复"]')?.value === ''`,
       );
       expect(await bodyText()).not.toContain('仍在生成中的思考。');
       expect(await bodyText()).not.toContain('切换中止保留');
@@ -460,8 +495,8 @@ it.skipIf(!hasBrowser())(
       const eventId = await run<string>(
         `return window.multiThreadHarness.state().threads[0].pendingVerdict.eventId;`,
       );
-      await fill('继续追问', '为什么提取有效？');
-      await clickButton('继续追问');
+      await fill('发送回复', '为什么提取有效？');
+      await clickButton('发送回复');
       await wait(`window.multiThreadHarness.followups.length === 1`);
       await run(`window.multiThreadHarness.followups[0].complete();`);
       await wait(`all('[data-checkpoint-message]').length === 4`);

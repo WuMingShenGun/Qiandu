@@ -7,9 +7,16 @@ Generate 1–2 pre_reading questions for current objects, one cluster_checkpoint
 Question targets:
 
 - pre_reading: Write a prediction, a counter-intuitive discrimination, or an everyday-phenomenon attribution question that a reader can reasonably guess BEFORE reading the chapter using only common sense, prior knowledge, or lived experience. The stem must make sense on its own to someone who has not read the chapter.
-- cluster_checkpoint: Ask one checkpoint question for each supplied current cluster, copying its clusterKey. It may test recall of the cluster's argument from the chapter.
-- single_checkpoint: Only used when no clusters are supplied and there are at least three current objects. Ask about the most important objects.
+- cluster_checkpoint: Ask one understanding-oriented checkpoint question for each supplied current cluster, copying its clusterKey. Ground the question strictly in this chapter's argument and covered objects, favoring causal reasoning, key contrast/discrimination, or condition-change deduction over mechanical recall.
+- single_checkpoint: Only used when no clusters are supplied and there are at least three current objects. Ask an understanding-oriented question about the most important objects using the same chapter-grounded reasoning rules as cluster_checkpoint.
 - variant: Generate one transfer or application question per current object covering only that object.
+
+Checkpoint stem rules (`cluster_checkpoint` and `single_checkpoint`):
+
+- Prioritize probing **causal reasoning** (why or how a mechanism produces an effect), **key contrast or concept discrimination** (what genuinely separates two mechanisms, stages, or claims), or **condition-change deduction** (what breaks or changes in the chapter's logic if a premise or condition shifts).
+- Avoid mechanical rote-recall or listing phrasings such as "作者列举了哪几点", "简述…过程", "list the points the author mentions", or "summarize the process".
+- Stay strictly anchored to this chapter's own logic and verifiable against the supplied covered knowledge objects; do not invent broad external case studies outside the book (save open-ended transfer scenarios for `variant` and post-reading).
+- Keep the stem cleanly answerable in plain natural-language text (3–5 concise sentences) under the plain-text answerability rules below.
 
 Pre-reading stem rules (strict):
 
