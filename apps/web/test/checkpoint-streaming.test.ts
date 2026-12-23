@@ -261,7 +261,11 @@ it.skipIf(!hasBrowser())(
           `return window.harness.server().pendingVerdict?.thought ?? null;`,
         ),
       ).toBe(fullThought);
-      expect(await bodyText()).toContain('我的回答 · 我的回答');
+      expect(
+        await run<boolean>(
+          `const bubble = one('[data-companion-user-bubble]'); if (!bubble || !bubble.innerText.includes('我的回答') || !bubble.parentElement) return false; const rowRect = bubble.parentElement.getBoundingClientRect(); const bubbleRect = bubble.getBoundingClientRect(); return getComputedStyle(bubble.parentElement).display === 'flex' && Math.abs(rowRect.right - bubbleRect.right) <= 1 && bubbleRect.left > rowRect.left + 8;`,
+        ),
+      ).toBe(true);
       await run(
         `one('[aria-label="待确认判定"] [data-thought-block] button').click();`,
       );
@@ -272,7 +276,7 @@ it.skipIf(!hasBrowser())(
       // Reload restores the pending verdict with collapsed persisted thought that can expand.
       await browser.reload();
       await wait(
-        `!!one('[aria-label="待确认判定"]') && one('[aria-label="待确认判定"] [data-thought-block] button')?.getAttribute('aria-expanded') === 'false' && document.body.innerText.includes('我的回答 · 我的回答')`,
+        `!!one('[aria-label="待确认判定"]') && one('[aria-label="待确认判定"] [data-thought-block] button')?.getAttribute('aria-expanded') === 'false' && !!one('[data-companion-user-bubble]') && one('[data-companion-user-bubble]').innerText.includes('我的回答')`,
       );
       expect(await bodyText()).not.toContain('再核对表达是否来自自己的话。');
       await run(

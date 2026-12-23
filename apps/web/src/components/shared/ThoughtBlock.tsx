@@ -22,9 +22,11 @@ export function thoughtBlockOpen(
 export function ThoughtBlock({
   thought,
   streaming = false,
+  subtle = false,
 }: {
   thought?: string | null;
   streaming?: boolean;
+  subtle?: boolean;
 }) {
   const [open, setOpen] = useState(streaming);
   const [previousStreaming, setPreviousStreaming] = useState(streaming);
@@ -49,11 +51,15 @@ export function ThoughtBlock({
         aria-expanded={open}
         aria-controls={regionId}
         onClick={() => setOpen((value) => thoughtBlockOpen(value, 'toggle'))}
-        className="flex w-full items-center gap-1.5 rounded-lg bg-[var(--qiandu-wash)] px-2.5 py-1.5 text-left text-xs text-[var(--qiandu-muted)]"
+        className={
+          subtle
+            ? 'flex w-full items-center gap-1 rounded-md border border-[var(--qiandu-border)]/70 bg-transparent px-2 py-1 text-left text-2xs text-[var(--qiandu-muted)] hover:bg-[var(--qiandu-surface)]/60'
+            : 'flex w-full items-center gap-1.5 rounded-lg bg-[var(--qiandu-wash)] px-2.5 py-1.5 text-left text-xs text-[var(--qiandu-muted)]'
+        }
       >
         <ChevronRight
           aria-hidden="true"
-          className={`h-3.5 w-3.5 shrink-0 transition-transform ${open ? 'rotate-90' : ''}`}
+          className={`${subtle ? 'h-3 w-3' : 'h-3.5 w-3.5'} shrink-0 transition-transform ${open ? 'rotate-90' : ''}`}
         />
         <span>思考过程</span>
       </button>
