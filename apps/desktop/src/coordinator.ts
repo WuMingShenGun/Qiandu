@@ -16,6 +16,15 @@ import {
   renderLoadingPageHtml,
 } from './diagnostic-pages.ts';
 import { classifyNavigation } from './navigation.ts';
+import {
+  buildChineseHelpMenuTemplate,
+  type DesktopMenuItem,
+} from './desktop-menu.ts';
+import {
+  DesktopUpdater,
+  type DesktopMessageBoxOptions,
+  type DesktopProgressWindow,
+} from './updater.ts';
 
 const DEFAULT_READY_TIMEOUT_MS = 30_000;
 const DEFAULT_HEALTH_TIMEOUT_MS = 10_000;
@@ -36,6 +45,7 @@ export interface DesktopWindow {
   isMinimized(): boolean;
   setWindowOpenHandler(handler: (url: string) => 'allow' | 'deny'): void;
   onWillNavigate(handler: (url: string) => boolean): void;
+  onClose?(listener: (event: { preventDefault(): void }) => void): void;
   onClosed(listener: () => void): void;
 }
 
@@ -47,6 +57,8 @@ export interface DesktopHost {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly devRepoRoot?: string;
   readonly portableRootOverride?: string;
+  readonly appVersion?: string;
+  readonly updateFetchImpl?: typeof fetch;
   setPath(
     name: 'userData' | 'sessionData' | 'crashDumps' | 'logs',
     path: string,
@@ -57,6 +69,10 @@ export interface DesktopHost {
   onWindowAllClosed(listener: () => void): void;
   onBeforeQuit(listener: (event: { preventDefault(): void }) => void): void;
   createMainWindow(): DesktopWindow;
+  showMessageBox?(options: DesktopMessageBoxOptions): Promise<number>;
+  openPath?(path: string): Promise<string> | string;
+  setApplicationMenu?(template: readonly DesktopMenuItem[]): void;
+  createProgressWindow?(title: string): DesktopProgressWindow;
   openExternal(url: string): Promise<void> | void;
   quit(): void;
   exit(code: number): void;
@@ -567,6 +583,8 @@ class DesktopController implements DesktopAppController {
   private readonly shutdownGraceMs: number;
   private readonly forceKillWaitMs: number;
   private readonly logger: DesktopLogger;
+  private updater: DesktopUpdater | null = null;
+  private closingFromPrompt = false;
   private window: DesktopWindow | null = null;
   private appOrigin: string | null = null;
   private pendingFocus = false;
@@ -626,10 +644,33 @@ class DesktopController implements DesktopAppController {
     return this.exited;
   }
 
+  setUpdater(updater: DesktopUpdater): void {
+    this.updater = updater;
+  }
+
   attachWindow(window: DesktopWindow): void {
     this.window = window;
     window.onWillNavigate((url) => this.handleWillNavigate(url));
     window.setWindowOpenHandler((url) => this.handleWindowOpen(url));
+    window.onClose?.((event) => {
+      if (
+        this.closingFromPrompt ||
+        this.stopping ||
+        this.quitPromise !== null ||
+        !this.updater ||
+        this.updater.getStagedVersion() === undefined ||
+        this.updater.isInstallRequested()
+      ) {
+        return;
+      }
+      event.preventDefault();
+      void this.updater.promptOnCloseIfStaged().then((decision) => {
+        if (decision === 'allow-close') {
+          this.closingFromPrompt = true;
+          void this.quit();
+        }
+      });
+    });
     window.onClosed(() => {
       void this.quit();
     });
@@ -1037,6 +1078,7 @@ class DesktopController implements DesktopAppController {
       return this.quitPromise;
     }
     this.quitPromise = (async (): Promise<DesktopExitOutcome> => {
+      this.updater?.abortActive();
       let stopInfo: BackendStopInfo = {
         code: null,
         signal: null,
@@ -1048,6 +1090,10 @@ class DesktopController implements DesktopAppController {
         this.logger.error(
           `[desktop] error while stopping backend: ${describeError(error)}`,
         );
+      }
+      const pendingHelper = this.updater?.preparePendingInstallHelper() ?? null;
+      if (pendingHelper !== null) {
+        this.updater?.launchPreparedHelper(pendingHelper);
       }
       const outcome: DesktopExitOutcome = {
         appExitCode: 0,
@@ -1131,9 +1177,82 @@ export async function startDesktopApp(
   });
 
   await host.whenReady();
+  const appVersion = host.appVersion?.trim() || '0.0.0';
+  let updater: DesktopUpdater | null = null;
+  const applyMenu = (): void => {
+    if (!host.setApplicationMenu) {
+      return;
+    }
+    const template = buildChineseHelpMenuTemplate({
+      currentVersion: appVersion,
+      stagedVersion: updater?.getStagedVersion(),
+      onCheckOrInstallUpdate: () => {
+        if (updater) {
+          void updater.checkManually();
+        }
+      },
+      onOpenDataDir: () => {
+        if (host.openPath) {
+          void Promise.resolve(host.openPath(paths.dataDir)).catch(
+            (error: unknown) => {
+              logger.warn(
+                `[desktop] failed to open data dir: ${describeError(error)}`,
+              );
+            },
+          );
+        }
+      },
+      onShowAbout: () => {
+        if (host.showMessageBox) {
+          void host.showMessageBox({
+            type: 'info',
+            title: '关于潜读',
+            message: `潜读（Qiandu）v${appVersion.replace(/^v/i, '')}`,
+            detail: `本地数据目录：${paths.dataDir}\n\n所有书籍、笔记、AI 配置与复习记录均保存在程序同级的 data 目录中。`,
+            buttons: ['确定'],
+            defaultId: 0,
+          });
+        }
+      },
+    });
+    host.setApplicationMenu(template);
+  };
+
+  if (host.showMessageBox) {
+    updater = new DesktopUpdater({
+      currentVersion: appVersion,
+      portableRoot: paths.portableRoot,
+      dataDir: paths.dataDir,
+      exePath: host.execPath,
+      platform,
+      env: host.env ?? process.env,
+      fetchImpl: host.updateFetchImpl ?? options.fetchImpl ?? fetch,
+      showMessageBox: (dialogOptions) => host.showMessageBox!(dialogOptions),
+      openExternal: (url) => host.openExternal(url),
+      ...(host.createProgressWindow
+        ? {
+            createProgressWindow: (title: string) =>
+              host.createProgressWindow!(title),
+          }
+        : {}),
+      onStagedVersionChanged: () => {
+        applyMenu();
+      },
+      requestInstallRestart: () => {
+        void controller.quit();
+      },
+    });
+    controller.setUpdater(updater);
+  }
+
+  applyMenu();
   const window = host.createMainWindow();
   controller.attachWindow(window);
   await controller.presentLoadingPage();
+
+  if (updater) {
+    await updater.runStartupCleanupAndNotice();
+  }
 
   try {
     const backend = await controller.startBackend();
@@ -1141,6 +1260,9 @@ export async function startDesktopApp(
     await window.loadURL(backend.url);
     controller.markReady();
     logger.info(`[desktop] loaded UI at ${backend.url}`);
+    if (updater) {
+      void updater.checkOnStartup();
+    }
     return { status: 'running', paths, app: controller };
   } catch (error) {
     const startupError = normalizeError(error);

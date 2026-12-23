@@ -1,10 +1,47 @@
-import { app, BrowserWindow, shell } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  Menu,
+  net,
+  shell,
+  type MenuItemConstructorOptions,
+} from 'electron';
 import { resolve } from 'node:path';
 import {
   startDesktopApp,
   type DesktopHost,
   type DesktopWindow,
 } from './coordinator.ts';
+import type { DesktopMenuItem } from './desktop-menu.ts';
+import {
+  htmlToDataUrl,
+  renderUpdateProgressPageHtml,
+} from './diagnostic-pages.ts';
+import type {
+  DesktopMessageBoxOptions,
+  DesktopProgressWindow,
+} from './updater.ts';
+
+let activeMainWindow: BrowserWindow | null = null;
+
+function toElectronMenuTemplate(
+  items: readonly DesktopMenuItem[],
+): MenuItemConstructorOptions[] {
+  return items.map((item) => {
+    if (item.type === 'separator') {
+      return { type: 'separator' };
+    }
+    const entry: MenuItemConstructorOptions = {
+      ...(item.label !== undefined ? { label: item.label } : {}),
+      ...(item.click !== undefined ? { click: () => item.click?.() } : {}),
+      ...(item.submenu !== undefined
+        ? { submenu: toElectronMenuTemplate(item.submenu) }
+        : {}),
+    };
+    return entry;
+  });
+}
 
 function createMainWindowAdapter(): DesktopWindow {
   const window = new BrowserWindow({
@@ -15,7 +52,7 @@ function createMainWindowAdapter(): DesktopWindow {
     show: false,
     title: '潜读',
     backgroundColor: '#f5f3ee',
-    autoHideMenuBar: true,
+    autoHideMenuBar: false,
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -23,6 +60,7 @@ function createMainWindowAdapter(): DesktopWindow {
       spellcheck: false,
     },
   });
+  activeMainWindow = window;
 
   return {
     loadURL: (url) => window.loadURL(url),
@@ -42,10 +80,121 @@ function createMainWindowAdapter(): DesktopWindow {
         }
       });
     },
+    onClose: (listener) => {
+      window.on('close', (event) => listener(event));
+    },
     onClosed: (listener) => {
-      window.once('closed', listener);
+      window.once('closed', () => {
+        if (activeMainWindow === window) {
+          activeMainWindow = null;
+        }
+        listener();
+      });
     },
   };
+}
+
+function createProgressWindowAdapter(title: string): DesktopProgressWindow {
+  const win = new BrowserWindow({
+    width: 440,
+    height: 230,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    autoHideMenuBar: true,
+    title,
+    backgroundColor: '#f5f3ee',
+    ...(activeMainWindow && !activeMainWindow.isDestroyed()
+      ? { parent: activeMainWindow }
+      : {}),
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+    },
+  });
+
+  const versionMatch = /v?([0-9]+\.[0-9]+\.[0-9]+[^\s]*)/.exec(title);
+  const version = versionMatch?.[1] ?? '';
+  let cancelListener: (() => void) | null = null;
+  let closingProgrammatically = false;
+  let lastRenderAt = 0;
+  let lastStatusText = '';
+
+  const triggerCancel = (): void => {
+    cancelListener?.();
+  };
+
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event, url) => {
+    event.preventDefault();
+    if (url.startsWith('qiandu-update://cancel')) {
+      triggerCancel();
+    }
+  });
+  win.once('closed', () => {
+    if (!closingProgrammatically) {
+      triggerCancel();
+    }
+  });
+
+  return {
+    updateProgress: ({ receivedBytes, totalBytes, statusText }) => {
+      if (win.isDestroyed()) {
+        return;
+      }
+      const now = Date.now();
+      const finished = totalBytes > 0 && receivedBytes >= totalBytes;
+      if (
+        !finished &&
+        statusText === lastStatusText &&
+        now - lastRenderAt < 150
+      ) {
+        return;
+      }
+      lastRenderAt = now;
+      lastStatusText = statusText;
+      const html = renderUpdateProgressPageHtml({
+        version,
+        receivedBytes,
+        totalBytes,
+        statusText,
+      });
+      void win.loadURL(htmlToDataUrl(html)).catch(() => {
+        // Progress window may close concurrently while downloading.
+      });
+    },
+    onCancel: (listener) => {
+      cancelListener = listener;
+    },
+    close: () => {
+      closingProgrammatically = true;
+      if (!win.isDestroyed()) {
+        win.close();
+      }
+    },
+  };
+}
+
+function showMessageBoxAdapter(
+  options: DesktopMessageBoxOptions,
+): Promise<number> {
+  const electronOptions = {
+    type: options.type,
+    title: options.title,
+    message: options.message,
+    ...(options.detail !== undefined ? { detail: options.detail } : {}),
+    buttons: [...options.buttons],
+    ...(options.defaultId !== undefined ? { defaultId: options.defaultId } : {}),
+    ...(options.cancelId !== undefined ? { cancelId: options.cancelId } : {}),
+    noLink: true,
+  };
+  const promise =
+    activeMainWindow && !activeMainWindow.isDestroyed()
+      ? dialog.showMessageBox(activeMainWindow, electronOptions)
+      : dialog.showMessageBox(electronOptions);
+  return promise.then((result) => result.response);
 }
 
 function createElectronHost(): DesktopHost {
@@ -60,6 +209,16 @@ function createElectronHost(): DesktopHost {
     portableRootOverride: app.isPackaged
       ? undefined
       : process.env.QIANDU_DESKTOP_PORTABLE_ROOT,
+    appVersion: app.getVersion(),
+    updateFetchImpl: (input, init) => {
+      const target =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      return net.fetch(target, init);
+    },
     setPath: (name, path) => {
       app.setPath(name, path);
     },
@@ -75,6 +234,14 @@ function createElectronHost(): DesktopHost {
       app.on('before-quit', (event) => listener(event));
     },
     createMainWindow: () => createMainWindowAdapter(),
+    showMessageBox: showMessageBoxAdapter,
+    openPath: (target) => shell.openPath(target),
+    setApplicationMenu: (template) => {
+      Menu.setApplicationMenu(
+        Menu.buildFromTemplate(toElectronMenuTemplate(template)),
+      );
+    },
+    createProgressWindow: createProgressWindowAdapter,
     openExternal: (url) => shell.openExternal(url),
     quit: () => app.quit(),
     exit: (code) => app.exit(code),
