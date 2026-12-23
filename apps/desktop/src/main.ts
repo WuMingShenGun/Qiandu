@@ -188,7 +188,9 @@ function showMessageBoxAdapter(
     message: options.message,
     ...(options.detail !== undefined ? { detail: options.detail } : {}),
     buttons: [...options.buttons],
-    ...(options.defaultId !== undefined ? { defaultId: options.defaultId } : {}),
+    ...(options.defaultId !== undefined
+      ? { defaultId: options.defaultId }
+      : {}),
     ...(options.cancelId !== undefined ? { cancelId: options.cancelId } : {}),
     noLink: true,
   };

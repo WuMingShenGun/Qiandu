@@ -6,7 +6,10 @@ import type {
 import { CitationBlock } from '../shared/CitationBlock.tsx';
 import { SafeMarkdown } from '../shared/SafeMarkdown.tsx';
 import { ThoughtBlock } from '../shared/ThoughtBlock.tsx';
-import { CompanionAiCard, CompanionUserBubble } from './CompanionChatMessage.tsx';
+import {
+  CompanionAiCard,
+  CompanionUserBubble,
+} from './CompanionChatMessage.tsx';
 
 const readerIntentLabel: Partial<Record<CheckpointMessageIntent, string>> = {
   answer: '我的回答',

@@ -10,10 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import {
-  extractZipArchive,
-  resolveExtractedRoot,
-} from './updater-archive.ts';
+import { extractZipArchive, resolveExtractedRoot } from './updater-archive.ts';
 import {
   DEFAULT_RELEASES_PAGE_URL,
   checkForUpdate,
@@ -78,7 +75,9 @@ interface DesktopUpdaterOptions {
   readonly platform: NodeJS.Platform;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly fetchImpl: typeof fetch;
-  readonly showMessageBox: (options: DesktopMessageBoxOptions) => Promise<number>;
+  readonly showMessageBox: (
+    options: DesktopMessageBoxOptions,
+  ) => Promise<number>;
   readonly openExternal: (url: string) => Promise<void> | void;
   readonly createProgressWindow?: (
     options: DesktopProgressWindowOptions,
@@ -171,7 +170,11 @@ export class DesktopUpdater {
 
   private writeState(state: PersistedUpdaterState): void {
     mkdirSync(this.updaterDir, { recursive: true });
-    writeFileSync(this.statePath, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+    writeFileSync(
+      this.statePath,
+      `${JSON.stringify(state, null, 2)}\n`,
+      'utf8',
+    );
   }
 
   private loadStagedFromDisk(): void {
@@ -192,8 +195,10 @@ export class DesktopUpdater {
       ) {
         this.staged = {
           version: parsed.version,
-          tag: typeof parsed.tag === 'string' ? parsed.tag : `v${parsed.version}`,
-          assetName: typeof parsed.assetName === 'string' ? parsed.assetName : '',
+          tag:
+            typeof parsed.tag === 'string' ? parsed.tag : `v${parsed.version}`,
+          assetName:
+            typeof parsed.assetName === 'string' ? parsed.assetName : '',
           sha256: typeof parsed.sha256 === 'string' ? parsed.sha256 : '',
           zipPath: typeof parsed.zipPath === 'string' ? parsed.zipPath : '',
           stagingContainerDir: parsed.stagingContainerDir,
@@ -252,7 +257,10 @@ export class DesktopUpdater {
       this.staged = null;
       this.options.onStagedVersionChanged?.(undefined);
       if (result.cleaned) {
-        this.log('INFO', 'cleaned up historical updater staging and backup files');
+        this.log(
+          'INFO',
+          'cleaned up historical updater staging and backup files',
+        );
       }
     }
     if (result.rollbackError) {
@@ -475,7 +483,9 @@ export class DesktopUpdater {
       if (!response.body) {
         throw new Error('下载响应为空。');
       }
-      const headerLength = Number(response.headers.get('content-length') ?? '0');
+      const headerLength = Number(
+        response.headers.get('content-length') ?? '0',
+      );
       const totalBytes =
         manifest.size > 0
           ? manifest.size
@@ -595,7 +605,10 @@ export class DesktopUpdater {
       }
       rmSync(zipPath, { force: true });
       const msg = errorText(error);
-      this.log('ERROR', `download/verify failed for v${manifest.version}: ${msg}`);
+      this.log(
+        'ERROR',
+        `download/verify failed for v${manifest.version}: ${msg}`,
+      );
       const choice = await this.options.showMessageBox({
         type: 'error',
         title: '下载更新失败',
@@ -695,11 +708,17 @@ export class DesktopUpdater {
       const result = this.options.openExternal(url);
       if (result !== undefined && typeof result.then === 'function') {
         void result.catch((error: unknown) => {
-          this.log('WARN', `failed to open external URL ${url}: ${errorText(error)}`);
+          this.log(
+            'WARN',
+            `failed to open external URL ${url}: ${errorText(error)}`,
+          );
         });
       }
     } catch (error) {
-      this.log('WARN', `failed to open external URL ${url}: ${errorText(error)}`);
+      this.log(
+        'WARN',
+        `failed to open external URL ${url}: ${errorText(error)}`,
+      );
     }
   }
 }

@@ -67,8 +67,7 @@ afterEach(async () => {
   }
 });
 
-const SAMPLE_SHA256 =
-  'a'.repeat(64);
+const SAMPLE_SHA256 = 'a'.repeat(64);
 
 describe('updater manifest and version checks', () => {
   it('compares semantic versions accurately with optional v prefix', () => {

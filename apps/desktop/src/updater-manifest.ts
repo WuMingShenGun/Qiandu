@@ -215,11 +215,7 @@ function parseManifestObject(
     throw new Error(`更新清单 SHA-256 校验和格式无效：${sha256}`);
   }
   const size = record.size;
-  if (
-    typeof size !== 'number' ||
-    !Number.isSafeInteger(size) ||
-    size <= 0
-  ) {
+  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0) {
     throw new Error('更新清单文件大小字段无效。');
   }
   const releaseNotes =
@@ -333,7 +329,9 @@ async function fetchJsonWithTimeout(
     signal: combined,
   });
   if (!response.ok) {
-    throw new Error(`HTTP ${String(response.status)} ${response.statusText}`.trim());
+    throw new Error(
+      `HTTP ${String(response.status)} ${response.statusText}`.trim(),
+    );
   }
   return response.json();
 }

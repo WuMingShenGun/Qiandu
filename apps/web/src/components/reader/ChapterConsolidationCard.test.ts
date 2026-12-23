@@ -141,7 +141,9 @@ describe('ChapterConsolidationCard mastery visibility', () => {
     );
 
     const badgeMatches = [
-      ...html.matchAll(/<span[^>]*data-verdict-tone="([^"]+)"[^>]*>([\s\S]*?)<\/span>\s*/g),
+      ...html.matchAll(
+        /<span[^>]*data-verdict-tone="([^"]+)"[^>]*>([\s\S]*?)<\/span>\s*/g,
+      ),
     ];
     expect(badgeMatches.map((m) => m[1])).toEqual([
       'hit',
@@ -150,7 +152,8 @@ describe('ChapterConsolidationCard mastery visibility', () => {
       'neutral',
     ]);
 
-    const hitTag = /<span[^>]*data-verdict-tone="hit"[^>]*>/.exec(html)?.[0] ?? '';
+    const hitTag =
+      /<span[^>]*data-verdict-tone="hit"[^>]*>/.exec(html)?.[0] ?? '';
     const partialTag =
       /<span[^>]*data-verdict-tone="partial"[^>]*>/.exec(html)?.[0] ?? '';
     const missedTag =

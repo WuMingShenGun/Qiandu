@@ -252,8 +252,7 @@ describe('companion chat message hierarchy', () => {
       }),
     );
     const pendingSection =
-      /<section[^>]*aria-label="待确认判定"[^>]*>/.exec(pendingHtml)?.[0] ??
-      '';
+      /<section[^>]*aria-label="待确认判定"[^>]*>/.exec(pendingHtml)?.[0] ?? '';
     expect(pendingSection).toContain('rounded-xl');
     expect(pendingSection).toContain('border');
     expect(pendingHtml).toContain('border-b');
@@ -262,9 +261,8 @@ describe('companion chat message hierarchy', () => {
       createElement(FinalCheckpointSummary, { item }),
     );
     const confirmedSection =
-      /<section[^>]*aria-label="已确认的判定"[^>]*>/.exec(
-        confirmedHtml,
-      )?.[0] ?? '';
+      /<section[^>]*aria-label="已确认的判定"[^>]*>/.exec(confirmedHtml)?.[0] ??
+      '';
     expect(confirmedSection).toContain('rounded-xl');
     expect(confirmedSection).toContain('border');
     expect(confirmedHtml).toContain('border-b');
@@ -307,7 +305,11 @@ describe('companion chat message hierarchy', () => {
         implementationIntention: null,
         draftAnswerText: '',
       },
-      reclaim: { hasPreReadingGuesses: false, guesses: [], draftAnswerText: '' },
+      reclaim: {
+        hasPreReadingGuesses: false,
+        guesses: [],
+        draftAnswerText: '',
+      },
       consolidation: {
         verdictCounts: {
           hit: 0,

@@ -167,7 +167,13 @@ export function renderUpdateProgressPageHtml(
 ): string {
   const hasTotal = Number.isFinite(input.totalBytes) && input.totalBytes > 0;
   const percent = hasTotal
-    ? Math.max(0, Math.min(100, Math.round((input.receivedBytes / input.totalBytes) * 100)))
+    ? Math.max(
+        0,
+        Math.min(
+          100,
+          Math.round((input.receivedBytes / input.totalBytes) * 100),
+        ),
+      )
     : 0;
   const sizeText = hasTotal
     ? `${formatBytesMb(input.receivedBytes)} / ${formatBytesMb(input.totalBytes)}（${String(percent)}%）`

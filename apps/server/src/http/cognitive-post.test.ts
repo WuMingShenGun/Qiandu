@@ -641,7 +641,11 @@ it('orders legacy post-reading consolidation clusters by earliest anchor ascendi
     `INSERT INTO book_pages(book_id,physical_page,layer_type,printed_page,canonical_text,paragraphs_json,has_native_text,extracted_at)
      VALUES ('book',2,'native','2','${source}','[]',1,'now'),('book',3,'native','3','${source}','[]',1,'now');`,
   );
-  const anchorAt = (physicalPage: number, startOffset = 0, endOffset = source.length) =>
+  const anchorAt = (
+    physicalPage: number,
+    startOffset = 0,
+    endOffset = source.length,
+  ) =>
     JSON.stringify([
       {
         kind: 'quote',

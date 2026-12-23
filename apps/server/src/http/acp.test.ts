@@ -4585,11 +4585,14 @@ describe('Unified ACP framework HTTP API, dual-channel login, guardrails, and ga
     });
 
     // Real auth error during refresh-models marks provider expired and reports acp_auth_required.
-    const patchFail = await fetch(`${url}${buildAcpProviderRoute('agy-sync')}`, {
-      method: 'PATCH',
-      headers: jsonHeaders,
-      body: JSON.stringify({ envRaw: 'MOCK_ACP_EXIT_STDERR_AUTH=1' }),
-    });
+    const patchFail = await fetch(
+      `${url}${buildAcpProviderRoute('agy-sync')}`,
+      {
+        method: 'PATCH',
+        headers: jsonHeaders,
+        body: JSON.stringify({ envRaw: 'MOCK_ACP_EXIT_STDERR_AUTH=1' }),
+      },
+    );
     expect(patchFail.status).toBe(200);
     const refreshFail = await fetch(
       `${url}${buildAcpRefreshModelsRoute('agy-sync')}`,
@@ -4705,8 +4708,7 @@ describe('Unified ACP framework HTTP API, dual-channel login, guardrails, and ga
       await fetch(`${url}${buildAcpAccountsRoute('agy-race')}`)
     ).json()) as AcpAccountsListResponse;
     expect(
-      accountsAfter.accounts.find((a) => a.id === defaultAccountId)
-        ?.authStatus,
+      accountsAfter.accounts.find((a) => a.id === defaultAccountId)?.authStatus,
     ).toBe('logging_in');
 
     const providerAfter = (await (

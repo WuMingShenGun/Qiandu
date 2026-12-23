@@ -465,7 +465,10 @@ export function materializeReplaceHelper(
     // Prefix UTF-8 BOM so Windows PowerShell 5.1 parses non-ASCII paths safely.
     writeFileSync(
       scriptPath,
-      Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(script, 'utf8')]),
+      Buffer.concat([
+        Buffer.from([0xef, 0xbb, 0xbf]),
+        Buffer.from(script, 'utf8'),
+      ]),
     );
     return { platform: input.platform, scriptPath, logPath, backupDir };
   }
@@ -607,7 +610,5 @@ export function cleanupUpdaterArtifactsAfterStartup(
     }
   }
 
-  return rollbackError !== undefined
-    ? { cleaned, rollbackError }
-    : { cleaned };
+  return rollbackError !== undefined ? { cleaned, rollbackError } : { cleaned };
 }

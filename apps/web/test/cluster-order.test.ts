@@ -34,9 +34,21 @@ const CHAPTER_ID = 'ch-order';
 const NOW = '2026-12-23T00:00:00.000Z';
 const PAGE_SPECS = [
   { physicalPage: 1, printedPage: '1', text: 'Opening chapter overview page.' },
-  { physicalPage: 2, printedPage: '2', text: 'Early cluster claim on page two.' },
-  { physicalPage: 3, printedPage: '3', text: 'Middle cluster claim on page three.' },
-  { physicalPage: 4, printedPage: '4', text: 'Late cluster claim on page four.' },
+  {
+    physicalPage: 2,
+    printedPage: '2',
+    text: 'Early cluster claim on page two.',
+  },
+  {
+    physicalPage: 3,
+    printedPage: '3',
+    text: 'Middle cluster claim on page three.',
+  },
+  {
+    physicalPage: 4,
+    printedPage: '4',
+    text: 'Late cluster claim on page four.',
+  },
 ] as const;
 
 const pdfBytes = buildValidPdfFixture({

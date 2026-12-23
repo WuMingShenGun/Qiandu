@@ -48,7 +48,13 @@ function readExact(
   const buf = Buffer.allocUnsafe(length);
   let bytesRead = 0;
   while (bytesRead < length) {
-    const chunk = readSync(fd, buf, bytesRead, length - bytesRead, position + bytesRead);
+    const chunk = readSync(
+      fd,
+      buf,
+      bytesRead,
+      length - bytesRead,
+      position + bytesRead,
+    );
     if (chunk === 0) {
       throw new Error(`Unexpected end of ZIP archive: ${archivePath}`);
     }
@@ -230,7 +236,9 @@ export function extractZipArchive(zipPath: string, destDir: string): void {
       }
       const unixMode = (externalAttrs >>> 16) & 0xffff;
       if ((unixMode & 0xf000) === 0xa000) {
-        throw new Error(`Symlink ZIP entries are not supported: "${entryPath}"`);
+        throw new Error(
+          `Symlink ZIP entries are not supported: "${entryPath}"`,
+        );
       }
 
       const sizes = resolveZip64Fields(
@@ -254,12 +262,7 @@ export function extractZipArchive(zipPath: string, destDir: string): void {
         continue;
       }
 
-      const localHeader = readExact(
-        fd,
-        30,
-        sizes.localHeaderOffset,
-        zipPath,
-      );
+      const localHeader = readExact(fd, 30, sizes.localHeaderOffset, zipPath);
       if (localHeader.readUInt32LE(0) !== LOCAL_HEADER_SIGNATURE) {
         throw new Error(`Invalid ZIP local header for "${entryPath}"`);
       }

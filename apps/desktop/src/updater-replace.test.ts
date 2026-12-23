@@ -11,10 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { writeZipArchive } from '../../../scripts/lib/zip-archive.ts';
-import {
-  extractZipArchive,
-  resolveExtractedRoot,
-} from './updater-archive.ts';
+import { extractZipArchive, resolveExtractedRoot } from './updater-archive.ts';
 import {
   cleanupUpdaterArtifactsAfterStartup,
   materializeReplaceHelper,
@@ -61,7 +58,9 @@ function createPortableFixture(): {
     'OLD_SERVER_V010',
   );
 
-  const dbBytes = Buffer.from([0x53, 0x51, 0x4c, 0x69, 0x74, 0x65, 0x00, 0x01, 0xff]);
+  const dbBytes = Buffer.from([
+    0x53, 0x51, 0x4c, 0x69, 0x74, 0x65, 0x00, 0x01, 0xff,
+  ]);
   const credsBytes = Buffer.from('{"provider":"agy","token":"secret-v1"}');
   const pdfBytes = Buffer.from('%PDF-1.7\nhello reader book\n%%EOF\n');
   writeFileSync(join(dataDir, 'qiandu.sqlite'), dbBytes);
@@ -105,7 +104,10 @@ describe('updater archive extraction and in-place replace helper', () => {
     writeFileSync(
       zipPath,
       writeZipArchive([
-        { path: 'Qiandu-0.2.0-win-x64-portable/Qiandu.exe', content: 'NEW_EXE' },
+        {
+          path: 'Qiandu-0.2.0-win-x64-portable/Qiandu.exe',
+          content: 'NEW_EXE',
+        },
         {
           path: 'Qiandu-0.2.0-win-x64-portable/resources/app.asar',
           content: 'NEW_ASAR',
@@ -182,7 +184,10 @@ describe('updater archive extraction and in-place replace helper', () => {
     expect(helper.scriptPath.startsWith(fixture.updaterDir)).toBe(true);
     expect(existsSync(helper.scriptPath)).toBe(true);
 
-    const env = stripQianduEnv({ ...process.env, QIANDU_API_KEY: 'must-strip' });
+    const env = stripQianduEnv({
+      ...process.env,
+      QIANDU_API_KEY: 'must-strip',
+    });
     expect('QIANDU_API_KEY' in env).toBe(false);
 
     const run = await runNodeScript(helper.scriptPath, env);
@@ -216,9 +221,9 @@ describe('updater archive extraction and in-place replace helper', () => {
     expect(readFileSync(join(fixture.dataDir, 'books', 'demo.pdf'))).toEqual(
       fixture.pdfBytes,
     );
-    expect(
-      existsSync(join(fixture.updaterDir, 'pending-cleanup.json')),
-    ).toBe(true);
+    expect(existsSync(join(fixture.updaterDir, 'pending-cleanup.json'))).toBe(
+      true,
+    );
 
     // Simulate clean startup of the new version.
     const startup = cleanupUpdaterArtifactsAfterStartup(
@@ -229,9 +234,9 @@ describe('updater archive extraction and in-place replace helper', () => {
     expect(startup.rollbackError).toBeUndefined();
     expect(existsSync(stagingDir)).toBe(false);
     expect(existsSync(downloadsDir)).toBe(false);
-    expect(
-      existsSync(join(fixture.updaterDir, 'pending-cleanup.json')),
-    ).toBe(false);
+    expect(existsSync(join(fixture.updaterDir, 'pending-cleanup.json'))).toBe(
+      false,
+    );
     expect(existsSync(helper.scriptPath)).toBe(false);
     // state.json (skippedVersion) and updater.log must survive cleanup.
     expect(
@@ -263,7 +268,10 @@ describe('updater archive extraction and in-place replace helper', () => {
       faultAfterPlacedCount: 1,
     });
 
-    const run = await runNodeScript(helper.scriptPath, stripQianduEnv(process.env));
+    const run = await runNodeScript(
+      helper.scriptPath,
+      stripQianduEnv(process.env),
+    );
     expect(run.code).not.toBe(0);
 
     // Every original program file restored and partial new file removed.
@@ -340,7 +348,10 @@ describe('updater archive extraction and in-place replace helper', () => {
 
   it('escapes Unicode smart single quotes in PowerShell single-quoted paths', () => {
     const exeDir = makeTempDir('qiandu-smart-quote-');
-    const pathWithSmartQuotes = join(exeDir, 'Reader\u2019s\u2018Book\u201A\u201B');
+    const pathWithSmartQuotes = join(
+      exeDir,
+      'Reader\u2019s\u2018Book\u201A\u201B',
+    );
     const dataDir = join(pathWithSmartQuotes, 'data');
     const updaterDir = join(dataDir, 'updater');
     const stagingDir = join(updaterDir, 'staging', '0.2.0');
@@ -360,7 +371,9 @@ describe('updater archive extraction and in-place replace helper', () => {
     });
 
     const script = readFileSync(helper.scriptPath).subarray(3).toString('utf8');
-    expect(script).toContain("Reader\u2019\u2019s\u2018\u2018Book\u201A\u201A\u201B\u201B");
+    expect(script).toContain(
+      'Reader\u2019\u2019s\u2018\u2018Book\u201A\u201A\u201B\u201B',
+    );
   });
 
   it('parses UTF-8 BOM-prefixed last-error.json and cleans staged artifacts, backups, and failed-new on rollback while keeping state.json and updater.log', () => {
@@ -373,7 +386,10 @@ describe('updater archive extraction and in-place replace helper', () => {
     mkdirSync(stagingDir, { recursive: true });
     mkdirSync(backupDir, { recursive: true });
     mkdirSync(failedNewDir, { recursive: true });
-    writeFileSync(join(fixture.updaterDir, 'staged.json'), '{"version":"0.2.0"}');
+    writeFileSync(
+      join(fixture.updaterDir, 'staged.json'),
+      '{"version":"0.2.0"}',
+    );
     writeFileSync(join(fixture.updaterDir, 'apply-update.ps1'), 'script');
     writeFileSync(join(fixture.updaterDir, 'updater.log'), 'rollback log\n');
     const bomErrorJson = JSON.stringify({
@@ -385,7 +401,10 @@ describe('updater archive extraction and in-place replace helper', () => {
     });
     writeFileSync(
       join(fixture.updaterDir, 'last-error.json'),
-      Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(bomErrorJson, 'utf8')]),
+      Buffer.concat([
+        Buffer.from([0xef, 0xbb, 0xbf]),
+        Buffer.from(bomErrorJson, 'utf8'),
+      ]),
     );
 
     const startup = cleanupUpdaterArtifactsAfterStartup(
@@ -401,7 +420,9 @@ describe('updater archive extraction and in-place replace helper', () => {
     expect(existsSync(downloadsDir)).toBe(false);
     expect(existsSync(backupDir)).toBe(false);
     expect(existsSync(failedNewDir)).toBe(false);
-    expect(existsSync(join(fixture.updaterDir, 'apply-update.ps1'))).toBe(false);
+    expect(existsSync(join(fixture.updaterDir, 'apply-update.ps1'))).toBe(
+      false,
+    );
     // state.json and updater.log must survive.
     expect(
       JSON.parse(readFileSync(join(fixture.updaterDir, 'state.json'), 'utf8')),
@@ -423,7 +444,10 @@ describe('updater archive extraction and in-place replace helper', () => {
     });
     writeFileSync(
       join(fixture.updaterDir, 'pending-cleanup.json'),
-      Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(bomCleanup, 'utf8')]),
+      Buffer.concat([
+        Buffer.from([0xef, 0xbb, 0xbf]),
+        Buffer.from(bomCleanup, 'utf8'),
+      ]),
     );
 
     // Still running old 0.1.0: must NOT delete backup-*.
@@ -433,7 +457,9 @@ describe('updater archive extraction and in-place replace helper', () => {
     );
     expect(mismatch.cleaned).toBe(false);
     expect(existsSync(backupDir)).toBe(true);
-    expect(existsSync(join(fixture.updaterDir, 'pending-cleanup.json'))).toBe(true);
+    expect(existsSync(join(fixture.updaterDir, 'pending-cleanup.json'))).toBe(
+      true,
+    );
 
     // Once 0.2.0 actually starts (even with leading v): cleans up backup-*.
     const matched = cleanupUpdaterArtifactsAfterStartup(
@@ -442,7 +468,9 @@ describe('updater archive extraction and in-place replace helper', () => {
     );
     expect(matched.cleaned).toBe(true);
     expect(existsSync(backupDir)).toBe(false);
-    expect(existsSync(join(fixture.updaterDir, 'pending-cleanup.json'))).toBe(false);
+    expect(existsSync(join(fixture.updaterDir, 'pending-cleanup.json'))).toBe(
+      false,
+    );
   });
 
   it('fails promptly on EPERM instead of spinning 30s in POSIX waitForParentExit script', () => {

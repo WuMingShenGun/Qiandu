@@ -1009,16 +1009,14 @@ it('sorts stage 1 reading units strictly by start anchor (then end anchor) befor
           coverageObjectIds: [objId],
           evidenceAnchors: [{ physicalPage: 1, quote: 'First sentence' }],
         },
-        ...input.objects.map(
-          (object: { objectId: string }, index: number) => ({
-            questionKey: `v${index}`,
-            questionType: 'variant',
-            stem: `Variant ${index}?`,
-            answerPoints: [{ objectId: object.objectId, text: 'ans' }],
-            coverageObjectIds: [object.objectId],
-            evidenceAnchors: [{ physicalPage: 1, quote: 'First sentence' }],
-          }),
-        ),
+        ...input.objects.map((object: { objectId: string }, index: number) => ({
+          questionKey: `v${index}`,
+          questionType: 'variant',
+          stem: `Variant ${index}?`,
+          answerPoints: [{ objectId: object.objectId, text: 'ans' }],
+          coverageObjectIds: [object.objectId],
+          evidenceAnchors: [{ physicalPage: 1, quote: 'First sentence' }],
+        })),
       ],
     };
   }, calls);
@@ -1161,20 +1159,18 @@ it('sorts stage 2 argument clusters strictly by earliest anchor (then end anchor
           coverageObjectIds: [objIds[0]],
           evidenceAnchors: [{ physicalPage: 1, quote: 'Alpha opens' }],
         },
-        ...(input.clusters ?? []).map(
-          (cluster: { clusterKey: string }) => ({
-            questionKey:
-              cluster.clusterKey === 'c_page1_beta'
-                ? 'q_beta'
-                : `q_${cluster.clusterKey}`,
-            questionType: 'cluster_checkpoint',
-            clusterKey: cluster.clusterKey,
-            stem: `Explain ${cluster.clusterKey}`,
-            answerPoints: [{ objectId: objIds[0], text: 'ans' }],
-            coverageObjectIds: [objIds[0]],
-            evidenceAnchors: [{ physicalPage: 1, quote: 'Alpha opens' }],
-          }),
-        ),
+        ...(input.clusters ?? []).map((cluster: { clusterKey: string }) => ({
+          questionKey:
+            cluster.clusterKey === 'c_page1_beta'
+              ? 'q_beta'
+              : `q_${cluster.clusterKey}`,
+          questionType: 'cluster_checkpoint',
+          clusterKey: cluster.clusterKey,
+          stem: `Explain ${cluster.clusterKey}`,
+          answerPoints: [{ objectId: objIds[0], text: 'ans' }],
+          coverageObjectIds: [objIds[0]],
+          evidenceAnchors: [{ physicalPage: 1, quote: 'Alpha opens' }],
+        })),
         ...objIds.map((objectId, index) => ({
           questionKey: `v${index}`,
           questionType: 'variant',
@@ -1188,9 +1184,7 @@ it('sorts stage 2 argument clusters strictly by earliest anchor (then end anchor
   }, calls);
   await run(gateway, 1);
   expect(
-    db
-      .prepare('SELECT status, error_code FROM chapter_prep_states')
-      .get(),
+    db.prepare('SELECT status, error_code FROM chapter_prep_states').get(),
   ).toMatchObject({ status: 'partial_available' });
   const rows = db
     .prepare(

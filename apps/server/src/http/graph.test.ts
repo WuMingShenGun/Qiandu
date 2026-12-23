@@ -330,8 +330,11 @@ it('retains missing snapshot evidence as stale while suppressing disabled snapsh
 
 it('orders legacy chapter clusters by earliest anchor ascending and normalizes returned clusterSeq', async () => {
   prepare();
-  const anchorAt = (physicalPage: number, startOffset: number, endOffset: number) =>
-    JSON.stringify([{ ...anchor, physicalPage, startOffset, endOffset }]);
+  const anchorAt = (
+    physicalPage: number,
+    startOffset: number,
+    endOffset: number,
+  ) => JSON.stringify([{ ...anchor, physicalPage, startOffset, endOffset }]);
   // Give existing cluster 'one' a late anchor on page 3 with cluster_seq = 0.
   db.prepare(
     `UPDATE argument_clusters SET cluster_seq=0, anchors_json=?, importance=5 WHERE id='one'`,

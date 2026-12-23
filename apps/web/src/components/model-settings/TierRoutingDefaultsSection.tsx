@@ -161,7 +161,8 @@ export function TierRoutingDefaultsSection({
                 }
                 onChange={(event) => {
                   const model = available.find(
-                    (entry) => `model:${entry.id}` === event.currentTarget.value,
+                    (entry) =>
+                      `model:${entry.id}` === event.currentTarget.value,
                   );
                   void save(
                     tier,
@@ -202,7 +203,10 @@ export function TierRoutingDefaultsSection({
                             );
                             const authHint = acpAuthHint(model);
                             return (
-                              <option key={model.id} value={`model:${model.id}`}>
+                              <option
+                                key={model.id}
+                                value={`model:${model.id}`}
+                              >
                                 {authHint
                                   ? `${baseLabel}（${authHint}）`
                                   : baseLabel}
@@ -224,8 +228,9 @@ export function TierRoutingDefaultsSection({
                   void save(
                     tier,
                     catalogModelId,
-                    levels.find((level) => level === event.currentTarget.value) ??
-                      null,
+                    levels.find(
+                      (level) => level === event.currentTarget.value,
+                    ) ?? null,
                   )
                 }
               >

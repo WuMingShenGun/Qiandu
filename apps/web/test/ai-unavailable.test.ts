@@ -230,9 +230,7 @@ describe.skipIf(!hasBrowser())('AI setup guidance', () => {
     ).toBe(2);
 
     await browser.evaluate(`openDetails('acp_auth_required')`);
-    await wait(
-      `document.body.innerText.includes('ACP 接入点尚未登录或验证')`,
-    );
+    await wait(`document.body.innerText.includes('ACP 接入点尚未登录或验证')`);
     expect(await textIn()).toContain('去设置');
 
     await browser.evaluate(`openDetails('model_unavailable')`);
