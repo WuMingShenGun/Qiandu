@@ -282,7 +282,7 @@ export function CheckpointPanel({
           {hasThreadVerdict ? (
             <CheckpointComposer
               mode="verdict"
-              label="继续追问"
+              label="发送回复"
               value={threadDraft}
               allowPaste={allowPaste}
               busy={busy}

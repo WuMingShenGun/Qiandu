@@ -55,22 +55,30 @@ export function CheckpointComposer({
         }}
         footer={
           mode === 'verdict' ? (
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={submitDisabled}
-                className="rounded-lg border border-[var(--qiandu-border)] px-3 py-2 text-sm disabled:opacity-50"
-                onClick={() => onRegrade?.()}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p
+                data-checkpoint-reply-hint=""
+                className="text-xs text-[var(--qiandu-muted)]"
               >
-                补充并重判
-              </button>
-              <button
-                type="submit"
-                disabled={submitDisabled}
-                className="rounded-lg bg-[var(--qiandu-accent)] px-4 py-2 text-sm text-[var(--qiandu-contrast)] disabled:opacity-50"
-              >
-                继续追问
-              </button>
+                直接回复不改动上方判定
+              </p>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={submitDisabled}
+                  className="rounded-lg border border-[var(--qiandu-border)] px-3 py-2 text-sm disabled:opacity-50"
+                  onClick={() => onRegrade?.()}
+                >
+                  补充并重判
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitDisabled}
+                  className="rounded-lg bg-[var(--qiandu-accent)] px-4 py-2 text-sm text-[var(--qiandu-contrast)] disabled:opacity-50"
+                >
+                  发送回复
+                </button>
+              </div>
             </div>
           ) : (
             <div className="flex flex-wrap items-center justify-between gap-2">

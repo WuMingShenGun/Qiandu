@@ -149,6 +149,19 @@ it('separates pre-reading from checkpoint and variant targets and forbids meta-n
   );
 });
 
+it('steers checkpoint stems toward chapter-grounded reasoning, contrast or condition changes instead of rote listing', () => {
+  const prompt = loadPromptTemplate(appRoot, 'prep-questions');
+  expect(prompt).toMatch(/causal reasoning/i);
+  expect(prompt).toMatch(/contrast|discrimination/i);
+  expect(prompt).toMatch(/condition[- ]change|premise/i);
+  expect(prompt).toContain('作者列举了哪几点');
+  expect(prompt).toContain('简述');
+  expect(prompt).toMatch(/outside the book|out-of-book|external case/i);
+  // Plain-text answerability rules from Ticket 04 remain intact.
+  expect(prompt).toMatch(/3[–-]5\s+sentences/i);
+  expect(prompt).toContain('5–6 knowledge objects');
+});
+
 it('enforces plain-text answerability across all question prompts and validates textAnswerable in chapter QC', () => {
   for (const promptId of [
     'prep-questions',
@@ -272,6 +285,18 @@ it('loads semantic grading prompts and the stream-friendly checkpoint contract',
   expect(checkpoint).toContain('pointJudgments');
 });
 
+it('guides checkpoint grading to append one optional deepening question on basic mastery and heuristic gap guidance on misses', () => {
+  const prompt = loadPromptTemplate(appRoot, 'learn-checkpoint-grade');
+  expect(prompt).toContain('```qiandu-verdict');
+  expect(prompt).toMatch(/optional.*deepening question/i);
+  expect(prompt).toMatch(/all.*hit.*no.*missed|zero.*missed/i);
+  expect(prompt).toMatch(/micro-scenario|counterexample/i);
+  expect(prompt).toMatch(/1[–-]2\s+sentences/i);
+  expect(prompt).toMatch(/directly confirm|confirm completion/i);
+  expect(prompt).toMatch(/heuristic/i);
+  expect(prompt).toMatch(/do not.*extra|not.*extension/i);
+});
+
 it('loads a Markdown-only Socratic follow-up tutor prompt', () => {
   expect(
     PROMPT_REGISTRY.find(
@@ -293,6 +318,18 @@ it('loads a Markdown-only Socratic follow-up tutor prompt', () => {
   ])
     expect(prompt).toContain(term);
   expect(prompt).not.toContain('```json');
+});
+
+it('guides checkpoint follow-up tutor to handle deepening-question replies in 1-2 rounds and never emit verdicts', () => {
+  const prompt = loadPromptTemplate(appRoot, 'learn-checkpoint-followup');
+  expect(prompt).toMatch(/deepening question/i);
+  expect(prompt).toMatch(/1[–-]2\s+rounds/i);
+  expect(prompt).toMatch(/wrap up|conclude naturally/i);
+  expect(prompt).toMatch(/confirm completion|confirm the checkpoint/i);
+  expect(prompt).toMatch(/never.*verdict|no verdict/i);
+  expect(prompt).toMatch(/review schedule|FSRS|do not re-grade/i);
+  expect(prompt).not.toContain('```json');
+  expect(prompt).not.toContain('```qiandu-verdict');
 });
 
 it('guides reader-facing feedback and follow-up prompts to cite physical pages as PDF 第 X 页 without inventing pages', () => {
