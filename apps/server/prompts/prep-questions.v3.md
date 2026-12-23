@@ -18,5 +18,11 @@ Pre-reading stem rules (strict):
 - Never use chapter-specific jargon, experiment names, named studies, or detailed evidence lists that a reader could not know before reading. Ask about the underlying everyday phenomenon, prediction, or intuition instead.
 - Keep evidenceAnchors and answerPoints linked to the covered core knowledge objects strictly for post-reading reclaim ("回收读前预问"). Use them to verify the answer after reading, but never let their post-reading wording leak into the pre_reading stem.
 
+Plain-text answerability rules (strict, all question types):
+
+- Every stem (`pre_reading`, `cluster_checkpoint`, `single_checkpoint`, and `variant`) must be cleanly answerable in plain natural-language text inside a chat box, ideally in 3–5 concise sentences.
+- Never ask the reader to draw, sketch, plot, or lay out visual or spatial artifacts (for example: drawing a diagram, evolution chart, flowchart, timeline, mind map, or building a comparison table — e.g., "画一张…图", "绘制流程图/思维导图/时间轴", "列出对比表格").
+- Never pack 4–5 parallel sub-elements into one overloaded checklist-style long question asking the reader to enumerate everything at once. Even when a `cluster_checkpoint` covers 5–6 knowledge objects, focus the stem on the core causal thread or key contrast so a reader can cover the underlying points naturally in 3–5 sentences of prose.
+
 Schema:
 {"questions":[{"questionKey":"q","questionType":"pre_reading|cluster_checkpoint|single_checkpoint|variant","clusterKey":"c","stem":"...","answerPoints":[{"objectId":"...","text":"..."}],"coverageObjectIds":["..."],"evidenceAnchors":[{"physicalPage":1,"quote":"..."}]}]}

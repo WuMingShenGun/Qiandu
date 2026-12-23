@@ -637,6 +637,173 @@ it('drops a pre-reading question whose semantic QC still fails after repair', as
   ).toEqual({ status: 'partial_available' });
 });
 
+it('repairs a cluster checkpoint rejected by semantic QC as not textAnswerable and adopts the rewrite when retry passes', async () => {
+  const { db, run } = setupPipeline([sourceText]);
+  const calls: Call[] = [];
+  let qcCalls = 0;
+  const drawingStem = '请画一张人类记忆演化图并说明每一层画法。';
+  const rewrittenStem = '主动回忆为何能比被动重读更有效巩固记忆？';
+  const gateway = makeGateway((prompt) => {
+    if (prompt.includes('Task prep-qc')) {
+      qcCalls++;
+      const answer = prepAnswer(prompt);
+      if (qcCalls === 1 && 'verdicts' in answer && answer.verdicts) {
+        const verdict = answer.verdicts.find(
+          (item) => item.questionKey === 'check',
+        );
+        if (verdict) {
+          verdict.textAnswerable = false;
+          verdict.reason = 'Requires drawing a diagram instead of plain text.';
+        }
+      }
+      return answer;
+    }
+    if (prompt.includes('Task prep-questions')) {
+      const answer = prepAnswer(prompt);
+      if ('questions' in answer && answer.questions) {
+        const check = answer.questions.find(
+          (question) => question.questionKey === 'check',
+        );
+        if (check)
+          check.stem = prompt.includes('repairFailures')
+            ? rewrittenStem
+            : drawingStem;
+      }
+      return answer;
+    }
+    return prepAnswer(prompt);
+  }, calls);
+  await run(gateway, 1);
+  expect(qcCalls).toBe(2);
+  const repairCall = calls.find((call) =>
+    call.prompt.includes('repairFailures'),
+  );
+  expect(repairCall?.prompt).toContain(
+    'Requires drawing a diagram instead of plain text.',
+  );
+  expect(repairCall?.prompt).toContain('textAnswerable=false');
+  expect(
+    db
+      .prepare(
+        "SELECT stem FROM questions WHERE question_type='cluster_checkpoint'",
+      )
+      .all(),
+  ).toEqual([{ stem: rewrittenStem }]);
+  expect(
+    db
+      .prepare('SELECT count(*) AS n FROM argument_clusters WHERE chapter_id=?')
+      .get('chapter-1')?.n,
+  ).toBe(1);
+  expect(
+    db
+      .prepare('SELECT status FROM chapter_prep_states WHERE chapter_id=?')
+      .get('chapter-1'),
+  ).toEqual({ status: 'ready' });
+});
+
+it('retains the repaired question and its cluster when only textAnswerable remains false after repair', async () => {
+  const { db, run } = setupPipeline([sourceText]);
+  const calls: Call[] = [];
+  let qcCalls = 0;
+  const drawingStem = '请画出记忆巩固流程表并列举全部四个要素。';
+  const borderlineRewrite = '请依次说明主动回忆、练习与记忆巩固之间的关系。';
+  const gateway = makeGateway((prompt) => {
+    if (prompt.includes('Task prep-qc')) {
+      qcCalls++;
+      const answer = prepAnswer(prompt);
+      if ('verdicts' in answer && answer.verdicts) {
+        const verdict = answer.verdicts.find(
+          (item) => item.questionKey === 'check',
+        );
+        if (verdict) {
+          verdict.textAnswerable = false;
+          verdict.reason = 'Still slightly borderline for short prose.';
+        }
+      }
+      return answer;
+    }
+    if (prompt.includes('Task prep-questions')) {
+      const answer = prepAnswer(prompt);
+      if ('questions' in answer && answer.questions) {
+        const check = answer.questions.find(
+          (question) => question.questionKey === 'check',
+        );
+        if (check)
+          check.stem = prompt.includes('repairFailures')
+            ? borderlineRewrite
+            : drawingStem;
+      }
+      return answer;
+    }
+    return prepAnswer(prompt);
+  }, calls);
+  await run(gateway, 1);
+  expect(qcCalls).toBe(2);
+  expect(
+    calls.filter((call) => call.prompt.includes('Task prep-questions')),
+  ).toHaveLength(2);
+  expect(
+    db
+      .prepare(
+        "SELECT stem FROM questions WHERE question_type='cluster_checkpoint'",
+      )
+      .all(),
+  ).toEqual([{ stem: borderlineRewrite }]);
+  expect(
+    db
+      .prepare('SELECT count(*) AS n FROM argument_clusters WHERE chapter_id=?')
+      .get('chapter-1')?.n,
+  ).toBe(1);
+  expect(
+    db
+      .prepare('SELECT status FROM chapter_prep_states WHERE chapter_id=?')
+      .get('chapter-1'),
+  ).toEqual({ status: 'ready' });
+});
+
+it('still drops the question and its cluster when a hard QC error accompanies textAnswerable=false after repair', async () => {
+  const { db, run } = setupPipeline([sourceText]);
+  const calls: Call[] = [];
+  let qcCalls = 0;
+  const gateway = makeGateway((prompt) => {
+    if (prompt.includes('Task prep-qc')) {
+      qcCalls++;
+      const answer = prepAnswer(prompt);
+      if ('verdicts' in answer && answer.verdicts) {
+        const verdict = answer.verdicts.find(
+          (item) => item.questionKey === 'check',
+        );
+        if (verdict) {
+          verdict.textAnswerable = false;
+          verdict.answerableFromBook = false;
+          verdict.reason = 'Requires drawing and outside-book facts.';
+        }
+      }
+      return answer;
+    }
+    return prepAnswer(prompt);
+  }, calls);
+  await run(gateway, 1);
+  expect(qcCalls).toBe(2);
+  expect(
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM questions WHERE question_type='cluster_checkpoint'",
+      )
+      .get()?.n,
+  ).toBe(0);
+  expect(
+    db
+      .prepare('SELECT count(*) AS n FROM argument_clusters WHERE chapter_id=?')
+      .get('chapter-1')?.n,
+  ).toBe(0);
+  expect(
+    db
+      .prepare('SELECT status FROM chapter_prep_states WHERE chapter_id=?')
+      .get('chapter-1'),
+  ).toEqual({ status: 'partial_available' });
+});
+
 it('regenerates only questions for questions_only while preserving structure and history', async () => {
   const { db, run } = setupPipeline([sourceText]);
   const calls: Call[] = [];
@@ -818,6 +985,7 @@ it('sorts stage 1 reading units strictly by start anchor (then end anchor) befor
           answerableFromBook: true,
           noAnswerLeakage: true,
           guessableBeforeReading: true,
+          textAnswerable: true,
           reason: 'ok',
         })),
       };
@@ -925,6 +1093,7 @@ it('sorts stage 2 argument clusters strictly by earliest anchor (then end anchor
           answerableFromBook: true,
           noAnswerLeakage: q.questionKey !== 'q_beta',
           guessableBeforeReading: true,
+          textAnswerable: true,
           reason: q.questionKey === 'q_beta' ? 'leaks answer' : 'ok',
         })),
       };

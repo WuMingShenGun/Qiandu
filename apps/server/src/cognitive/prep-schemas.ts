@@ -214,6 +214,7 @@ export const validateVerdicts = schema((root) =>
     answerableFromBook: verdict.get('answerableFromBook').flag(),
     noAnswerLeakage: verdict.get('noAnswerLeakage').flag(),
     guessableBeforeReading: verdict.get('guessableBeforeReading').flag(),
+    textAnswerable: verdict.get('textAnswerable').flag(),
     reason: verdict.get('reason').optionalText(),
   })),
 );

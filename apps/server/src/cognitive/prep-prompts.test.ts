@@ -9,6 +9,7 @@ import {
   validateExtraction,
   validateQuestions,
   validateStructure,
+  validateVerdicts,
 } from './prep-schemas.ts';
 
 const appRoot = resolve(import.meta.dirname, '../..');
@@ -146,6 +147,70 @@ it('separates pre-reading from checkpoint and variant targets and forbids meta-n
   expect(loadPromptTemplate(appRoot, 'prep-qc-chapter')).toContain(
     'guessableBeforeReading',
   );
+});
+
+it('enforces plain-text answerability across all question prompts and validates textAnswerable in chapter QC', () => {
+  for (const promptId of [
+    'prep-questions',
+    'post-apply-scenario',
+    'review-variant',
+  ] as const) {
+    const prompt = loadPromptTemplate(appRoot, promptId);
+    expect(prompt, `${promptId} should mention 3–5 sentences`).toMatch(
+      /3[–-]5\s+sentences/i,
+    );
+    expect(prompt, `${promptId} should forbid drawing diagrams`).toMatch(
+      /\bdraw\b/i,
+    );
+    expect(prompt, `${promptId} should forbid tables`).toMatch(/\btable\b/i);
+    expect(prompt, `${promptId} should forbid timelines/mind maps`).toMatch(
+      /timeline/i,
+    );
+    expect(prompt, `${promptId} should forbid mind maps`).toMatch(/mind map/i);
+    expect(
+      prompt,
+      `${promptId} should forbid overloaded checklist-style prompts`,
+    ).toMatch(/checklist/i);
+  }
+  const prepQuestions = loadPromptTemplate(appRoot, 'prep-questions');
+  expect(prepQuestions).toContain('5–6 knowledge objects');
+
+  const qcPrompt = loadPromptTemplate(appRoot, 'prep-qc-chapter');
+  expect(qcPrompt).toContain('textAnswerable');
+  const exampleMatch = qcPrompt.match(/(\{"verdicts":\[[^\n]+\]\})/);
+  expect(exampleMatch).not.toBeNull();
+  const example = JSON.parse(exampleMatch![1]!) as unknown;
+  expect(validateVerdicts(example)).toEqual({
+    ok: true,
+    value: [
+      {
+        questionKey: 'q',
+        answerableFromBook: true,
+        noAnswerLeakage: true,
+        guessableBeforeReading: true,
+        textAnswerable: true,
+        reason: '...',
+      },
+    ],
+  });
+  expect(
+    validateVerdicts({
+      verdicts: [
+        {
+          questionKey: 'q',
+          answerableFromBook: true,
+          noAnswerLeakage: true,
+          guessableBeforeReading: true,
+          reason: null,
+        },
+      ],
+    }),
+  ).toEqual({
+    ok: false,
+    errors: [
+      { path: '$.verdicts[0].textAnswerable', message: 'Expected boolean' },
+    ],
+  });
 });
 
 it('marks the chapter as content and tells the model to ignore publication pages', () => {
