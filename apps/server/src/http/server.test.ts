@@ -21,6 +21,7 @@ import {
 } from '@qiandu/shared';
 import { loadServerConfig, resolveAppRoot } from '../config.ts';
 import { DatabaseDowngradeError, openDatabase } from '../db/database.ts';
+import { APP_VERSION } from '../config.ts';
 import { LATEST_SCHEMA_VERSION } from '../db/migrations.ts';
 import { initializeDataDir } from '../storage/data-dir.ts';
 import { createQianduServer, type QianduServer } from './server.ts';
@@ -190,7 +191,7 @@ describe('single-port same-origin HTTP server', () => {
     expect(health).toEqual({
       status: 'ok',
       service: 'qiandu',
-      version: '0.2.0',
+      version: APP_VERSION,
       schemaVersion: LATEST_SCHEMA_VERSION,
       timestamp: '2026-12-14T14:30:00.000Z',
       authMode: 'password',

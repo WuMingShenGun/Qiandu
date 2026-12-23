@@ -1,4 +1,5 @@
 import type { AcpDriver, Clock } from '@qiandu/shared';
+import { APP_VERSION } from '../config.ts';
 import type { SecretRedactor } from '../secrets/redaction.ts';
 import type { DataDirLayout } from '../storage/data-dir.ts';
 import { buildChildProcessEnv, type ParsedAcpEnv } from './acp-env.ts';
@@ -265,7 +266,7 @@ export function createAcpProcessManager(options: AcpProcessManagerOptions) {
           clientInfo: {
             name: 'qiandu',
             title: 'Qiandu',
-            version: '0.2.0',
+            version: APP_VERSION,
           },
         },
         {

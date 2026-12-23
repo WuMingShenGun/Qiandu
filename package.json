@@ -35,6 +35,7 @@
     "fetch:win-poppler": "node scripts/fetch-win-poppler.ts",
     "package:win": "node scripts/package-win.ts",
     "verify:win-zip": "node scripts/verify-win-zip.ts",
+    "version:bump": "node scripts/bump-version.ts",
     "contracts:generate": "node scripts/generate-contracts.ts",
     "agent:edit": "node scripts/agent-edit.ts",
     "diagnose:network": "node scripts/diagnose.ts network",

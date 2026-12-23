@@ -299,10 +299,21 @@ export async function stageWindowsResources(
     );
   }
 
+  const sharedVersion = sharedManifest.version?.trim();
+  const serverVersion = serverManifest.version?.trim();
+  if (!sharedVersion) {
+    throw new Error(
+      'packages/shared/package.json is missing a valid "version"',
+    );
+  }
+  if (!serverVersion) {
+    throw new Error('apps/server/package.json is missing a valid "version"');
+  }
+
   const stagedDependencies: Record<string, string> = {};
   for (const [name, version] of Object.entries(serverManifest.dependencies)) {
     if (name === '@qiandu/shared') {
-      stagedDependencies[name] = sharedManifest.version ?? '0.1.0';
+      stagedDependencies[name] = sharedVersion;
     } else if (version.startsWith('workspace:')) {
       stagedDependencies[name] = '0.0.0';
     } else {
@@ -311,7 +322,7 @@ export async function stageWindowsResources(
   }
   const runtimeManifest = {
     name: '@qiandu/server',
-    version: serverManifest.version ?? '0.1.0',
+    version: serverVersion,
     private: true,
     type: 'module',
     license: serverManifest.license ?? 'AGPL-3.0-only',

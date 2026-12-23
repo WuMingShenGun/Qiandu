@@ -774,6 +774,69 @@ describe('static architecture and OSS hygiene gate', () => {
     expect(violations.map((v) => v.line)).toEqual([1, 2]);
   });
 
+  it('flags mismatched workspace package.json versions or server APP_VERSION', () => {
+    const root = createCleanFixtureRepo();
+    writeFixtureFile(
+      root,
+      'package.json',
+      JSON.stringify(
+        { name: 'qiandu', version: '0.2.0', packageManager: 'pnpm@11.7.0' },
+        null,
+        2,
+      ),
+    );
+    writeFixtureFile(
+      root,
+      'apps/desktop/package.json',
+      JSON.stringify({ name: '@qiandu/desktop', version: '0.1.0' }, null, 2),
+    );
+    writeFixtureFile(
+      root,
+      'apps/server/src/config.ts',
+      "export const APP_VERSION = '0.1.9';\n",
+    );
+    writeFixtureFile(
+      root,
+      'apps/server/src/main.ts',
+      'import { APP_VERSION } from "./config.ts";\nexport { APP_VERSION };\n',
+    );
+
+    const result = runArchitectureGate(root);
+    const violations = result.violations.filter(
+      (v) => v.rule === 'version-sync',
+    );
+    expect(violations.map((v) => v.file)).toEqual([
+      'apps/desktop/package.json',
+      'apps/server/src/config.ts',
+    ]);
+  });
+
+  it('flags PowerShell 5.1 Set-Content/Out-File -Encoding UTF8 in desktop and scripts', () => {
+    const root = createCleanFixtureRepo();
+    writeFixtureFile(
+      root,
+      'apps/desktop/src/helper.ts',
+      [
+        'export const ps1 = [',
+        "  'Set-Content -Path $out -Value $json -Encoding UTF8',",
+        "  'Out-File -FilePath $out -Encoding utf8',",
+        '].join("\\n");',
+      ].join('\n') + '\n',
+    );
+    writeFixtureFile(
+      root,
+      'apps/desktop/src/main.ts',
+      'import { ps1 } from "./helper.ts";\nexport { ps1 };\n',
+    );
+
+    const result = runArchitectureGate(root);
+    const violations = result.violations.filter(
+      (v) => v.rule === 'no-ps51-utf8-bom',
+    );
+    expect(violations).toHaveLength(2);
+    expect(violations.map((v) => v.line)).toEqual([2, 3]);
+  });
+
   it('passes cleanly on the actual qiandu repository', () => {
     const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
     const result = runArchitectureGate(repoRoot);

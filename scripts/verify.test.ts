@@ -67,7 +67,7 @@ echo "${name} $*" >> steps
 if test "$1" = "$FAIL_STEP"; then exit 3; fi
 if test "$1" = 'exec' && test "$2" = 'prettier'; then
   test "$3" = '--check' || exit 4
-  test "$4" = '.' -o "$4" = '--' || exit 4
+  test "$4" = '.' -o "$4" = '--' -o "$4" = '--ignore-unknown' || exit 4
   if test "$FAIL_PRETTIER" = '1'; then exit 3; fi
 fi
 if test "$1" = '--filter'; then
@@ -947,16 +947,53 @@ it('keeps apps/desktop edits on narrow tests and builds missing apps dist before
   expect(cached.steps).not.toContain('pnpm --filter @qiandu/server build');
   expect(cached.steps).not.toContain('pnpm --filter @qiandu/web build');
 
-  // Packaging scripts also ensure apps dist exists when missing.
+  // Packaging scripts also ensure apps dist exists when missing and run narrow packaging tests.
   rmSync(join(root, 'apps/server/dist'), { recursive: true, force: true });
   rmSync(join(root, 'apps/web/dist'), { recursive: true, force: true });
   writeFileSync(join(root, 'scripts/package-win.ts'), '// win pack');
-  git('add', 'scripts/package-win.ts');
+  writeFileSync(join(root, 'scripts/package-win.test.ts'), '// win pack test');
+  git('add', 'scripts/package-win.ts', 'scripts/package-win.test.ts');
   const pkg = run(['commit']);
   expect(pkg.status, pkg.stderr).toBe(0);
   expect(pkg.steps).toContain('pnpm --filter @qiandu/server build');
   expect(pkg.steps).toContain('pnpm --filter @qiandu/web build');
-  expect(pkg.steps.at(-1)).toContain('vitest run');
+  expect(pkg.steps.at(-1)).toContain('pnpm exec vitest related');
+  expect(pkg.steps.at(-1)).toContain('./scripts/package-win.test.ts');
+});
+
+it('runs prettier --check on changed code files in fast mode and keeps prompt edits narrow', () => {
+  const { root, run, git } = harness();
+  mkdirSync(join(root, 'apps/server/prompts'), { recursive: true });
+  mkdirSync(join(root, 'apps/server/src/cognitive'), { recursive: true });
+  writeFileSync(
+    join(root, 'apps/server/src/cognitive/prep-prompts.test.ts'),
+    '// prompt test',
+  );
+  writeFileSync(
+    join(root, 'apps/server/prompts/prep-questions.v3.md'),
+    '# prompt\n',
+  );
+  git('add', 'apps/server/prompts/prep-questions.v3.md');
+
+  const fastOk = run(['fast']);
+  expect(fastOk.status, fastOk.stderr).toBe(0);
+  expect(
+    fastOk.steps.some((step) =>
+      step.includes(
+        'pnpm exec prettier --check --ignore-unknown -- apps/server/prompts/prep-questions.v3.md',
+      ),
+    ),
+  ).toBe(true);
+  expect(fastOk.steps.at(-1)).toContain('pnpm exec vitest related');
+  expect(fastOk.steps.at(-1)).toContain(
+    './apps/server/src/cognitive/prep-prompts.test.ts',
+  );
+
+  const fastPrettierFail = run(['fast'], { FAIL_PRETTIER: '1' });
+  expect(fastPrettierFail.status).not.toBe(0);
+  expect(fastPrettierFail.steps.at(-1)).toContain(
+    'pnpm exec prettier --check --ignore-unknown --',
+  );
 });
 
 it('reuses sibling verification receipt when ELECTRON_SKIP_BINARY_DOWNLOAD differs', () => {

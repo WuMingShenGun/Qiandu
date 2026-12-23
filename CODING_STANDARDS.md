@@ -12,7 +12,7 @@
 ## 2. HTTP Boundary & Persistence Discipline
 
 - Validate every HTTP request body, query param, and path param into domain types before calling services; malformed inputs must fail with structured `400`/`422` `ApiErrorBody`, never unhandled `500`s or raw SQLite `CHECK` errors.
-- Wrap multi-step SQLite read-modify-write operations in `withImmediateTransaction`, compose lifecycle hooks (never overwrite caller hooks with `??`), and enforce soft-delete visibility (`deleted_at IS NULL`) consistently across direct-ID and parent-scoped endpoints.
+- Wrap multi-step SQLite read-modify-write operations in `withImmediateTransaction`, re-read and verify preconditions inside the transaction when an update follows async I/O (`await` over network/subprocess) rather than trusting pre-`await` snapshots, compose lifecycle hooks (never overwrite caller hooks with `??`), and enforce soft-delete visibility (`deleted_at IS NULL`) consistently across direct-ID and parent-scoped endpoints.
 - When a route or service introduces a new `/v1/*` endpoint or error code, update `docs/p0-api-contract.md` and `@qiandu/shared` contracts in lockstep.
 - For migrations and permanent deletion, evaluate the evidence for ownership of historical rows across callers. Check which records must survive for replay, what the purge actually removes, and whether the documented retention guarantee matches that boundary.
 - When a table stores cached or derived columns alongside lifecycle state (for example cached quota snapshots beside auth status or home), every state-resetting mutation (`logout`, `rebind`, `delete`) must explicitly clear or resync those dependent columns.
@@ -22,7 +22,7 @@
 - Strip `QIANDU_*` server secrets from inherited `process.env` before spawning third-party child processes.
 - Register only genuine high-entropy secrets (never common literals like `true`/`localhost` or short strings) in the global `SecretRedactor` so serialized JSON responses are never corrupted.
 - Spawn long-lived or external child processes in their own POSIX process group (`detached: true` on non-Windows) and wait briefly for process-group exit (`ESRCH`) after escalation to `SIGKILL` so grandchildren never leak.
-- Periodic timers and fire-and-forget background tasks that spawn subprocesses or write SQLite must accept the service shutdown `AbortSignal`, be tracked in an active set, and be aborted and awaited (`Promise.allSettled`) in `shutdown()` before the database closes; flag fixed teardown sleeps in tests as shutdown-leak smells.
+- Periodic timers and fire-and-forget background tasks that spawn subprocesses, write SQLite, mutate local disk state, or open native desktop dialogs (such as auto-update checks or close prompts) must accept the shutdown `AbortSignal`, be tracked in an active set with error handling, and be aborted and awaited (`Promise.allSettled`) in `shutdown()`/`quit()` before teardown completes; flag fixed teardown sleeps in tests as shutdown-leak smells.
 - Register signal/IPC shutdown handlers before awaiting async startup, and bind readiness/health polling loops to a shutdown `AbortSignal` so early termination never stalls on timeouts.
 
 ## 4. React State, Async Races & Offline Separation

@@ -217,6 +217,49 @@ async function vitest(...filters: string[]): Promise<string> {
 
 const DOC_ONLY_PATH =
   /^(?:docs\/(?:agents|adr)\/.+\.md|(?:CODING_STANDARDS|GLOSSARY|README)\.md)$/;
+const SERVER_PROMPT_PATH = /^apps\/server\/prompts\/.+\.md$/;
+const WIN_PACKAGING_PATH =
+  /^(?:scripts\/(?:package-win|verify-win-zip|fetch-win-poppler)\.ts|scripts\/lib\/(?:win-package|win-poppler|verify-win-zip|zip-archive)\.ts|\.github\/workflows\/release-windows\.yml)$/;
+const VERSION_SYNC_SCRIPT_PATH =
+  /^(?:scripts\/bump-version\.ts|scripts\/lib\/version-sync\.ts)$/;
+
+const SERVER_PROMPT_TESTS = [
+  'apps/server/src/cognitive/prep-prompts.test.ts',
+  'apps/server/src/cognitive/prep-pipeline.checkpoint.test.ts',
+  'apps/server/src/http/cognitive-prep.test.ts',
+  'apps/server/src/http/cognitive-checkpoint.test.ts',
+  'apps/server/src/http/cognitive-post.test.ts',
+  'apps/server/src/http/review-session.test.ts',
+] as const;
+
+const WIN_PACKAGING_TESTS = [
+  'scripts/package-win.test.ts',
+  'scripts/verify-win-zip.test.ts',
+] as const;
+
+const VERSION_SYNC_TESTS = [
+  'scripts/bump-version.test.ts',
+  'scripts/architecture-gate.test.ts',
+] as const;
+
+function isNarrowPath(path: string): boolean {
+  if (!existsSync(resolve(root, path))) {
+    return false;
+  }
+  if (
+    /^(?:apps\/(?:server|web|desktop)\/(?:src|test)\/|scripts\/).*\.(?:ts|tsx)$/.test(
+      path,
+    ) &&
+    (!path.startsWith('scripts/') || path.endsWith('.test.ts'))
+  ) {
+    return true;
+  }
+  return (
+    SERVER_PROMPT_PATH.test(path) ||
+    WIN_PACKAGING_PATH.test(path) ||
+    VERSION_SYNC_SCRIPT_PATH.test(path)
+  );
+}
 
 async function quickChecks() {
   const staged = capture(
@@ -238,6 +281,7 @@ async function quickChecks() {
     console.info('[verify] No changed files for fast verification');
     return;
   }
+  const existingPaths = paths.filter((path) => existsSync(resolve(root, path)));
   const codePaths = paths.filter(
     (path) => !(DOC_ONLY_PATH.test(path) && existsSync(resolve(root, path))),
   );
@@ -249,18 +293,12 @@ async function quickChecks() {
     return;
   }
   // Vitest only follows module dependencies. Broad inputs, deletions, and
-  // fixtures read from disk require a full test run.
-  const narrow = codePaths.every(
-    (path) =>
-      /^(?:apps\/(?:server|web|desktop)\/(?:src|test)\/|scripts\/).*\.(?:ts|tsx)$/.test(
-        path,
-      ) &&
-      existsSync(resolve(root, path)) &&
-      (!path.startsWith('scripts/') || path.endsWith('.test.ts')),
-  );
+  // fixtures read from disk require a full test run unless mapped below.
+  const narrow = codePaths.every((path) => isNarrowPath(path));
   const needsAppDist = codePaths.some(
     (path) =>
       path.startsWith('apps/desktop/') ||
+      WIN_PACKAGING_PATH.test(path) ||
       /^scripts\/(?:package-win|lib\/win-)/.test(path),
   );
   try {
@@ -271,6 +309,17 @@ async function quickChecks() {
   const shared = verifyArtifacts(false);
   run('pnpm', 'typecheck:source');
   run('pnpm', 'lint');
+  if (mode === 'fast' && existingPaths.length > 0) {
+    run(
+      'pnpm',
+      'exec',
+      'prettier',
+      '--check',
+      '--ignore-unknown',
+      '--',
+      ...existingPaths,
+    );
+  }
   if (needsAppDist) {
     try {
       verifyArtifacts(true);
@@ -290,17 +339,54 @@ async function quickChecks() {
   }
 }
 
+function addExistingTests(target: Set<string>, candidates: readonly string[]) {
+  for (const candidate of candidates) {
+    if (existsSync(resolve(root, candidate))) {
+      target.add(candidate);
+    }
+  }
+}
+
 function runRelatedTests(paths: string[]) {
-  const related = new Set(paths);
+  const related = new Set<string>();
+  let touchedPrompt = false;
+  let touchedWinPackaging = false;
+  let touchedVersionSync = false;
+  for (const path of paths) {
+    if (SERVER_PROMPT_PATH.test(path)) {
+      touchedPrompt = true;
+    } else if (WIN_PACKAGING_PATH.test(path)) {
+      touchedWinPackaging = true;
+    } else if (VERSION_SYNC_SCRIPT_PATH.test(path)) {
+      touchedVersionSync = true;
+    } else {
+      related.add(path);
+    }
+  }
+  if (touchedPrompt) {
+    addExistingTests(related, SERVER_PROMPT_TESTS);
+  }
+  if (touchedWinPackaging) {
+    addExistingTests(related, WIN_PACKAGING_TESTS);
+  }
+  if (touchedVersionSync) {
+    addExistingTests(related, VERSION_SYNC_TESTS);
+  }
   if (paths.some((path) => path.startsWith('apps/'))) {
     // Server integration suites load app modules via Vite or scan source files
     // directly, so Vitest's import graph cannot see every dependency. Keep
     // those lightweight suites in pre-commit; Chromium web suites are heavy
     // and only run here when they are directly modified.
     const dir = 'apps/server/test';
-    for (const name of readdirSync(resolve(root, dir))) {
-      if (name.endsWith('.test.ts')) related.add(dir + '/' + name);
+    if (existsSync(resolve(root, dir))) {
+      for (const name of readdirSync(resolve(root, dir))) {
+        if (name.endsWith('.test.ts')) related.add(dir + '/' + name);
+      }
     }
+  }
+  if (related.size === 0) {
+    console.info('[verify] No mapped related tests exist for narrow paths');
+    return;
   }
   run(
     'pnpm',

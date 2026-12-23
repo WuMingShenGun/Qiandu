@@ -35,7 +35,7 @@ import {
   createCapabilitiesService,
   type CapabilitiesService,
 } from '../capabilities/capabilities-service.ts';
-import { resolveAppRoot, type ServerConfig } from '../config.ts';
+import { APP_VERSION, resolveAppRoot, type ServerConfig } from '../config.ts';
 import {
   createPrepOrchestrator,
   type PrepOrchestrator,
@@ -440,7 +440,7 @@ function serveStaticAsset(
 
 export function createQianduServer(options: QianduServerOptions): QianduServer {
   const clock = options.clock ?? createSystemClock();
-  const appVersion = options.appVersion ?? '0.2.0';
+  const appVersion = options.appVersion ?? APP_VERSION;
   const appRoot = options.appRoot ?? resolveAppRoot();
   const httpCloseGraceMs = Math.max(
     0,

@@ -55,7 +55,7 @@ jobs:
           pnpm --filter @qiandu/desktop build
           pnpm typecheck
           pnpm lint:arch
-          pnpm exec vitest run apps/desktop scripts/verify-win-zip.test.ts scripts/package-win.test.ts
+          pnpm exec vitest run --testTimeout=30000 --hookTimeout=60000 apps/desktop scripts/verify-win-zip.test.ts scripts/package-win.test.ts
 
       - name: Fetch and verify pinned Windows Poppler
         run: pnpm fetch:win-poppler

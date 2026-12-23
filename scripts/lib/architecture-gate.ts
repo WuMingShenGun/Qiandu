@@ -15,6 +15,7 @@ import {
   FORBIDDEN_WEB_PREFIXES,
   NODE_BUILTIN_NAMES,
 } from './forbidden-imports.ts';
+import { readWorkspaceVersions } from './version-sync.ts';
 
 type GateRule =
   | 'no-legacy-codename'
@@ -29,7 +30,9 @@ type GateRule =
   | 'no-unused-exports'
   | 'no-unfiltered-child-env'
   | 'no-new-fetch-double-tests'
-  | 'no-scattered-qiandu-env';
+  | 'no-scattered-qiandu-env'
+  | 'version-sync'
+  | 'no-ps51-utf8-bom';
 
 interface GateViolation {
   readonly rule: GateRule;
@@ -1556,6 +1559,26 @@ function checkUnusedExports(
   }
 }
 
+const PS51_UTF8_BOM_PATTERN =
+  /\b(?:Set-Content|Out-File)\b[^\r\n]*-Encoding\s+UTF8\b/i;
+
+function checkVersionSync(rootDir: string, violations: GateViolation[]): void {
+  const entries = readWorkspaceVersions(rootDir);
+  if (entries.length < 2) {
+    return;
+  }
+  const baseline = entries[0]!;
+  for (const entry of entries.slice(1)) {
+    if (entry.version !== baseline.version) {
+      violations.push({
+        rule: 'version-sync',
+        file: entry.file,
+        message: `Version "${entry.version}" does not match ${baseline.file} ("${baseline.version}"). Run "pnpm version:bump ${baseline.version}" to keep workspace versions synchronized.`,
+      });
+    }
+  }
+}
+
 export function runArchitectureGate(
   rootDir: string,
   options?: GateOptions,
@@ -1567,6 +1590,7 @@ export function runArchitectureGate(
   ]);
 
   checkOssBaseline(rootDir, violations);
+  checkVersionSync(rootDir, violations);
   checkUnusedExports(rootDir, violations);
 
   const files = walkRepoFiles(rootDir);
@@ -1622,6 +1646,26 @@ export function runArchitectureGate(
       relPath.endsWith('.test.tsx') ||
       /\/test\//.test(relPath);
     const isDeclFile = relPath.endsWith('.d.ts');
+
+    if (
+      !isTestFile &&
+      !isDeclFile &&
+      relPath !== 'scripts/lib/architecture-gate.ts' &&
+      (relPath.startsWith('apps/desktop/src/') ||
+        relPath.startsWith('scripts/'))
+    ) {
+      lines.forEach((line, index) => {
+        if (PS51_UTF8_BOM_PATTERN.test(line)) {
+          violations.push({
+            rule: 'no-ps51-utf8-bom',
+            file: relPath,
+            line: index + 1,
+            message:
+              'Avoid PowerShell 5.1 Set-Content/Out-File -Encoding UTF8 (emits a UTF-8 BOM that breaks Node JSON.parse); use [System.IO.File]::WriteAllText(..., [System.Text.UTF8Encoding]::new($false)) instead.',
+          });
+        }
+      });
+    }
     const checkImports =
       relPath.startsWith('apps/web/src/') ||
       relPath.startsWith('packages/shared/src/');

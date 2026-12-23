@@ -134,9 +134,16 @@ await withSmokeServer('dialogue', async (server, url, resources) => {
     await wait('!drawer');
   };
   const query = async () => {
-    await wait(`one('.textLayer span')?.innerText.includes('Active')`);
-    await evaluate(
-      `const span=one('.textLayer span');window.getSelection().selectAllChildren(span);span.dispatchEvent(new PointerEvent('pointerup',{bubbles:true}))`,
+    await wait(
+      `(() => {
+        const span = one('.textLayer span');
+        if (!span || !span.innerText.includes('Active')) return false;
+        const selection = window.getSelection();
+        if (!selection) return false;
+        selection.selectAllChildren(span);
+        span.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+        return Boolean(one('[data-toolbar-action="query"]:enabled'));
+      })()`,
     );
     await click(`one('[data-toolbar-action="query"]:enabled')`);
     await wait(`has('输入已锁定') && !label('对话输入') && has('缓存写入')`);
