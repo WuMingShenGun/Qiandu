@@ -1,6 +1,7 @@
 import type { ChapterConsolidationSummary, QuoteAnchor } from '@qiandu/shared';
 import { CitationBlock } from '../shared/CitationBlock.tsx';
 import { MasteryBadge } from '../shared/MasteryBadge.tsx';
+import { VerdictBadge } from './VerdictBadge.tsx';
 import { formatVerdicts } from './post-reading-ui-state.ts';
 
 const badges = { hit: '全对', partial: '部分', missed: '错' };
@@ -50,13 +51,16 @@ export function ChapterConsolidationCard({
         >
           <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--qiandu-muted)]">
             {types[object.objectType]}
-            <span className="rounded-full bg-[var(--qiandu-wash)] px-2 py-1 font-semibold text-[var(--qiandu-ink)]">
-              {object.status === 'disabled'
-                ? '已停用'
-                : object.lastVerdict
-                  ? badges[object.lastVerdict]
-                  : '跳过/未评'}
-            </span>
+            <VerdictBadge
+              verdict={object.status === 'disabled' ? null : object.lastVerdict}
+              label={
+                object.status === 'disabled'
+                  ? '已停用'
+                  : object.lastVerdict
+                    ? badges[object.lastVerdict]
+                    : '跳过/未评'
+              }
+            />
             {object.isOrphaned && <span>孤立 · 已移出本章</span>}
             {object.status !== 'disabled' && (
               <MasteryBadge
