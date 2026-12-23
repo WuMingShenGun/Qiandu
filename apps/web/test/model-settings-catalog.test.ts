@@ -659,3 +659,169 @@ it.skipIf(!browserAvailable())(
   },
   60_000,
 );
+
+it.skipIf(!browserAvailable())(
+  'shows unbound auto-select ACP warning only when no ready model exists in that tier',
+  async () => {
+    const dataDir = mkdtempSync(resolve(tmpdir(), 'qiandu-acp-unbound-e2e-'));
+    const mockCliPath = resolve(
+      import.meta.dirname,
+      '../../server/test/mock-acp-cli.mjs',
+    );
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir,
+      webDistDir: resolve(dataDir, 'web'),
+      authMode: 'none',
+      clock: createManualClock('2026-12-23T09:15:00.000Z'),
+      appVersion: 'test',
+      acp: { idleSweepIntervalMs: 0 },
+    });
+    const { url } = await server.start();
+    const vite = await createServer({
+      root: resolve(import.meta.dirname, '..'),
+      cacheDir: resolve(dataDir, 'vite'),
+      server: {
+        host: '127.0.0.1',
+        port: 0,
+        hmr: false,
+        proxy: { '/v1': { target: url, changeOrigin: false } },
+      },
+    });
+
+    let browser: CdpBrowser | undefined;
+    try {
+      const jsonHeaders = { 'content-type': 'application/json' };
+      const createAcpRes = await fetch(`${url}${ACP_API_ROUTES.providers}`, {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify({
+          id: 'agy-unbound',
+          driver: 'agy',
+          displayName: 'ACP 未登录接入点',
+          command: process.execPath,
+          args: [mockCliPath, 'acp'],
+          envRaw: 'MOCK_ACP_NO_AUTH=1',
+        }),
+      });
+      expect(createAcpRes.status).toBe(201);
+
+      const createAcpModelRes = await fetch(
+        `${url}${MODEL_API_ROUTES.models}`,
+        {
+          method: 'POST',
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            providerId: 'agy-unbound',
+            modelId: 'gemini-2.5-pro',
+            displayName: 'AGY Std',
+            tier: 'standard',
+            contextWindow: 1_000_000,
+            maxOutput: 65_536,
+            inputModalities: ['text'],
+            reasoningLevels: ['medium'],
+            capabilitySource: 'manual',
+            enabled: true,
+          }),
+        },
+      );
+      expect(createAcpModelRes.status).toBe(201);
+
+      // Add a ready HTTP provider + model in the same tier after the unlogged-in ACP provider.
+      const createHttpRes = await fetch(`${url}${MODEL_API_ROUTES.providers}`, {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify({
+          id: 'http-ready',
+          displayName: 'HTTP 就绪接入点',
+          baseUrl: 'https://example.invalid/v1',
+          defaultProtocol: 'openai-chat',
+          apiKey: 'sk-test-ready',
+          enabled: true,
+        }),
+      });
+      expect(createHttpRes.status).toBe(201);
+
+      const createHttpModelRes = await fetch(
+        `${url}${MODEL_API_ROUTES.models}`,
+        {
+          method: 'POST',
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            providerId: 'http-ready',
+            modelId: 'http-std',
+            displayName: 'HTTP Std',
+            tier: 'standard',
+            contextWindow: 128_000,
+            maxOutput: 8_192,
+            inputModalities: ['text'],
+            reasoningLevels: ['medium'],
+            capabilitySource: 'manual',
+            enabled: true,
+          }),
+        },
+      );
+      expect(createHttpModelRes.status).toBe(201);
+      const httpModel = (
+        (await createHttpModelRes.json()) as { model: ModelCatalogEntry }
+      ).model;
+
+      // Ensure ACP provider sorts before HTTP provider so naive .find() picks ACP first.
+      const reorderRes = await fetch(
+        `${url}${MODEL_API_ROUTES.providersReorder}`,
+        {
+          method: 'POST',
+          headers: jsonHeaders,
+          body: JSON.stringify({ orderedIds: ['agy-unbound', 'http-ready'] }),
+        },
+      );
+      expect(reorderRes.status).toBe(200);
+
+      await vite.listen();
+      browser = await CdpBrowser.launch();
+      await browser.navigate(`${vite.resolvedUrls!.local[0]}#/settings/models`);
+
+      await browser.waitFor(
+        'standard select loaded with both ACP and HTTP options while unbound',
+        `(() => {
+          const select = document.querySelector('select[aria-label="标准默认模型"]');
+          return !!select && select.value === '' && select.options.length >= 3;
+        })()`,
+        10_000,
+      );
+
+      // Mixed unlogged-in ACP + ready HTTP in the same tier -> NO auto-select warning.
+      const hasWarningWithHttp = await browser.evaluate<boolean>(`(() => {
+        const select = document.querySelector('select[aria-label="标准默认模型"]');
+        const sectionText = select?.closest('section')?.innerText ?? '';
+        return sectionText.includes('自动选用的 ACP 接入点');
+      })()`);
+      expect(hasWarningWithHttp).toBe(false);
+
+      // Remove the HTTP model so only unlogged-in ACP remains in standard tier -> warning MUST appear.
+      const deleteHttpModel = await fetch(
+        `${url}${MODEL_API_ROUTES.models}/${encodeURIComponent(httpModel.id)}`,
+        { method: 'DELETE' },
+      );
+      expect(deleteHttpModel.status).toBe(200);
+
+      await browser.evaluate(`window.location.reload()`);
+      await browser.waitFor(
+        'auto-select ACP warning appears when no ready model exists in tier',
+        `(() => {
+          const select = document.querySelector('select[aria-label="标准默认模型"]');
+          const sectionText = select?.closest('section')?.innerText ?? '';
+          return sectionText.includes('自动选用的 ACP 接入点未登录');
+        })()`,
+        10_000,
+      );
+    } finally {
+      await browser?.close();
+      await vite.close();
+      await server.stop();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  },
+  60_000,
+);

@@ -4634,4 +4634,84 @@ describe('Unified ACP framework HTTP API, dual-channel login, guardrails, and ga
       reason: null,
     });
   });
+
+  it('does not overwrite concurrent logging_in state when refresh-models resolves mid-login', async () => {
+    const temp = makeTempDir('qiandu-acp-refresh-race-');
+    const dataDir = join(temp, 'data');
+    const initLogPath = join(temp, 'init.log');
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir,
+      webDistDir: join(temp, 'web'),
+      authMode: 'none',
+      clock: createManualClock('2026-12-23T09:00:00.000Z'),
+      acp: {
+        idleSweepIntervalMs: 0,
+        resolveLoginInvocation: () => ({
+          command: process.execPath,
+          args: [MOCK_CLI_PATH, 'login', '--mode=stdin'],
+        }),
+      },
+    });
+    runningServers.push(server);
+    const { url } = await server.start();
+    const jsonHeaders = { 'content-type': 'application/json' };
+
+    const createRes = await fetch(`${url}${ACP_API_ROUTES.providers}`, {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        id: 'agy-race',
+        driver: 'agy',
+        displayName: 'Race AGY',
+        command: process.execPath,
+        args: [MOCK_CLI_PATH, 'acp'],
+        envRaw: [
+          'MOCK_ACP_NO_AUTH=1',
+          'MOCK_ACP_INIT_DELAY_MS=400',
+          `MOCK_ACP_INIT_LOG="${initLogPath}"`,
+          'MOCK_ACP_LOGIN_MODE=stdin',
+        ].join('\n'),
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const defaultAccountId = 'acct-agy-race-default';
+
+    const refreshPromise = fetch(
+      `${url}${buildAcpRefreshModelsRoute('agy-race')}`,
+      { method: 'POST', headers: jsonHeaders, body: JSON.stringify({}) },
+    );
+
+    const deadline = Date.now() + 5_000;
+    while (!existsSync(initLogPath) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    expect(existsSync(initLogPath)).toBe(true);
+
+    // Transition account to logging_in mid-discovery.
+    const loginStartRes = await fetch(
+      `${url}${buildAcpAccountLoginStartRoute('agy-race', defaultAccountId)}`,
+      { method: 'POST', headers: jsonHeaders, body: JSON.stringify({}) },
+    );
+    expect(loginStartRes.status).toBe(200);
+    const loginSession = (await loginStartRes.json()) as AcpLoginStartResponse;
+    expect(loginSession.status).toBe('logging_in');
+
+    const refreshRes = await refreshPromise;
+    expect(refreshRes.status).toBe(200);
+
+    const accountsAfter = (await (
+      await fetch(`${url}${buildAcpAccountsRoute('agy-race')}`)
+    ).json()) as AcpAccountsListResponse;
+    expect(
+      accountsAfter.accounts.find((a) => a.id === defaultAccountId)
+        ?.authStatus,
+    ).toBe('logging_in');
+
+    const providerAfter = (await (
+      await fetch(`${url}${buildAcpProviderRoute('agy-race')}`)
+    ).json()) as AcpProviderResponse;
+    expect(providerAfter.provider.authStatus).toBe('logging_in');
+  });
 });

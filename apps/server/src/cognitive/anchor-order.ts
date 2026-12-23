@@ -61,6 +61,10 @@ export function compareClustersByBookOrder(
       compareAnchorEnd(leftBounds.end, rightBounds.end) ||
       (right.importance ?? 0) - (left.importance ?? 0);
     if (diff !== 0) return diff;
+  } else if (leftBounds) {
+    return -1;
+  } else if (rightBounds) {
+    return 1;
   }
   return (
     (left.seq ?? Infinity) - (right.seq ?? Infinity) ||

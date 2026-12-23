@@ -1094,7 +1094,18 @@ export function createAcpAuthService(options: AcpAuthServiceOptions) {
       active.auth_status === 'logged_out' ||
       active.auth_status === 'expired'
     ) {
-      accountStore.setAccountAuthStatus(providerId, active.id, 'logged_in');
+      accountStore.setAccountAuthStatus(
+        providerId,
+        active.id,
+        'logged_in',
+        undefined,
+        (current) =>
+          current.is_active === 1 &&
+          (current.auth_status === 'logged_out' ||
+            current.auth_status === 'expired') &&
+          current.auth_status === active.auth_status &&
+          current.updated_at === active.updated_at,
+      );
     }
 
     const existingByModelId = new Map<string, ModelCatalogEntry>();

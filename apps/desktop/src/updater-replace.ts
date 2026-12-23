@@ -61,7 +61,28 @@ export function stripQianduEnv(
 }
 
 function escapePowerShellSingleQuoted(value: string): string {
-  return value.replace(/'/g, "''");
+  return value.replace(/['\u2018\u2019\u201A\u201B]/g, '$&$&');
+}
+
+function stripUtf8Bom(text: string): string {
+  return text.replace(/^\uFEFF/, '');
+}
+
+function normalizeVersion(version: string): string {
+  return version.trim().replace(/^v/i, '');
+}
+
+function shouldRemoveUpdaterArtifact(entry: string): boolean {
+  return (
+    entry === 'pending-cleanup.json' ||
+    entry === 'staged.json' ||
+    entry === 'downloads' ||
+    entry === 'staging' ||
+    entry === 'apply-update.ps1' ||
+    entry === 'apply-update.mjs' ||
+    entry.startsWith('backup-') ||
+    entry.startsWith('failed-new-')
+  );
 }
 
 function assertHelperInsideUpdaterDir(
@@ -190,7 +211,7 @@ try {
     stagingContainerDir = $stagingContainerDir
     completedAt = [DateTime]::UtcNow.ToString('o')
   } | ConvertTo-Json -Depth 4
-  Set-Content -Path $pendingCleanupPath -Value $cleanup -Encoding UTF8
+  [System.IO.File]::WriteAllText($pendingCleanupPath, $cleanup, [System.Text.UTF8Encoding]::new($false))
   Write-Log "INFO update files replaced successfully; relaunching $exePath"
 
   if (-not $skipRelaunch -and (Test-Path -LiteralPath $exePath)) {
@@ -228,7 +249,7 @@ try {
     logPath = $logPath
     timestamp = [DateTime]::UtcNow.ToString('o')
   } | ConvertTo-Json -Depth 4
-  Set-Content -Path $lastErrorPath -Value $errRecord -Encoding UTF8
+  [System.IO.File]::WriteAllText($lastErrorPath, $errRecord, [System.Text.UTF8Encoding]::new($false))
 
   if (-not $skipRelaunch -and (Test-Path -LiteralPath $exePath)) {
     Start-Process -FilePath $exePath -WorkingDirectory $exeDir
@@ -291,6 +312,10 @@ async function waitForParentExit(pid) {
       process.kill(pid, 0);
     } catch (err) {
       if (err && err.code === 'ESRCH') return;
+      if (err && err.code === 'EPERM') {
+        throw new Error('Cannot inspect parent process PID ' + String(pid) + ': EPERM');
+      }
+      throw err;
     }
     await new Promise((r) => setTimeout(r, 150));
   }
@@ -510,7 +535,7 @@ export function spawnReplaceHelper(
 
 export function cleanupUpdaterArtifactsAfterStartup(
   updaterDir: string,
-  _currentVersion: string,
+  currentVersion: string,
 ): StartupUpdaterCleanupResult {
   if (!existsSync(updaterDir)) {
     return { cleaned: false };
@@ -521,7 +546,7 @@ export function cleanupUpdaterArtifactsAfterStartup(
   if (existsSync(lastErrorPath)) {
     try {
       const parsed = JSON.parse(
-        readFileSync(lastErrorPath, 'utf8'),
+        stripUtf8Bom(readFileSync(lastErrorPath, 'utf8')),
       ) as Partial<RollbackErrorRecord>;
       if (
         typeof parsed.message === 'string' &&
@@ -549,36 +574,35 @@ export function cleanupUpdaterArtifactsAfterStartup(
   }
 
   const pendingCleanupPath = join(updaterDir, 'pending-cleanup.json');
-  const hadPendingCleanup = existsSync(pendingCleanupPath);
-  let cleaned = false;
+  let canCleanAfterSuccess = false;
+  if (existsSync(pendingCleanupPath)) {
+    try {
+      const parsedPending = JSON.parse(
+        stripUtf8Bom(readFileSync(pendingCleanupPath, 'utf8')),
+      ) as { toVersion?: unknown };
+      const targetVersion =
+        typeof parsedPending.toVersion === 'string'
+          ? normalizeVersion(parsedPending.toVersion)
+          : '';
+      canCleanAfterSuccess =
+        targetVersion.length === 0 ||
+        targetVersion === normalizeVersion(currentVersion);
+    } catch {
+      canCleanAfterSuccess = false;
+    }
+  }
 
-  if (hadPendingCleanup) {
+  let cleaned = false;
+  if (canCleanAfterSuccess || rollbackError !== undefined) {
+    // Preserve updater.log & state.json; clear staged artifacts, backups, and helper scripts.
     for (const entry of readdirSync(updaterDir)) {
-      const shouldRemove =
-        entry === 'pending-cleanup.json' ||
-        entry === 'staged.json' ||
-        entry === 'downloads' ||
-        entry === 'staging' ||
-        entry === 'apply-update.ps1' ||
-        entry === 'apply-update.mjs' ||
-        entry.startsWith('backup-') ||
-        entry.startsWith('failed-new-');
-      if (shouldRemove) {
+      if (shouldRemoveUpdaterArtifact(entry)) {
         try {
           rmSync(join(updaterDir, entry), { recursive: true, force: true });
           cleaned = true;
         } catch {
           // Best-effort cleanup; never break app startup.
         }
-      }
-    }
-  } else if (rollbackError !== undefined) {
-    // Keep updater.log & state.json; clean transient helper/staging after rollback notice.
-    for (const entry of ['apply-update.ps1', 'apply-update.mjs']) {
-      try {
-        rmSync(join(updaterDir, entry), { force: true });
-      } catch {
-        // Ignore cleanup failure.
       }
     }
   }
