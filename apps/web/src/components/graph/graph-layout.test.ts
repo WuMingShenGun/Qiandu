@@ -541,3 +541,46 @@ it('zooms around the pointer, clamps the scale and fits a layout into the viewpo
     fitGraphView({ width: 200, height: 100 }, { width: 500, height: 400 }, 0),
   ).toEqual({ scale: 2, tx: 50, ty: 100 });
 });
+
+it('orders chapter clusters by earliest anchor ascending even when clusterSeq is stale', () => {
+  const makeAnchor = (
+    physicalPage: number,
+    startOffset: number,
+    endOffset: number,
+  ) => ({
+    kind: 'quote' as const,
+    physicalPage,
+    printedPage: String(physicalPage),
+    layerType: 'native' as const,
+    startOffset,
+    endOffset,
+    quote: 'q',
+    contextBefore: '',
+    contextAfter: '',
+  });
+  const base = sampleGraph();
+  const cLate = {
+    ...cluster('c_late', 'ch1', 0, ['o1']),
+    anchors: [makeAnchor(3, 0, 5)],
+    importance: 5,
+  };
+  const cEarly = {
+    ...cluster('c_early', 'ch1', 2, ['o2']),
+    anchors: [makeAnchor(1, 0, 5)],
+    importance: 3,
+  };
+  const cMid = {
+    ...cluster('c_mid', 'ch1', 1, ['o3']),
+    anchors: [makeAnchor(2, 0, 5)],
+    importance: 4,
+  };
+  const layout = layoutGraphTree({
+    ...base,
+    clusters: [cLate, cEarly, cMid],
+  });
+  const ordered = layout.nodes
+    .filter((node) => node.kind === 'cluster')
+    .sort((left, right) => left.y - right.y)
+    .map((node) => node.id);
+  expect(ordered).toEqual(['c_early', 'c_mid', 'c_late']);
+});

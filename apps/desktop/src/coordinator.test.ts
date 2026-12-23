@@ -26,6 +26,7 @@ import {
   type DesktopStartResult,
   type DesktopWindow,
 } from './coordinator.ts';
+import type { DesktopMenuItem } from './desktop-menu.ts';
 import { resolvePortablePaths, type PortablePaths } from './portable-paths.ts';
 
 const repoRoot = resolve(import.meta.dirname, '..', '..', '..');
@@ -1258,5 +1259,112 @@ describe('desktop startup coordinator', () => {
     const callsAfterQuit = fetchCalls;
     await new Promise((resolveWait) => setTimeout(resolveWait, 200));
     expect(fetchCalls).toBe(callsAfterQuit);
+  }, 15_000);
+
+  it('installs the minimal Chinese native menu, opens data dir, and runs silent background update check after startup', async () => {
+    const portableRoot = makeTempDir('qiandu-desktop-menu-');
+    const serverPath = ensureCompiledServer();
+    const paths = pathsWithServerEntry(portableRoot, serverPath);
+
+    let updateCheckHits = 0;
+    const updateServer = createHttpServer((_req, res) => {
+      updateCheckHits += 1;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          version: '0.1.0',
+          tag: 'v0.1.0',
+          assetName: 'Qiandu-0.1.0-win-x64-portable.zip',
+          sha256: 'a'.repeat(64),
+          size: 100,
+          releaseNotes: '',
+          publishedAt: '2026-12-23T00:00:00.000Z',
+        }),
+      );
+    });
+    await new Promise<void>((resolveListen, rejectListen) => {
+      updateServer.once('error', rejectListen);
+      updateServer.listen(0, '127.0.0.1', () => resolveListen());
+    });
+    const updatePort = (updateServer.address() as AddressInfo).port;
+    closers.push(
+      () =>
+        new Promise<void>((resolveClose) => {
+          updateServer.close(() => resolveClose());
+          updateServer.closeAllConnections?.();
+        }),
+    );
+
+    let capturedMenu: readonly DesktopMenuItem[] = [];
+    const openedPaths: string[] = [];
+    const dialogs: string[] = [];
+
+    const baseHost = new FakeHost({
+      portableRootOverride: portableRoot,
+      env: cleanEnv({
+        QIANDU_UPDATE_URL: `http://127.0.0.1:${updatePort}/latest-win-x64.json`,
+      }),
+    });
+    const host: DesktopHost = {
+      isPackaged: baseHost.isPackaged,
+      execPath: baseHost.execPath,
+      platform: baseHost.platform,
+      env: baseHost.env,
+      devRepoRoot: baseHost.devRepoRoot,
+      portableRootOverride: baseHost.portableRootOverride,
+      appVersion: '0.1.0',
+      updateFetchImpl: fetch,
+      setPath: (name, path) => baseHost.setPath(name, path),
+      requestSingleInstanceLock: () => baseHost.requestSingleInstanceLock(),
+      onSecondInstance: (listener) => baseHost.onSecondInstance(listener),
+      whenReady: () => baseHost.whenReady(),
+      onWindowAllClosed: (listener) => baseHost.onWindowAllClosed(listener),
+      onBeforeQuit: (listener) => baseHost.onBeforeQuit(listener),
+      createMainWindow: () => baseHost.createMainWindow(),
+      showMessageBox: async (options) => {
+        dialogs.push(options.message);
+        return 0;
+      },
+      openPath: (target) => {
+        openedPaths.push(target);
+        return '';
+      },
+      setApplicationMenu: (template) => {
+        capturedMenu = template;
+      },
+      openExternal: (url) => baseHost.openExternal(url),
+      quit: () => baseHost.quit(),
+      exit: (code) => baseHost.exit(code),
+    };
+
+    const result = await startDesktopApp(host, {
+      paths,
+      preferredPort: 0,
+      readyTimeoutMs: 10_000,
+      healthTimeoutMs: 5_000,
+    });
+    expect(result.status).toBe('running');
+    if (result.status !== 'running') {
+      throw new Error(`expected running, got ${result.status}`);
+    }
+    track(result.app);
+
+    expect(capturedMenu[0]?.label).toBe('帮助');
+    const helpItems = capturedMenu[0]?.submenu ?? [];
+    expect(helpItems[0]?.label).toBe('检查更新');
+    expect(helpItems[2]?.label).toBe('打开数据目录');
+    expect(helpItems[4]?.label).toBe('关于潜读（v0.1.0）');
+
+    helpItems[2]?.click?.();
+    expect(openedPaths).toEqual([paths.dataDir]);
+
+    helpItems[4]?.click?.();
+    expect(await waitUntil(() => dialogs.length > 0, 2_000)).toBe(true);
+    expect(dialogs[0]).toContain('v0.1.0');
+
+    expect(await waitUntil(() => updateCheckHits > 0, 3_000)).toBe(true);
+
+    const outcome = await result.app.quit();
+    expect(outcome.appExitCode).toBe(0);
   }, 15_000);
 });

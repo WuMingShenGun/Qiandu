@@ -11,6 +11,7 @@ import type {
   ArgumentClusterRecord,
   SectionKind,
 } from '@qiandu/shared';
+import { compareClustersByBookOrder } from './anchor-order.ts';
 import { createCognitiveSettingsService } from './cognitive-settings.ts';
 import { readStructureStates } from './prep-artifacts.ts';
 import {
@@ -218,7 +219,7 @@ function readClusters(
   );
   const rows = db
     .prepare(
-      `SELECT c.id,c.book_id AS bookId,c.chapter_id AS chapterId,c.cluster_seq AS clusterSeq,
+      `SELECT c.id,c.book_id AS bookId,c.chapter_id AS chapterId,ch.chapter_index AS chapterIndex,c.cluster_seq AS clusterSeq,
  c.claim,c.anchors_json AS anchorsJson,c.unit_ids_json AS unitsJson,c.child_object_ids_json AS childrenJson,
  c.child_snapshots_json AS snapshotsJson,c.importance,c.stale AS outdated,c.is_orphaned AS orphaned,
  c.created_at AS createdAt,c.updated_at AS updatedAt FROM argument_clusters c JOIN book_chapters ch ON ch.id=c.chapter_id
@@ -234,6 +235,7 @@ function readClusters(
       | 'stale'
       | 'isOrphaned'
     > & {
+      chapterIndex: number;
       anchorsJson: string;
       unitsJson: string;
       childrenJson: string;
@@ -242,60 +244,90 @@ function readClusters(
       orphaned: number;
     }
   >;
-  return rows.map(
-    ({
-      anchorsJson,
-      unitsJson,
-      childrenJson,
-      snapshotsJson,
-      outdated,
-      orphaned,
-      ...record
-    }) => {
-      const excluded = (id: string) =>
-        disabled.has(id) || hiddenBySectionKind.has(id);
-      const ids = [...new Set<string>(JSON.parse(childrenJson))].filter(
-        (id) => !excluded(id),
-      );
-      const childObjectIds = ids.filter((id) => members.has(id));
-      const snapshots: GraphCluster['childSnapshots'] = JSON.parse(
+  const sorted = rows
+    .map(
+      ({
+        chapterIndex,
+        anchorsJson,
+        unitsJson,
+        childrenJson,
         snapshotsJson,
-      ).filter(
-        (point: GraphCluster['childSnapshots'][number]) => !excluded(point.id),
-      );
-      const coverageMembers = new Map<
-        string,
-        Pick<GraphObject, 'status' | 'masteryColor'>
-      >(members);
-      for (const point of snapshots) {
-        if (!members.has(point.id))
-          coverageMembers.set(point.id, {
-            status: 'candidate',
-            masteryColor: 'gray',
-          });
-      }
-      return {
-        ...record,
-        anchors: JSON.parse(anchorsJson),
-        unitIds: JSON.parse(unitsJson),
-        childObjectIds,
-        childSnapshots: snapshots,
-        stale: !!outdated || ids.some((id) => !members.has(id)),
-        isOrphaned: !!orphaned,
-        ...clusterCoverage(
-          cognitive
-            ? [
-                ...childObjectIds,
-                ...snapshots
-                  .map((point) => point.id)
-                  .filter((id) => !members.has(id)),
-              ]
-            : [],
-          coverageMembers,
+        outdated,
+        orphaned,
+        ...record
+      }) => {
+        const excluded = (id: string) =>
+          disabled.has(id) || hiddenBySectionKind.has(id);
+        const ids = [...new Set<string>(JSON.parse(childrenJson))].filter(
+          (id) => !excluded(id),
+        );
+        const childObjectIds = ids.filter((id) => members.has(id));
+        const snapshots: GraphCluster['childSnapshots'] = JSON.parse(
+          snapshotsJson,
+        ).filter(
+          (point: GraphCluster['childSnapshots'][number]) =>
+            !excluded(point.id),
+        );
+        const coverageMembers = new Map<
+          string,
+          Pick<GraphObject, 'status' | 'masteryColor'>
+        >(members);
+        for (const point of snapshots) {
+          if (!members.has(point.id))
+            coverageMembers.set(point.id, {
+              status: 'candidate',
+              masteryColor: 'gray',
+            });
+        }
+        return {
+          chapterIndex: Number(chapterIndex),
+          cluster: {
+            ...record,
+            anchors: JSON.parse(anchorsJson) as GraphCluster['anchors'],
+            unitIds: JSON.parse(unitsJson),
+            childObjectIds,
+            childSnapshots: snapshots,
+            stale: !!outdated || ids.some((id) => !members.has(id)),
+            isOrphaned: !!orphaned,
+            ...clusterCoverage(
+              cognitive
+                ? [
+                    ...childObjectIds,
+                    ...snapshots
+                      .map((point) => point.id)
+                      .filter((id) => !members.has(id)),
+                  ]
+                : [],
+              coverageMembers,
+            ),
+          },
+        };
+      },
+    )
+    .sort(
+      (left, right) =>
+        left.chapterIndex - right.chapterIndex ||
+        compareClustersByBookOrder(
+          {
+            anchors: left.cluster.anchors,
+            importance: left.cluster.importance,
+            seq: left.cluster.clusterSeq,
+            id: left.cluster.id,
+          },
+          {
+            anchors: right.cluster.anchors,
+            importance: right.cluster.importance,
+            seq: right.cluster.clusterSeq,
+            id: right.cluster.id,
+          },
         ),
-      };
-    },
-  );
+    );
+  const nextSeqByChapter = new Map<string, number>();
+  return sorted.map(({ cluster }) => {
+    const clusterSeq = nextSeqByChapter.get(cluster.chapterId) ?? 0;
+    nextSeqByChapter.set(cluster.chapterId, clusterSeq + 1);
+    return { ...cluster, clusterSeq };
+  });
 }
 
 function readEdges(

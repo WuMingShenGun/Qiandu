@@ -1,0 +1,284 @@
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  createServer as createHttpServer,
+  type RequestListener,
+  type Server as HttpServer,
+} from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  checkForUpdate,
+  checkInstallDirWritable,
+  compareSemver,
+  resolveUpdateSourceUrl,
+} from './updater-manifest.ts';
+
+const tempDirs: string[] = [];
+const closers: Array<() => Promise<void>> = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+async function startMockServer(handler: RequestListener): Promise<string> {
+  const server: HttpServer = createHttpServer(handler);
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
+    server.listen(0, '127.0.0.1', () => resolveListen());
+  });
+  const address = server.address() as AddressInfo;
+  closers.push(
+    () =>
+      new Promise<void>((resolveClose) => {
+        server.close(() => resolveClose());
+        server.closeAllConnections?.();
+      }),
+  );
+  return `http://127.0.0.1:${address.port}`;
+}
+
+afterEach(async () => {
+  while (closers.length > 0) {
+    const close = closers.pop();
+    if (close) {
+      await close();
+    }
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      try {
+        chmodSync(dir, 0o755);
+      } catch {
+        // Ignore chmod cleanup errors.
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+const SAMPLE_SHA256 =
+  'a'.repeat(64);
+
+describe('updater manifest and version checks', () => {
+  it('compares semantic versions accurately with optional v prefix', () => {
+    expect(compareSemver('v0.2.0', '0.1.0')).toBeGreaterThan(0);
+    expect(compareSemver('0.1.0', 'v0.1.0')).toBe(0);
+    expect(compareSemver('0.1.9', '0.1.10')).toBeLessThan(0);
+    expect(compareSemver('1.0.0', '0.9.9')).toBeGreaterThan(0);
+    expect(compareSemver('0.2.0-beta.1', '0.2.0')).toBeLessThan(0);
+  });
+
+  it('ignores draft and prerelease GitHub releases and selects the latest stable release', async () => {
+    let baseUrl = '';
+    baseUrl = await startMockServer((req, res) => {
+      if (req.url === '/releases') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify([
+            {
+              tag_name: 'v0.9.0',
+              draft: true,
+              prerelease: false,
+              html_url: `${baseUrl}/release/v0.9.0`,
+              assets: [
+                {
+                  name: 'latest-win-x64.json',
+                  browser_download_url: `${baseUrl}/manifest-0.9.0.json`,
+                },
+              ],
+            },
+            {
+              tag_name: 'v0.3.0-rc.1',
+              draft: false,
+              prerelease: true,
+              html_url: `${baseUrl}/release/v0.3.0-rc.1`,
+              assets: [
+                {
+                  name: 'latest-win-x64.json',
+                  browser_download_url: `${baseUrl}/manifest-0.3.0-rc.1.json`,
+                },
+              ],
+            },
+            {
+              tag_name: 'v0.2.0',
+              draft: false,
+              prerelease: false,
+              html_url: `${baseUrl}/release/v0.2.0`,
+              body: '稳定版更新说明',
+              assets: [
+                {
+                  name: 'latest-win-x64.json',
+                  browser_download_url: `${baseUrl}/manifest-0.2.0.json`,
+                },
+                {
+                  name: 'Qiandu-0.2.0-win-x64-portable.zip',
+                  browser_download_url: `${baseUrl}/Qiandu-0.2.0-win-x64-portable.zip`,
+                },
+              ],
+            },
+            {
+              tag_name: 'v0.1.5',
+              draft: false,
+              prerelease: false,
+              html_url: `${baseUrl}/release/v0.1.5`,
+              assets: [
+                {
+                  name: 'latest-win-x64.json',
+                  browser_download_url: `${baseUrl}/manifest-0.1.5.json`,
+                },
+              ],
+            },
+          ]),
+        );
+        return;
+      }
+      if (req.url === '/manifest-0.2.0.json') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            version: '0.2.0',
+            tag: 'v0.2.0',
+            assetName: 'Qiandu-0.2.0-win-x64-portable.zip',
+            sha256: SAMPLE_SHA256,
+            size: 12345,
+            releaseNotes: '修复了若干问题',
+            publishedAt: '2026-12-23T00:00:00.000Z',
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end('not found');
+    });
+
+    const result = await checkForUpdate({
+      currentVersion: '0.1.0',
+      sourceUrl: `${baseUrl}/releases`,
+      fetchImpl: fetch,
+    });
+
+    expect(result.status).toBe('update-available');
+    if (result.status !== 'update-available') {
+      throw new Error('expected update-available');
+    }
+    expect(result.manifest.version).toBe('0.2.0');
+    expect(result.manifest.tag).toBe('v0.2.0');
+    expect(result.manifest.assetName).toBe('Qiandu-0.2.0-win-x64-portable.zip');
+    expect(result.manifest.downloadUrl).toBe(
+      `${baseUrl}/Qiandu-0.2.0-win-x64-portable.zip`,
+    );
+    expect(result.manifest.releasePageUrl).toBe(`${baseUrl}/release/v0.2.0`);
+    expect(result.manifest.releaseNotes).toBe('修复了若干问题');
+  });
+
+  it('supports direct latest-win-x64.json manifest overrides and reports up-to-date', async () => {
+    const baseUrl = await startMockServer((req, res) => {
+      if (req.url === '/latest-win-x64.json') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            version: '0.1.0',
+            tag: 'v0.1.0',
+            assetName: 'Qiandu-0.1.0-win-x64-portable.zip',
+            sha256: SAMPLE_SHA256,
+            size: 99,
+            releaseNotes: '',
+            publishedAt: '2026-12-23T00:00:00.000Z',
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const result = await checkForUpdate({
+      currentVersion: '0.1.0',
+      sourceUrl: `${baseUrl}/latest-win-x64.json`,
+      fetchImpl: fetch,
+    });
+
+    expect(result.status).toBe('up-to-date');
+    if (result.status !== 'up-to-date') {
+      throw new Error('expected up-to-date');
+    }
+    expect(result.latestVersion).toBe('0.1.0');
+  });
+
+  it('resolves update source URL from env override, local config.json, then default GitHub URL', () => {
+    const dir = makeTempDir('qiandu-updater-cfg-');
+    const configPath = join(dir, 'config.json');
+    expect(resolveUpdateSourceUrl({}, configPath)).toContain(
+      'api.github.com/repos/WuMingShenGun/Qiandu/releases',
+    );
+
+    writeFileSync(
+      configPath,
+      JSON.stringify({ updateUrl: 'https://mirror.example.com/latest.json' }),
+    );
+    expect(resolveUpdateSourceUrl({}, configPath)).toBe(
+      'https://mirror.example.com/latest.json',
+    );
+    expect(
+      resolveUpdateSourceUrl(
+        { QIANDU_UPDATE_URL: 'http://127.0.0.1:9999/releases' },
+        configPath,
+      ),
+    ).toBe('http://127.0.0.1:9999/releases');
+  });
+
+  it('rejects manifest with path-traversal assetName or invalid sha256', async () => {
+    const baseUrl = await startMockServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          version: '0.2.0',
+          tag: 'v0.2.0',
+          assetName: '../evil.zip',
+          sha256: 'not-a-hash',
+          size: 100,
+          releaseNotes: '',
+          publishedAt: '2026-12-23T00:00:00.000Z',
+        }),
+      );
+    });
+
+    await expect(
+      checkForUpdate({
+        currentVersion: '0.1.0',
+        sourceUrl: `${baseUrl}/latest-win-x64.json`,
+        fetchImpl: fetch,
+      }),
+    ).rejects.toThrow();
+  });
+
+  it('detects writable vs read-only install directories before downloading', () => {
+    const writableDir = makeTempDir('qiandu-writable-');
+    const writableUpdater = join(writableDir, 'data', 'updater');
+    mkdirSync(writableUpdater, { recursive: true });
+    expect(checkInstallDirWritable(writableDir, writableUpdater).writable).toBe(
+      true,
+    );
+
+    // Only enforce POSIX chmod read-only check when running as non-root.
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      const readOnlyDir = makeTempDir('qiandu-readonly-');
+      const readOnlyUpdater = join(readOnlyDir, 'data', 'updater');
+      mkdirSync(readOnlyUpdater, { recursive: true });
+      chmodSync(readOnlyDir, 0o555);
+      const result = checkInstallDirWritable(readOnlyDir, readOnlyUpdater);
+      expect(result.writable).toBe(false);
+    }
+  });
+});

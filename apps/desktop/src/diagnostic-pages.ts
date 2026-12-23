@@ -147,3 +147,91 @@ export function renderErrorPageHtml(input: StartupErrorPageInput): string {
 </html>
 `;
 }
+
+interface UpdateProgressPageInput {
+  readonly version: string;
+  readonly receivedBytes: number;
+  readonly totalBytes: number;
+  readonly statusText: string;
+}
+
+function formatBytesMb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return '0.0 MB';
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function renderUpdateProgressPageHtml(
+  input: UpdateProgressPageInput,
+): string {
+  const hasTotal = Number.isFinite(input.totalBytes) && input.totalBytes > 0;
+  const percent = hasTotal
+    ? Math.max(0, Math.min(100, Math.round((input.receivedBytes / input.totalBytes) * 100)))
+    : 0;
+  const sizeText = hasTotal
+    ? `${formatBytesMb(input.receivedBytes)} / ${formatBytesMb(input.totalBytes)}（${String(percent)}%）`
+    : formatBytesMb(input.receivedBytes);
+
+  return `<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}" />
+    <title>潜读 · 正在下载更新</title>
+    <style>${BASE_STYLES}
+      body { padding: 20px; }
+      .card { padding: 22px 24px; }
+      .bar-track {
+        width: 100%;
+        height: 10px;
+        margin: 14px 0 10px;
+        overflow: hidden;
+        border-radius: 999px;
+        background: #e8e2d6;
+      }
+      .bar-fill {
+        height: 100%;
+        width: ${String(percent)}%;
+        background: #8a5a2b;
+        border-radius: 999px;
+      }
+      .actions {
+        display: flex;
+        justify-content: flex-end;
+        margin-top: 16px;
+      }
+      .cancel-link {
+        display: inline-block;
+        padding: 6px 14px;
+        border: 1px solid #c9c0ae;
+        border-radius: 8px;
+        color: inherit;
+        text-decoration: none;
+        font-size: 13px;
+        background: #f8f5ee;
+      }
+      @media (prefers-color-scheme: dark) {
+        .bar-track { background: #33373d; }
+        .bar-fill { background: #c58b52; }
+        .cancel-link { border-color: #464c54; background: #2a2e34; }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card" role="status" aria-live="polite">
+      <h1 style="font-size: 18px">正在更新潜读至 v${escapeHtml(input.version)}</h1>
+      <p class="muted">${escapeHtml(input.statusText)}</p>
+      <div class="bar-track" aria-hidden="true">
+        <div class="bar-fill"></div>
+      </div>
+      <p class="muted">${escapeHtml(sizeText)}</p>
+      <div class="actions">
+        <a class="cancel-link" href="qiandu-update://cancel">取消下载</a>
+      </div>
+    </main>
+  </body>
+</html>
+`;
+}

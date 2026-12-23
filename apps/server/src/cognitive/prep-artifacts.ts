@@ -11,6 +11,7 @@ import {
   type StructureCluster,
 } from '@qiandu/shared';
 import type { ChapterPage } from '../library/chapter-pages.ts';
+import { compareAnchorEnd, compareAnchorStart } from './anchor-order.ts';
 import { createAnchorResolver } from './prep-anchor-resolver.ts';
 import { STRUCTURE_ANCHOR_INVALID } from '@qiandu/shared';
 import { MIN_OBJECT_IMPORTANCE } from './prep-quality-gate.ts';
@@ -70,31 +71,40 @@ export function storeExtraction(
     VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,
     start_anchor_json=excluded.start_anchor_json,end_anchor_json=excluded.end_anchor_json,
     start_physical_page=excluded.start_physical_page,end_physical_page=excluded.end_physical_page,char_count=excluded.char_count`);
-  for (const [index, unit] of data.readingUnits.entries()) {
-    const start = resolve(unit.startAnchor);
-    const end = resolve(unit.endAnchor);
-    if (
-      !start ||
-      !end ||
-      start.physicalPage > end.physicalPage ||
-      (start.physicalPage === end.physicalPage &&
-        start.startOffset > end.startOffset)
-    )
-      continue;
-    const length = pages
-      .filter(
-        (page) =>
-          page.physicalPage >= start.physicalPage &&
-          page.physicalPage <= end.physicalPage,
+  const resolvedUnits = data.readingUnits
+    .flatMap((unit) => {
+      const start = resolve(unit.startAnchor);
+      const end = resolve(unit.endAnchor);
+      if (
+        !start ||
+        !end ||
+        start.physicalPage > end.physicalPage ||
+        (start.physicalPage === end.physicalPage &&
+          start.startOffset > end.startOffset)
       )
-      .reduce(
-        (sum, page) =>
-          sum +
-          (page.physicalPage === end.physicalPage
-            ? end.endOffset
-            : page.canonicalText.length),
-        -start.startOffset,
-      );
+        return [];
+      const length = pages
+        .filter(
+          (page) =>
+            page.physicalPage >= start.physicalPage &&
+            page.physicalPage <= end.physicalPage,
+        )
+        .reduce(
+          (sum, page) =>
+            sum +
+            (page.physicalPage === end.physicalPage
+              ? end.endOffset
+              : page.canonicalText.length),
+          -start.startOffset,
+        );
+      return [{ title: unit.title, start, end, length }];
+    })
+    .sort(
+      (left, right) =>
+        compareAnchorStart(left.start, right.start) ||
+        compareAnchorEnd(left.end, right.end),
+    );
+  for (const [index, unit] of resolvedUnits.entries()) {
     const unitId = `${id}_u${index}`;
     unitIds.push(unitId);
     insertUnit.run(
@@ -103,11 +113,11 @@ export function storeExtraction(
       id,
       index,
       unit.title,
-      JSON.stringify(start),
-      JSON.stringify(end),
-      start.physicalPage,
-      end.physicalPage,
-      length,
+      JSON.stringify(unit.start),
+      JSON.stringify(unit.end),
+      unit.start.physicalPage,
+      unit.end.physicalPage,
+      unit.length,
       now,
     );
   }
@@ -433,7 +443,8 @@ export function storeQualityResult(
     claim=excluded.claim,anchors_json=excluded.anchors_json,unit_ids_json=excluded.unit_ids_json,
     child_object_ids_json=excluded.child_object_ids_json,child_snapshots_json=excluded.child_snapshots_json,
     importance=excluded.importance,updated_at=excluded.updated_at,stale=0`);
-  if (!reuseStructure)
+  if (!reuseStructure) {
+    let clusterSeq = 0;
     for (const cluster of clusters) {
       if (prepMode === 'structure_only') {
         const claim = cluster.claim.trim();
@@ -447,7 +458,7 @@ export function storeQualityResult(
         retained.get(cluster.clusterId)!,
         bookId,
         id,
-        cluster.seq,
+        clusterSeq++,
         cluster.claim,
         JSON.stringify(cluster.anchors),
         JSON.stringify(cluster.unitIds),
@@ -458,6 +469,7 @@ export function storeQualityResult(
         now,
       );
     }
+  }
   reconciliation?.finish();
   for (const edge of result.edges) {
     if (

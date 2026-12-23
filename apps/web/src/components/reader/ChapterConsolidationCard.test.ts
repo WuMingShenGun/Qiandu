@@ -89,5 +89,91 @@ describe('ChapterConsolidationCard mastery visibility', () => {
     expect(html).toContain('已停用');
     expect(html).not.toContain('data-mastery-color');
     expect(html).not.toContain('未评估');
+    expect(html).toContain('data-verdict-tone="neutral"');
+  });
+
+  it('renders semantic green/yellow/red/neutral verdict badges distinct from MasteryBadge', () => {
+    const html = renderToStaticMarkup(
+      createElement(ChapterConsolidationCard, {
+        summary: summary([
+          {
+            ...baseObject,
+            objectId: 'o-hit',
+            statement: '命中点',
+            status: 'scheduled',
+            lastVerdict: 'hit',
+            lastRating: 'good',
+            masteryScore: 85,
+            masteryColor: 'green',
+          },
+          {
+            ...baseObject,
+            objectId: 'o-partial',
+            statement: '部分点',
+            status: 'scheduled',
+            lastVerdict: 'partial',
+            lastRating: 'hard',
+            masteryScore: 60,
+            masteryColor: 'yellow',
+          },
+          {
+            ...baseObject,
+            objectId: 'o-missed',
+            statement: '未命中点',
+            status: 'scheduled',
+            lastVerdict: 'missed',
+            lastRating: 'again',
+            masteryScore: 30,
+            masteryColor: 'red',
+          },
+          {
+            ...baseObject,
+            objectId: 'o-skip',
+            statement: '未评点',
+            status: 'candidate',
+            lastVerdict: null,
+            masteryScore: null,
+            masteryColor: 'gray',
+          },
+        ]),
+        onJump: () => undefined,
+      }),
+    );
+
+    const badgeMatches = [
+      ...html.matchAll(/<span[^>]*data-verdict-tone="([^"]+)"[^>]*>([\s\S]*?)<\/span>\s*/g),
+    ];
+    expect(badgeMatches.map((m) => m[1])).toEqual([
+      'hit',
+      'partial',
+      'missed',
+      'neutral',
+    ]);
+
+    const hitTag = /<span[^>]*data-verdict-tone="hit"[^>]*>/.exec(html)?.[0] ?? '';
+    const partialTag =
+      /<span[^>]*data-verdict-tone="partial"[^>]*>/.exec(html)?.[0] ?? '';
+    const missedTag =
+      /<span[^>]*data-verdict-tone="missed"[^>]*>/.exec(html)?.[0] ?? '';
+    const neutralTag =
+      /<span[^>]*data-verdict-tone="neutral"[^>]*>/.exec(html)?.[0] ?? '';
+
+    expect(hitTag).toContain('--qiandu-ok-bg');
+    expect(hitTag).toContain('--qiandu-ok-border');
+    expect(hitTag).toContain('--qiandu-ok-text');
+    expect(hitTag).toContain('py-0.5');
+    expect(hitTag).toContain('font-semibold');
+    expect(partialTag).toContain('--qiandu-warn-bg');
+    expect(partialTag).toContain('--qiandu-warn-border');
+    expect(partialTag).toContain('--qiandu-warn-text');
+    expect(missedTag).toContain('--qiandu-danger-bg');
+    expect(missedTag).toContain('--qiandu-danger-border');
+    expect(missedTag).toContain('--qiandu-danger-text');
+    expect(neutralTag).toContain('--qiandu-wash');
+    expect(neutralTag).toContain('--qiandu-muted');
+    expect(html).toContain('全对');
+    expect(html).toContain('部分');
+    expect(html).toContain('错');
+    expect(html).toContain('跳过/未评');
   });
 });

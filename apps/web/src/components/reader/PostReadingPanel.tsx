@@ -8,6 +8,10 @@ import { CitationBlock } from '../shared/CitationBlock.tsx';
 import { ModelReasoningSelectors } from '../shared/ModelReasoningSelectors.tsx';
 import { SafeMarkdown } from '../shared/SafeMarkdown.tsx';
 import { ChapterConsolidationCard } from './ChapterConsolidationCard.tsx';
+import {
+  CompanionAiCard,
+  CompanionUserBubble,
+} from './CompanionChatMessage.tsx';
 import { PostReadingFreeRecall } from './PostReadingFreeRecall.tsx';
 import {
   modeDescription,
@@ -177,12 +181,14 @@ export function PostReadingPanel({
           ))}
           {explain.prompt && <SafeMarkdown>{explain.prompt}</SafeMarkdown>}
           {explain.turns.map((turn) => (
-            <div className="space-y-2" key={turn.round}>
-              <p className="whitespace-pre-wrap">我 · {turn.answerText}</p>
-              <SafeMarkdown>{turn.feedback}</SafeMarkdown>
-              {turn.followUpQuestion && (
-                <SafeMarkdown>{turn.followUpQuestion}</SafeMarkdown>
-              )}
+            <div className="space-y-3" key={turn.round}>
+              <CompanionUserBubble label="我的讲解" content={turn.answerText} />
+              <CompanionAiCard>
+                <SafeMarkdown>{turn.feedback}</SafeMarkdown>
+                {turn.followUpQuestion && (
+                  <SafeMarkdown>{turn.followUpQuestion}</SafeMarkdown>
+                )}
+              </CompanionAiCard>
             </div>
           ))}
         </>

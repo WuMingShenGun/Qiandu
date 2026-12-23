@@ -52,13 +52,19 @@ prepClient.getBookPrep = async () => ({
   chapters: [{chapterId: chapter.id, structureState: 'missing', chapterPrepState: {status: 'not_started'}}],
 });
 prepClient.getBookLearningRecords = async () => ({summary: {totalSessions: 0, totalEvents: 0, evaluatedCount: 0, orphanedCount: 0}});
-const details = {book: {id: 'book', importStatus: 'readable', allowOutboundContent: true}, capabilities: {aiEnabled: true, features: {prep: unavailable}}};
-window.openDetails = () => root.render(
-  <>
-    <BookPrepProgressSection {...details} chapters={[]} />
-    <ReflectiveStructureSection {...details} />
-  </>
-);
+const details = (reason = 'provider_not_configured') => ({
+  book: {id: 'book', importStatus: 'readable', allowOutboundContent: true},
+  capabilities: {aiEnabled: true, features: {prep: { available: false, reason }}},
+});
+window.openDetails = (reason) => {
+  const props = details(reason);
+  root.render(
+    <>
+      <BookPrepProgressSection {...props} chapters={[]} />
+      <ReflectiveStructureSection {...props} />
+    </>
+  );
+};
 const reflective = {bookId: 'book', capability: unavailable, onOpenReflectiveDialogue: () => {}};
 window.openReader = (reason, review = false) => root.render(
   <DialogueDrawerProvider offline={false}>
@@ -210,16 +216,27 @@ describe.skipIf(!hasBrowser())('AI setup guidance', () => {
     expect(review).not.toContain('生成运用情境');
   });
 
-  it('replaces book preparation and structure generation actions', async () => {
-    await browser.evaluate('openDetails()');
+  it('replaces book preparation and structure generation actions with reason-specific guidance', async () => {
+    await browser.evaluate(`openDetails('provider_not_configured')`);
     await wait(`document.body.innerText.includes('问答输出语言')`);
-    const details = await textIn();
-    expect(details).not.toContain('开始备课');
-    expect(details).not.toContain('生成全书结构');
+    const providerMissing = await textIn();
+    expect(providerMissing).not.toContain('开始备课');
+    expect(providerMissing).not.toContain('生成全书结构');
+    expect(providerMissing).toContain('尚未配置模型接入点');
     expect(
       await browser.evaluate(
         `document.querySelectorAll('a[href="#/settings/models"]').length`,
       ),
     ).toBe(2);
+
+    await browser.evaluate(`openDetails('acp_auth_required')`);
+    await wait(
+      `document.body.innerText.includes('ACP 接入点尚未登录或验证')`,
+    );
+    expect(await textIn()).toContain('去设置');
+
+    await browser.evaluate(`openDetails('model_unavailable')`);
+    await wait(`document.body.innerText.includes('暂无已启用的可用模型')`);
+    expect(await textIn()).toContain('去设置');
   });
 });

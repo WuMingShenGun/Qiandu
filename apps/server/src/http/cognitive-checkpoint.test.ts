@@ -2734,3 +2734,68 @@ it('rejects explicit updates when an outside review shares the confirmation time
   expect(count('review_logs')).toBe(4);
   expect((await list())[0]!.confirmedSummary?.eventId).toBe(initial.eventId);
 });
+
+it('orders legacy checkpoints by startAnchor ascending even when cluster_seq is inverted and unit mappings are missing, while preserving answers and review state', async () => {
+  const anchorAt = (page: number, startOffset = 0, endOffset = 10) =>
+    JSON.stringify([
+      {
+        ...anchor,
+        physicalPage: page,
+        printedPage: String(page),
+        startOffset,
+        endOffset,
+      },
+    ]);
+  // Remove reading_units so every cluster relies strictly on its own anchors (missing unit mapping).
+  db.exec(`DELETE FROM reading_units WHERE book_id='book' AND chapter_id='chapter'`);
+  // Move existing 'cluster' (linked to 'group' checkpoint) to page 3 with cluster_seq = 0.
+  db.prepare(
+    `UPDATE argument_clusters SET cluster_seq=0, anchors_json=?, unit_ids_json='[]' WHERE id='cluster'`,
+  ).run(anchorAt(3, 0, 10));
+  db.prepare(
+    `UPDATE questions SET evidence_anchors_json=? WHERE id='group'`,
+  ).run(anchorAt(3, 0, 10));
+  // Confirm an answer on 'group' (page 3) to verify learning history stays intact.
+  const stream = await submitStream('group');
+  const done = stream.frames.find((frame) => frame.type === 'done')!.data;
+  if (done.type !== 'done') throw new Error('expected done event');
+  const confirmed = await request<ConfirmCheckpointResponse>(confirm, {
+    eventId: done.verdict.eventId,
+    requestId: 'hist-confirm',
+  });
+  // Insert a cluster on page 1 with higher cluster_seq = 2 and missing unit_ids_json (should NOT be pushed to the end).
+  db.prepare(
+    `INSERT INTO argument_clusters (id,book_id,chapter_id,cluster_seq,claim,anchors_json,unit_ids_json,child_object_ids_json,child_snapshots_json,importance,created_at,updated_at)
+     VALUES ('c_early','book','chapter',2,'Early claim',?,'[]','["one"]','[]',3,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
+  ).run(anchorAt(1, 5, 15));
+  db.prepare(
+    `INSERT INTO questions (id,book_id,chapter_id,cluster_id,question_type,stem,answer_points_json,coverage_object_ids_json,evidence_anchors_json,qc_status,created_at)
+     VALUES ('q_early','book','chapter','c_early','cluster_checkpoint','Early stem?','[{"objectId":"one","text":"p1"}]','["one"]',?,'passed','2026-01-01T00:00:00Z')`,
+  ).run(anchorAt(1, 5, 15));
+  // Insert a cluster on page 2 with cluster_seq = 1 and stale unit_ids_json='["unit1"]'.
+  db.prepare(
+    `INSERT INTO argument_clusters (id,book_id,chapter_id,cluster_seq,claim,anchors_json,unit_ids_json,child_object_ids_json,child_snapshots_json,importance,created_at,updated_at)
+     VALUES ('c_mid','book','chapter',1,'Mid claim',?,'["unit1"]','["one"]','[]',4,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
+  ).run(anchorAt(2, 0, 10));
+  db.prepare(
+    `INSERT INTO questions (id,book_id,chapter_id,cluster_id,question_type,stem,answer_points_json,coverage_object_ids_json,evidence_anchors_json,qc_status,created_at)
+     VALUES ('q_mid','book','chapter','c_mid','cluster_checkpoint','Mid stem?','[{"objectId":"one","text":"p2"}]','["one"]',?,'passed','2026-01-01T00:00:00Z')`,
+  ).run(anchorAt(2, 0, 10));
+
+  const items = await list();
+  const clusterItems = items.filter((item) =>
+    ['q_early', 'q_mid', 'group'].includes(item.questionId),
+  );
+  expect(
+    clusterItems.map((item) => ({
+      questionId: item.questionId,
+      page: item.startAnchor?.physicalPage,
+    })),
+  ).toEqual([
+    { questionId: 'q_early', page: 1 },
+    { questionId: 'q_mid', page: 2 },
+    { questionId: 'group', page: 3 },
+  ]);
+  expect(clusterItems[2]!.confirmedSummary?.eventId).toBe(confirmed.eventId);
+  expect(count('review_items')).toBeGreaterThan(0);
+});

@@ -1641,6 +1641,18 @@ export function createModelCatalogService(options: ModelCatalogServiceOptions) {
 
     const summaries: CapabilityModelSummary[] = rows.map((row) => {
       if (row.provider_kind === 'acp') {
+        const isLoggedIn = row.acp_auth_status === 'logged_in';
+        if (row.provider_enabled === 1 && !isLoggedIn) {
+          return {
+            id: row.id,
+            providerId: row.provider_id,
+            providerKind: row.provider_kind,
+            tier: row.tier,
+            displayName: row.display_name,
+            available: false,
+            reason: 'acp_auth_required',
+          };
+        }
         const modelReady =
           row.provider_enabled === 1 &&
           row.enabled === 1 &&
@@ -1656,15 +1668,14 @@ export function createModelCatalogService(options: ModelCatalogServiceOptions) {
             reason: 'model_unavailable',
           };
         }
-        const isLoggedIn = row.acp_auth_status === 'logged_in';
         return {
           id: row.id,
           providerId: row.provider_id,
           providerKind: row.provider_kind,
           tier: row.tier,
           displayName: row.display_name,
-          available: isLoggedIn,
-          reason: isLoggedIn ? null : 'acp_auth_required',
+          available: true,
+          reason: null,
         };
       }
 

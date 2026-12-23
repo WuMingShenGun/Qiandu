@@ -3,6 +3,7 @@ import {
   type QuoteAnchor,
   type PrepMode,
 } from '@qiandu/shared';
+import { compareClustersByBookOrder } from './anchor-order.ts';
 import type { createAnchorResolver } from './prep-anchor-resolver.ts';
 import type {
   Generation,
@@ -110,18 +111,11 @@ function selectClusters(options: {
       const unitIds = cluster.unitIds.filter((id) =>
         context.units.some((unit) => unit.unitId === id),
       );
-      const clusterId = computeDeterministicClusterId(
-        bookHash,
-        chapterId,
-        seq,
-        claim,
-      );
       keys.add(clusterKey);
       return [
         {
           ...cluster,
           seq,
-          clusterId,
           anchors,
           childObjectIds,
           childSnapshots,
@@ -133,7 +127,18 @@ function selectClusters(options: {
     .slice(
       0,
       Math.max(0, Math.min(remainingClusterBudget, MAX_CLUSTERS_PER_CHAPTER)),
-    );
+    )
+    .sort(compareClustersByBookOrder)
+    .map((cluster, seq) => ({
+      ...cluster,
+      seq,
+      clusterId: computeDeterministicClusterId(
+        bookHash,
+        chapterId,
+        seq,
+        cluster.claim,
+      ),
+    }));
   return { clusters, rejectedAnchors };
 }
 
