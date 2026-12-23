@@ -327,3 +327,38 @@ it('retains missing snapshot evidence as stale while suppressing disabled snapsh
     childObjectIds: ['a'],
   });
 });
+
+it('orders legacy chapter clusters by earliest anchor ascending and normalizes returned clusterSeq', async () => {
+  prepare();
+  const anchorAt = (physicalPage: number, startOffset: number, endOffset: number) =>
+    JSON.stringify([{ ...anchor, physicalPage, startOffset, endOffset }]);
+  // Give existing cluster 'one' a late anchor on page 3 with cluster_seq = 0.
+  db.prepare(
+    `UPDATE argument_clusters SET cluster_seq=0, anchors_json=?, importance=5 WHERE id='one'`,
+  ).run(anchorAt(3, 0, 10));
+  // Add an earlier cluster on page 1 offset 2 with higher cluster_seq = 2.
+  db.prepare(
+    `INSERT INTO argument_clusters(id,book_id,chapter_id,cluster_seq,claim,anchors_json,unit_ids_json,child_object_ids_json,child_snapshots_json,importance,created_at,updated_at)
+     VALUES ('one_early','book','one',2,'early',?,'[]','["a"]','[]',3,'now','now')`,
+  ).run(anchorAt(1, 2, 10));
+  // Add a middle cluster on page 1 offset 12 with cluster_seq = 1.
+  db.prepare(
+    `INSERT INTO argument_clusters(id,book_id,chapter_id,cluster_seq,claim,anchors_json,unit_ids_json,child_object_ids_json,child_snapshots_json,importance,created_at,updated_at)
+     VALUES ('one_mid','book','one',1,'mid',?,'[]','["a"]','[]',4,'now','now')`,
+  ).run(anchorAt(1, 12, 20));
+  const data = await graph();
+  expect(
+    data.clusters
+      .filter((item) => item.chapterId === 'one')
+      .map((item) => ({ id: item.id, clusterSeq: item.clusterSeq })),
+  ).toEqual([
+    { id: 'one_early', clusterSeq: 0 },
+    { id: 'one_mid', clusterSeq: 1 },
+    { id: 'one', clusterSeq: 2 },
+  ]);
+  expect(
+    data.clusters
+      .filter((item) => item.chapterId === 'two')
+      .map((item) => ({ id: item.id, clusterSeq: item.clusterSeq })),
+  ).toEqual([{ id: 'two', clusterSeq: 0 }]);
+});

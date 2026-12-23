@@ -635,3 +635,39 @@ it('grades via the mock ACP CLI using a verified prepared quote', async () => {
   });
   expect(readFileSync(log, 'utf8').trim().length).toBeGreaterThan(0);
 });
+
+it('orders legacy post-reading consolidation clusters by earliest anchor ascending', async () => {
+  db.exec(
+    `INSERT INTO book_pages(book_id,physical_page,layer_type,printed_page,canonical_text,paragraphs_json,has_native_text,extracted_at)
+     VALUES ('book',2,'native','2','${source}','[]',1,'now'),('book',3,'native','3','${source}','[]',1,'now');`,
+  );
+  const anchorAt = (physicalPage: number, startOffset = 0, endOffset = source.length) =>
+    JSON.stringify([
+      {
+        kind: 'quote',
+        physicalPage,
+        printedPage: String(physicalPage),
+        layerType: 'native',
+        quote: source.slice(startOffset, endOffset),
+        startOffset,
+        endOffset,
+        contextBefore: '',
+        contextAfter: '',
+      },
+    ]);
+  // Move existing 'cluster' to page 3 with cluster_seq = 0.
+  db.prepare(
+    `UPDATE argument_clusters SET cluster_seq=0, anchors_json=? WHERE id='cluster'`,
+  ).run(anchorAt(3));
+  db.prepare(
+    `INSERT INTO argument_clusters(id,book_id,chapter_id,cluster_seq,claim,anchors_json,unit_ids_json,child_object_ids_json,child_snapshots_json,importance,created_at,updated_at)
+     VALUES ('c_early','book','chapter',2,'Early',?,'[]','["one"]','[]',3,'now','now'),
+            ('c_mid','book','chapter',1,'Mid',?,'[]','["one"]','[]',4,'now','now')`,
+  ).run(anchorAt(1), anchorAt(2));
+  const data = await state();
+  expect(data.consolidation.clusters.map((item) => item.clusterId)).toEqual([
+    'c_early',
+    'c_mid',
+    'cluster',
+  ]);
+});
