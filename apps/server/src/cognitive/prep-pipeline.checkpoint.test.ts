@@ -985,6 +985,7 @@ it('sorts stage 1 reading units strictly by start anchor (then end anchor) befor
           answerableFromBook: true,
           noAnswerLeakage: true,
           guessableBeforeReading: true,
+          textAnswerable: true,
           reason: 'ok',
         })),
       };
@@ -1092,6 +1093,7 @@ it('sorts stage 2 argument clusters strictly by earliest anchor (then end anchor
           answerableFromBook: true,
           noAnswerLeakage: q.questionKey !== 'q_beta',
           guessableBeforeReading: true,
+          textAnswerable: true,
           reason: q.questionKey === 'q_beta' ? 'leaks answer' : 'ok',
         })),
       };
