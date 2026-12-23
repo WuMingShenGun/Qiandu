@@ -1060,7 +1060,7 @@ export function createAcpAuthService(options: AcpAuthServiceOptions) {
     signal?: AbortSignal,
   ): Promise<AcpRefreshModelsResponse> {
     requireProviderRow(providerId);
-    requireActiveAccountRow(providerId);
+    const active = requireActiveAccountRow(providerId);
 
     let discovered: Awaited<ReturnType<typeof discoverAcpModels>>;
     try {
@@ -1088,6 +1088,13 @@ export function createAcpAuthService(options: AcpAuthServiceOptions) {
         message: redactor.redactError(error),
         retryable: true,
       });
+    }
+
+    if (
+      active.auth_status === 'logged_out' ||
+      active.auth_status === 'expired'
+    ) {
+      accountStore.setAccountAuthStatus(providerId, active.id, 'logged_in');
     }
 
     const existingByModelId = new Map<string, ModelCatalogEntry>();
@@ -1247,9 +1254,7 @@ export function createAcpAuthService(options: AcpAuthServiceOptions) {
       groups: result.groups,
       fetchedAt,
     };
-    accountStore.updateAccountUsageSnapshot(providerId, accountId, snapshot, {
-      markExpiredOnNotLoggedIn: result.status === 'not_logged_in',
-    });
+    accountStore.updateAccountUsageSnapshot(providerId, accountId, snapshot);
     return {
       providerId,
       accountId,

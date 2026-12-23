@@ -1,6 +1,8 @@
 import { AlertCircle, CheckCircle2, Cpu, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import type {
+  AcpAuthStatus,
+  AcpProviderSummary,
   CapabilityCatalogResponse,
   HttpProviderPreset,
   ModelCatalogEntry,
@@ -80,6 +82,19 @@ function AiConnectionSettings() {
   });
 
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [acpAuthStatusByProvider, setAcpAuthStatusByProvider] = useState<
+    Readonly<Record<string, AcpAuthStatus>>
+  >({});
+  const handleAcpProvidersChange = useCallback(
+    (next: readonly AcpProviderSummary[]) => {
+      const map: Record<string, AcpAuthStatus> = {};
+      for (const provider of next) {
+        map[provider.id] = provider.authStatus;
+      }
+      setAcpAuthStatusByProvider(map);
+    },
+    [],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -253,6 +268,7 @@ function AiConnectionSettings() {
         key={reloadTick}
         models={models}
         providers={providers}
+        acpAuthStatusByProvider={acpAuthStatusByProvider}
         disabled={loading || busyAction !== null}
       />
 
@@ -334,6 +350,7 @@ function AiConnectionSettings() {
               onNotice={setNoticeMessage}
               onError={setErrorMessage}
               onCatalogChanged={refreshAll}
+              onAcpProvidersChange={handleAcpProvidersChange}
             />
           )}
           loading={loading}

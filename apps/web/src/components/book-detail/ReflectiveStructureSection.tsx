@@ -134,7 +134,7 @@ export function ReflectiveStructureSection({
           取消生成
         </button>
       ) : setupRequired ? (
-        <AiUnavailableInlineCard />
+        <AiUnavailableInlineCard reason={reason} />
       ) : (
         canGenerate &&
         book.importStatus === 'readable' && (

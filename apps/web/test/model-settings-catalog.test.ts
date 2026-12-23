@@ -6,8 +6,12 @@ import { createServer } from 'vite';
 import { expect, it } from 'vitest';
 import {
   ACP_API_ROUTES,
+  API_ROUTES,
+  COGNITIVE_API_ROUTES,
   MODEL_API_ROUTES,
   createManualClock,
+  type CapabilitiesResponse,
+  type ModelCatalogEntry,
 } from '@qiandu/shared';
 import { createQianduServer } from '../../server/src/http/server.ts';
 import {
@@ -508,6 +512,148 @@ it.skipIf(!browserAvailable())(
       await vite.close();
       await server.stop();
       await upstream.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  },
+  60_000,
+);
+
+it.skipIf(!browserAvailable())(
+  'shows unlogged-in ACP hints in tier defaults and clears them after refresh-models syncs login state',
+  async () => {
+    const dataDir = mkdtempSync(resolve(tmpdir(), 'qiandu-acp-defaults-e2e-'));
+    const mockCliPath = resolve(
+      import.meta.dirname,
+      '../../server/test/mock-acp-cli.mjs',
+    );
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir,
+      webDistDir: resolve(dataDir, 'web'),
+      authMode: 'none',
+      clock: createManualClock('2026-12-23T09:10:00.000Z'),
+      appVersion: 'test',
+      acp: { idleSweepIntervalMs: 0 },
+    });
+    const { url } = await server.start();
+    const vite = await createServer({
+      root: resolve(import.meta.dirname, '..'),
+      cacheDir: resolve(dataDir, 'vite'),
+      server: {
+        host: '127.0.0.1',
+        port: 0,
+        hmr: false,
+        proxy: { '/v1': { target: url, changeOrigin: false } },
+      },
+    });
+
+    let browser: CdpBrowser | undefined;
+    try {
+      const jsonHeaders = { 'content-type': 'application/json' };
+      const createAcpRes = await fetch(`${url}${ACP_API_ROUTES.providers}`, {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify({
+          id: 'agy-ui',
+          driver: 'agy',
+          displayName: 'ACP UI 测试接入点',
+          command: process.execPath,
+          args: [mockCliPath, 'acp'],
+          envRaw: 'MOCK_ACP_NO_AUTH=1',
+        }),
+      });
+      expect(createAcpRes.status).toBe(201);
+
+      const createModelRes = await fetch(`${url}${MODEL_API_ROUTES.models}`, {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify({
+          providerId: 'agy-ui',
+          modelId: 'gemini-2.5-pro',
+          displayName: 'Gemini 2.5 Pro',
+          tier: 'standard',
+          contextWindow: 1_000_000,
+          maxOutput: 65_536,
+          inputModalities: ['text'],
+          reasoningLevels: ['low', 'medium', 'high'],
+          capabilitySource: 'manual',
+          enabled: true,
+        }),
+      });
+      expect(createModelRes.status).toBe(201);
+      const createdModel = (
+        (await createModelRes.json()) as { model: ModelCatalogEntry }
+      ).model;
+
+      const bindRes = await fetch(
+        `${url}${COGNITIVE_API_ROUTES.routingDefaults}`,
+        {
+          method: 'PUT',
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            slots: [
+              {
+                tier: 'standard',
+                catalogModelId: createdModel.id,
+                reasoningLevel: 'medium',
+              },
+            ],
+          }),
+        },
+      );
+      expect(bindRes.status).toBe(200);
+
+      await vite.listen();
+      browser = await CdpBrowser.launch();
+      await browser.navigate(`${vite.resolvedUrls!.local[0]}#/settings/models`);
+
+      await browser.waitFor(
+        'standard default model select ready with bound ACP model',
+        `(() => {
+          const select = document.querySelector('select[aria-label="标准默认模型"]');
+          return !!select && select.value === 'model:${createdModel.id}';
+        })()`,
+        10_000,
+      );
+
+      await browser.waitFor(
+        'unlogged-in ACP hint visible in option label and inline warning',
+        `(() => {
+          const select = document.querySelector('select[aria-label="标准默认模型"]');
+          const optionText = [...(select?.options ?? [])].find((o) => o.value === 'model:${createdModel.id}')?.textContent ?? '';
+          const sectionText = select?.closest('section')?.innerText ?? '';
+          return optionText.includes('未登录') && sectionText.includes('未登录');
+        })()`,
+        5_000,
+      );
+
+      // Refreshing models on the ACP card syncs logged_in and clears the warning.
+      await browser.evaluate(`(() => {
+        ${DOM_HELPERS}
+        const card = one('[aria-label="管理模型 ACP UI 测试接入点"]').closest('li');
+        button('刷新模型', card).click();
+      })()`);
+
+      await browser.waitFor(
+        'unlogged-in hint cleared after refresh-models',
+        `(() => {
+          const select = document.querySelector('select[aria-label="标准默认模型"]');
+          const optionText = [...(select?.options ?? [])].find((o) => o.value === 'model:${createdModel.id}')?.textContent ?? '';
+          const sectionText = select?.closest('section')?.innerText ?? '';
+          return optionText.includes('Gemini 2.5 Pro') && !optionText.includes('未登录') && !sectionText.includes('未登录');
+        })()`,
+        10_000,
+      );
+
+      const caps = (await (
+        await fetch(`${url}${API_ROUTES.capabilities}`)
+      ).json()) as CapabilitiesResponse;
+      expect(caps.features.prep).toEqual({ available: true, reason: null });
+    } finally {
+      await browser?.close();
+      await vite.close();
+      await server.stop();
       rmSync(dataDir, { recursive: true, force: true });
     }
   },

@@ -1807,7 +1807,7 @@ describe('Unified ACP framework HTTP API, dual-channel login, guardrails, and ga
       spawnsBeforeDegradedRead,
     );
 
-    // Not-logged-in refreshing marks the account expired and syncs provider config.
+    // Not-logged-in usage refresh updates the snapshot only and never downgrades logged_in.
     const notLoggedInPatch = await fetch(
       `${url}${buildAcpProviderRoute('agy-usage')}`,
       {
@@ -1831,14 +1831,14 @@ describe('Unified ACP framework HTTP API, dual-channel login, guardrails, and ga
       cached: false,
       groups: [],
     });
-    const accountsAfterExpiry = (await (
+    const accountsAfterNotLoggedIn = (await (
       await fetch(`${url}${buildAcpAccountsRoute('agy-usage')}`)
     ).json()) as AcpAccountsListResponse;
-    expect(accountsAfterExpiry.accounts[0]!.authStatus).toBe('expired');
-    const providerAfterExpiry = (await (
+    expect(accountsAfterNotLoggedIn.accounts[0]!.authStatus).toBe('logged_in');
+    const providerAfterNotLoggedIn = (await (
       await fetch(`${url}${buildAcpProviderRoute('agy-usage')}`)
     ).json()) as AcpProviderResponse;
-    expect(providerAfterExpiry.provider.authStatus).toBe('expired');
+    expect(providerAfterNotLoggedIn.provider.authStatus).toBe('logged_in');
   });
 
   it('background timer refreshes only the active logged-in account, never inactive accounts, skips disabled providers, and guards re-entrancy', async () => {
@@ -2600,7 +2600,7 @@ describe('Unified ACP framework HTTP API, dual-channel login, guardrails, and ga
     ).toBe('ok');
   });
 
-  it('refresh timeout keeps model execution working and not-logged-in marks the account expired', async () => {
+  it('refresh timeout and not-logged-in usage output keep model execution working and do not downgrade logged_in', async () => {
     const temp = makeTempDir('qiandu-acp-usage-failure-');
     const dataDir = join(temp, 'data');
     const usageLogPath = join(temp, 'usage-failure.log');
@@ -2709,7 +2709,7 @@ describe('Unified ACP framework HTTP API, dual-channel login, guardrails, and ga
     expect(accountsAfterTimeout.accounts[0]!.authStatus).toBe('logged_in');
     expect((await invoke('fail-after-timeout')).text).toContain('reply:');
 
-    // not-logged-in refresh marks the account and synced provider expired.
+    // not-logged-in usage refresh records the snapshot without downgrading authStatus.
     const notLoggedInPatch = await fetch(
       `${url}${buildAcpProviderRoute('agy-fail')}`,
       {
@@ -2734,14 +2734,15 @@ describe('Unified ACP framework HTTP API, dual-channel login, guardrails, and ga
       cached: false,
       groups: [],
     });
-    const accountsAfterExpiry = (await (
+    const accountsAfterNotLoggedIn = (await (
       await fetch(`${url}${buildAcpAccountsRoute('agy-fail')}`)
     ).json()) as AcpAccountsListResponse;
-    expect(accountsAfterExpiry.accounts[0]!.authStatus).toBe('expired');
-    const providerAfterExpiry = (await (
+    expect(accountsAfterNotLoggedIn.accounts[0]!.authStatus).toBe('logged_in');
+    const providerAfterNotLoggedIn = (await (
       await fetch(`${url}${buildAcpProviderRoute('agy-fail')}`)
     ).json()) as AcpProviderResponse;
-    expect(providerAfterExpiry.provider.authStatus).toBe('expired');
+    expect(providerAfterNotLoggedIn.provider.authStatus).toBe('logged_in');
+    expect((await invoke('fail-after-not-logged-in')).text).toContain('reply:');
   });
 
   it('preserves logged_out status on not-logged-in refresh and clears stale usage snapshots on logout', async () => {
@@ -2984,8 +2985,8 @@ describe('Unified ACP framework HTTP API, dual-channel login, guardrails, and ga
     );
     expect(deleteDefault.status).toBe(200);
 
-    // Mark backup B expired through a not-logged-in usage refresh.
-    const patchNotLoggedIn = await fetch(
+    // Mark backup B expired through a real session/new auth error.
+    const patchAuthError = await fetch(
       `${url}${buildAcpProviderRoute('agy-delete')}`,
       {
         method: 'PATCH',
@@ -2993,19 +2994,21 @@ describe('Unified ACP framework HTTP API, dual-channel login, guardrails, and ga
         body: JSON.stringify({
           envRaw: [
             `MOCK_ACP_USAGE_LOG="${usageLogPath}"`,
-            'MOCK_ACP_USAGE_MODE=not-logged-in',
+            'MOCK_ACP_EXIT_STDERR_AUTH=1',
           ].join('\n'),
         }),
       },
     );
-    expect(patchNotLoggedIn.status).toBe(200);
+    expect(patchAuthError.status).toBe(200);
     const expireB = await fetch(
-      `${url}${buildAcpAccountUsageRoute('agy-delete', accountB.id)}?refresh=1`,
+      `${url}${buildAcpAccountTestRoute('agy-delete', accountB.id)}`,
+      { method: 'POST', headers, body: JSON.stringify({}) },
     );
     expect(expireB.status).toBe(200);
-    expect(((await expireB.json()) as AcpUsageResponse).status).toBe(
-      'not_logged_in',
-    );
+    expect((await expireB.json()) as AcpTestResponse).toMatchObject({
+      ok: false,
+      authStatus: 'expired',
+    });
     const accountsBeforeDelete = (await (
       await fetch(`${url}${buildAcpAccountsRoute('agy-delete')}`)
     ).json()) as AcpAccountsListResponse;
@@ -4511,5 +4514,124 @@ describe('Unified ACP framework HTTP API, dual-channel login, guardrails, and ga
         )
         .get('agy-rebind'),
     ).toEqual({ auth_home: 'secrets/acp/agy-rebind' });
+  });
+
+  it('syncs active account auth status to logged_in when refresh-models succeeds from logged_out or expired, and reports acp_auth_required on real auth errors', async () => {
+    const temp = makeTempDir('qiandu-acp-refresh-sync-');
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: join(temp, 'data'),
+      webDistDir: join(temp, 'web'),
+      authMode: 'none',
+      clock: createManualClock('2026-12-23T09:00:00.000Z'),
+      acp: { idleSweepIntervalMs: 0 },
+    });
+    runningServers.push(server);
+    const { url } = await server.start();
+    const jsonHeaders = { 'content-type': 'application/json' };
+
+    // Create agy provider with valid credentials bypassed by MOCK_ACP_NO_AUTH=1 (no login/test called first).
+    const createRes = await fetch(`${url}${ACP_API_ROUTES.providers}`, {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        id: 'agy-sync',
+        driver: 'agy',
+        displayName: 'Sync AGY',
+        command: process.execPath,
+        args: [MOCK_CLI_PATH, 'acp'],
+        envRaw: 'MOCK_ACP_NO_AUTH=1',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const defaultAccountId = 'acct-agy-sync-default';
+
+    // Before refresh-models, provider is logged_out and capabilities report acp_auth_required.
+    const capsBefore = (await (
+      await fetch(`${url}${API_ROUTES.capabilities}`)
+    ).json()) as CapabilitiesResponse;
+    expect(capsBefore.features.prep).toMatchObject({
+      available: false,
+      reason: 'acp_auth_required',
+    });
+
+    // refresh-models succeeds -> active account & provider sync to logged_in, prep becomes available.
+    const refreshOk = await fetch(
+      `${url}${buildAcpRefreshModelsRoute('agy-sync')}`,
+      { method: 'POST', headers: jsonHeaders, body: JSON.stringify({}) },
+    );
+    expect(refreshOk.status).toBe(200);
+    expect(
+      (
+        (await (
+          await fetch(`${url}${buildAcpProviderRoute('agy-sync')}`)
+        ).json()) as AcpProviderResponse
+      ).provider.authStatus,
+    ).toBe('logged_in');
+    expect(
+      (
+        (await (
+          await fetch(`${url}${buildAcpAccountsRoute('agy-sync')}`)
+        ).json()) as AcpAccountsListResponse
+      ).accounts.find((a) => a.id === defaultAccountId)?.authStatus,
+    ).toBe('logged_in');
+    const capsAfterRefresh = (await (
+      await fetch(`${url}${API_ROUTES.capabilities}`)
+    ).json()) as CapabilitiesResponse;
+    expect(capsAfterRefresh.features.prep).toEqual({
+      available: true,
+      reason: null,
+    });
+
+    // Real auth error during refresh-models marks provider expired and reports acp_auth_required.
+    const patchFail = await fetch(`${url}${buildAcpProviderRoute('agy-sync')}`, {
+      method: 'PATCH',
+      headers: jsonHeaders,
+      body: JSON.stringify({ envRaw: 'MOCK_ACP_EXIT_STDERR_AUTH=1' }),
+    });
+    expect(patchFail.status).toBe(200);
+    const refreshFail = await fetch(
+      `${url}${buildAcpRefreshModelsRoute('agy-sync')}`,
+      { method: 'POST', headers: jsonHeaders, body: JSON.stringify({}) },
+    );
+    expect(refreshFail.status).toBe(401);
+    const capsAfterAuthFail = (await (
+      await fetch(`${url}${API_ROUTES.capabilities}`)
+    ).json()) as CapabilitiesResponse;
+    expect(capsAfterAuthFail.features.prep).toMatchObject({
+      available: false,
+      reason: 'acp_auth_required',
+    });
+
+    // Recovering via refresh-models from expired state syncs back to logged_in.
+    const patchRecover = await fetch(
+      `${url}${buildAcpProviderRoute('agy-sync')}`,
+      {
+        method: 'PATCH',
+        headers: jsonHeaders,
+        body: JSON.stringify({ envRaw: 'MOCK_ACP_NO_AUTH=1' }),
+      },
+    );
+    expect(patchRecover.status).toBe(200);
+    const refreshRecover = await fetch(
+      `${url}${buildAcpRefreshModelsRoute('agy-sync')}`,
+      { method: 'POST', headers: jsonHeaders, body: JSON.stringify({}) },
+    );
+    expect(refreshRecover.status).toBe(200);
+    expect(
+      (
+        (await (
+          await fetch(`${url}${buildAcpProviderRoute('agy-sync')}`)
+        ).json()) as AcpProviderResponse
+      ).provider.authStatus,
+    ).toBe('logged_in');
+    const capsAfterRecover = (await (
+      await fetch(`${url}${API_ROUTES.capabilities}`)
+    ).json()) as CapabilitiesResponse;
+    expect(capsAfterRecover.features.prep).toEqual({
+      available: true,
+      reason: null,
+    });
   });
 });

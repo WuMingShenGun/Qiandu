@@ -37,6 +37,9 @@ interface AcpProviderSectionProps {
   readonly onNotice: (message: string | null) => void;
   readonly onError: (message: string | null) => void;
   readonly onCatalogChanged: () => void;
+  readonly onAcpProvidersChange?: (
+    providers: readonly AcpProviderSummary[],
+  ) => void;
 }
 
 function createInitialForm(): AcpFormState {
@@ -72,6 +75,7 @@ export function AcpProviderSection({
   onNotice,
   onError,
   onCatalogChanged,
+  onAcpProvidersChange,
 }: AcpProviderSectionProps) {
   const [presets, setPresets] = useState<readonly AcpDriverPreset[]>([]);
   const [providers, setProviders] = useState<readonly AcpProviderSummary[]>([]);
@@ -117,6 +121,7 @@ export function AcpProviderSection({
         }
         setPresets(presetsRes.presets);
         setProviders(providersRes.providers);
+        onAcpProvidersChange?.(providersRes.providers);
       },
       (err: unknown) => {
         if (!controller.signal.aborted) {
@@ -125,7 +130,7 @@ export function AcpProviderSection({
       },
     );
     return () => controller.abort();
-  }, [reloadTick, localReload, onError]);
+  }, [reloadTick, localReload, onError, onAcpProvidersChange]);
 
   const reloadAcp = () => {
     setLocalReload((n) => n + 1);
