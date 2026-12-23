@@ -9,6 +9,7 @@ import {
   type PostStatuses,
   type QuoteAnchor,
 } from '@qiandu/shared';
+import { compareClustersByBookOrder } from './anchor-order.ts';
 import { chapterSources } from './checkpoint-model.ts';
 import { createCognitiveSettingsService } from './cognitive-settings.ts';
 import { masteryAt } from './fsrs-write-service.ts';
@@ -139,7 +140,7 @@ export function readPost(
   );
   const clusters = db
     .prepare(
-      `SELECT ac.id,ac.claim,ac.importance,ac.stale,ac.child_object_ids_json,ac.anchors_json FROM argument_clusters ac JOIN book_chapters ch ON ch.id=ac.chapter_id AND ch.book_id=ac.book_id AND ch.section_kind='content' WHERE ac.book_id=? AND ac.chapter_id=? AND ac.is_orphaned=0 ORDER BY ac.cluster_seq,ac.rowid`,
+      `SELECT ac.id,ac.cluster_seq,ac.claim,ac.importance,ac.stale,ac.child_object_ids_json,ac.anchors_json FROM argument_clusters ac JOIN book_chapters ch ON ch.id=ac.chapter_id AND ch.book_id=ac.book_id AND ch.section_kind='content' WHERE ac.book_id=? AND ac.chapter_id=? AND ac.is_orphaned=0 ORDER BY ac.cluster_seq,ac.rowid`,
     )
     .all(bookId, chapterId)
     .map((row) => {
@@ -155,16 +156,38 @@ export function readPost(
              AND ko.status!='disabled' AND ko.is_orphaned=0 AND ri.last_verdict IS NOT NULL`,
         )
         .get(bookId, JSON.stringify(visibleIds));
+      const rawAnchors: QuoteAnchor[] = JSON.parse(String(row.anchors_json));
       return {
-        clusterId: String(row.id),
-        claim: String(row.claim),
-        importance: Number(row.importance),
-        stale: !!row.stale,
-        totalObjects: visibleIds.length,
-        evaluatedObjects: Number(members?.evaluated),
-        anchors: verify(JSON.parse(String(row.anchors_json))),
+        seq: Number(row.cluster_seq),
+        rawAnchors,
+        cluster: {
+          clusterId: String(row.id),
+          claim: String(row.claim),
+          importance: Number(row.importance),
+          stale: !!row.stale,
+          totalObjects: visibleIds.length,
+          evaluatedObjects: Number(members?.evaluated),
+          anchors: verify(rawAnchors),
+        },
       };
-    });
+    })
+    .sort((left, right) =>
+      compareClustersByBookOrder(
+        {
+          anchors: left.rawAnchors,
+          importance: left.cluster.importance,
+          seq: left.seq,
+          id: left.cluster.clusterId,
+        },
+        {
+          anchors: right.rawAnchors,
+          importance: right.cluster.importance,
+          seq: right.seq,
+          id: right.cluster.clusterId,
+        },
+      ),
+    )
+    .map(({ cluster }) => cluster);
   const weak = active.filter((object) => object.lastVerdict !== 'hit');
   const targets = (weak.length ? weak : active)
     .slice(0, 3)
