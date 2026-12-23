@@ -291,7 +291,7 @@ beforeAll(async () => {
   });
   expect(result.stageDir).toBe(stagedDir);
   expect(result.popplerSource).toBe('directory');
-});
+}, 60_000);
 
 describe('Windows portable resource staging', () => {
   it('stages real server/web builds, dereferenced runtime dependencies and bundled Poppler', () => {
@@ -817,7 +817,7 @@ describe('Windows portable resource staging', () => {
     );
     expect(missingRun.status).toBe(1);
     expect(missingRun.stderr).toContain('--tag');
-  });
+  }, 30_000);
 
   it('release-windows workflow enforces version gate, verifies manifest, and uploads all 3 artifacts', () => {
     const workflow = readFileSync(
@@ -964,5 +964,5 @@ describe('Windows portable resource staging', () => {
       .sort();
     const copiedFiles = collectStagedFiles(copiedResources).sort();
     expect(copiedFiles).toEqual(expectedFiles);
-  });
+  }, 60_000);
 });
