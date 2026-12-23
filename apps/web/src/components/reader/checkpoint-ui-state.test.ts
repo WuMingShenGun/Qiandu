@@ -336,6 +336,12 @@ describe('reader checkpoint state', () => {
     expect(html).toMatch(
       /观点 z.*命中.*良好.*下次复习.*观点 b.*部分.*良好.*下次复习.*观点 a.*未命中.*良好/,
     );
+    expect(html).toContain('data-verdict-tone="hit"');
+    expect(html).toContain('data-verdict-tone="partial"');
+    expect(html).toContain('data-verdict-tone="missed"');
+    expect(html).toContain('--qiandu-ok-bg');
+    expect(html).toContain('--qiandu-warn-bg');
+    expect(html).toContain('--qiandu-danger-bg');
     for (const hidden of [
       '82 分',
       '64 分',
