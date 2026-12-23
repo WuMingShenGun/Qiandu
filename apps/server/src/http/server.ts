@@ -440,7 +440,7 @@ function serveStaticAsset(
 
 export function createQianduServer(options: QianduServerOptions): QianduServer {
   const clock = options.clock ?? createSystemClock();
-  const appVersion = options.appVersion ?? '0.1.0';
+  const appVersion = options.appVersion ?? '0.2.0';
   const appRoot = options.appRoot ?? resolveAppRoot();
   const httpCloseGraceMs = Math.max(
     0,

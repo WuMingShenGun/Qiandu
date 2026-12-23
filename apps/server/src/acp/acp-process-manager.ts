@@ -265,7 +265,7 @@ export function createAcpProcessManager(options: AcpProcessManagerOptions) {
           clientInfo: {
             name: 'qiandu',
             title: 'Qiandu',
-            version: '0.1.0',
+            version: '0.2.0',
           },
         },
         {

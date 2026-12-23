@@ -311,7 +311,15 @@ describe('Windows portable resource staging', () => {
     };
     expect(serverManifest.type).toBe('module');
     expect(serverManifest.main).toBe('./dist/main.js');
-    expect(serverManifest.dependencies?.['@qiandu/shared']).toBe('0.1.0');
+    const sharedVersion = (
+      JSON.parse(
+        readFileSync(
+          join(repoRoot, 'packages', 'shared', 'package.json'),
+          'utf8',
+        ),
+      ) as { readonly version: string }
+    ).version;
+    expect(serverManifest.dependencies?.['@qiandu/shared']).toBe(sharedVersion);
     expect(serverManifest.dependencies?.['pdfjs-dist']).toBeDefined();
     expect(serverManifest.dependencies?.['undici']).toBeDefined();
 
@@ -633,7 +641,12 @@ describe('Windows portable resource staging', () => {
   });
 
   it('validates release tags strictly against the desktop package version', () => {
-    expect(readDesktopPackageVersion(repoRoot)).toBe('0.1.0');
+    const desktopVersion = (
+      JSON.parse(
+        readFileSync(join(repoRoot, 'apps', 'desktop', 'package.json'), 'utf8'),
+      ) as { readonly version: string }
+    ).version;
+    expect(readDesktopPackageVersion(repoRoot)).toBe(desktopVersion);
     expect(assertReleaseTagMatchesVersion('v0.1.0', '0.1.0')).toEqual({
       version: '0.1.0',
       tag: 'v0.1.0',
@@ -762,14 +775,16 @@ describe('Windows portable resource staging', () => {
 
   it('package-win CLI enforces tag vs desktop version match with --check-tag-only', () => {
     const cliPath = join(repoRoot, 'scripts', 'package-win.ts');
+    const desktopVersion = readDesktopPackageVersion(repoRoot);
+    const matchingTag = `v${desktopVersion}`;
     const okRun = spawnSync(
       process.execPath,
-      [cliPath, '--tag', 'v0.1.0', '--check-tag-only'],
+      [cliPath, '--tag', matchingTag, '--check-tag-only'],
       { cwd: repoRoot, encoding: 'utf8' },
     );
     expect(okRun.status).toBe(0);
-    expect(okRun.stdout).toContain('v0.1.0');
-    expect(okRun.stdout).toContain('0.1.0');
+    expect(okRun.stdout).toContain(matchingTag);
+    expect(okRun.stdout).toContain(desktopVersion);
 
     const mismatchRun = spawnSync(
       process.execPath,

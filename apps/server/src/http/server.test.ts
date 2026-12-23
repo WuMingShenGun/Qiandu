@@ -190,7 +190,7 @@ describe('single-port same-origin HTTP server', () => {
     expect(health).toEqual({
       status: 'ok',
       service: 'qiandu',
-      version: '0.1.0',
+      version: '0.2.0',
       schemaVersion: LATEST_SCHEMA_VERSION,
       timestamp: '2026-12-14T14:30:00.000Z',
       authMode: 'password',
