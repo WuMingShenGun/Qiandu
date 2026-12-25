@@ -387,7 +387,9 @@ export function useCognitiveSession({
         ? session?.chapterId === chapterId
           ? session
           : null
-        : await ensureSession(signal);
+        : session?.chapterId === chapterId && session.stage === 'reading'
+          ? session
+          : await ensureSession(signal);
       if (!valid()) return;
       const fingerprint = JSON.stringify([
         bookId,
@@ -419,7 +421,30 @@ export function useCognitiveSession({
         previousRequest.current = null;
         setLoaded(data);
         if (goalOnly || !active) return;
-        setDrafts((previous) => ({ ...previous, [chapterId]: {} }));
+        const submittedIds = new Set(
+          (input.answers ?? []).map((answer) => answer.questionId),
+        );
+        const goalSubmitted =
+          input.chapterGoal !== undefined || input.useBookGoal === true;
+        setDrafts((previous) => {
+          const existing = previous[chapterId];
+          if (!existing) return previous;
+          if (input.action === 'skip') return { ...previous, [chapterId]: {} };
+          const nextGuesses = Object.fromEntries(
+            Object.entries(existing.guesses ?? {}).filter(
+              ([id]) => !submittedIds.has(id),
+            ),
+          );
+          return {
+            ...previous,
+            [chapterId]: {
+              guesses: nextGuesses,
+              ...(!goalSubmitted && existing.goal !== undefined
+                ? { goal: existing.goal }
+                : {}),
+            },
+          };
+        });
         setSession({ ...active, stage: 'reading' });
         setDismissed(true);
       }
@@ -433,10 +458,19 @@ export function useCognitiveSession({
     draft: chapterId ? drafts[chapterId] : undefined,
     editDraft: (patch: { goal?: string; guesses?: Record<string, string> }) => {
       if (chapterId)
-        setDrafts((previous) => ({
-          ...previous,
-          [chapterId]: { ...previous[chapterId], ...patch },
-        }));
+        setDrafts((previous) => {
+          const existing = previous[chapterId];
+          return {
+            ...previous,
+            [chapterId]: {
+              ...existing,
+              ...patch,
+              ...(patch.guesses !== undefined
+                ? { guesses: { ...existing?.guesses, ...patch.guesses } }
+                : {}),
+            },
+          };
+        });
     },
     allowPaste,
     busy,

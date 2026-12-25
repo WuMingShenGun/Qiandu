@@ -128,7 +128,6 @@ export function createPreReadingService(context: SessionContext) {
         !skip &&
         !goalOnly &&
         (!answers.length ||
-          answers.length !== questions.length ||
           new Set(answers.map((answer) => answer.questionId)).size !==
             answers.length)
       )
@@ -139,6 +138,8 @@ export function createPreReadingService(context: SessionContext) {
         );
         if (!question || !answer.answerText.trim())
           sessionError(422, 'Invalid question or empty answer.');
+        if (question.existingAnswer !== undefined)
+          sessionError(409, 'Question already answered.');
         return { question, text: answer.answerText };
       });
       const previous = progress.getProgress(bookId).chapterStates[chapterId];

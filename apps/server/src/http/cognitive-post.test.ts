@@ -675,3 +675,42 @@ it('orders legacy post-reading consolidation clusters by earliest anchor ascendi
     'cluster',
   ]);
 });
+
+it('reclaims only answered guesses and preserves guesses even after a prior skip', async () => {
+  db.prepare(
+    `INSERT INTO questions(id,book_id,chapter_id,question_type,stem,answer_points_json,coverage_object_ids_json,evidence_anchors_json,created_at)
+     VALUES ('five','book','chapter','pre_reading','Second pre-reading?','[{"objectId":"one","text":"Recall"}]','["one"]',?,'now')`,
+  ).run(JSON.stringify([anchor]));
+
+  // Skip first, then backfill only one of the two questions.
+  await request(pre, { requestId: 'skip-first', action: 'skip' });
+  const backfilled = await request<{ preReadingStatus: string }>(pre, {
+    requestId: 'backfill-four',
+    action: 'submit',
+    answers: [{ questionId: 'four', answerText: 'Backfilled guess' }],
+  });
+  expect(backfilled.preReadingStatus).toBe('completed');
+  expect((await state()).reclaim).toMatchObject({
+    hasPreReadingGuesses: true,
+    guesses: [
+      {
+        questionId: 'four',
+        answerText: 'Backfilled guess',
+        evidenceAnchors: [anchor],
+      },
+    ],
+  });
+
+  // Even if chapter state is marked skipped, non-empty answers must still be reclaimed.
+  await request(pre, { requestId: 'skip-after', action: 'skip' });
+  expect((await state()).reclaim).toMatchObject({
+    hasPreReadingGuesses: true,
+    guesses: [
+      {
+        questionId: 'four',
+        answerText: 'Backfilled guess',
+        evidenceAnchors: [anchor],
+      },
+    ],
+  });
+});
