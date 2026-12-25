@@ -1268,8 +1268,17 @@ it.skipIf(!hasBrowser())(
           `document.querySelector('button[aria-label="保存账号名称 主力号"]').click()`,
         );
         await browser.waitFor(
-          'cleared nickname falls back to 默认账号',
-          `!!document.querySelector('li[data-account-id="${defaultAccountId}"] button[aria-label="重命名账号 默认账号"]')`,
+          'cleared nickname falls back to 默认账号 and pool settles',
+          `(() => {
+            const renameBtn = document.querySelector('li[data-account-id="${defaultAccountId}"] button[aria-label="重命名账号 默认账号"]:not(:disabled)');
+            const pool = document.querySelector('section[aria-label="AGY 账号池"]');
+            const addBtn = pool
+              ? Array.from(pool.querySelectorAll('button')).find((b) =>
+                  (b.textContent || '').includes('添加 AGY 账号'),
+                )
+              : null;
+            return !!renameBtn && !!addBtn && !addBtn.disabled;
+          })()`,
           5000,
         );
 
