@@ -1825,7 +1825,7 @@ it('discards delayed searches across provider revisions, default changes and del
     expect(await pending).toEqual([]);
   }
 });
-it('manages search defaults, tests real requests, blocks unsafe Fetch targets and refuses credential redirects', async () => {
+it('manages search defaults, tests real requests, ignores legacy enableFetch without direct fetches and refuses credential redirects', async () => {
   const key = randomUUID();
   const hits: string[] = [];
   const targets = [
@@ -1843,6 +1843,10 @@ it('manages search defaults, tests real requests, blocks unsafe Fetch targets an
     hits.push(path);
     if (path === '/redirect') {
       res.writeHead(307, { location: '/unexpected' }).end(key);
+      return;
+    }
+    if (path === '/page') {
+      res.end('<html><body>fetched-page-body</body></html>');
       return;
     }
     if (
@@ -1863,11 +1867,18 @@ it('manages search defaults, tests real requests, blocks unsafe Fetch targets an
     )
       res.end(
         JSON.stringify({
-          results: targets.map((url) => ({
-            url,
-            title: 'DeepSeek',
-            summary: 'summary',
-          })),
+          results: [
+            {
+              url: `${baseUrl}/page`,
+              title: 'DirectTarget',
+              summary: 'summary',
+            },
+            ...targets.map((url) => ({
+              url,
+              title: 'DeepSeek',
+              summary: 'summary',
+            })),
+          ],
         }),
       );
     else if (
@@ -1891,7 +1902,7 @@ it('manages search defaults, tests real requests, blocks unsafe Fetch targets an
       'POST',
       { baseUrl, apiKey: key, enabled: true, isDefault: true, ...body },
       201,
-    )) as { id: string };
+    )) as { id: string; enableFetch: boolean };
     expect(saved).toMatchObject({
       apiKeyMasked: '****' + key.slice(-4),
       enabled: true,
@@ -1901,21 +1912,42 @@ it('manages search defaults, tests real requests, blocks unsafe Fetch targets an
     expect(await api(`${path}/${saved.id}/test`, 'POST', {})).toMatchObject({
       ok: true,
     });
-    return `${path}/${saved.id}`;
+    return { path: `${path}/${saved.id}`, id: saved.id, saved };
   }
-  const exa = await add({ preset: 'exa' });
+  const exa = await add({ preset: 'exa', enableFetch: true });
+  expect(exa.saved.enableFetch).toBe(false);
   const service = server.getWebSearchService()!;
   const results = await service.search('阅读');
   expect(results).toMatchObject([{ title: 'Exa', snippet: '[REDACTED]' }]);
   expect(JSON.stringify(results)).not.toContain(key);
   const deep = await add({ preset: 'deepseek-search', enableFetch: true });
-  expect(await api(exa)).toMatchObject({ isDefault: false });
+  expect(deep.saved.enableFetch).toBe(false);
+  // Simulate a historical database record with enable_fetch = 1.
+  db.prepare(
+    'UPDATE web_search_providers SET enable_fetch = 1 WHERE id = ?',
+  ).run(deep.id);
+  expect(await api(deep.path)).toMatchObject({
+    id: deep.id,
+    enableFetch: true,
+  });
+  expect(await api(exa.path)).toMatchObject({ isDefault: false });
   expect(await service.search('阅读', 10)).toContainEqual(
-    expect.objectContaining({ snippet: 'summary' }),
+    expect.objectContaining({ title: 'DirectTarget', snippet: 'summary' }),
   );
-  expect(hits.filter((hit) => hit.endsWith('/search'))).toHaveLength(4);
+  expect(await api(`${deep.path}/test`, 'POST', {})).toMatchObject({
+    ok: true,
+  });
+  expect(hits.filter((hit) => hit.endsWith('/search'))).toHaveLength(5);
+  expect(hits).not.toContain('/page');
   expect(hits.filter((hit) => hit.endsWith('/fetch'))).toHaveLength(0);
-  expect(logs.join()).toContain('已保留搜索摘要');
+  expect(logs.join()).not.toContain('已保留搜索摘要');
+  // Unrelated patch on a legacy enable_fetch = 1 row succeeds and normalizes enableFetch to false.
+  expect(
+    await api(deep.path, 'PATCH', { displayName: 'DeepSeek Legacy' }),
+  ).toMatchObject({
+    displayName: 'DeepSeek Legacy',
+    enableFetch: false,
+  });
   const custom = await add({
     preset: 'custom',
     baseUrl: baseUrl + '/custom',
@@ -1924,12 +1956,12 @@ it('manages search defaults, tests real requests, blocks unsafe Fetch targets an
     authPrefix: 'Token',
   });
   expect(await service.search('阅读')).toMatchObject([{ title: 'Custom' }]);
-  await api(custom, 'PATCH', {
+  await api(custom.path, 'PATCH', {
     baseUrl: baseUrl + '/redirect',
     httpMethod: 'POST',
     apiKey: key,
   });
-  const failure = await api(custom + '/test', 'POST', {}, 502);
+  const failure = await api(custom.path + '/test', 'POST', {}, 502);
   expect(failure).toMatchObject({ error: { code: 'UPSTREAM_ERROR' } });
   expect(hits).toContain('/redirect');
   expect(hits).not.toContain('/unexpected');
@@ -1942,9 +1974,9 @@ it('manages search defaults, tests real requests, blocks unsafe Fetch targets an
       db.prepare('SELECT * FROM web_search_providers').all(),
     ]),
   ).not.toContain(key);
-  await api(custom, 'DELETE');
-  await api(custom, 'GET', undefined, 404);
-  await api(deep, 'PATCH', { enabled: false });
+  await api(custom.path, 'DELETE');
+  await api(custom.path, 'GET', undefined, 404);
+  await api(deep.path, 'PATCH', { enabled: false });
   expect(await service.search('阅读')).toMatchObject([{ title: 'Exa' }]);
 });
 it('validates real vectors, fuses independent ranks, reuses unchanged vectors and checks A12 on both paths', async () => {
