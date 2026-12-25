@@ -7,8 +7,8 @@ import {
 } from 'node:fs';
 import { basename, join } from 'node:path';
 
-const DEFAULT_RELEASES_API_URL =
-  'https://api.github.com/repos/WuMingShenGun/Qiandu/releases?per_page=10';
+const DEFAULT_UPDATE_MANIFEST_URL =
+  'https://github.com/WuMingShenGun/Qiandu/releases/latest/download/latest-win-x64.json';
 export const DEFAULT_RELEASES_PAGE_URL =
   'https://github.com/WuMingShenGun/Qiandu/releases';
 const UPDATE_MANIFEST_FILENAME = 'latest-win-x64.json';
@@ -157,7 +157,36 @@ export function resolveUpdateSourceUrl(
       // Ignore malformed optional config and fall back to default GitHub URL.
     }
   }
-  return DEFAULT_RELEASES_API_URL;
+  return DEFAULT_UPDATE_MANIFEST_URL;
+}
+
+function resolveGitHubLatestDownloadLinks(
+  sourceUrl: string,
+  tag: string,
+  assetName: string,
+): { readonly downloadUrl: string; readonly releasePageUrl: string } | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(sourceUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.hostname !== 'github.com') {
+    return null;
+  }
+  const match = /^\/([^/]+)\/([^/]+)\/releases\/latest\/download\/[^/]+$/.exec(
+    parsed.pathname,
+  );
+  if (!match) {
+    return null;
+  }
+  const owner = match[1]!;
+  const repo = match[2]!;
+  const encodedTag = encodeURIComponent(tag);
+  return {
+    downloadUrl: `https://github.com/${owner}/${repo}/releases/download/${encodedTag}/${encodeURIComponent(assetName)}`,
+    releasePageUrl: `https://github.com/${owner}/${repo}/releases/tag/${encodedTag}`,
+  };
 }
 
 interface GitHubReleaseAsset {
@@ -226,19 +255,25 @@ function parseManifestObject(
   const publishedAt =
     typeof record.publishedAt === 'string' ? record.publishedAt.trim() : '';
 
+  const githubLinks = resolveGitHubLatestDownloadLinks(
+    fallbackBaseUrl,
+    tag,
+    assetName,
+  );
   const rawDownloadUrl =
     explicitDownloadUrl ??
     (typeof record.downloadUrl === 'string' &&
     record.downloadUrl.trim().length > 0
       ? record.downloadUrl.trim()
-      : new URL(assetName, fallbackBaseUrl).toString());
+      : (githubLinks?.downloadUrl ??
+        new URL(assetName, fallbackBaseUrl).toString()));
   const downloadUrl = assertHttpUrl(rawDownloadUrl, '更新包下载地址');
 
   const rawReleasePageUrl =
     typeof record.releasePageUrl === 'string' &&
     record.releasePageUrl.trim().length > 0
       ? record.releasePageUrl.trim()
-      : fallbackReleasePageUrl;
+      : (githubLinks?.releasePageUrl ?? fallbackReleasePageUrl);
   const releasePageUrl = assertHttpUrl(rawReleasePageUrl, '发布页地址');
 
   return {
@@ -329,9 +364,17 @@ async function fetchJsonWithTimeout(
     signal: combined,
   });
   if (!response.ok) {
-    throw new Error(
-      `HTTP ${String(response.status)} ${response.statusText}`.trim(),
-    );
+    const base =
+      `HTTP ${String(response.status)} ${response.statusText}`.trim();
+    if (
+      response.status === 403 &&
+      response.headers.get('x-ratelimit-remaining') === '0'
+    ) {
+      throw new Error(
+        `${base}（GitHub API 匿名请求已触发限流，请稍后再试或切换网络节点）`,
+      );
+    }
+    throw new Error(base);
   }
   return response.json();
 }

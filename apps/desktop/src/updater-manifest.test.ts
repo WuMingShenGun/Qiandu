@@ -215,11 +215,11 @@ describe('updater manifest and version checks', () => {
     expect(result.latestVersion).toBe('0.1.0');
   });
 
-  it('resolves update source URL from env override, local config.json, then default GitHub URL', () => {
+  it('resolves update source URL from env override, local config.json, then default GitHub release download URL', () => {
     const dir = makeTempDir('qiandu-updater-cfg-');
     const configPath = join(dir, 'config.json');
-    expect(resolveUpdateSourceUrl({}, configPath)).toContain(
-      'api.github.com/repos/WuMingShenGun/Qiandu/releases',
+    expect(resolveUpdateSourceUrl({}, configPath)).toBe(
+      'https://github.com/WuMingShenGun/Qiandu/releases/latest/download/latest-win-x64.json',
     );
 
     writeFileSync(
@@ -235,6 +235,60 @@ describe('updater manifest and version checks', () => {
         configPath,
       ),
     ).toBe('http://127.0.0.1:9999/releases');
+  });
+
+  it('resolves immutable tag download and release page URLs from GitHub latest/download manifests', async () => {
+    const mockFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          version: '0.2.1',
+          tag: 'v0.2.1',
+          assetName: 'Qiandu-0.2.1-win-x64-portable.zip',
+          sha256: SAMPLE_SHA256,
+          size: 54321,
+          releaseNotes: '',
+          publishedAt: '2026-12-25T05:36:08.786Z',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+
+    const result = await checkForUpdate({
+      currentVersion: '0.2.0',
+      sourceUrl:
+        'https://github.com/WuMingShenGun/Qiandu/releases/latest/download/latest-win-x64.json',
+      fetchImpl: mockFetch,
+    });
+
+    expect(result.status).toBe('update-available');
+    if (result.status !== 'update-available') {
+      throw new Error('expected update-available');
+    }
+    expect(result.manifest.downloadUrl).toBe(
+      'https://github.com/WuMingShenGun/Qiandu/releases/download/v0.2.1/Qiandu-0.2.1-win-x64-portable.zip',
+    );
+    expect(result.manifest.releasePageUrl).toBe(
+      'https://github.com/WuMingShenGun/Qiandu/releases/tag/v0.2.1',
+    );
+  });
+
+  it('surfaces a clear rate-limit error message when an HTTP 403 response exhausts GitHub API quota', async () => {
+    const mockFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
+        status: 403,
+        headers: {
+          'content-type': 'application/json',
+          'x-ratelimit-remaining': '0',
+        },
+      });
+
+    await expect(
+      checkForUpdate({
+        currentVersion: '0.2.0',
+        sourceUrl:
+          'https://api.github.com/repos/WuMingShenGun/Qiandu/releases?per_page=10',
+        fetchImpl: mockFetch,
+      }),
+    ).rejects.toThrow(/HTTP 403.*限流/);
   });
 
   it('rejects manifest with path-traversal assetName, invalid sha256, or non-positive size', async () => {
