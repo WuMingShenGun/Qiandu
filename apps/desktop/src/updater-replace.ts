@@ -2,12 +2,12 @@ import { spawn } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
+import { rawFs, withNoAsar } from './raw-fs.ts';
 
 interface RollbackErrorRecord {
   readonly fromVersion: string;
@@ -598,16 +598,22 @@ export function cleanupUpdaterArtifactsAfterStartup(
   let cleaned = false;
   if (canCleanAfterSuccess || rollbackError !== undefined) {
     // Preserve updater.log & state.json; clear staged artifacts, backups, and helper scripts.
-    for (const entry of readdirSync(updaterDir)) {
-      if (shouldRemoveUpdaterArtifact(entry)) {
-        try {
-          rmSync(join(updaterDir, entry), { recursive: true, force: true });
-          cleaned = true;
-        } catch {
-          // Best-effort cleanup; never break app startup.
+    // Bypass Electron ASAR virtual FS because staging/ and backup-* contain resources/app.asar.
+    withNoAsar(() => {
+      for (const entry of rawFs.readdirSync(updaterDir)) {
+        if (shouldRemoveUpdaterArtifact(entry)) {
+          try {
+            rawFs.rmSync(join(updaterDir, entry), {
+              recursive: true,
+              force: true,
+            });
+            cleaned = true;
+          } catch {
+            // Best-effort cleanup; never break app startup.
+          }
         }
       }
-    }
+    });
   }
 
   return rollbackError !== undefined ? { cleaned, rollbackError } : { cleaned };

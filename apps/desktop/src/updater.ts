@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { rawFs, withNoAsar } from './raw-fs.ts';
 import { extractZipArchive, resolveExtractedRoot } from './updater-archive.ts';
 import {
   DEFAULT_RELEASES_PAGE_URL,
@@ -571,10 +572,14 @@ export class DesktopUpdater {
         statusText: '校验通过，正在解压至暂存目录…',
       });
 
-      rmSync(stagingContainerDir, { recursive: true, force: true });
+      withNoAsar(() => {
+        rawFs.rmSync(stagingContainerDir, { recursive: true, force: true });
+      });
       extractZipArchive(zipPath, stagingContainerDir);
       if (canceled || abortController.signal.aborted) {
-        rmSync(stagingContainerDir, { recursive: true, force: true });
+        withNoAsar(() => {
+          rawFs.rmSync(stagingContainerDir, { recursive: true, force: true });
+        });
         throw new DOMException('Download canceled', 'AbortError');
       }
       const stagingRoot = resolveExtractedRoot(stagingContainerDir);

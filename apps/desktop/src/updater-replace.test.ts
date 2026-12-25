@@ -9,8 +9,9 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { writeZipArchive } from '../../../scripts/lib/zip-archive.ts';
+import { rawFs, withNoAsar } from './raw-fs.ts';
 import { extractZipArchive, resolveExtractedRoot } from './updater-archive.ts';
 import {
   cleanupUpdaterArtifactsAfterStartup,
@@ -492,5 +493,88 @@ describe('updater archive extraction and in-place replace helper', () => {
     });
     const script = readFileSync(helper.scriptPath, 'utf8');
     expect(script).toContain("err.code === 'EPERM'");
+  });
+
+  it('bypasses Electron ASAR virtual FS via rawFs + process.noAsar when extracting and cleaning up app.asar', () => {
+    const proc = process as unknown as { noAsar?: boolean };
+    expect(proc.noAsar).toBeUndefined();
+
+    // Verify withNoAsar restores prior state even on exception.
+    expect(() =>
+      withNoAsar(() => {
+        expect(proc.noAsar).toBe(true);
+        throw new Error('boom');
+      }),
+    ).toThrow('boom');
+    expect(proc.noAsar).toBeUndefined();
+
+    const dir = makeTempDir('qiandu-asar-extract-');
+    const zipPath = join(dir, 'update.zip');
+    const stagingDir = join(dir, 'staging', '0.2.3');
+    writeFileSync(
+      zipPath,
+      writeZipArchive([
+        { path: 'Qiandu.exe', content: 'NEW_EXE' },
+        { path: 'resources/app.asar', content: 'FAKE_ASAR_PAYLOAD' },
+      ]),
+    );
+
+    const observedWriteNoAsar: boolean[] = [];
+    const origWriteFileSync = rawFs.writeFileSync.bind(rawFs);
+    const writeSpy = vi
+      .spyOn(rawFs, 'writeFileSync')
+      .mockImplementation((file, data, options) => {
+        if (String(file).endsWith('app.asar')) {
+          observedWriteNoAsar.push(proc.noAsar === true);
+          if (proc.noAsar !== true) {
+            throw new Error(`Invalid package ${String(file)}`);
+          }
+        }
+        return origWriteFileSync(file, data, options);
+      });
+
+    try {
+      extractZipArchive(zipPath, stagingDir);
+    } finally {
+      writeSpy.mockRestore();
+    }
+
+    expect(observedWriteNoAsar).toEqual([true]);
+    expect(proc.noAsar).toBeUndefined();
+    expect(
+      readFileSync(join(stagingDir, 'resources', 'app.asar'), 'utf8'),
+    ).toBe('FAKE_ASAR_PAYLOAD');
+
+    // Also verify startup cleanup deletes staging/ and backup-* with process.noAsar === true.
+    const updaterDir = join(dir, 'updater');
+    const backupAsarDir = join(updaterDir, 'backup-0.2.0', 'resources');
+    mkdirSync(backupAsarDir, { recursive: true });
+    writeFileSync(join(backupAsarDir, 'app.asar'), 'OLD_ASAR');
+    writeFileSync(
+      join(updaterDir, 'pending-cleanup.json'),
+      JSON.stringify({ toVersion: '0.2.3' }),
+    );
+
+    const observedRmNoAsar: boolean[] = [];
+    const origRmSync = rawFs.rmSync.bind(rawFs);
+    const rmSpy = vi
+      .spyOn(rawFs, 'rmSync')
+      .mockImplementation((target, options) => {
+        if (String(target).includes('backup-0.2.0')) {
+          observedRmNoAsar.push(proc.noAsar === true);
+        }
+        return origRmSync(target, options);
+      });
+
+    try {
+      const cleanup = cleanupUpdaterArtifactsAfterStartup(updaterDir, '0.2.3');
+      expect(cleanup.cleaned).toBe(true);
+    } finally {
+      rmSpy.mockRestore();
+    }
+
+    expect(observedRmNoAsar).toEqual([true]);
+    expect(proc.noAsar).toBeUndefined();
+    expect(existsSync(join(updaterDir, 'backup-0.2.0'))).toBe(false);
   });
 });
