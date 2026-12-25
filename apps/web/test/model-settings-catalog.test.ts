@@ -468,6 +468,77 @@ it.skipIf(!browserAvailable())(
         5000,
       );
 
+      // 5b. Added models keyword filter: multi-keyword match, count, empty state, move disabled, clear
+      await browser.waitFor(
+        'added models filter bar ready',
+        `(() => {
+          const cat = document.querySelector('[aria-label="HTTP 主接入点 的模型"]');
+          const input = cat?.querySelector('input[aria-label="筛选 HTTP 主接入点 已添加的模型"]');
+          return !!input && cat.innerText.includes('2 / 2');
+        })()`,
+        5000,
+      );
+      await browser.evaluate(`(() => {
+        ${DOM_HELPERS}
+        const cat = one('[aria-label="HTTP 主接入点 的模型"]');
+        fill(one('input[aria-label="筛选 HTTP 主接入点 已添加的模型"]', cat), 'beta renamed');
+      })()`);
+      await browser.waitFor(
+        'added models filtered by display name keywords',
+        `(() => {
+          const cat = document.querySelector('[aria-label="HTTP 主接入点 的模型"]');
+          const rows = [...cat.querySelectorAll('li')];
+          return rows.length === 1 &&
+            rows[0].innerText.includes('Beta Renamed') &&
+            cat.innerText.includes('1 / 2') &&
+            cat.querySelector('[aria-label="上移 Beta Renamed"]')?.disabled === true &&
+            cat.querySelector('[aria-label="下移 Beta Renamed"]')?.disabled === true;
+        })()`,
+        5000,
+      );
+      await browser.evaluate(`(() => {
+        ${DOM_HELPERS}
+        const cat = one('[aria-label="HTTP 主接入点 的模型"]');
+        fill(one('input[aria-label="筛选 HTTP 主接入点 已添加的模型"]', cat), 'alpha-unverified');
+      })()`);
+      await browser.waitFor(
+        'added models filtered by model ID',
+        `(() => {
+          const cat = document.querySelector('[aria-label="HTTP 主接入点 的模型"]');
+          const rows = [...cat.querySelectorAll('li')];
+          return rows.length === 1 && rows[0].innerText.includes('Alpha Verified') && cat.innerText.includes('1 / 2');
+        })()`,
+        5000,
+      );
+      await browser.evaluate(`(() => {
+        ${DOM_HELPERS}
+        const cat = one('[aria-label="HTTP 主接入点 的模型"]');
+        fill(one('input[aria-label="筛选 HTTP 主接入点 已添加的模型"]', cat), 'no-such-model');
+      })()`);
+      await browser.waitFor(
+        'added models filter shows empty state',
+        `(() => {
+          const cat = document.querySelector('[aria-label="HTTP 主接入点 的模型"]');
+          return cat.querySelectorAll('li').length === 0 &&
+            cat.innerText.includes('0 / 2') &&
+            cat.innerText.includes('没有匹配的模型');
+        })()`,
+        5000,
+      );
+      await browser.evaluate(`(() => {
+        ${DOM_HELPERS}
+        const cat = one('[aria-label="HTTP 主接入点 的模型"]');
+        button('清空', cat).click();
+      })()`);
+      await browser.waitFor(
+        'clearing filter restores all added models',
+        `(() => {
+          const cat = document.querySelector('[aria-label="HTTP 主接入点 的模型"]');
+          return cat.querySelectorAll('li').length === 2 && cat.innerText.includes('2 / 2');
+        })()`,
+        5000,
+      );
+
       // 6. Collapse HTTP card -> button shows updated count 管理模型（2）
       await browser.evaluate(
         `document.querySelector('[aria-label="管理模型 HTTP 主接入点"]').click()`,
@@ -609,23 +680,38 @@ it.skipIf(!browserAvailable())(
       await browser.navigate(`${vite.resolvedUrls!.local[0]}#/settings/models`);
 
       await browser.waitFor(
-        'standard default model select ready with bound ACP model',
+        'standard default model trigger ready with bound ACP model',
         `(() => {
-          const select = document.querySelector('select[aria-label="标准默认模型"]');
-          return !!select && select.value === 'model:${createdModel.id}';
+          const trigger = document.querySelector('button[aria-label="标准默认模型"]');
+          return !!trigger && trigger.getAttribute('data-value') === 'model:${createdModel.id}';
         })()`,
         10_000,
       );
 
       await browser.waitFor(
-        'unlogged-in ACP hint visible in option label and inline warning',
+        'unlogged-in ACP hint visible in trigger label and inline warning',
         `(() => {
-          const select = document.querySelector('select[aria-label="标准默认模型"]');
-          const optionText = [...(select?.options ?? [])].find((o) => o.value === 'model:${createdModel.id}')?.textContent ?? '';
-          const sectionText = select?.closest('section')?.innerText ?? '';
-          return optionText.includes('未登录') && sectionText.includes('未登录');
+          const trigger = document.querySelector('button[aria-label="标准默认模型"]');
+          const sectionText = trigger?.closest('section')?.innerText ?? '';
+          return trigger.textContent.includes('未登录') && sectionText.includes('未登录');
         })()`,
         5_000,
+      );
+
+      // Also verify the unlogged-in hint appears inside the opened combobox option list.
+      await browser.evaluate(
+        `document.querySelector('button[aria-label="标准默认模型"]').click()`,
+      );
+      await browser.waitFor(
+        'unlogged-in ACP hint visible inside combobox option',
+        `(() => {
+          const option = document.querySelector('[role="listbox"][aria-label="标准默认模型候选项"] [role="option"][data-value="model:${createdModel.id}"]');
+          return !!option && option.textContent.includes('Gemini 2.5 Pro · ACP UI 测试接入点（未登录）');
+        })()`,
+        5_000,
+      );
+      await browser.evaluate(
+        `document.querySelector('input[aria-label="搜索标准默认模型"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`,
       );
 
       // Refreshing models on the ACP card syncs logged_in and clears the warning.
@@ -638,10 +724,9 @@ it.skipIf(!browserAvailable())(
       await browser.waitFor(
         'unlogged-in hint cleared after refresh-models',
         `(() => {
-          const select = document.querySelector('select[aria-label="标准默认模型"]');
-          const optionText = [...(select?.options ?? [])].find((o) => o.value === 'model:${createdModel.id}')?.textContent ?? '';
-          const sectionText = select?.closest('section')?.innerText ?? '';
-          return optionText.includes('Gemini 2.5 Pro') && !optionText.includes('未登录') && !sectionText.includes('未登录');
+          const trigger = document.querySelector('button[aria-label="标准默认模型"]');
+          const sectionText = trigger?.closest('section')?.innerText ?? '';
+          return trigger.textContent.includes('Gemini 2.5 Pro') && !trigger.textContent.includes('未登录') && !sectionText.includes('未登录');
         })()`,
         10_000,
       );
@@ -783,18 +868,31 @@ it.skipIf(!browserAvailable())(
       await browser.navigate(`${vite.resolvedUrls!.local[0]}#/settings/models`);
 
       await browser.waitFor(
-        'standard select loaded with both ACP and HTTP options while unbound',
+        'standard combobox loaded while unbound',
         `(() => {
-          const select = document.querySelector('select[aria-label="标准默认模型"]');
-          return !!select && select.value === '' && select.options.length >= 3;
+          const trigger = document.querySelector('button[aria-label="标准默认模型"]');
+          return !!trigger && trigger.getAttribute('data-value') === '' && trigger.textContent.trim() === '自动选择同档模型';
         })()`,
         10_000,
       );
 
+      // Verify both ACP and HTTP options are present inside the combobox.
+      await browser.evaluate(
+        `document.querySelector('button[aria-label="标准默认模型"]').click()`,
+      );
+      await browser.waitFor(
+        'both ACP and HTTP options loaded inside standard combobox',
+        `document.querySelectorAll('[role="listbox"][aria-label="标准默认模型候选项"] [role="option"]').length >= 3`,
+        5_000,
+      );
+      await browser.evaluate(
+        `document.querySelector('input[aria-label="搜索标准默认模型"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`,
+      );
+
       // Mixed unlogged-in ACP + ready HTTP in the same tier -> NO auto-select warning.
       const hasWarningWithHttp = await browser.evaluate<boolean>(`(() => {
-        const select = document.querySelector('select[aria-label="标准默认模型"]');
-        const sectionText = select?.closest('section')?.innerText ?? '';
+        const trigger = document.querySelector('button[aria-label="标准默认模型"]');
+        const sectionText = trigger?.closest('section')?.innerText ?? '';
         return sectionText.includes('自动选用的 ACP 接入点');
       })()`);
       expect(hasWarningWithHttp).toBe(false);
@@ -810,8 +908,8 @@ it.skipIf(!browserAvailable())(
       await browser.waitFor(
         'auto-select ACP warning appears when no ready model exists in tier',
         `(() => {
-          const select = document.querySelector('select[aria-label="标准默认模型"]');
-          const sectionText = select?.closest('section')?.innerText ?? '';
+          const trigger = document.querySelector('button[aria-label="标准默认模型"]');
+          const sectionText = trigger?.closest('section')?.innerText ?? '';
           return sectionText.includes('自动选用的 ACP 接入点未登录');
         })()`,
         10_000,
