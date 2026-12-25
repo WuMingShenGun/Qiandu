@@ -364,13 +364,17 @@ it.skipIf(!hasBrowser())(
         await run(
           `const btn = one('header.qiandu-zen-hud [aria-label="展开阅读侧栏"]'); if (btn) btn.click();`,
         );
-        await wait(`!!one('aside[aria-label="阅读侧栏"]')`);
+        await wait(
+          `one('aside[aria-label="阅读侧栏"]')?.dataset.state === 'open'`,
+        );
       };
       const closeSidebar = async () => {
         await run(
           `one('aside[aria-label="阅读侧栏"] [aria-label="关闭阅读侧栏"]').click()`,
         );
-        await wait(`!one('aside[aria-label="阅读侧栏"]')`);
+        await wait(
+          `one('aside[aria-label="阅读侧栏"]')?.dataset.state === 'closed' && one('aside[aria-label="阅读侧栏"]')?.inert === true`,
+        );
       };
 
       // 1. Desktop width resize via pointer drag persists across close/reopen, reload, and books.
@@ -482,7 +486,7 @@ it.skipIf(!hasBrowser())(
       await wait(`!!one('[data-cluster-bracket="q_${BOOK_A}_c3"]')`);
       await run(`one('[data-cluster-bracket="q_${BOOK_A}_c3"]').click()`);
       await wait(
-        `!!one('aside[aria-label="阅读侧栏"]') && one('[data-sidebar-tab="companion"]')?.getAttribute('aria-pressed') === 'true' && one('[data-cluster-tab="3"]')?.getAttribute('aria-pressed') === 'true'`,
+        `one('aside[aria-label="阅读侧栏"]')?.dataset.state === 'open' && one('[data-sidebar-tab="companion"]')?.getAttribute('aria-pressed') === 'true' && one('[data-cluster-tab="3"]')?.getAttribute('aria-pressed') === 'true'`,
       );
       expect(
         await run<string>(
@@ -548,7 +552,7 @@ it.skipIf(!hasBrowser())(
       seedPendingVerdict(database.db);
       await openReader(BOOK_A, true);
       await wait(
-        `!!one('aside[aria-label="阅读侧栏"]') && one('[data-sidebar-tab="companion"]')?.getAttribute('aria-pressed') === 'true' && one('[data-cluster-tab="1"]')?.getAttribute('aria-pressed') === 'true'`,
+        `one('aside[aria-label="阅读侧栏"]')?.dataset.state === 'open' && one('[data-sidebar-tab="companion"]')?.getAttribute('aria-pressed') === 'true' && one('[data-cluster-tab="1"]')?.getAttribute('aria-pressed') === 'true'`,
       );
       expect(
         await run<string>(

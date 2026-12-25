@@ -25,7 +25,7 @@ export function DeleteThreadDialog({
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[70] bg-black/30" />
+        <Dialog.Overlay className="qiandu-dialog-overlay fixed inset-0 z-[70] bg-black/30" />
         <Dialog.Content
           data-dialogue-surface="true"
           data-thread-delete-dialog="true"
@@ -33,7 +33,7 @@ export function DeleteThreadDialog({
           onCloseAutoFocus={(event) => {
             event.preventDefault();
           }}
-          className="fixed top-1/2 left-1/2 z-[71] w-[min(440px,92vw)] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-5 font-sans text-sm text-[var(--qiandu-ink)] shadow-xl"
+          className="qiandu-dialog-panel fixed top-1/2 left-1/2 z-[71] w-[min(440px,92vw)] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-5 font-sans text-sm text-[var(--qiandu-ink)] shadow-xl"
         >
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-2">

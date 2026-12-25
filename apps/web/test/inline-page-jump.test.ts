@@ -694,10 +694,12 @@ it.skipIf(!hasBrowser())(
         `one('aside [data-dialogue-host="sidebar"] button[data-page-jump="4"]').click()`,
       );
       await wait(
-        '(one(\'form[title*="物理页"]\')?.getAttribute("title") || "").includes("物理页 4 / 5") && !one(\'aside[aria-label="阅读侧栏"]\')',
+        '(one(\'form[title*="物理页"]\')?.getAttribute("title") || "").includes("物理页 4 / 5") && one(\'aside[aria-label="阅读侧栏"]\')?.dataset.state === "closed"',
       );
       expect(
-        await run<boolean>(`return !!one('aside[aria-label="阅读侧栏"]')`),
+        await run<boolean>(
+          `return one('aside[aria-label="阅读侧栏"]')?.dataset.state === 'open'`,
+        ),
       ).toBe(false);
 
       // 3. ReviewPage (outside reader): inline jump navigates to the reader route and loads that page.

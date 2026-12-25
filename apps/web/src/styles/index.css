@@ -207,6 +207,10 @@
   --qiandu-danger-border: #ebc2bc;
   --qiandu-danger-text: #962f25;
   --qiandu-sidebar-scale: 1;
+  --qiandu-motion-duration: 210ms;
+  --qiandu-motion-duration-fast: 180ms;
+  --qiandu-motion-duration-slow: 240ms;
+  --qiandu-motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --qiandu-panel-text-2xs: calc(0.6875rem * var(--qiandu-sidebar-scale));
   --qiandu-panel-text-xs: calc(0.75rem * var(--qiandu-sidebar-scale));
   --qiandu-panel-text-sm: calc(0.875rem * var(--qiandu-sidebar-scale));
@@ -220,6 +224,10 @@
 
 [data-sidebar-font-size='md'] {
   --qiandu-sidebar-scale: 1;
+  --qiandu-motion-duration: 210ms;
+  --qiandu-motion-duration-fast: 180ms;
+  --qiandu-motion-duration-slow: 240ms;
+  --qiandu-motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 [data-sidebar-font-size='lg'] {
@@ -341,6 +349,8 @@ body,
 @media (min-width: 768px) {
   .qiandu-zen-workbench {
     margin-right: var(--dialogue-width, 0px);
+    transition: margin-right var(--qiandu-motion-duration)
+      var(--qiandu-motion-ease);
   }
 }
 .qiandu-zen-hud {
@@ -454,10 +464,227 @@ body,
   color: transparent;
 }
 
+/* Lightweight pure-CSS transitions (180–240ms ease-out) */
+@keyframes qiandu-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes qiandu-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes qiandu-dialog-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes qiandu-dialog-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+@keyframes qiandu-drawer-left-in {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes qiandu-drawer-left-out {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes qiandu-drawer-right-in {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes qiandu-drawer-right-out {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes qiandu-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes qiandu-toast-out {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+.qiandu-dialog-overlay[data-state='open'] {
+  animation: qiandu-fade-in var(--qiandu-motion-duration-fast)
+    var(--qiandu-motion-ease) both;
+}
+
+.qiandu-dialog-overlay[data-state='closed'] {
+  animation: qiandu-fade-out var(--qiandu-motion-duration-fast)
+    var(--qiandu-motion-ease) both;
+}
+
+.qiandu-dialog-panel[data-state='open'] {
+  animation: qiandu-dialog-in var(--qiandu-motion-duration)
+    var(--qiandu-motion-ease) both;
+}
+
+.qiandu-dialog-panel[data-state='closed'] {
+  animation: qiandu-dialog-out var(--qiandu-motion-duration-fast)
+    var(--qiandu-motion-ease) both;
+}
+
+.qiandu-drawer-left[data-state='open'] {
+  animation: qiandu-drawer-left-in var(--qiandu-motion-duration)
+    var(--qiandu-motion-ease) both;
+}
+
+.qiandu-drawer-left[data-state='closed'] {
+  animation: qiandu-drawer-left-out var(--qiandu-motion-duration-fast)
+    var(--qiandu-motion-ease) both;
+}
+
+.qiandu-drawer-right[data-state='open'] {
+  animation: qiandu-drawer-right-in var(--qiandu-motion-duration)
+    var(--qiandu-motion-ease) both;
+}
+
+.qiandu-drawer-right[data-state='closed'] {
+  animation: qiandu-drawer-right-out var(--qiandu-motion-duration-fast)
+    var(--qiandu-motion-ease) both;
+}
+
+.qiandu-reader-toast[data-state='open'] {
+  animation: qiandu-toast-in var(--qiandu-motion-duration-fast)
+    var(--qiandu-motion-ease) both;
+}
+
+.qiandu-reader-toast[data-state='closed'] {
+  pointer-events: none;
+  animation: qiandu-toast-out var(--qiandu-motion-duration-fast)
+    var(--qiandu-motion-ease) both;
+}
+
+.qiandu-reader-sidebar-backdrop {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--qiandu-motion-duration-fast)
+    var(--qiandu-motion-ease);
+}
+
+.qiandu-reader-sidebar-backdrop[data-state='open'] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.qiandu-reader-sidebar[data-reader-sidebar-layout='right-docked'] {
+  margin-right: 0;
+  opacity: 1;
+  visibility: visible;
+  transition:
+    margin-right var(--qiandu-motion-duration) var(--qiandu-motion-ease),
+    opacity var(--qiandu-motion-duration-fast) var(--qiandu-motion-ease),
+    visibility 0s linear 0s;
+}
+
+.qiandu-reader-sidebar[data-reader-sidebar-layout='right-docked'][data-state='closed'] {
+  margin-right: calc(-1 * var(--reader-sidebar-width, 344px));
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    margin-right var(--qiandu-motion-duration) var(--qiandu-motion-ease),
+    opacity var(--qiandu-motion-duration-fast) var(--qiandu-motion-ease),
+    visibility 0s linear var(--qiandu-motion-duration);
+}
+
+.qiandu-reader-sidebar[data-reader-sidebar-layout='bottom-drawer'] {
+  transform: translateY(0);
+  opacity: 1;
+  visibility: visible;
+  transition:
+    transform var(--qiandu-motion-duration) var(--qiandu-motion-ease),
+    opacity var(--qiandu-motion-duration-fast) var(--qiandu-motion-ease),
+    visibility 0s linear 0s;
+}
+
+.qiandu-reader-sidebar[data-reader-sidebar-layout='bottom-drawer'][data-state='closed'] {
+  transform: translateY(100%);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    transform var(--qiandu-motion-duration) var(--qiandu-motion-ease),
+    opacity var(--qiandu-motion-duration-fast) var(--qiandu-motion-ease),
+    visibility 0s linear var(--qiandu-motion-duration);
+}
+
+.qiandu-reader-sidebar[data-resizing='true'] {
+  transition: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .qiandu-cover,
   .qiandu-zen-hud,
-  .qiandu-pdf-canvas-surface {
+  .qiandu-zen-workbench,
+  .qiandu-pdf-canvas-surface,
+  .qiandu-dialog-overlay,
+  .qiandu-dialog-panel,
+  .qiandu-drawer-left,
+  .qiandu-drawer-right,
+  .qiandu-reader-toast,
+  .qiandu-reader-sidebar-backdrop,
+  .qiandu-reader-sidebar,
+  .graph-details--overlay {
     transition: none !important;
     animation: none !important;
   }

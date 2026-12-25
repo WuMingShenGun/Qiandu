@@ -240,7 +240,7 @@ it.skipIf(!hasBrowser())(
         );
         await run(`one('[aria-label="展开阅读侧栏"]').click()`);
         await wait(
-          `!!one('aside[aria-label="阅读侧栏"]') && !!one('[data-reader-sidebar-header]')`,
+          `one('aside[aria-label="阅读侧栏"]')?.dataset.state === 'open' && !!one('[data-reader-sidebar-header]') && one('aside[aria-label="阅读侧栏"]').getAnimations().length === 0`,
         );
         await wait(`one('[data-cluster-tab="1"]') !== null`);
         await run(`one('[data-cluster-tab="1"]').click()`);
@@ -384,7 +384,9 @@ it.skipIf(!hasBrowser())(
         await requireSelected(2);
         await pause(200);
         await run(`one('button[aria-label="关闭阅读侧栏"]').click()`);
-        await wait(`!one('aside[aria-label="阅读侧栏"]')`);
+        await wait(
+          `one('aside[aria-label="阅读侧栏"]')?.dataset.state === 'closed' && one('aside[aria-label="阅读侧栏"]')?.inert === true`,
+        );
         await pause(450);
         await wait(
           `!!one('article[data-physical-page="2"] [data-cluster-bracket]')`,
@@ -395,7 +397,9 @@ it.skipIf(!hasBrowser())(
         await run(
           `one('article[data-physical-page="2"] [data-cluster-bracket]').click()`,
         );
-        await wait(`!!one('aside[aria-label="阅读侧栏"]')`);
+        await wait(
+          `one('aside[aria-label="阅读侧栏"]')?.dataset.state === 'open'`,
+        );
         await requireSelected(1);
         await pause(450);
         const afterBracket = await position();

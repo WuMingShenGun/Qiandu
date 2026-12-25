@@ -32,10 +32,10 @@ export function ReaderChapterDrawer({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-30 bg-black/30 backdrop-blur-[1px]" />
+        <Dialog.Overlay className="qiandu-dialog-overlay fixed inset-0 z-30 bg-black/30 backdrop-blur-[1px]" />
         <Dialog.Content
           aria-label="章节目录"
-          className="fixed inset-y-0 left-0 z-40 flex w-[min(350px,88vw)] flex-col border-r border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-5 font-sans text-[var(--qiandu-ink)] shadow-2xl"
+          className="qiandu-drawer-left fixed inset-y-0 left-0 z-40 flex w-[min(350px,88vw)] flex-col border-r border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-5 font-sans text-[var(--qiandu-ink)] shadow-2xl"
         >
           <div className="flex items-center justify-between border-b border-[var(--qiandu-border)] pb-3.5">
             <Dialog.Title className="font-serif text-lg font-bold">

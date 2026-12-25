@@ -1,14 +1,13 @@
-import { BookOpen, X } from 'lucide-react';
 import type { PrintedPageEntry } from '../../lib/reader-math.ts';
 import {
   MarkdownPageJumpProvider,
   type MarkdownPageJumpContextValue,
 } from '../shared/MarkdownPageJumpContext.tsx';
-import { SidebarFontSizeControls } from '../shared/SidebarFontSizeControls.tsx';
 import {
   ReaderNotesTabContent,
   type ReaderNotesTabProps,
 } from './ReaderNotesTabContent.tsx';
+import { ReaderSidebarHeader } from './ReaderSidebarHeader.tsx';
 import {
   resolveSidebarTab,
   sidebarTabs,
@@ -19,6 +18,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
@@ -50,12 +50,6 @@ export interface ReaderSidebarProps extends ReaderNotesTabProps {
   readonly printedPages?: readonly PrintedPageEntry[];
 }
 
-const tabLabels: Record<SidebarTab, string> = {
-  companion: '伴读',
-  dialogue: '对话',
-  notes: '笔记',
-};
-
 export function ReaderSidebar({
   cognitiveSection,
   dialogueSection,
@@ -73,10 +67,15 @@ export function ReaderSidebar({
     typeof window !== 'undefined' ? window.innerWidth < 768 : false,
   );
   const [dialogueModalOpen, setDialogueModalOpen] = useState(false);
+  const [hasOpened, setHasOpened] = useState(open);
+  const [resizing, setResizing] = useState(false);
   const [desktopWidth, setDesktopWidth] = useState(() => readDesktopWidth());
   const [drawerHeightDvh, setDrawerHeightDvh] = useState(() =>
     readDrawerHeight(),
   );
+  if (open && !hasOpened) {
+    setHasOpened(true);
+  }
   const asideRef = useRef<HTMLElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -254,12 +253,10 @@ export function ReaderSidebar({
     };
   }, [dialogueModalOpen, disableEscapeClose, isNarrow, open, onClose]);
 
-  if (!open) {
-    return null;
-  }
-
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     event.currentTarget.setPointerCapture(event.pointerId);
+    asideRef.current?.setAttribute('data-resizing', 'true');
+    setResizing(true);
     const startSize = isNarrow ? drawerHeightDvh : desktopWidth;
     dragStateRef.current = {
       pointerId: event.pointerId,
@@ -297,6 +294,8 @@ export function ReaderSidebar({
     const drag = dragStateRef.current;
     if (drag?.pointerId === event.pointerId) {
       dragStateRef.current = null;
+      asideRef.current?.removeAttribute('data-resizing');
+      setResizing(false);
       if (isNarrow) {
         writeDrawerHeight(drag.lastSize);
       } else {
@@ -332,27 +331,35 @@ export function ReaderSidebar({
       {isNarrow && (
         <div
           data-reader-sidebar-backdrop="true"
+          data-state={open ? 'open' : 'closed'}
           aria-hidden="true"
-          onClick={onClose}
-          className="fixed inset-0 z-30 bg-black/25"
+          onClick={open ? onClose : undefined}
+          className="qiandu-reader-sidebar-backdrop fixed inset-0 z-30 bg-black/25"
         />
       )}
 
       <aside
         ref={asideRef}
         role={isNarrow ? 'dialog' : undefined}
-        aria-modal={isNarrow ? true : undefined}
+        aria-modal={isNarrow && open ? true : undefined}
         aria-label="阅读侧栏"
+        aria-hidden={!open}
+        inert={!open}
+        data-state={open ? 'open' : 'closed'}
+        data-resizing={resizing ? 'true' : undefined}
         data-reader-sidebar-layout={isNarrow ? 'bottom-drawer' : 'right-docked'}
         style={
           isNarrow
             ? { height: `${drawerHeightDvh}dvh` }
-            : { width: `${desktopWidth}px` }
+            : ({
+                width: `${desktopWidth}px`,
+                '--reader-sidebar-width': `${desktopWidth}px`,
+              } as CSSProperties)
         }
         className={
           isNarrow
-            ? 'fixed inset-x-0 bottom-0 z-40 flex flex-col rounded-t-2xl border-t border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] font-sans text-[var(--qiandu-ink)] shadow-2xl'
-            : 'relative z-40 flex max-w-[42vw] shrink-0 flex-col border-l border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] font-sans text-[var(--qiandu-ink)] shadow-2xl'
+            ? 'qiandu-reader-sidebar fixed inset-x-0 bottom-0 z-40 flex flex-col rounded-t-2xl border-t border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] font-sans text-[var(--qiandu-ink)] shadow-2xl'
+            : 'qiandu-reader-sidebar relative z-40 flex max-w-[42vw] shrink-0 flex-col border-l border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] font-sans text-[var(--qiandu-ink)] shadow-2xl'
         }
       >
         <div
@@ -390,77 +397,15 @@ export function ReaderSidebar({
           />
         </div>
 
-        <header
-          data-reader-sidebar-header="true"
-          className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--qiandu-border)] px-4 py-2"
-        >
-          <div className="flex min-w-0 basis-44 grow items-center gap-2">
-            {tabs.length > 1 ? (
-              <div
-                role="group"
-                aria-label="阅读侧栏内容"
-                className="flex min-w-0 flex-1 items-center rounded-xl bg-[var(--qiandu-wash)] p-1 text-sm"
-              >
-                {tabs.map((tab) => (
-                  <button
-                    key={tab}
-                    type="button"
-                    data-sidebar-tab={tab}
-                    aria-pressed={currentTab === tab}
-                    onClick={() => onChangeTab(tab)}
-                    className="flex flex-[1_0_auto] items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[var(--qiandu-muted)] aria-pressed:bg-[var(--qiandu-surface)] aria-pressed:text-[var(--qiandu-accent)] aria-pressed:shadow-sm"
-                  >
-                    <span
-                      data-sidebar-tab-label={tab}
-                      className="shrink-0 whitespace-nowrap"
-                    >
-                      {tabLabels[tab]}
-                    </span>
-                    {tab === 'notes' && (
-                      <span
-                        data-sidebar-tab-count="true"
-                        className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-[var(--qiandu-tint)] px-1.5 text-xs leading-normal"
-                      >
-                        {displayCount}
-                      </span>
-                    )}
-                    {tab === 'companion' && hasTodo && (
-                      <span
-                        aria-label="有待办检查点"
-                        className="size-1.5 shrink-0 rounded-full bg-[var(--qiandu-accent)]"
-                      />
-                    )}
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <div className="flex min-w-0 items-center gap-2">
-                <BookOpen
-                  className="h-4 w-4 shrink-0 text-[var(--qiandu-accent)]"
-                  aria-hidden="true"
-                />
-                <h2 className="truncate font-serif text-base font-bold">
-                  阅读侧栏
-                </h2>
-              </div>
-            )}
-          </div>
-          <div
-            data-reader-sidebar-controls="true"
-            className="ml-auto flex shrink-0 items-center gap-1"
-          >
-            <SidebarFontSizeControls />
-            <button
-              ref={closeButtonRef}
-              type="button"
-              onClick={onClose}
-              aria-label="关闭阅读侧栏"
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--qiandu-muted)] transition hover:bg-[var(--qiandu-wash)] hover:text-[var(--qiandu-ink)]"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
-        </header>
+        <ReaderSidebarHeader
+          tabs={tabs}
+          currentTab={currentTab}
+          displayCount={displayCount}
+          hasTodo={hasTodo}
+          closeButtonRef={closeButtonRef}
+          onChangeTab={onChangeTab}
+          onClose={onClose}
+        />
 
         <MarkdownPageJumpProvider value={pageJumpValue}>
           <div
@@ -472,7 +417,7 @@ export function ReaderSidebar({
                 hidden={currentTab !== 'companion'}
                 className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-3 text-sm"
               >
-                {cognitiveSection}
+                {hasOpened ? cognitiveSection : null}
               </div>
             )}
             {tabs.includes('dialogue') && (
@@ -482,14 +427,16 @@ export function ReaderSidebar({
                 hidden={currentTab !== 'dialogue'}
                 className="flex min-h-0 flex-1 flex-col text-sm outline-none"
               >
-                {dialogueSection?.(setDialogueModalOpen)}
+                {hasOpened ? dialogueSection?.(setDialogueModalOpen) : null}
               </div>
             )}
             <div
               hidden={currentTab !== 'notes'}
               className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-3 text-sm"
             >
-              <ReaderNotesTabContent {...notesProps} bookId={bookId} />
+              {hasOpened ? (
+                <ReaderNotesTabContent {...notesProps} bookId={bookId} />
+              ) : null}
             </div>
           </div>
         </MarkdownPageJumpProvider>
