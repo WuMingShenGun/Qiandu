@@ -80,7 +80,10 @@ export function useClusterNavigation({
             open: (chapterId: string) => {
               const chapter = chapters.find((item) => item.id === chapterId);
               if (chapter) jumpToPhysicalPage(chapter.endPhysicalPage);
-              openCompanion(null);
+              setActiveTab(tabForSource('cue'));
+              select(null, { persist: false });
+              setChaptersOpen(false);
+              setSidebarOpen(true);
               setPostView({ chapterId, stage: 'post_reading' });
             },
           }
@@ -100,6 +103,10 @@ export function useClusterNavigation({
       chapters,
       jumpToPhysicalPage,
       setPostView,
+      setActiveTab,
+      select,
+      setChaptersOpen,
+      setSidebarOpen,
       bookId,
       enabled,
     ],

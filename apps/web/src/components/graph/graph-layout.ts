@@ -108,12 +108,20 @@ const SIZES: Readonly<
   Record<GraphNodeKind, { width: number; height: number }>
 > = {
   root: { width: 160, height: 68 },
-  chapter: { width: 210, height: 84 },
-  cluster: { width: 260, height: 104 },
-  // Fits a two-line statement, status row, shared badge and quality badge.
-  object: { width: 230, height: 100 },
+  chapter: { width: 230, height: 84 },
+  cluster: { width: 320, height: 104 },
+  // Width comfortably fits long statements without skinny tall cards.
+  object: { width: 280, height: 100 },
   isolated: { width: 190, height: 60 },
 };
+const STRONG_FONT_PX = 14.72;
+const STRONG_LINE_HEIGHT_PX = 20;
+const SMALL_LINE_HEIGHT_PX = 16;
+const CARD_VERTICAL_CHROME_PX = 26;
+const CONTENT_GAP_PX = 6;
+const SHARED_BADGE_HEIGHT_PX = 26;
+const CARD_HEIGHT_BUFFER_PX = 6;
+const CLUSTER_MAX_LINES = 5;
 const COLUMN_GAP = 56;
 const ROW_GAP = 14;
 const PADDING = 32;
@@ -121,6 +129,199 @@ const CLIP_PADDING = 40;
 const EDGE_CLIP_PADDING = 120;
 
 const round = (value: number) => Math.round(value * 100) / 100;
+
+function charWidthUnits(char: string): number {
+  const code = char.codePointAt(0) ?? 0;
+  if (/\s/u.test(char)) return 0.34;
+  // CJK ideographs, kana, hangul, full-width symbols and punctuation.
+  if (
+    (code >= 0x2e80 && code <= 0x9fff) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xac00 && code <= 0xd7af) ||
+    (code >= 0x3000 && code <= 0x303f) ||
+    (code >= 0xff00 && code <= 0xffef) ||
+    code >= 0x20000
+  ) {
+    return 1.04;
+  }
+  if (code >= 0x41 && code <= 0x5a) return 0.72;
+  if (code >= 0x20 && code <= 0x7e) return 0.58;
+  return 1;
+}
+
+function isBreakableChar(char: string): boolean {
+  const code = char.codePointAt(0) ?? 0;
+  return (
+    (code >= 0x2e80 && code <= 0x9fff) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xac00 && code <= 0xd7af) ||
+    (code >= 0x3000 && code <= 0x303f) ||
+    (code >= 0xff00 && code <= 0xffef) ||
+    code >= 0x20000
+  );
+}
+
+function measureWrappedLines(
+  text: string,
+  maxWidthPx: number,
+  fontPx: number,
+  maxLines?: number,
+): number {
+  const capacity = Math.max(fontPx, maxWidthPx);
+  const paragraphs = text.split(/\r?\n/);
+  let lines = 0;
+
+  for (const paragraph of paragraphs) {
+    if (!paragraph.trim()) {
+      lines += 1;
+      if (maxLines !== undefined && lines >= maxLines) return maxLines;
+      continue;
+    }
+    const chars = Array.from(paragraph);
+    let lineWidth = 0;
+    let index = 0;
+    lines += 1;
+    while (index < chars.length) {
+      const char = chars[index]!;
+      if (isBreakableChar(char) || /\s/u.test(char)) {
+        const w = charWidthUnits(char) * fontPx;
+        if (lineWidth > 0 && lineWidth + w > capacity) {
+          if (/\s/u.test(char)) {
+            lines += 1;
+            lineWidth = 0;
+            index += 1;
+            if (maxLines !== undefined && lines >= maxLines) return maxLines;
+            continue;
+          }
+          lines += 1;
+          lineWidth = w;
+        } else {
+          lineWidth += w;
+        }
+        index += 1;
+      } else {
+        // Keep ASCII/Latin word tokens together when they fit on a fresh line.
+        let end = index;
+        let wordWidth = 0;
+        while (
+          end < chars.length &&
+          !isBreakableChar(chars[end]!) &&
+          !/\s/u.test(chars[end]!)
+        ) {
+          wordWidth += charWidthUnits(chars[end]!) * fontPx;
+          end += 1;
+        }
+        if (lineWidth > 0 && lineWidth + wordWidth > capacity) {
+          lines += 1;
+          lineWidth = 0;
+          if (maxLines !== undefined && lines >= maxLines) return maxLines;
+        }
+        for (let k = index; k < end; k += 1) {
+          const w = charWidthUnits(chars[k]!) * fontPx;
+          if (lineWidth > 0 && lineWidth + w > capacity) {
+            lines += 1;
+            lineWidth = w;
+            if (maxLines !== undefined && lines >= maxLines) return maxLines;
+          } else {
+            lineWidth += w;
+          }
+        }
+        index = end;
+      }
+      if (maxLines !== undefined && lines > maxLines) return maxLines;
+    }
+    if (maxLines !== undefined && lines >= maxLines) return maxLines;
+  }
+  return Math.max(
+    1,
+    maxLines !== undefined ? Math.min(lines, maxLines) : lines,
+  );
+}
+
+function measureNodeSize(
+  draft: Draft,
+  mode: BookGraphResponse['mode'],
+): { width: number; height: number } {
+  const base = SIZES[draft.kind];
+  if (draft.kind === 'root' || draft.kind === 'isolated') return base;
+
+  const horizontalChrome = draft.expandable ? 68 : 32;
+  if (draft.kind === 'chapter') {
+    const title = draft.chapter?.title ?? draft.id;
+    const textWidth = base.width - horizontalChrome;
+    const titleLines = measureWrappedLines(title, textWidth, STRONG_FONT_PX);
+    const height = Math.ceil(
+      Math.max(
+        base.height,
+        CARD_VERTICAL_CHROME_PX +
+          titleLines * STRONG_LINE_HEIGHT_PX +
+          CONTENT_GAP_PX +
+          SMALL_LINE_HEIGHT_PX +
+          CARD_HEIGHT_BUFFER_PX,
+      ),
+    );
+    return { width: base.width, height };
+  }
+
+  if (draft.kind === 'cluster' && draft.cluster) {
+    const ringWidth = mode === 'cognitive' ? 58 : 0;
+    const riskWidth =
+      mode === 'cognitive' && (draft.cluster.hasRed || draft.cluster.hasYellow)
+        ? 20
+        : 0;
+    const textWidth = base.width - horizontalChrome - ringWidth - riskWidth;
+    const claimLines = measureWrappedLines(
+      draft.cluster.claim,
+      textWidth,
+      STRONG_FONT_PX,
+      CLUSTER_MAX_LINES,
+    );
+    const height = Math.ceil(
+      Math.max(
+        base.height,
+        CARD_VERTICAL_CHROME_PX +
+          claimLines * STRONG_LINE_HEIGHT_PX +
+          CONTENT_GAP_PX +
+          SMALL_LINE_HEIGHT_PX +
+          CARD_HEIGHT_BUFFER_PX,
+      ),
+    );
+    return { width: base.width, height };
+  }
+
+  if (draft.kind === 'object' && draft.object) {
+    const verdict = mode === 'cognitive' ? draft.object.lastVerdict : null;
+    const verdictWidth =
+      verdict === 'partial'
+        ? 72
+        : verdict === 'missed'
+          ? 60
+          : verdict === 'hit'
+            ? 48
+            : 0;
+    const textWidth = base.width - horizontalChrome - verdictWidth;
+    const statementLines = measureWrappedLines(
+      draft.object.statement,
+      textWidth,
+      STRONG_FONT_PX,
+    );
+    const sharedHeight = draft.sharedCount > 1 ? SHARED_BADGE_HEIGHT_PX : 0;
+    const height = Math.ceil(
+      Math.max(
+        base.height,
+        CARD_VERTICAL_CHROME_PX +
+          statementLines * STRONG_LINE_HEIGHT_PX +
+          CONTENT_GAP_PX +
+          SMALL_LINE_HEIGHT_PX +
+          sharedHeight +
+          CARD_HEIGHT_BUFFER_PX,
+      ),
+    );
+    return { width: base.width, height };
+  }
+
+  return base;
+}
 
 interface Draft {
   viewId: string;
@@ -432,21 +633,32 @@ export function layoutGraphTree(
   columnX.push(columnX[1]! + SIZES.chapter.width + COLUMN_GAP);
   columnX.push(columnX[2]! + SIZES.cluster.width + COLUMN_GAP);
 
+  const measuredSizes = new Map<string, { width: number; height: number }>();
+  function getNodeSize(draft: Draft) {
+    let size = measuredSizes.get(draft.viewId);
+    if (!size) {
+      size = measureNodeSize(draft, graph.mode);
+      measuredSizes.set(draft.viewId, size);
+    }
+    return size;
+  }
+
   function measure(draft: Draft): number {
-    if (!draft.children.length) return (draft.span = SIZES[draft.kind].height);
+    const nodeHeight = getNodeSize(draft).height;
+    if (!draft.children.length) return (draft.span = nodeHeight);
     const childSpans = draft.children.reduce(
       (sum, child) => sum + measure(child),
       0,
     );
     const childrenTotal =
       childSpans + ROW_GAP * Math.max(0, draft.children.length - 1);
-    return (draft.span = Math.max(SIZES[draft.kind].height, childrenTotal));
+    return (draft.span = Math.ceil(Math.max(nodeHeight, childrenTotal)));
   }
 
   const nodes: LayoutNode[] = [];
   function place(draft: Draft, top: number) {
-    const size = SIZES[draft.kind];
-    const y = top + (draft.span - size.height) / 2;
+    const size = getNodeSize(draft);
+    const y = Math.round(top + (draft.span - size.height) / 2);
     nodes.push({
       viewId: draft.viewId,
       id: draft.id,
@@ -470,7 +682,7 @@ export function layoutGraphTree(
     const childrenTotal =
       draft.children.reduce((sum, child) => sum + child.span, 0) +
       ROW_GAP * Math.max(0, draft.children.length - 1);
-    let cursor = top + (draft.span - childrenTotal) / 2;
+    let cursor = Math.round(top + (draft.span - childrenTotal) / 2);
     for (const child of draft.children) {
       place(child, cursor);
       cursor += child.span + ROW_GAP;

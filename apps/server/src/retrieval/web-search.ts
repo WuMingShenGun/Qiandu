@@ -5,7 +5,6 @@ import type {
 } from '@qiandu/shared';
 import { ModelServiceError } from '../models/errors.ts';
 import { createWebProviderStore } from './web-provider-store.ts';
-import { requestText } from './outbound.ts';
 import {
   invalid,
   requestService,
@@ -109,29 +108,13 @@ export function createWebSearchService(deps: ServiceDeps) {
               .replaceAll(encodeURIComponent(key), '[REDACTED]')
           : text,
       );
-    let fetches = 0;
     for (const row of rows.slice(0, limit)) {
       const page = pageUrl(row?.url);
       if (!page || typeof row.title !== 'string') continue;
-      let snippet =
+      const snippet =
         [row.summary, row.snippet, row.text, row.content].find(
           (value) => typeof value === 'string' && value.trim(),
         ) ?? '';
-      if (deep && provider.enableFetch && fetches < 3) {
-        if (!stillCurrent()) return [];
-        fetches++;
-        try {
-          const pageText = await requestText(page, undefined, signal);
-          const text = pageText
-            .replace(/<[^<>]*>/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-          if (text) snippet = text;
-        } catch {
-          if (!stillCurrent()) return [];
-          deps.logger.warn('网页正文抓取失败，已保留搜索摘要。');
-        }
-      }
       results.push({
         url: clean(page.href),
         title: clean(row.title).slice(0, 300),
