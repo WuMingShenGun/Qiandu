@@ -11,6 +11,7 @@ import { buildBookReadHashUrl } from '../../lib/hash-route.ts';
 import { REFLECTIVE_INTENT_LABELS } from '@qiandu/shared';
 import {
   chapterHierarchyDepth,
+  formatChapterPageHint,
   sortedChapters,
 } from '../../lib/section-kind.ts';
 import { SectionKindSelect } from '../shared/SectionKindSelect.tsx';
@@ -245,6 +246,7 @@ export function ImportMetadataSteps({
             <ol className="space-y-1.5" aria-label="章节归类确认">
               {sortedChapters(chapters).map((chapter) => {
                 const depth = chapterHierarchyDepth(chapters, chapter);
+                const pageHint = formatChapterPageHint(chapter, chapters);
                 return (
                   <li
                     key={chapter.id}
@@ -264,6 +266,12 @@ export function ImportMetadataSteps({
                       style={{ paddingLeft: `${depth * 14}px` }}
                     >
                       {chapter.title}
+                    </span>
+                    <span
+                      data-chapter-pages
+                      className="shrink-0 text-[11px] tabular-nums text-[var(--qiandu-muted)]"
+                    >
+                      {pageHint}
                     </span>
                     {chapter.kindDisagreement && (
                       <span className="rounded-full border border-[var(--qiandu-warn-border)] px-2 py-0.5 text-[11px]">

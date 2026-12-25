@@ -207,27 +207,24 @@ export function readPost(
     implementationIntention: null,
     draftAnswerText: '',
   };
-  const guesses =
-    pre.preReadingStatus === 'skipped'
-      ? []
-      : pre.questions.flatMap((question) => {
-          if (!question.existingAnswer?.trim()) return [];
-          const anchors = verify(question.evidenceAnchors);
-          return [
-            {
-              questionId: question.questionId,
-              stem: question.stem,
-              answerText: question.existingAnswer,
-              evidenceAnchors: anchors.length
-                ? anchors
-                : objects
-                    .filter((object) =>
-                      question.coverageObjectIds.includes(object.objectId),
-                    )
-                    .flatMap((object) => object.anchors),
-            },
-          ];
-        });
+  const guesses = pre.questions.flatMap((question) => {
+    if (!question.existingAnswer?.trim()) return [];
+    const anchors = verify(question.evidenceAnchors);
+    return [
+      {
+        questionId: question.questionId,
+        stem: question.stem,
+        answerText: question.existingAnswer,
+        evidenceAnchors: anchors.length
+          ? anchors
+          : objects
+              .filter((object) =>
+                question.coverageObjectIds.includes(object.objectId),
+              )
+              .flatMap((object) => object.anchors),
+      },
+    ];
+  });
   const consolidation: ChapterConsolidationSummary = {
     verdictCounts: counts,
     objects,

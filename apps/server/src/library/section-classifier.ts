@@ -59,7 +59,10 @@ const DEFAULT_CONTENT_CONFIDENCE = 0.5;
 const TITLE_RULE_CONFIDENCE = 0.9;
 const CONTENT_TITLE_CONFIDENCE = 0.85;
 const PAGE_FEATURE_CONFIDENCE = 0.8;
+const PART_DIVIDER_CONFIDENCE = 0.75;
 const FALLBACK_SHORT_PAGE_MAX_CHARS = 600;
+const PART_DIVIDER_MAX_OWN_PAGES = 2;
+const PART_DIVIDER_MAX_EFFECTIVE_CHARS = 180;
 
 const TOC_TITLE_PATTERN =
   /^(?:目\s*录(?:\s|$|[:：、.·\-—(（])|contents(?:\s|$|[:：.·\-—(（])|table\s+of\s+contents\b)/i;
@@ -144,9 +147,56 @@ export function classifyPageExcluded(text: string): boolean {
   return classifyPageFeature(text) !== null;
 }
 
+function countEffectiveTextChars(pageTexts: readonly string[]): number {
+  return pageTexts.reduce(
+    (sum, text) => sum + text.replace(/\s+/g, '').length,
+    0,
+  );
+}
+
+export function chapterOwnPageCount(
+  range: Pick<
+    ChapterPrepRange,
+    'prepStartPhysicalPage' | 'prepEndPhysicalPage'
+  >,
+): number {
+  if (
+    range.prepStartPhysicalPage === null ||
+    range.prepEndPhysicalPage === null ||
+    range.prepEndPhysicalPage < range.prepStartPhysicalPage
+  )
+    return 0;
+  return range.prepEndPhysicalPage - range.prepStartPhysicalPage + 1;
+}
+
+export function findChaptersWithChildren(
+  chapters: readonly {
+    readonly chapterIndex: number;
+    readonly level: number;
+  }[],
+): Set<number> {
+  const sorted = [...chapters].sort(
+    (left, right) => left.chapterIndex - right.chapterIndex,
+  );
+  const parents = new Set<number>();
+  for (const [index, chapter] of sorted.entries()) {
+    for (let next = index + 1; next < sorted.length; next += 1) {
+      const candidate = sorted[next]!;
+      if (candidate.level <= chapter.level) break;
+      if (isDescendantLevel(chapter.level, candidate.level)) {
+        parents.add(chapter.chapterIndex);
+        break;
+      }
+    }
+  }
+  return parents;
+}
+
 export function classifySectionKind(input: {
   readonly title: string;
   readonly pageTexts?: readonly string[];
+  readonly hasChildren?: boolean;
+  readonly ownPageCount?: number;
 }): SectionRuleResult {
   const title = normalizeTitle(input.title);
   if (TOC_TITLE_PATTERN.test(title))
@@ -164,6 +214,16 @@ export function classifySectionKind(input: {
     return { kind: 'toc', confidence: PAGE_FEATURE_CONFIDENCE };
   if (pageFeature === 'copyright')
     return { kind: 'front_matter', confidence: PAGE_FEATURE_CONFIDENCE };
+  if (
+    input.hasChildren &&
+    input.ownPageCount !== undefined &&
+    input.ownPageCount >= 1 &&
+    input.ownPageCount <= PART_DIVIDER_MAX_OWN_PAGES &&
+    input.pageTexts !== undefined &&
+    input.pageTexts.length > 0 &&
+    countEffectiveTextChars(input.pageTexts) <= PART_DIVIDER_MAX_EFFECTIVE_CHARS
+  )
+    return { kind: 'front_matter', confidence: PART_DIVIDER_CONFIDENCE };
   return { kind: 'content', confidence: DEFAULT_CONTENT_CONFIDENCE };
 }
 
@@ -255,6 +315,7 @@ export function classifyChaptersByRules(
   }[],
 ): Map<number, SectionFields> {
   const ranges = computeChapterPrepRanges(chapters, pages);
+  const parents = findChaptersWithChildren(chapters);
   const sortedPages = [...pages].sort(
     (left, right) => left.physicalPage - right.physicalPage,
   );
@@ -281,7 +342,12 @@ export function classifyChaptersByRules(
         if (text !== undefined) pageTexts.push(text);
       }
     }
-    const rule = classifySectionKind({ title: chapter.title, pageTexts });
+    const rule = classifySectionKind({
+      title: chapter.title,
+      pageTexts,
+      hasChildren: parents.has(chapter.chapterIndex),
+      ownPageCount: chapterOwnPageCount(range),
+    });
     result.set(chapter.chapterIndex, {
       sectionKind: rule.kind,
       kindSource: 'rule',

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  classifyChaptersByRules,
   classifyPageFeature,
   classifySectionKind,
   computeChapterPrepRanges,
@@ -237,5 +238,100 @@ describe('chapter own-page ranges', () => {
       prepStartPhysicalPage: 1,
       prepEndPhysicalPage: 2,
     });
+  });
+});
+
+describe('part-divider heuristic fallback', () => {
+  it('classifies a 1-page parent part divider with only title and short caption as front_matter', () => {
+    const chapters = [
+      { ...chapter(0, 1, 4, 10, 'outline'), title: '第一部分 认知革命' },
+      { ...chapter(1, 2, 5, 7, 'outline'), title: '第一章 人类' },
+      { ...chapter(2, 2, 8, 10, 'outline'), title: '第二章 知善恶树' },
+    ];
+    const pages = [
+      page(4, '第一部分\n认知革命\n图1 约3万年前，在法国洞穴墙上留下的手印。'),
+      page(5, '第一章正文开始。'.repeat(30)),
+      page(8, '第二章正文开始。'.repeat(30)),
+    ];
+    const classified = classifyChaptersByRules(chapters, pages);
+    expect(classified.get(0)).toMatchObject({
+      sectionKind: 'front_matter',
+      kindSource: 'rule',
+      prepStartPhysicalPage: 4,
+      prepEndPhysicalPage: 4,
+    });
+    expect(classified.get(0)!.kindConfidence).toBeGreaterThan(0.5);
+    expect(classified.get(1)).toMatchObject({ sectionKind: 'content' });
+    expect(classified.get(2)).toMatchObject({ sectionKind: 'content' });
+  });
+
+  it('classifies a 1-page blank/image-only or 2-page low-text parent divider as front_matter', () => {
+    const chapters = [
+      { ...chapter(0, 1, 1, 4, 'outline'), title: 'Part I Origins' },
+      { ...chapter(1, 2, 2, 4, 'outline'), title: 'Chapter 1' },
+      { ...chapter(2, 1, 5, 10, 'outline'), title: 'Part II Agriculture' },
+      { ...chapter(3, 2, 7, 10, 'outline'), title: 'Chapter 2' },
+    ];
+    const pages = [
+      page(1, ''),
+      page(2, 'Substantive chapter one body prose. '.repeat(20)),
+      page(5, 'PART TWO\nThe Agricultural Revolution'),
+      page(6, 'Illustration: Early wheat fields in the Fertile Crescent.'),
+      page(7, 'Substantive chapter two body prose. '.repeat(20)),
+    ];
+    const classified = classifyChaptersByRules(chapters, pages);
+    expect(classified.get(0)?.sectionKind).toBe('front_matter');
+    expect(classified.get(2)?.sectionKind).toBe('front_matter');
+    expect(classified.get(1)?.sectionKind).toBe('content');
+    expect(classified.get(3)?.sectionKind).toBe('content');
+  });
+
+  it('keeps a parent chapter with substantive introductory prose on its own pages as content', () => {
+    const intro =
+      '在进入认知革命的具体章节之前，我们需要先理解人类在七万年前为何突然展现出全新的群体协作与想象能力。'.repeat(
+        6,
+      );
+    const chapters = [
+      { ...chapter(0, 1, 4, 10, 'outline'), title: '第一部分 认知革命' },
+      { ...chapter(1, 2, 5, 10, 'outline'), title: '第一章 人类' },
+    ];
+    const pages = [
+      page(4, `第一部分 认知革命\n${intro}`),
+      page(5, '第一章正文。'.repeat(30)),
+    ];
+    const classified = classifyChaptersByRules(chapters, pages);
+    expect(classified.get(0)).toMatchObject({
+      sectionKind: 'content',
+      kindSource: 'rule',
+      prepStartPhysicalPage: 4,
+      prepEndPhysicalPage: 4,
+    });
+  });
+
+  it('does not apply the part-divider heuristic to leaf chapters, 3+ own-page parents, 0-own-page parents, or explicit intro titles', () => {
+    const chapters = [
+      { ...chapter(0, 1, 1, 1, 'outline'), title: '短章' },
+      { ...chapter(1, 1, 2, 7, 'outline'), title: '第一部分' },
+      { ...chapter(2, 2, 5, 7, 'outline'), title: '子章' },
+      { ...chapter(3, 1, 8, 10, 'outline'), title: '第二部分' },
+      { ...chapter(4, 2, 8, 10, 'outline'), title: '同页子章' },
+      { ...chapter(5, 1, 11, 14, 'outline'), title: '导论' },
+      { ...chapter(6, 2, 12, 14, 'outline'), title: '第一节' },
+    ];
+    const pages = [
+      page(1, '只有一句话的短章。'),
+      page(2, '第一部分'),
+      page(3, ''),
+      page(4, '配图'),
+      page(5, '子章正文。'.repeat(30)),
+      page(8, '同页子章正文。'.repeat(30)),
+      page(11, '简短导论。'),
+      page(12, '第一节正文。'.repeat(30)),
+    ];
+    const classified = classifyChaptersByRules(chapters, pages);
+    expect(classified.get(0)?.sectionKind).toBe('content');
+    expect(classified.get(1)?.sectionKind).toBe('content');
+    expect(classified.get(3)?.sectionKind).toBe('content');
+    expect(classified.get(5)?.sectionKind).toBe('content');
   });
 });

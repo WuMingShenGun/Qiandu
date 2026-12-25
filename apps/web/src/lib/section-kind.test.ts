@@ -3,6 +3,7 @@ import type { BookChapterSummary } from '@qiandu/shared';
 import {
   chapterHierarchyDepth,
   chapterOwnPageLabel,
+  formatChapterPageHint,
   groupChaptersForPrep,
   isPreparableChapter,
   mergeChapterClassification,
@@ -109,4 +110,75 @@ it('merges chapter classification overrides and exposes the four labels', () => 
     }),
   ).toMatchObject({ sectionKind: 'content', kindSource: 'user' });
   expect(mergeChapterClassification(cover, undefined)).toBe(cover);
+});
+
+it('formats compact page range and own-page hints for import wizard review', () => {
+  const dividerParent = chapter({
+    id: 'divider',
+    title: '第一部分 认知革命',
+    chapterIndex: 0,
+    level: 0,
+    startPhysicalPage: 4,
+    endPhysicalPage: 20,
+    sectionKind: 'front_matter',
+    prepStartPhysicalPage: 4,
+    prepEndPhysicalPage: 4,
+  });
+  const leafChapter = chapter({
+    id: 'ch1',
+    title: '第一章 人类',
+    chapterIndex: 1,
+    level: 1,
+    startPhysicalPage: 5,
+    endPhysicalPage: 20,
+    prepStartPhysicalPage: 5,
+    prepEndPhysicalPage: 20,
+  });
+  const emptyParent = chapter({
+    id: 'part2',
+    title: '第二部分 农业革命',
+    chapterIndex: 2,
+    level: 0,
+    startPhysicalPage: 21,
+    endPhysicalPage: 30,
+    prepStartPhysicalPage: null,
+    prepEndPhysicalPage: null,
+  });
+  const leafSingle = chapter({
+    id: 'ch2',
+    title: '第二章 农业',
+    chapterIndex: 3,
+    level: 1,
+    startPhysicalPage: 21,
+    endPhysicalPage: 21,
+    prepStartPhysicalPage: 21,
+    prepEndPhysicalPage: 21,
+  });
+  const excludedLeaf = chapter({
+    id: 'excluded',
+    title: '版权',
+    chapterIndex: 4,
+    level: 0,
+    startPhysicalPage: 2,
+    endPhysicalPage: 3,
+    sectionKind: 'front_matter',
+    prepStartPhysicalPage: null,
+    prepEndPhysicalPage: null,
+  });
+  const list = [
+    dividerParent,
+    leafChapter,
+    emptyParent,
+    leafSingle,
+    excludedLeaf,
+  ];
+  expect(formatChapterPageHint(dividerParent, list)).toBe(
+    '第 4 页 · 独享 1 页',
+  );
+  expect(formatChapterPageHint(leafChapter, list)).toBe('第 5–20 页 · 16 页');
+  expect(formatChapterPageHint(emptyParent, list)).toBe(
+    '第 21 页 · 内容见下级章节',
+  );
+  expect(formatChapterPageHint(leafSingle, list)).toBe('第 21 页 · 1 页');
+  expect(formatChapterPageHint(excludedLeaf, list)).toBe('第 2–3 页');
 });

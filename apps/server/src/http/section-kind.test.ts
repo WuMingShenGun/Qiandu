@@ -226,6 +226,14 @@ function sectionKindBookPdf() {
         lines: [
           { text: 'Part one introduction', y: 720 },
           { text: sourceText, y: 700 },
+          {
+            text: 'This opening essay introduces the central questions of the cognitive revolution and traces how language shaped cooperation across early human groups.',
+            y: 680,
+          },
+          {
+            text: 'Readers should keep this historical framing in mind before turning to the detailed evidence in the chapters that follow.',
+            y: 660,
+          },
         ],
       },
       { lines: [{ text: sourceText, y: 700 }] },

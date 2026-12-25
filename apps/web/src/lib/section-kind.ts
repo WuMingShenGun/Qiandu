@@ -95,6 +95,41 @@ export function chapterOwnPageLabel(
     : null;
 }
 
+function formatPhysicalPageSpan(start: number, end: number): string {
+  return start === end ? `第 ${start} 页` : `第 ${start}–${end} 页`;
+}
+
+export function formatChapterPageHint(
+  chapter: Pick<
+    BookChapterSummary,
+    | 'id'
+    | 'level'
+    | 'startPhysicalPage'
+    | 'endPhysicalPage'
+    | 'prepStartPhysicalPage'
+    | 'prepEndPhysicalPage'
+  >,
+  chapters: readonly BookChapterSummary[],
+): string {
+  const hasChildren = hasChildChapters(chapters, chapter);
+  if (hasOwnPrepPages(chapter)) {
+    const start = chapter.prepStartPhysicalPage!;
+    const end = chapter.prepEndPhysicalPage!;
+    const ownCount = end - start + 1;
+    const span = formatPhysicalPageSpan(start, end);
+    return hasChildren
+      ? `${span} · 独享 ${ownCount} 页`
+      : `${span} · ${ownCount} 页`;
+  }
+  if (hasChildren) {
+    return `第 ${chapter.startPhysicalPage} 页 · 内容见下级章节`;
+  }
+  return formatPhysicalPageSpan(
+    chapter.startPhysicalPage,
+    chapter.endPhysicalPage,
+  );
+}
+
 export function groupChaptersForPrep(chapters: readonly BookChapterSummary[]): {
   readonly content: BookChapterSummary[];
   readonly notPrepared: BookChapterSummary[];
