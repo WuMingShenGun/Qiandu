@@ -1339,7 +1339,12 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
           : ruleFields;
       const sectionClassification =
         review.status === 'applied'
-          ? { status: 'applied' }
+          ? review.partialFailureReason
+            ? {
+                status: 'applied',
+                partialFallbackReason: review.partialFailureReason,
+              }
+            : { status: 'applied' }
           : { status: review.status, reason: review.reason };
       const chapterTimestamp = clock.toIsoString();
       const succeededSummary = withImmediateTransaction(db, () => {
