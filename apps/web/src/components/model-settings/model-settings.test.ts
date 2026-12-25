@@ -323,6 +323,37 @@ describe('model-settings modular components and state helpers', () => {
     expect(confirmItems[1]).toContain('<form');
     expect(confirmItems[1]).toContain('确认并启用');
     expect(confirmItems[1]).toContain('取消编辑');
+
+    // 5. Added models filter bar renders when models exist and hides when empty
+    expect(collapsed).toContain('type="search"');
+    expect(collapsed).toContain(
+      `aria-label="筛选 ${provider.displayName} 已添加的模型"`,
+    );
+    expect(collapsed).toContain('placeholder="按模型 ID 或名称筛选"');
+    expect(collapsed).toContain('2 / 2');
+
+    const emptyCatalog = renderToStaticMarkup(
+      createElement(ModelCatalogSection, {
+        provider,
+        available: [],
+        models: [],
+        form: baseForm,
+        addFormOpen: false,
+        busy: false,
+        onChangeField: () => undefined,
+        onToggleModality: () => undefined,
+        onToggleReasoning: () => undefined,
+        onOpenAddForm: () => undefined,
+        onCancelEdit: () => undefined,
+        onSubmit: () => undefined,
+        onMoveModel: () => undefined,
+        onEditModel: () => undefined,
+        onConfirmCapabilities: () => undefined,
+        onToggleModel: () => undefined,
+        onDeleteModel: () => undefined,
+      }),
+    );
+    expect(emptyCatalog).not.toContain('type="search"');
   });
 
   it('surfaces 「换一个模型」 action when MODEL_UNAVAILABLE has canSwitchModel=true and omits it when canSwitchModel=false', () => {

@@ -51,3 +51,14 @@ export function isSwitchableModelUnavailableError(error: unknown): boolean {
     error.canSwitchModel !== false
   );
 }
+
+export function matchesModelKeywords(
+  query: string,
+  fields: readonly string[],
+): boolean {
+  const trimmed = query.trim().toLowerCase();
+  if (!trimmed) return true;
+  const keywords = trimmed.split(/\s+/);
+  const haystack = fields.join(' ').toLowerCase();
+  return keywords.every((keyword) => haystack.includes(keyword));
+}

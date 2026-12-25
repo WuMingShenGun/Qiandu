@@ -235,9 +235,9 @@ function dialogueHeaderHtml(
 describe('transparent model and reasoning selectors', () => {
   it('shows the resolved checkpoint default model and Chinese reasoning labels', () => {
     const html = checkpointHtml({});
-    expect(html).toContain('默认 · Antigravity ACP · Gemini Helium');
-    expect(html).toContain('>Antigravity ACP · Gemini Helium</option>');
-    expect(html).toContain('>Antigravity ACP · Gemini Depth</option>');
+    expect(html).toContain('Gemini Helium（默认） · Antigravity ACP');
+    expect(html).toContain('>Gemini Helium · Antigravity ACP</option>');
+    expect(html).toContain('>Gemini Depth · Antigravity ACP</option>');
     expect(html).not.toContain('Gemini Helium · acp');
     expect(html).not.toContain('Gemini Helium · http');
     expect(html).toContain('推理 · 默认（中）');
@@ -257,7 +257,7 @@ describe('transparent model and reasoning selectors', () => {
 
   it('keeps reasoning editable with the default model and clamps unsupported forced reasoning', () => {
     const override = checkpointHtml({ reasoningLevel: 'high' });
-    expect(override).toContain('默认 · Antigravity ACP · Gemini Helium');
+    expect(override).toContain('Gemini Helium（默认） · Antigravity ACP');
     expect(override).toContain('推理 · 默认（中）');
     expect(override).toMatch(/<option value="high" selected="">/);
     expect(selectDisabled(override, '推理强度')).toBe(false);
@@ -304,8 +304,8 @@ describe('transparent model and reasoning selectors', () => {
 
   it('shows the deep-tier default model and Chinese reasoning labels on the post-reading picker', () => {
     const html = postPickerHtml({});
-    expect(html).toContain('默认 · Antigravity ACP · Gemini Depth');
-    expect(html).toContain('>Antigravity ACP · Gemini Depth</option>');
+    expect(html).toContain('Gemini Depth（默认） · Antigravity ACP');
+    expect(html).toContain('>Gemini Depth · Antigravity ACP</option>');
     expect(html).not.toContain('Gemini Depth · acp');
     expect(html).toContain('推理 · 默认（高）');
     expect(html).toContain('推理 · 低');
@@ -343,8 +343,8 @@ describe('transparent model and reasoning selectors', () => {
 
   it('unifies dialogue header labels, Chinese reasoning options and unlocked state', () => {
     const html = dialogueHeaderHtml({});
-    expect(html).toContain('默认 · Antigravity ACP · Gemini Helium');
-    expect(html).toContain('>Antigravity ACP · Gemini Helium</option>');
+    expect(html).toContain('Gemini Helium（默认） · Antigravity ACP');
+    expect(html).toContain('>Gemini Helium · Antigravity ACP</option>');
     expect(html).not.toContain('Gemini Helium · acp');
     expect(html).toContain('推理 · 默认（中）');
     expect(html).toContain('推理 · 低');
@@ -380,7 +380,7 @@ describe('transparent model and reasoning selectors', () => {
     expect(selectDisabled(missing, '推理强度')).toBe(true);
   });
 
-  it('formats provider-first labels without raw protocol kinds and aggregates options by provider then model sortOrder across all scenes', () => {
+  it('formats model-first labels without raw protocol kinds and aggregates options by provider then model sortOrder across all scenes', () => {
     const interleaved = [
       model({
         id: 'beta-1',
@@ -434,10 +434,10 @@ describe('transparent model and reasoning selectors', () => {
     };
 
     const expectedOptions = [
-      'Gemini CLI · Gemini Pro',
-      'Gemini CLI · Gemini Flash',
-      'OpenRouter · Claude Sonnet 4',
-      'OpenRouter · GPT-4o',
+      'Gemini Pro · Gemini CLI',
+      'Gemini Flash · Gemini CLI',
+      'Claude Sonnet 4 · OpenRouter',
+      'GPT-4o · OpenRouter',
     ];
 
     expect(
@@ -445,12 +445,12 @@ describe('transparent model and reasoning selectors', () => {
         dialogueHeaderHtml({}, slots, interleaved),
         '对话模型',
       ),
-    ).toEqual(['默认 · OpenRouter · Claude Sonnet 4', ...expectedOptions]);
+    ).toEqual(['Claude Sonnet 4（默认） · OpenRouter', ...expectedOptions]);
     expect(
       extractOptionLabels(checkpointHtml({}, slots, interleaved), '判定模型'),
-    ).toEqual(['默认 · OpenRouter · Claude Sonnet 4', ...expectedOptions]);
+    ).toEqual(['Claude Sonnet 4（默认） · OpenRouter', ...expectedOptions]);
     expect(
       extractOptionLabels(postPickerHtml({}, slots, interleaved), '读后模型'),
-    ).toEqual(['默认 · Gemini CLI · Gemini Pro', ...expectedOptions]);
+    ).toEqual(['Gemini Pro（默认） · Gemini CLI', ...expectedOptions]);
   });
 });
