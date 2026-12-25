@@ -237,6 +237,14 @@ function bookmarkedBookPdf() {
         lines: [
           { text: 'Part one introduction', y: 720 },
           { text: sourceText, y: 700 },
+          {
+            text: 'This opening essay introduces the central questions of the cognitive revolution and traces how language shaped cooperation across early human groups.',
+            y: 680,
+          },
+          {
+            text: 'Readers should keep this historical framing in mind before turning to the detailed evidence in the chapters that follow.',
+            y: 660,
+          },
         ],
       },
       { lines: [{ text: sourceText, y: 700 }] },
@@ -707,4 +715,388 @@ it('limits reflective book structure generation to own-page content chapters', a
     { title: '第二章 农业革命' },
   ]);
   expect(outline.length).toBeGreaterThan(0);
+});
+
+it('sends ownPageCount, hasChildren, and first 1-2 pages opening to AI review and excludes part dividers from prep and graph', async () => {
+  const { db, requests, request, upload, finishPrep, setClassifyResponder } =
+    await setup();
+  const pageOneLines = [
+    { text: sourceText, y: 720 },
+    {
+      text: 'Paragraph one explores how Homo sapiens developed flexible language and shared imagination.',
+      y: 690,
+    },
+    {
+      text: 'Paragraph two compares small foraging bands with larger societies bound by collective stories.',
+      y: 660,
+    },
+    {
+      text: 'Paragraph three traces archaeological artifacts showing trade networks across distant valleys.',
+      y: 630,
+    },
+    {
+      text: 'Paragraph four explains why fictional orders allow strangers to cooperate at unprecedented scale.',
+      y: 600,
+    },
+  ];
+  const secondPageMarker = 'SECOND_PAGE_OPENING_MARKER shared fictions.';
+  const thirdPageMarker = 'THIRD_PAGE_EXCLUDED_MARKER beyond page two.';
+  let capturedPrompt = '';
+  let capturedInput:
+    | {
+        chapters: Array<{
+          chapterIndex: number;
+          title: string;
+          ownPageCount: number;
+          hasChildren: boolean;
+          opening: string;
+        }>;
+      }
+    | undefined;
+  setClassifyResponder((prompt) => {
+    capturedPrompt = prompt;
+    capturedInput = JSON.parse(prompt.split('INPUT JSON\n')[1]!) as NonNullable<
+      typeof capturedInput
+    >;
+    return {
+      sections: capturedInput.chapters.map((chapter) => ({
+        chapterIndex: chapter.chapterIndex,
+        kind: chapter.title.startsWith('第一部分') ? 'front_matter' : 'content',
+        confidence: 0.92,
+      })),
+    };
+  });
+  const pdf = buildValidPdfFixture({
+    outlines: [
+      {
+        title: '第一部分 认知革命',
+        pageNumber: 1,
+        children: [{ title: '第一章 人类', pageNumber: 2 }],
+      },
+      {
+        title: '第二部分 农业革命',
+        pageNumber: 5,
+        children: [{ title: '第二章 农业', pageNumber: 5 }],
+      },
+    ],
+    pages: [
+      {
+        lines: [
+          { text: '第一部分 认知革命', y: 720 },
+          { text: '约7万年前，智人开始创造更复杂的结构。', y: 700 },
+        ],
+      },
+      {
+        lines: pageOneLines,
+      },
+      {
+        lines: [
+          { text: secondPageMarker, y: 720 },
+          { text: sourceText, y: 700 },
+        ],
+      },
+      {
+        lines: [
+          { text: thirdPageMarker, y: 720 },
+          { text: sourceText, y: 700 },
+        ],
+      },
+      {
+        lines: [
+          { text: '第二章 农业', y: 720 },
+          { text: sourceText, y: 700 },
+        ],
+      },
+    ],
+  });
+  const bookId = await upload(pdf);
+  await finishPrep(bookId);
+
+  expect(capturedPrompt).toContain('ownPageCount');
+  expect(capturedPrompt).toContain('hasChildren');
+  expect(capturedPrompt).toContain('front_matter');
+  expect(capturedInput).toBeDefined();
+  const byTitle = new Map(
+    capturedInput!.chapters.map((chapter) => [chapter.title, chapter]),
+  );
+  expect(byTitle.get('第一部分 认知革命')).toMatchObject({
+    ownPageCount: 1,
+    hasChildren: true,
+  });
+  expect(byTitle.get('第一章 人类')).toMatchObject({
+    ownPageCount: 3,
+    hasChildren: false,
+  });
+  const chapterOneOpening = byTitle.get('第一章 人类')!.opening;
+  expect(chapterOneOpening.length).toBeGreaterThan(300);
+  expect(chapterOneOpening).toContain(secondPageMarker);
+  expect(chapterOneOpening).not.toContain(thirdPageMarker);
+  expect(byTitle.get('第二部分 农业革命')).toMatchObject({
+    ownPageCount: 0,
+    hasChildren: true,
+    opening: '',
+  });
+
+  const rows = chapters(db, bookId);
+  expect(rows[0]).toMatchObject({
+    title: '第一部分 认知革命',
+    section_kind: 'front_matter',
+    kind_source: 'ai',
+    kind_disagreement: 0,
+    prep_start_physical_page: 1,
+    prep_end_physical_page: 1,
+  });
+  const preparedTitles = (
+    db
+      .prepare(
+        `SELECT ch.title FROM chapter_prep_states s JOIN book_chapters ch ON ch.id=s.chapter_id WHERE ch.book_id=? ORDER BY ch.chapter_index`,
+      )
+      .all(bookId) as Array<{ title: string }>
+  ).map((row) => row.title);
+  expect(preparedTitles).toEqual(['第一章 人类', '第二章 农业']);
+  expect(
+    requests
+      .filter((entry) => !entry.prompt.includes('Task section-classify'))
+      .some((entry) => entry.prompt.includes('Chapter: 第一部分 认知革命')),
+  ).toBe(false);
+  const graphResponse = await request(`/v1/books/${bookId}/graph`);
+  expect(graphResponse.status).toBe(200);
+  const graph = (await graphResponse.json()) as {
+    chapters: Array<{ title: string }>;
+  };
+  expect(graph.chapters.map((chapter) => chapter.title)).not.toContain(
+    '第一部分 认知革命',
+  );
+});
+
+it('classifies a single-page part divider as front_matter via local heuristic without outbound consent or on AI failure', async () => {
+  const { db, requests, upload, finishPrep, setClassifyTransportFailure } =
+    await setup();
+  const dividerPdf = buildValidPdfFixture({
+    outlines: [
+      {
+        title: '第一部分 认知革命',
+        pageNumber: 1,
+        children: [{ title: '第一章 认知革命', pageNumber: 2 }],
+      },
+      {
+        title: '第二部分 农业革命',
+        pageNumber: 3,
+        children: [{ title: '第二章 农业革命', pageNumber: 4 }],
+      },
+    ],
+    pages: [
+      { lines: [{ text: '第一部分\n认知革命', y: 720 }] },
+      { lines: [{ text: sourceText, y: 700 }] },
+      { lines: [{ text: '第二部分\n农业革命\n图2 麦田', y: 720 }] },
+      { lines: [{ text: sourceText, y: 700 }] },
+    ],
+  });
+
+  // Path 1: outbound disabled
+  const offlineBookId = await upload(
+    dividerPdf,
+    'readingMode=cognitive&allowOutboundContent=false',
+    'OfflineDivider.pdf',
+  );
+  expect(requests).toHaveLength(0);
+  expect(
+    chapters(db, offlineBookId).map((row) => ({
+      title: row.title,
+      section_kind: row.section_kind,
+      kind_source: row.kind_source,
+    })),
+  ).toEqual([
+    {
+      title: '第一部分 认知革命',
+      section_kind: 'front_matter',
+      kind_source: 'rule',
+    },
+    {
+      title: '第一章 认知革命',
+      section_kind: 'content',
+      kind_source: 'rule',
+    },
+    {
+      title: '第二部分 农业革命',
+      section_kind: 'front_matter',
+      kind_source: 'rule',
+    },
+    {
+      title: '第二章 农业革命',
+      section_kind: 'content',
+      kind_source: 'rule',
+    },
+  ]);
+
+  // Path 2: outbound enabled but AI review transport fails
+  const failedDividerPdf = buildValidPdfFixture({
+    outlines: [
+      {
+        title: '第一部分 认知革命',
+        pageNumber: 1,
+        children: [{ title: '第一章 认知革命', pageNumber: 2 }],
+      },
+      {
+        title: '第二部分 农业革命',
+        pageNumber: 3,
+        children: [{ title: '第二章 农业革命', pageNumber: 4 }],
+      },
+    ],
+    pages: [
+      { lines: [{ text: '第一部分\n认知革命（二版）', y: 720 }] },
+      { lines: [{ text: sourceText, y: 700 }] },
+      { lines: [{ text: '第二部分\n农业革命\n图2 麦田', y: 720 }] },
+      { lines: [{ text: sourceText, y: 700 }] },
+    ],
+  });
+  setClassifyTransportFailure(true);
+  const failedAiBookId = await upload(
+    failedDividerPdf,
+    'readingMode=cognitive&allowOutboundContent=true',
+    'FailedAiDivider.pdf',
+  );
+  await finishPrep(failedAiBookId);
+  expect(
+    chapters(db, failedAiBookId).map((row) => ({
+      title: row.title,
+      section_kind: row.section_kind,
+      kind_source: row.kind_source,
+    })),
+  ).toEqual([
+    {
+      title: '第一部分 认知革命',
+      section_kind: 'front_matter',
+      kind_source: 'rule',
+    },
+    {
+      title: '第一章 认知革命',
+      section_kind: 'content',
+      kind_source: 'rule',
+    },
+    {
+      title: '第二部分 农业革命',
+      section_kind: 'front_matter',
+      kind_source: 'rule',
+    },
+    {
+      title: '第二章 农业革命',
+      section_kind: 'content',
+      kind_source: 'rule',
+    },
+  ]);
+  const preparedTitles = (
+    db
+      .prepare(
+        `SELECT ch.title FROM chapter_prep_states s JOIN book_chapters ch ON ch.id=s.chapter_id WHERE ch.book_id=? ORDER BY ch.chapter_index`,
+      )
+      .all(failedAiBookId) as Array<{ title: string }>
+  ).map((row) => row.title);
+  expect(preparedTitles).toEqual(['第一章 认知革命', '第二章 农业革命']);
+});
+
+it('automatically batches long books for AI section review and preserves rule fallback if one batch fails', async () => {
+  const { db, requests, upload, setClassifyResponder } = await setup();
+  // 45 chapters (> 40 per batch) with a part divider in batch 2
+  const outlines: Array<{
+    title: string;
+    pageNumber: number;
+    children?: Array<{ title: string; pageNumber: number }>;
+  }> = [];
+  const pages: Array<{ lines: Array<{ text: string; y: number }> }> = [];
+  for (let i = 1; i <= 42; i += 1) {
+    outlines.push({ title: `Chapter ${i}`, pageNumber: i });
+    pages.push({ lines: [{ text: `${sourceText} Body ${i}.`, y: 700 }] });
+  }
+  outlines.push({
+    title: 'Part Final',
+    pageNumber: 43,
+    children: [
+      { title: 'Chapter 43', pageNumber: 44 },
+      { title: 'Chapter 44', pageNumber: 45 },
+    ],
+  });
+  pages.push({ lines: [{ text: 'Part Final', y: 720 }] });
+  pages.push({ lines: [{ text: `${sourceText} Body 43.`, y: 700 }] });
+  pages.push({ lines: [{ text: `${sourceText} Body 44.`, y: 700 }] });
+  const longPdf = buildValidPdfFixture({ outlines, pages });
+
+  let failSecondBatch = false;
+  const batchesSeen: number[][] = [];
+  setClassifyResponder((prompt) => {
+    const input = JSON.parse(prompt.split('INPUT JSON\n')[1]!) as {
+      batchIndex?: number;
+      batchCount?: number;
+      chapters: Array<{ chapterIndex: number; title: string }>;
+    };
+    batchesSeen.push(input.chapters.map((chapter) => chapter.chapterIndex));
+    if (failSecondBatch && (input.batchIndex ?? 1) === 2) {
+      return 'malformed json for batch 2';
+    }
+    return {
+      sections: input.chapters.map((chapter) => ({
+        chapterIndex: chapter.chapterIndex,
+        kind: chapter.title === 'Part Final' ? 'front_matter' : 'content',
+        confidence: 0.9,
+      })),
+    };
+  });
+
+  // All batches succeed
+  const allOkBookId = await upload(
+    longPdf,
+    'readingMode=reflective&allowOutboundContent=true',
+    'LongBookAllOk.pdf',
+  );
+  expect(batchesSeen.length).toBeGreaterThanOrEqual(2);
+  expect(batchesSeen.flat()).toEqual(
+    Array.from({ length: 45 }, (_, index) => index),
+  );
+  const allOkRows = chapters(db, allOkBookId);
+  expect(allOkRows).toHaveLength(45);
+  expect(allOkRows.every((row) => row.kind_source === 'ai')).toBe(true);
+  expect(allOkRows[42]).toMatchObject({
+    title: 'Part Final',
+    section_kind: 'front_matter',
+    kind_source: 'ai',
+  });
+
+  // Batch 2 fails -> batch 1 keeps AI verdicts, batch 2 falls back to rules (including part-divider heuristic)
+  failSecondBatch = true;
+  const longPdfSecond = buildValidPdfFixture({
+    outlines,
+    pages: pages.map((page, index) =>
+      index === 0
+        ? { lines: [{ text: `${sourceText} Body 1 edition 2.`, y: 700 }] }
+        : page,
+    ),
+  });
+  const classifyCountBefore = requests.filter((entry) =>
+    entry.prompt.includes('Task section-classify'),
+  ).length;
+  const partialBookId = await upload(
+    longPdfSecond,
+    'readingMode=reflective&allowOutboundContent=true',
+    'LongBookPartial.pdf',
+  );
+  const classifyCountAfter = requests.filter((entry) =>
+    entry.prompt.includes('Task section-classify'),
+  ).length;
+  expect(classifyCountAfter - classifyCountBefore).toBeGreaterThanOrEqual(2);
+  const partialRows = chapters(db, partialBookId);
+  expect(partialRows[0]).toMatchObject({
+    title: 'Chapter 1',
+    section_kind: 'content',
+    kind_source: 'ai',
+  });
+  expect(partialRows[42]).toMatchObject({
+    title: 'Part Final',
+    section_kind: 'front_matter',
+    kind_source: 'rule',
+  });
+  expect(partialRows[43]).toMatchObject({
+    title: 'Chapter 43',
+    section_kind: 'content',
+    kind_source: 'rule',
+  });
 });
