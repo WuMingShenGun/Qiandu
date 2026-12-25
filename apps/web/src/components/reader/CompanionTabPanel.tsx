@@ -141,8 +141,10 @@ function Stages({
   const setupRequired = needsModelSetup(controller.reason);
   const summary = post.state?.consolidation;
   const evaluated = summary?.objects.some((object) => object.lastVerdict);
+  const hasConsolidation = !!(summary?.completedMode || evaluated);
+  const effectiveSummaryOnly = summaryOnly && hasConsolidation;
   function showPost(summary: boolean) {
-    select(null);
+    select(null, { persist: false });
     setPostView({
       chapterId,
       stage: summary ? 'consolidation' : 'post_reading',
@@ -190,17 +192,17 @@ function Stages({
           <button
             type="button"
             className={pill}
-            aria-pressed={showingPost && !summaryOnly}
+            aria-pressed={showingPost && !effectiveSummaryOnly}
             onClick={() => showPost(false)}
           >
             读后
           </button>
         )}
-        {(summary?.completedMode || evaluated) && (
+        {hasConsolidation && (
           <button
             type="button"
             className={pill}
-            aria-pressed={showingPost && summaryOnly}
+            aria-pressed={showingPost && effectiveSummaryOnly}
             onClick={() => showPost(true)}
           >
             沉淀
@@ -213,7 +215,7 @@ function Stages({
           post={post}
           allowPaste={learning.allowPaste}
           onJump={onJump}
-          summaryOnly={summaryOnly}
+          summaryOnly={effectiveSummaryOnly}
         />
       ) : quiet ? null : selected ? (
         <CheckpointPanel
