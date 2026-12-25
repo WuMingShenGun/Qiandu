@@ -70,9 +70,15 @@ const savedThoughtMessage = (() => {
   catch { return null; }
 })();
 if (savedThoughtMessage) messageMap['t-book'].push(savedThoughtMessage);
+const savedWebMessage = (() => {
+  try { return JSON.parse(sessionStorage.getItem('qiandu-web-reload') || 'null'); }
+  catch { return null; }
+})();
+if (savedWebMessage) messageMap['t-book'].push(savedWebMessage);
 window.state = {
   listCalls: [], getCalls: [], deleteCalls: [], queryCalls: [], reflectiveCalls: [],
   cancelCalls: [], saved: [], streamAborted: 0, streaming: false, emitThought: false,
+  holdWebSearchQueries: null, releaseWebSearchText: null,
   listFailure: null, capabilityCalls: 0, gateFirstCapabilities: false, releaseCapabilities: null,
 };
 chatClient.listThreads = async (bookId) => {
@@ -105,11 +111,19 @@ chatClient.createThread = async (input) => {
 };
 chatClient.sendMessage = (threadId, input, onEvent, signal) => new Promise((resolve, reject) => {
   window.state.streaming = true;
-  if (window.state.emitThought) {
-    onEvent({ type: 'thought_delta', text: '第一段思考，' });
-    onEvent({ type: 'thought_delta', text: '第二段思考。' });
+  const webQueries = window.state.holdWebSearchQueries;
+  if (webQueries) {
+    onEvent({ type: 'web_search', queries: webQueries });
+    window.state.releaseWebSearchText = () => {
+      onEvent({ type: 'text_delta', text: '联网生成中…' });
+    };
+  } else {
+    if (window.state.emitThought) {
+      onEvent({ type: 'thought_delta', text: '第一段思考，' });
+      onEvent({ type: 'thought_delta', text: '第二段思考。' });
+    }
+    onEvent({ type: 'text_delta', text: '生成中…' });
   }
-  onEvent({ type: 'text_delta', text: '生成中…' });
   const abort = () => {
     window.state.streaming = false;
     window.state.streamAborted += 1;
@@ -119,8 +133,18 @@ chatClient.sendMessage = (threadId, input, onEvent, signal) => new Promise((reso
   signal.addEventListener('abort', abort, { once: true });
   window.state.finishStream = () => {
     window.state.streaming = false;
-    const finished = assistantMessage('a-reply', threadId, '完成');
-    if (window.state.emitThought) {
+    const finished = assistantMessage(
+      webQueries ? 'a-web-reply' : 'a-reply',
+      threadId,
+      webQueries ? '联网完成 [W1]' : '完成',
+    );
+    if (webQueries) {
+      finished.webSearchQueries = webQueries;
+      finished.webSources = [{ id: 'https://example.org/ref', marker: '[W1]', title: '外部资料标题', url: 'https://example.org/ref', snippet: '摘要' }];
+      messageMap[threadId] = [...(messageMap[threadId] ?? []), finished];
+      sessionStorage.setItem('qiandu-web-reload', JSON.stringify(finished));
+      window.state.holdWebSearchQueries = null;
+    } else if (window.state.emitThought) {
       finished.thought = '第一段思考，第二段思考。';
       messageMap[threadId] = [...(messageMap[threadId] ?? []), finished];
       sessionStorage.setItem('qiandu-thought-reload', JSON.stringify(finished));
@@ -769,6 +793,46 @@ it.skipIf(!hasBrowser())(
         expect(await run(`return window.state.streamAborted`)).toBe(
           beforeCancel + 1,
         );
+
+        // Web search hint, live "正在检索：..." streaming status, and persisted search query tags across reload.
+        await run(
+          `const label = [...document.querySelectorAll('label')].find((node) => node.innerText.includes('联网')); label.querySelector('input').click()`,
+        );
+        await wait(
+          `document.body.innerText.includes('将由 AI 根据问题生成搜索词发送给搜索源')`,
+        );
+        expect(await text()).not.toContain('问题前 128 字将发送给搜索源');
+        await run(
+          `window.state.emitThought = false; window.state.holdWebSearchQueries = ['认知革命 农业革命', '智人 迁徙']`,
+        );
+        await run(
+          `fill(one('[aria-label="对话输入"]'), '对比认知革命和农业革命')`,
+        );
+        await run(
+          `const buttons = [...document.querySelectorAll('button')]; buttons.find((node) => node.innerText.trim() === '发送').click()`,
+        );
+        await wait(
+          `document.body.innerText.includes('正在检索：认知革命 农业革命 / 智人 迁徙')`,
+        );
+        await run(`window.state.releaseWebSearchText()`);
+        await wait(
+          `document.body.innerText.includes('联网生成中…') && !document.body.innerText.includes('正在检索：')`,
+        );
+        await run(`window.state.finishStream()`);
+        await wait(
+          `document.body.innerText.includes('联网完成 [W1]') && !!one('[data-web-search-queries]') && one('[data-web-search-queries]').innerText.includes('认知革命 农业革命') && one('[data-web-search-queries]').innerText.includes('智人 迁徙') && document.body.innerText.includes('外部资料标题')`,
+        );
+        await mountReader({ readingMode: 'cognitive', offline: false });
+        await openSidebar();
+        await run(`one('[data-sidebar-tab="dialogue"]').click()`);
+        await wait(
+          `all('[aria-label="切换会话"] option').some((node) => node.value === 't-book')`,
+        );
+        await run(`fill(one('[aria-label="切换会话"]'), 't-book')`);
+        await wait(
+          `!!one('[data-web-search-queries]') && one('[data-web-search-queries]').innerText.includes('认知革命 农业革命') && one('[data-web-search-queries]').innerText.includes('智人 迁徙') && document.body.innerText.includes('外部资料标题')`,
+        );
+
         browser.assertZeroErrors('dialogue sidebar');
       } catch (error) {
         throw new Error(JSON.stringify(browser.getErrors()), { cause: error });

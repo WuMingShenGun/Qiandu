@@ -184,6 +184,7 @@ function frames(raw: string): Array<{
   requestId?: string;
   message?: ChatMessageRecord;
   text?: string;
+  queries?: string[];
   reason?: string;
   error?: unknown;
 }> {
@@ -2020,19 +2021,23 @@ describe('reflective HTTP boundary regressions', () => {
         }),
       );
       const response = await pending;
-      expect(response.status).toBe(mode === 'invalid-search' ? 502 : 409);
+      expect(response.status).toBe(200);
       expect(response.headers.get('content-type')).toContain(
-        'application/json',
+        'text/event-stream',
       );
-      expect(await response.json()).toMatchObject({
-        error: {
-          code:
-            mode === 'invalid-search'
-              ? 'UPSTREAM_ERROR'
-              : 'SUBMISSION_CONFLICT',
-        },
+      const streamEvents = frames(await response.text());
+      expect(streamEvents[0]).toEqual({
+        type: 'web_search',
+        queries: ['question'],
       });
-      if (mode === 'invalid-search') expect(payloads).toHaveLength(0);
+      expect(streamEvents.at(-1)).toMatchObject({
+        type: 'error',
+        requestId: input.requestId,
+      });
+      const nonQueryPayloads = payloads.filter(
+        (item) => !item.messages[0]?.content.includes('web-search-query'),
+      );
+      if (mode === 'invalid-search') expect(nonQueryPayloads).toHaveLength(0);
       else {
         expect(
           db
@@ -2043,7 +2048,7 @@ describe('reflective HTTP boundary regressions', () => {
         expect(
           await (await request('/v1/models/invoke', original)).json(),
         ).toMatchObject({ idempotentReplay: true });
-        expect(payloads).toHaveLength(1);
+        expect(nonQueryPayloads).toHaveLength(1);
       }
     },
   );
@@ -2256,10 +2261,12 @@ describe('reflective HTTP boundary regressions', () => {
     expect(queries).toEqual([content.slice(0, 128)]);
     expect(vectors).toContain(queries[0]);
     expect(vectors.join()).not.toMatch(/私密|末尾只给模型/);
-    expect(payloads).toHaveLength(1);
+    expect(payloads).toHaveLength(2);
     expect(payloads[0]).not.toHaveProperty('tools');
-    expect(payloads[0]!.messages.at(-1)!.content).toBe(content);
-    const prompt = payloads[0]!.messages[0]!.content;
+    expect(JSON.stringify(payloads[0])).not.toMatch(/私密|不可外发/);
+    expect(payloads[1]).not.toHaveProperty('tools');
+    expect(payloads[1]!.messages.at(-1)!.content).toBe(content);
+    const prompt = payloads[1]!.messages[0]!.content;
     for (const text of [
       '原来句子',
       '不同的内容',
@@ -2282,6 +2289,7 @@ describe('reflective HTTP boundary regressions', () => {
     expect(answer.webSources).toMatchObject([
       { url: 'https://example.org/page', marker: '[W1]' },
     ]);
+    expect(answer.webSearchQueries).toEqual([content.slice(0, 128)]);
     expect(
       frames(await (await request(path, input)).text()).at(-1)?.message,
     ).toEqual(answer);
@@ -2309,8 +2317,8 @@ describe('reflective HTTP boundary regressions', () => {
     ).toContain('event: done');
     expect(queries).toHaveLength(1);
     expect(vectors).toHaveLength(before);
-    expect(payloads).toHaveLength(2);
-    expect(JSON.stringify(payloads[1])).not.toMatch(
+    expect(payloads).toHaveLength(3);
+    expect(JSON.stringify(payloads[2])).not.toMatch(
       /上次回答|私密|个人想法|网页摘要|不同的内容|原来句子/,
     );
     db.exec(
@@ -3194,6 +3202,497 @@ describe('reflective HTTP boundary regressions', () => {
       (await request(`/v1/chat/threads/${thread.id}`, undefined, 'DELETE'))
         .status,
     ).toBe(404);
+  });
+
+  it('generates 1-2 web search queries via fast tier, deduplicates parallel results, emits SSE web_search, persists metadata and keeps book/note retrieval on original question', async () => {
+    const context = await fixture(0);
+    const { request, db, reopen } = context;
+    const llmPayloads: Array<{
+      model: string;
+      tools?: unknown;
+      messages: Array<{ role: string; content: string }>;
+    }> = [];
+    const searchQueries: string[] = [];
+    const embeddingInputs: string[] = [];
+    let inflightSearches = 0;
+    let maxParallelSearches = 0;
+    let releaseFirstSearch: (() => void) | undefined;
+    const bothInFlight = new Promise<void>((resolve) => {
+      releaseFirstSearch = resolve;
+    });
+
+    const longQuery = '比较一 ' + '超'.repeat(140);
+    const expectedQuery1 = Array.from(longQuery).slice(0, 128).join('');
+    const expectedQuery2 = '认知革命 农业革命 差异';
+
+    const llmUpstream = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const payload = JSON.parse(Buffer.concat(chunks).toString()) as {
+        model: string;
+        tools?: unknown;
+        messages: Array<{ role: string; content: string }>;
+      };
+      llmPayloads.push(payload);
+      res.setHeader('content-type', 'text/event-stream');
+      const system = payload.messages[0]?.content ?? '';
+      if (system.includes('web-search-query')) {
+        const json = JSON.stringify({
+          queries: [longQuery, expectedQuery2, '第三条应被丢弃'],
+        });
+        res.end(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: json } }], usage: { prompt_tokens: 12, completion_tokens: 8 } })}\n\n${doneFrame}`,
+        );
+        return;
+      }
+      res.end(
+        textFrame.replace('听见了。', '综合来源 [W1] [W2] [W3] [W4]。') +
+          doneFrame,
+      );
+    });
+    upstreams.push(llmUpstream);
+    await new Promise<void>((resolve) =>
+      llmUpstream.listen(0, '127.0.0.1', resolve),
+    );
+    const llmBaseUrl = `http://127.0.0.1:${(llmUpstream.address() as AddressInfo).port}/v1`;
+
+    const searchUpstream = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString()) as {
+        query?: string;
+        input?: string;
+      };
+      res.setHeader('content-type', 'application/json');
+      if (req.url === '/v1/embeddings') {
+        embeddingInputs.push(body.input ?? '');
+        res.end(JSON.stringify({ data: [{ embedding: Array(64).fill(1) }] }));
+        return;
+      }
+      const query = body.query ?? '';
+      searchQueries.push(query);
+      inflightSearches += 1;
+      maxParallelSearches = Math.max(maxParallelSearches, inflightSearches);
+      if (inflightSearches === 2) releaseFirstSearch?.();
+      else
+        await Promise.race([
+          bothInFlight,
+          new Promise((r) => setTimeout(r, 400)),
+        ]);
+      inflightSearches -= 1;
+      if (query === expectedQuery1) {
+        res.end(
+          JSON.stringify({
+            results: [
+              {
+                title: '结果一',
+                url: 'https://example.org/shared/?b=2&a=1#section',
+                snippet: '共享摘要一',
+              },
+              {
+                title: '结果二',
+                url: 'https://example.org/only-q1',
+                snippet: '仅来自词一',
+              },
+              {
+                title: '结果三',
+                url: 'https://example.org/q1-extra',
+                snippet: '词一额外结果',
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          results: [
+            {
+              title: '重复规范URL',
+              url: 'https://EXAMPLE.ORG/shared?a=1&b=2',
+              snippet: '应被去重',
+            },
+            {
+              title: '结果四',
+              url: 'https://example.org/only-q2',
+              snippet: '仅来自词二',
+            },
+            {
+              title: '结果五',
+              url: 'https://example.org/q2-extra',
+              snippet: '词二额外结果',
+            },
+          ],
+        }),
+      );
+    });
+    upstreams.push(searchUpstream);
+    await new Promise<void>((resolve) =>
+      searchUpstream.listen(0, '127.0.0.1', resolve),
+    );
+    const searchBaseUrl = `http://127.0.0.1:${(searchUpstream.address() as AddressInfo).port}`;
+
+    expect(
+      (
+        await request('/v1/providers', {
+          id: 'multi',
+          displayName: 'Multi Tier',
+          defaultProtocol: 'openai-chat',
+          baseUrl: llmBaseUrl,
+          apiKey: 'multi-tier-test-key-high-entropy-123456789',
+        })
+      ).status,
+    ).toBe(201);
+    const fastCreated = await request('/v1/models', {
+      providerId: 'multi',
+      modelId: 'fast-model',
+      tier: 'fast',
+      contextWindow: 32000,
+      maxOutput: 4096,
+      reasoningLevels: ['low'],
+    });
+    expect(fastCreated.status).toBe(201);
+    const fastModelId = (
+      (await fastCreated.json()) as { model: { id: string } }
+    ).model.id;
+    const standardCreated = await request('/v1/models', {
+      providerId: 'multi',
+      modelId: 'chat-model',
+      tier: 'standard',
+      contextWindow: 32000,
+      maxOutput: 4096,
+      reasoningLevels: ['low'],
+    });
+    expect(standardCreated.status).toBe(201);
+    const standardModelId = (
+      (await standardCreated.json()) as { model: { id: string } }
+    ).model.id;
+    expect(
+      (
+        await request(
+          '/v1/models/routing-defaults',
+          {
+            slots: [
+              { tier: 'fast', catalogModelId: fastModelId },
+              { tier: 'standard', catalogModelId: standardModelId },
+            ],
+          },
+          'PUT',
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await request(
+          '/v1/settings/embedding',
+          {
+            preset: 'custom',
+            baseUrl: `${searchBaseUrl}/v1`,
+            modelId: 'vector',
+            dimensions: 64,
+            apiKey: randomUUID(),
+            enabled: true,
+            isLocal: false,
+          },
+          'PATCH',
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await request('/v1/settings/web-search', {
+          preset: 'deepseek-search',
+          baseUrl: searchBaseUrl,
+          apiKey: randomUUID(),
+          enabled: true,
+          isDefault: true,
+        })
+      ).status,
+    ).toBe(201);
+
+    const thread = await freeThread(request, 'book');
+    db.prepare(
+      `UPDATE chat_threads SET selection_context_json=? WHERE id=?`,
+    ).run(
+      JSON.stringify({ content: '选段中的核心论证', physicalPage: 1 }),
+      thread.id,
+    );
+    // Insert a legacy assistant message without webSearchQueries to verify backward compatibility
+    db.prepare(
+      `INSERT INTO chat_messages (id,thread_id,role,content,citations_json,jump_cards_json,web_sources_json,model_meta_json,created_at)
+       VALUES ('legacy-u',?,'user','之前的问题','[]','[]','[]',NULL,'2026-12-14T11:59:00.000Z'),
+              ('legacy-a',?,'assistant','之前的回答','[]','[]','[]',?,'2026-12-14T11:59:01.000Z')`,
+    ).run(
+      thread.id,
+      thread.id,
+      JSON.stringify({
+        sources: { bookIds: ['book'], noteIds: [], noteBookIds: [] },
+      }),
+    );
+
+    const question = '这两个观点和当前选段有什么区别？';
+    const res = await request(`/v1/chat/threads/${thread.id}/messages`, {
+      requestId: 'ai-web-search-1',
+      content: question,
+      physicalPage: 1,
+      scope: 'book',
+      useWebSearch: true,
+    });
+    expect(res.status).toBe(200);
+    const events = frames(await res.text());
+    const webSearchIndex = events.findIndex(
+      (event) => event.type === 'web_search',
+    );
+    const textIndex = events.findIndex((event) => event.type === 'text_delta');
+    expect(webSearchIndex).toBeGreaterThanOrEqual(0);
+    expect(textIndex).toBeGreaterThan(webSearchIndex);
+    expect(events[webSearchIndex]).toEqual({
+      type: 'web_search',
+      queries: [expectedQuery1, expectedQuery2],
+    });
+    const done = events.at(-1);
+    expect(done?.type).toBe('done');
+    expect(done?.message?.webSearchQueries).toEqual([
+      expectedQuery1,
+      expectedQuery2,
+    ]);
+    // Verify fast tier used for query generation, standard tier for main chat, tool_call = 0
+    expect(llmPayloads).toHaveLength(2);
+    expect(llmPayloads[0]?.model).toBe('fast-model');
+    expect(llmPayloads[0]).not.toHaveProperty('tools');
+    expect(llmPayloads[1]?.model).toBe('chat-model');
+    expect(llmPayloads[1]).not.toHaveProperty('tools');
+    const queryGenUserText = llmPayloads[0]?.messages.at(-1)?.content ?? '';
+    expect(queryGenUserText).toContain('合成体悟书');
+    expect(queryGenUserText).toContain('第一章');
+    expect(queryGenUserText).toContain('选段中的核心论证');
+    expect(queryGenUserText).toContain('之前的问题');
+    // Parallel execution + deduplication + 4-result cap
+    expect(maxParallelSearches).toBe(2);
+    expect(searchQueries.sort()).toEqual(
+      [expectedQuery1, expectedQuery2].sort(),
+    );
+    expect(done?.message?.webSources).toHaveLength(4);
+    expect(done?.message?.webSources.map((item) => item.marker)).toEqual([
+      '[W1]',
+      '[W2]',
+      '[W3]',
+      '[W4]',
+    ]);
+    expect(
+      done?.message?.webSources.filter((item) => item.title === '重复规范URL'),
+    ).toHaveLength(0);
+    expect(
+      done?.message?.webSources.some(
+        (item) => item.url === 'https://example.org/only-q2',
+      ),
+    ).toBe(true);
+    // Book retrieval stayed on original question
+    expect(embeddingInputs).toContain(question);
+    expect(embeddingInputs).not.toContain(expectedQuery2);
+
+    // Persisted on thread reload and across server restart, while legacy message omits webSearchQueries
+    await reopen();
+    const reloaded = (await (
+      await request(`/v1/chat/threads/${thread.id}`)
+    ).json()) as { messages: ChatMessageRecord[] };
+    const legacy = reloaded.messages.find((item) => item.id === 'legacy-a');
+    expect(legacy?.webSearchQueries).toBeUndefined();
+    const persisted = reloaded.messages.at(-1);
+    expect(persisted?.webSearchQueries).toEqual([
+      expectedQuery1,
+      expectedQuery2,
+    ]);
+  });
+
+  it('falls back from unavailable fast tier to current session model, falls back to truncated question on query-gen failure, and enforces A12 isolation', async () => {
+    let queryGenBehavior: 'ok' | 'error' | 'invalid-json' = 'ok';
+    const llmPayloads: Array<{
+      model: string;
+      tools?: unknown;
+      messages: Array<{ role: string; content: string }>;
+    }> = [];
+    const searchQueries: string[] = [];
+
+    const context = await fixture(0);
+    const { request, db } = context;
+
+    const llmUpstream = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const payload = JSON.parse(Buffer.concat(chunks).toString()) as {
+        model: string;
+        tools?: unknown;
+        messages: Array<{ role: string; content: string }>;
+      };
+      llmPayloads.push(payload);
+      const system = payload.messages[0]?.content ?? '';
+      if (system.includes('web-search-query')) {
+        if (queryGenBehavior === 'error') {
+          res.writeHead(502).end('upstream query gen error');
+          return;
+        }
+        res.setHeader('content-type', 'text/event-stream');
+        const content =
+          queryGenBehavior === 'invalid-json'
+            ? 'not valid json at all'
+            : JSON.stringify({ queries: ['会话回退精准检索词'] });
+        res.end(
+          `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n${doneFrame}`,
+        );
+        return;
+      }
+      res.setHeader('content-type', 'text/event-stream');
+      res.end(textFrame.replace('听见了。', '基于网页回答 [W1]。') + doneFrame);
+    });
+    upstreams.push(llmUpstream);
+    await new Promise<void>((resolve) =>
+      llmUpstream.listen(0, '127.0.0.1', resolve),
+    );
+    const llmBaseUrl = `http://127.0.0.1:${(llmUpstream.address() as AddressInfo).port}/v1`;
+
+    const searchUpstream = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString()) as {
+        query: string;
+      };
+      searchQueries.push(body.query);
+      res.setHeader('content-type', 'application/json');
+      res.end(
+        JSON.stringify({
+          results: [
+            {
+              title: '回退搜索结果',
+              url: 'https://example.org/fallback',
+              snippet: '摘要',
+            },
+          ],
+        }),
+      );
+    });
+    upstreams.push(searchUpstream);
+    await new Promise<void>((resolve) =>
+      searchUpstream.listen(0, '127.0.0.1', resolve),
+    );
+    const searchBaseUrl = `http://127.0.0.1:${(searchUpstream.address() as AddressInfo).port}`;
+
+    // Register ONLY a standard-tier model (no fast-tier model available)
+    expect(
+      (
+        await request('/v1/providers', {
+          id: 'std-only',
+          displayName: 'Standard Only',
+          defaultProtocol: 'openai-chat',
+          baseUrl: llmBaseUrl,
+          apiKey: 'std-only-test-key-high-entropy-123456789',
+        })
+      ).status,
+    ).toBe(201);
+    expect(
+      (
+        await request('/v1/models', {
+          providerId: 'std-only',
+          modelId: 'session-model',
+          tier: 'standard',
+          contextWindow: 32000,
+          maxOutput: 4096,
+          reasoningLevels: ['low'],
+        })
+      ).status,
+    ).toBe(201);
+    expect(
+      (
+        await request('/v1/settings/web-search', {
+          preset: 'deepseek-search',
+          baseUrl: searchBaseUrl,
+          apiKey: randomUUID(),
+          enabled: true,
+          isDefault: true,
+        })
+      ).status,
+    ).toBe(201);
+
+    // 1. Unauthorized book: fast unavailable -> falls back to session-model, and A12 isolates unauthorized book metadata/selection
+    db.exec(`INSERT INTO books (id,file_hash,title,original_filename,file_size_bytes,original_pdf_path,reading_mode,allow_outbound_content,page_count,import_status,created_at,updated_at)
+      SELECT 'secret-book','secret-hash','机密书名不可外发',original_filename,file_size_bytes,original_pdf_path,reading_mode,0,page_count,import_status,created_at,updated_at FROM books WHERE id='book';
+      INSERT INTO book_chapters (id,book_id,chapter_index,title,level,start_physical_page,end_physical_page,start_printed_page,end_printed_page,source,confidence,created_at)
+      VALUES ('secret-ch','secret-book',0,'机密章节标题',1,1,1,'1','1','outline',1,'now');
+      INSERT INTO book_pages (book_id,physical_page,layer_type,printed_page,canonical_text,paragraphs_json,has_native_text,char_count,height,extracted_at)
+      VALUES ('secret-book',1,'native','1','机密正文内容不可外发','[]',1,10,850,'now');`);
+
+    const secretThread = await freeThread(request, 'secret-book');
+    db.prepare(
+      `UPDATE chat_threads SET selection_context_json=? WHERE id=?`,
+    ).run(
+      JSON.stringify({ content: '机密选段不可外发', physicalPage: 1 }),
+      secretThread.id,
+    );
+
+    const res1 = await request(`/v1/chat/threads/${secretThread.id}/messages`, {
+      requestId: 'fallback-session-a12',
+      content: '现代认知心理学如何评价工作记忆容量？',
+      model: 'session-model',
+      physicalPage: 1,
+      scope: 'book',
+      useWebSearch: true,
+    });
+    expect(res1.status).toBe(200);
+    const events1 = frames(await res1.text());
+    expect(events1.find((e) => e.type === 'web_search')).toEqual({
+      type: 'web_search',
+      queries: ['会话回退精准检索词'],
+    });
+    expect(events1.at(-1)?.message?.webSearchQueries).toEqual([
+      '会话回退精准检索词',
+    ]);
+    expect(searchQueries).toEqual(['会话回退精准检索词']);
+    expect(llmPayloads[0]?.model).toBe('session-model');
+    expect(llmPayloads[0]).not.toHaveProperty('tools');
+    expect(JSON.stringify(llmPayloads[0])).not.toMatch(
+      /机密书名不可外发|机密章节标题|机密正文内容不可外发|机密选段不可外发/,
+    );
+
+    // 2. Query-gen model returns 502 error -> silently falls back to truncated original question (<= 128 code points)
+    queryGenBehavior = 'error';
+    const veryLongQuestion = '长问题前缀😀' + '字'.repeat(160);
+    const expectedTruncated = Array.from(veryLongQuestion)
+      .slice(0, 128)
+      .join('');
+    const res2 = await request(`/v1/chat/threads/${secretThread.id}/messages`, {
+      requestId: 'fallback-on-error',
+      content: veryLongQuestion,
+      model: 'session-model',
+      useWebSearch: true,
+    });
+    expect(res2.status).toBe(200);
+    const events2 = frames(await res2.text());
+    expect(events2.find((e) => e.type === 'web_search')).toEqual({
+      type: 'web_search',
+      queries: [expectedTruncated],
+    });
+    expect(events2.at(-1)?.type).toBe('done');
+    expect(events2.at(-1)?.message?.webSearchQueries).toEqual([
+      expectedTruncated,
+    ]);
+    expect(searchQueries.at(-1)).toBe(expectedTruncated);
+
+    // 3. Query-gen model returns invalid JSON -> silently falls back to truncated original question
+    queryGenBehavior = 'invalid-json';
+    const res3 = await request(`/v1/chat/threads/${secretThread.id}/messages`, {
+      requestId: 'fallback-on-bad-json',
+      content: '短问题兜底',
+      model: 'session-model',
+      useWebSearch: true,
+    });
+    expect(res3.status).toBe(200);
+    const events3 = frames(await res3.text());
+    expect(events3.find((e) => e.type === 'web_search')).toEqual({
+      type: 'web_search',
+      queries: ['短问题兜底'],
+    });
+    expect(events3.at(-1)?.type).toBe('done');
+    expect(events3.at(-1)?.message?.webSearchQueries).toEqual(['短问题兜底']);
   });
 });
 

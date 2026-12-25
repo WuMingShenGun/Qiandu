@@ -32,13 +32,21 @@ export function DialogueMessageList({
   children: ReactNode;
 }) {
   const list = useRef<HTMLDivElement>(null);
-  const { messages, partial, partialThought, pending, busy, empty } = dialogue;
+  const {
+    messages,
+    partial,
+    partialThought,
+    searchingQueries,
+    pending,
+    busy,
+    empty,
+  } = dialogue;
   useLayoutEffect(() => {
     const scroller = list.current?.closest<HTMLElement>(
       '[data-dialogue-scroll]',
     );
     if (scroller) scroller.scrollTop = scroller.scrollHeight;
-  }, [messages, partial, partialThought, pending]);
+  }, [messages, partial, partialThought, searchingQueries, pending]);
   return (
     <div
       ref={list}
@@ -83,7 +91,11 @@ export function DialogueMessageList({
           role="status"
           className="animate-pulse text-xs text-[var(--qiandu-muted)]"
         >
-          {busy === 'sending' ? '正在思考…' : '正在打开对话…'}
+          {busy === 'sending'
+            ? searchingQueries.length > 0
+              ? `正在检索：${searchingQueries.join(' / ')}`
+              : '正在思考…'
+            : '正在打开对话…'}
         </p>
       )}
     </div>

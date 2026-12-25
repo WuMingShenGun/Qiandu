@@ -65,7 +65,7 @@ function SearchOptions({ dialogue }: { dialogue: Dialogue }) {
             sub?.semanticSearch.available ? '全文与语义检索' : '全文检索',
             noteReason,
             webReason,
-            dialogue.web && '问题前 128 字将发送给搜索源',
+            dialogue.web && '将由 AI 根据问题生成搜索词发送给搜索源',
           ]
             .filter(Boolean)
             .join(' · ')}

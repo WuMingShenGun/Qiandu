@@ -67,6 +67,9 @@ export function useDialogue(
   const [draft, setDraft] = useState('');
   const [partial, setPartial] = useState('');
   const [partialThought, setPartialThought] = useState('');
+  const [searchingQueries, setSearchingQueries] = useState<readonly string[]>(
+    [],
+  );
   const [pending, setPending] = useState<SendChatMessageRequest>();
   const [destination, setDestination] = useState<Destination>(initial);
   const [optionsEdited, setOptionsEdited] = useState(false);
@@ -142,6 +145,7 @@ export function useDialogue(
     setDraft('');
     setPartial('');
     setPartialThought('');
+    setSearchingQueries([]);
     setPending(undefined);
     setError('');
     setEmpty('');
@@ -192,6 +196,7 @@ export function useDialogue(
     setError('已停止生成');
     setPartial('');
     setPartialThought('');
+    setSearchingQueries([]);
   }
   async function execute(
     input: SendChatMessageRequest,
@@ -203,6 +208,7 @@ export function useDialogue(
     setOptionsEdited(false);
     setPartial('');
     setPartialThought('');
+    setSearchingQueries([]);
     let conversation = thread;
     if (!conversation && !selected) {
       conversation = (
@@ -222,12 +228,18 @@ export function useDialogue(
     let completedId = '';
     const onEvent = (event: ChatStreamEvent) => {
       if (signal.aborted) return;
-      if (event.type === 'thought_delta')
+      if (event.type === 'web_search') setSearchingQueries(event.queries);
+      else if (event.type === 'thought_delta') {
+        setSearchingQueries([]);
         setPartialThought((previous) => previous + event.text);
-      else if (event.type === 'text_delta')
+      } else if (event.type === 'text_delta') {
+        setSearchingQueries([]);
         setPartial((previous) => previous + event.text);
-      else if (event.type === 'done') completedId = event.message.threadId;
-      else setError(event.type === 'error' ? event.message : '已停止生成');
+      } else if (event.type === 'done') completedId = event.message.threadId;
+      else {
+        setSearchingQueries([]);
+        setError(event.type === 'error' ? event.message : '已停止生成');
+      }
     };
     const selectionTarget = selectionBookId ?? bookId;
     if (selected && selectionTarget)
@@ -240,7 +252,10 @@ export function useDialogue(
     else if (conversation)
       await chatClient.sendMessage(conversation.id, input, onEvent, signal);
     signal.throwIfAborted();
-    if (!completedId) return;
+    if (!completedId) {
+      setSearchingQueries([]);
+      return;
+    }
     const result = await chatClient.getThread(completedId, signal);
     signal.throwIfAborted();
     remember(result.thread);
@@ -248,6 +263,7 @@ export function useDialogue(
     setPending(undefined);
     setPartial('');
     setPartialThought('');
+    setSearchingQueries([]);
   }
   function send(retry = false) {
     const selected = kind === 'selection_query' ? selection : undefined;
@@ -296,6 +312,7 @@ export function useDialogue(
     setMessages(history.messages);
     setPartial('');
     setPartialThought('');
+    setSearchingQueries([]);
     const last = history.messages.at(-1);
     const options = last?.requestOptions;
     const choiceId = last?.modelMeta?.catalogModelId ?? options?.model;
@@ -464,6 +481,7 @@ export function useDialogue(
       setBusy(null);
       setPartial('');
       setPartialThought('');
+      setSearchingQueries([]);
       setPending(undefined);
       setError('');
     }
@@ -587,6 +605,7 @@ export function useDialogue(
     setDraft,
     partial,
     partialThought,
+    searchingQueries,
     pending,
     busy,
     error,

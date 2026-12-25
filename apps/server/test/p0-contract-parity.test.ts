@@ -1182,6 +1182,11 @@ function assertEndpointContracts(markdown: string) {
         entry.success,
         `${key} thought_delta streaming contract`,
       ).toContain('`thought_delta`');
+      if (key === 'POST /v1/chat/threads/:param/messages') {
+        expect(entry.success, `${key} web_search streaming contract`).toContain(
+          '`web_search`',
+        );
+      }
     }
     const errors = expectedErrors(contract.errors);
     const documented = errorTokens(entry.errors);
