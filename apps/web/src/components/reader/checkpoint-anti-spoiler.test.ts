@@ -372,6 +372,75 @@ describe('pre-reading anti-spoiler', () => {
     expect(html).not.toContain(evidenceQuote);
     expect(html).not.toContain('定位原文');
   });
+
+  it('renders independent submit buttons per unanswered question and hides skip after any submission', () => {
+    const twoQuestions = (firstAnswer?: string, secondAnswer?: string) => [
+      {
+        questionId: 'warm-1',
+        stem: '怎样记得更牢？',
+        coverageObjectIds: ['o1'],
+        evidenceAnchors: [anchor],
+        existingAnswer: firstAnswer,
+      },
+      {
+        questionId: 'warm-2',
+        stem: '为什么间隔有效？',
+        coverageObjectIds: ['o1'],
+        evidenceAnchors: [anchor],
+        existingAnswer: secondAnswer,
+      },
+    ];
+    const base = preReadingLearning('not_started');
+
+    const freshHtml = renderToStaticMarkup(
+      createElement(PreReadingPanel, {
+        learning: {
+          ...base,
+          state: { ...base.state!, questions: twoQuestions() },
+        },
+      }),
+    );
+    expect(freshHtml.match(/提交猜测/g)).toHaveLength(2);
+    expect(freshHtml).toContain('>跳过<');
+
+    const partialHtml = renderToStaticMarkup(
+      createElement(PreReadingPanel, {
+        learning: {
+          ...base,
+          state: {
+            ...base.state!,
+            preReadingStatus: 'completed',
+            questions: twoQuestions('第一题猜测'),
+          },
+          draft: { guesses: { 'warm-2': '第二题草稿' } },
+        },
+      }),
+    );
+    expect(partialHtml).toContain('我的猜测');
+    expect(partialHtml).toContain('第一题猜测');
+    expect(partialHtml).not.toContain('aria-label="预问 1"');
+    expect(partialHtml).toContain('aria-label="预问 2"');
+    expect(partialHtml).toContain('第二题草稿');
+    expect(partialHtml.match(/提交猜测/g)).toHaveLength(1);
+    expect(partialHtml).not.toContain('>跳过<');
+    expect(partialHtml).not.toContain(evidenceQuote);
+
+    const skippedHtml = renderToStaticMarkup(
+      createElement(PreReadingPanel, {
+        learning: {
+          ...base,
+          state: {
+            ...base.state!,
+            preReadingStatus: 'skipped',
+            questions: twoQuestions(),
+          },
+        },
+      }),
+    );
+    expect(skippedHtml).toContain('已跳过读前，仍可补答。');
+    expect(skippedHtml.match(/提交猜测/g)).toHaveLength(2);
+    expect(skippedHtml).not.toContain('>跳过<');
+  });
 });
 
 const postSelector = resolveModelSelector({
