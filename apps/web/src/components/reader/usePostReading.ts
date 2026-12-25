@@ -16,6 +16,7 @@ import {
 } from '../shared/model-defaults.ts';
 import { checkpointError, type Adjustments } from './checkpoint-ui-state.ts';
 import { pendingRecallRecoveryId } from './post-reading-ui-state.ts';
+import { resolvePostViewValidation } from './reader-sidebar-storage.ts';
 import {
   type ChapterCheckpoints,
   useModelChoice,
@@ -96,6 +97,27 @@ export function usePostReading(
       ? loaded
       : null;
   const time = { tzOffset: -new Date().getTimezoneOffset() };
+  const validatePostView = useEffectEvent((next: PostReadingStateResponse) => {
+    if (postView?.chapterId !== next.chapterId) return;
+    const summary = next.consolidation;
+    const evaluated = summary?.objects.some((object) => object.lastVerdict);
+    const hasConsolidation = !!(summary?.completedMode || evaluated);
+    const hasPost = !!(next.prepared || next.mode || items.length > 0);
+    const action = resolvePostViewValidation({
+      stage: postView.stage,
+      hasConsolidation,
+      hasPost,
+      checkpointsLoading,
+    });
+    if (action === 'post_reading') {
+      setPostView(
+        { chapterId: next.chapterId, stage: 'post_reading' },
+        { persist: false },
+      );
+    } else if (action === 'clear') {
+      setPostView(null, { persist: false });
+    }
+  });
   const recover = useEffectEvent((next: PostReadingStateResponse) => {
     const eventId = pendingRecallRecoveryId(progress, next);
     if (eventId && !openedEvents.current.has(eventId)) {
@@ -106,28 +128,13 @@ export function usePostReading(
       onRecover();
       return;
     }
-    if (postView?.chapterId !== next.chapterId) return;
-    const summary = next.consolidation;
-    const evaluated = summary?.objects.some((object) => object.lastVerdict);
-    const hasConsolidation = !!(summary?.completedMode || evaluated);
-    const hasPost = !!(next.prepared || next.mode || items.length > 0);
-    if (postView.stage === 'consolidation' && !hasConsolidation) {
-      if (hasPost || checkpointsLoading) {
-        setPostView(
-          { chapterId: next.chapterId, stage: 'post_reading' },
-          { persist: false },
-        );
-      } else {
-        setPostView(null, { persist: false });
-      }
-    } else if (
-      postView.stage === 'post_reading' &&
-      !checkpointsLoading &&
-      !hasPost
-    ) {
-      setPostView(null, { persist: false });
-    }
+    validatePostView(next);
   });
+  useEffect(() => {
+    if (!state || checkpointsLoading || postView?.chapterId !== state.chapterId)
+      return;
+    validatePostView(state);
+  }, [state, checkpointsLoading, postView?.chapterId, postView?.stage]);
   useEffect(() => {
     if (!chapterId) return;
     const requestedChapter = chapterId;

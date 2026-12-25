@@ -28,6 +28,8 @@ import {
   MAX_DRAWER_HEIGHT_DVH,
   MIN_DESKTOP_WIDTH,
   MIN_DRAWER_HEIGHT_DVH,
+  clampDesktopWidth,
+  clampDrawerHeight,
   computeKeyboardSidebarResize,
   readDesktopWidth,
   readDrawerHeight,
@@ -274,17 +276,12 @@ export function ReaderSidebar({
     if (isNarrow) {
       const deltaPx = drag.startCoord - event.clientY;
       const deltaDvh = (deltaPx / Math.max(1, window.innerHeight)) * 100;
-      const next = writeDrawerHeight(drag.startSize + deltaDvh);
+      const next = clampDrawerHeight(drag.startSize + deltaDvh);
       drag.lastSize = next;
       setDrawerHeightDvh(next);
     } else {
       const deltaPx = drag.startCoord - event.clientX;
-      const next = writeDesktopWidth(
-        Math.min(
-          MAX_DESKTOP_WIDTH,
-          Math.max(MIN_DESKTOP_WIDTH, Math.round(drag.startSize + deltaPx)),
-        ),
-      );
+      const next = clampDesktopWidth(drag.startSize + deltaPx);
       drag.lastSize = next;
       setDesktopWidth(next);
     }

@@ -701,8 +701,41 @@ it('reclaims only answered guesses and preserves guesses even after a prior skip
     ],
   });
 
-  // Even if chapter state is marked skipped, non-empty answers must still be reclaimed.
-  await request(pre, { requestId: 'skip-after', action: 'skip' });
+  // Skipping after at least one question has been answered must be rejected with 409.
+  const skipAfter = await request<{ error: { code: string } }>(
+    pre,
+    { requestId: 'skip-after', action: 'skip' },
+    409,
+  );
+  expect(skipAfter.error.code).toBe('SUBMISSION_CONFLICT');
+  expect((await state()).reclaim).toMatchObject({
+    hasPreReadingGuesses: true,
+    guesses: [
+      {
+        questionId: 'four',
+        answerText: 'Backfilled guess',
+        evidenceAnchors: [anchor],
+      },
+    ],
+  });
+
+  // Even if legacy persisted chapter state is marked skipped, non-empty answers must still be reclaimed.
+  const rawProgress = db
+    .prepare(
+      "SELECT chapter_states_json FROM reading_progress WHERE book_id='book'",
+    )
+    .get() as { chapter_states_json: string };
+  const parsedStates = JSON.parse(rawProgress.chapter_states_json) as Record<
+    string,
+    { preReadingStatus?: string }
+  >;
+  parsedStates.chapter = {
+    ...parsedStates.chapter,
+    preReadingStatus: 'skipped',
+  };
+  db.prepare(
+    "UPDATE reading_progress SET chapter_states_json=? WHERE book_id='book'",
+  ).run(JSON.stringify(parsedStates));
   expect((await state()).reclaim).toMatchObject({
     hasPreReadingGuesses: true,
     guesses: [

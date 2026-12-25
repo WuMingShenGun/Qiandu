@@ -105,7 +105,7 @@ await withSmokeServer('dialogue', async (server, url, resources) => {
   });
   const browser = await CdpBrowser.launch({ width: 1280, height: 800 });
   resources.defer(() => browser.close());
-  const helpers = `const one=selector=>document.querySelector(selector), all=selector=>[...document.querySelectorAll(selector)], drawer=one('[data-dialogue-host]'), has=text=>drawer?.innerText.includes(text), button=name=>all('button').find(el=>el.innerText.trim()===name && !el.disabled), label=name=>one('[aria-label="'+name+'"]');
+  const helpers = `const one=selector=>document.querySelector(selector), all=selector=>[...document.querySelectorAll(selector)], openSidebar=one('aside[aria-label="阅读侧栏"][data-state="open"]'), drawer=one('aside[aria-label="阅读侧栏"][data-state="open"] [data-dialogue-host]')||one('[data-dialogue-drawer]'), has=text=>drawer?.innerText.includes(text), button=name=>all('button').find(el=>el.innerText.trim()===name && !el.disabled), label=name=>one('[aria-label="'+name+'"]');
   function fill(node,value){Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node),'value').set.call(node,value);for(const name of ['input','change'])node.dispatchEvent(new Event(name,{bubbles:true}));}`;
   const evaluate = <Result = void>(code: string) =>
     browser.evaluate<Result>(`(()=>{${helpers}${code}})()`);
@@ -170,10 +170,15 @@ await withSmokeServer('dialogue', async (server, url, resources) => {
   await evaluate(`location.hash='#/books/${first}/read'`);
   await wait(`one('.textLayer span')?.innerText.includes('Active')`);
   await click(`label('展开阅读侧栏')`);
-  await wait(`label('阅读侧栏')`);
+  await wait(
+    `!!openSidebar && Math.abs(openSidebar.getBoundingClientRect().right - innerWidth) < 1`,
+  );
   await keys(true);
   await wait(
-    `drawer && label('阅读侧栏') && one('[data-sidebar-tab="dialogue"]').getAttribute('aria-pressed')==='true' && !one('[data-dialogue-drawer]') && label('检索范围')?.value==='book' && has('第 1 页')`,
+    `drawer && openSidebar && one('[data-sidebar-tab="dialogue"]').getAttribute('aria-pressed')==='true' && !one('[data-dialogue-drawer]') && label('检索范围')?.value==='book' && has('第 1 页')`,
+  );
+  await wait(
+    `Math.abs(openSidebar.getBoundingClientRect().right - innerWidth) < 1`,
   );
   const mouse = (type: string, x: number) =>
     browser.send('Input.dispatchMouseEvent', {
@@ -185,13 +190,13 @@ await withSmokeServer('dialogue', async (server, url, resources) => {
       clickCount: 1,
     });
   const resize = await evaluate<{ left: number; target: number }>(
-    `const left=label('阅读侧栏').getBoundingClientRect().left;return {left,target:left-(420-(innerWidth-left))}`,
+    `const left=openSidebar.getBoundingClientRect().left;return {left,target:left-(420-(innerWidth-left))}`,
   );
   await mouse('mousePressed', resize.left);
   await mouse('mouseMoved', resize.target);
   await mouse('mouseReleased', resize.target);
   await wait(
-    `Math.abs(label('阅读侧栏').getBoundingClientRect().width-420)<2 && all('[data-dialogue-host]').length===1 && all('[data-dialogue-drawer]').length===0`,
+    `Math.abs(openSidebar.getBoundingClientRect().width-420)<2 && all('[data-dialogue-host]').length===1 && all('[data-dialogue-drawer]').length===0`,
   );
   await click(`one('[data-sidebar-tab="notes"]')`);
   await wait(
@@ -199,7 +204,7 @@ await withSmokeServer('dialogue', async (server, url, resources) => {
   );
   await click(`one('[data-sidebar-reflective-dialogue]')`);
   await wait(
-    `has('My memory trace') && label('阅读侧栏') && one('[data-sidebar-tab="dialogue"]').getAttribute('aria-pressed')==='true' && !one('[data-dialogue-drawer]')`,
+    `has('My memory trace') && openSidebar && one('[data-sidebar-tab="dialogue"]').getAttribute('aria-pressed')==='true' && !one('[data-dialogue-drawer]')`,
   );
   await send('Only the reader said this');
   await wait(`has('缓存写入')`);
@@ -257,7 +262,7 @@ await withSmokeServer('dialogue', async (server, url, resources) => {
   await browser.setViewport(720, 900);
   await query();
   await wait(
-    `label('阅读侧栏')?.dataset.readerSidebarLayout==='bottom-drawer' && one('[data-sidebar-tab="dialogue"]').getAttribute('aria-pressed')==='true' && !!drawer && drawer.contains(document.activeElement) && !one('[data-dialogue-drawer]')`,
+    `openSidebar?.dataset.readerSidebarLayout==='bottom-drawer' && one('[data-sidebar-tab="dialogue"]').getAttribute('aria-pressed')==='true' && !!drawer && drawer.contains(document.activeElement) && !one('[data-dialogue-drawer]')`,
   );
   await click(`button('新对话')`);
   await wait(`label('对话输入') && !label('对话输入').disabled`);

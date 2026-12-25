@@ -11,6 +11,7 @@ import {
   readSidebarTab,
   resetSidebarPositionMemoryForTests,
   resolveInitialCompanionView,
+  resolvePostViewValidation,
   writeCompanionView,
   writeSidebarTab,
 } from './reader-sidebar-storage.ts';
@@ -277,6 +278,80 @@ describe('reader-sidebar-storage', () => {
       }),
     ).toEqual({
       selected: 'q2',
+      postViewStage: null,
+      openCompanion: false,
+      shouldPersist: null,
+    });
+  });
+
+  it('defers post-view fallback validation until checkpoints finish loading and clears stale post views', () => {
+    expect(
+      resolvePostViewValidation({
+        stage: 'post_reading',
+        hasConsolidation: false,
+        hasPost: false,
+        checkpointsLoading: true,
+      }),
+    ).toBe('defer');
+
+    expect(
+      resolvePostViewValidation({
+        stage: 'consolidation',
+        hasConsolidation: false,
+        hasPost: false,
+        checkpointsLoading: true,
+      }),
+    ).toBe('defer');
+
+    expect(
+      resolvePostViewValidation({
+        stage: 'post_reading',
+        hasConsolidation: false,
+        hasPost: false,
+        checkpointsLoading: false,
+      }),
+    ).toBe('clear');
+
+    expect(
+      resolvePostViewValidation({
+        stage: 'consolidation',
+        hasConsolidation: false,
+        hasPost: true,
+        checkpointsLoading: false,
+      }),
+    ).toBe('post_reading');
+
+    expect(
+      resolvePostViewValidation({
+        stage: 'consolidation',
+        hasConsolidation: false,
+        hasPost: false,
+        checkpointsLoading: false,
+      }),
+    ).toBe('clear');
+
+    expect(
+      resolvePostViewValidation({
+        stage: 'consolidation',
+        hasConsolidation: true,
+        hasPost: true,
+        checkpointsLoading: false,
+      }),
+    ).toBe('keep');
+
+    // Persisting pre_reading on dismiss prevents stale post_reading from resurrecting on reload.
+    const storage = createMemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    writeCompanionView('book-a', 'ch-1', { kind: 'post_reading' });
+    writeCompanionView('book-a', 'ch-1', { kind: 'pre_reading' });
+    expect(
+      resolveInitialCompanionView({
+        items: [],
+        openedEvents: new Set<string>(),
+        persisted: readCompanionView('book-a', 'ch-1'),
+      }),
+    ).toEqual({
+      selected: null,
       postViewStage: null,
       openCompanion: false,
       shouldPersist: null,

@@ -419,8 +419,16 @@ export function useDialogue(
       'opening',
       async (signal) => {
         resetConversation({ kind: 'free_chat' });
-        const history = await chatClient.getThread(threadId, signal);
+        const [history, capabilities] = await Promise.all([
+          chatClient.getThread(threadId, signal),
+          capabilitiesClient.getCapabilities({
+            bookId: readerBook,
+            force: true,
+            signal,
+          }),
+        ]);
         signal.throwIfAborted();
+        setCaps(capabilities);
         restoreHistory(history, models);
       },
       true,
@@ -436,13 +444,9 @@ export function useDialogue(
             ? await chatClient.getThread(next.threadId, signal)
             : undefined;
         signal.throwIfAborted();
-        let capabilities = caps;
-        let available = models;
-        if (!capabilities) {
-          const loaded = await loadBootstrap(signal, history?.thread.bookId);
-          capabilities = loaded.capabilities;
-          available = loaded.available;
-        }
+        const loaded = await loadBootstrap(signal, history?.thread.bookId);
+        const capabilities = loaded.capabilities;
+        const available = loaded.available;
         if (next.kind === 'reflective_dialogue') {
           const result = await chatClient.openReflectiveDialogue(
             next.bookId,

@@ -144,7 +144,7 @@ export function DialogueDrawerProvider({
       if (reader.current) {
         setRequest((previous) => ({
           target: next,
-          seq: next.kind === 'free_chat' ? previous.seq : previous.seq + 1,
+          seq: previous.seq + 1,
         }));
         reader.current.openDialogue();
         return;

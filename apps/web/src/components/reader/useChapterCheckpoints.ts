@@ -253,9 +253,11 @@ export function useChapterCheckpoints({
         if (options?.persist !== false) {
           writeCompanionView(bookId, view.chapterId, { kind: view.stage });
         }
+      } else if (chapterId && options?.persist !== false) {
+        writeCompanionView(bookId, chapterId, { kind: 'pre_reading' });
       }
     },
-    [bookId],
+    [bookId, chapterId],
   );
   const [failure, setFailure] = useState('');
   const [fallback, setFallback] = useState<{

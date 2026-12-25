@@ -72,10 +72,15 @@ export function cognitiveBrowser(browser: CdpBrowser) {
       vision: '视觉',
     })) {
       const selector = `[aria-label="${name}默认模型"]`;
+      const optionValue = 'model:' + catalogId;
       await wait(
-        `all('${selector} option').some(el=>el.value===${json('model:' + catalogId)}) && !one('${selector}').matches(':disabled')`,
+        `!!one('${selector}') && !one('${selector}').matches(':disabled')`,
       );
-      await fill(selector, 'model:' + catalogId);
+      await evaluate(`one('${selector}').click()`);
+      await wait(`!!one('[role="option"][data-value=${json(optionValue)}]')`);
+      await evaluate(
+        `one('[role="option"][data-value=${json(optionValue)}]').click()`,
+      );
       await wait(
         `(await api('models/routing-defaults')).slots.find(slot=>slot.tier==='${tier}').catalogModelId===${json(catalogId)}`,
       );

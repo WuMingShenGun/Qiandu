@@ -3694,6 +3694,204 @@ describe('reflective HTTP boundary regressions', () => {
     expect(events3.at(-1)?.type).toBe('done');
     expect(events3.at(-1)?.message?.webSearchQueries).toEqual(['短问题兜底']);
   });
+
+  it('returns 403 and makes zero web search requests when book outbound consent or allow_ai_read_notes is revoked during query generation', async () => {
+    const context = await fixture(0);
+    const { request, db } = context;
+    let searchCalls = 0;
+    let queryGenEntered: (() => void) | undefined;
+    let releaseQueryGen: (() => void) | undefined;
+    let waitForQueryGen = new Promise<void>((resolve) => {
+      queryGenEntered = resolve;
+    });
+    let holdQueryGen = new Promise<void>((resolve) => {
+      releaseQueryGen = resolve;
+    });
+    const resetBarrier = () => {
+      waitForQueryGen = new Promise<void>((resolve) => {
+        queryGenEntered = resolve;
+      });
+      holdQueryGen = new Promise<void>((resolve) => {
+        releaseQueryGen = resolve;
+      });
+    };
+
+    const llmUpstream = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const payload = JSON.parse(Buffer.concat(chunks).toString()) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      const system = payload.messages[0]?.content ?? '';
+      res.setHeader('content-type', 'text/event-stream');
+      if (system.includes('web-search-query')) {
+        queryGenEntered?.();
+        await holdQueryGen;
+        res.end(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify({ queries: ['不应发起的检索'] }) } }] })}\n\n${doneFrame}`,
+        );
+        return;
+      }
+      res.end(textFrame + doneFrame);
+    });
+    upstreams.push(llmUpstream);
+    await new Promise<void>((resolve) =>
+      llmUpstream.listen(0, '127.0.0.1', resolve),
+    );
+    const llmBaseUrl = `http://127.0.0.1:${(llmUpstream.address() as AddressInfo).port}/v1`;
+
+    const searchUpstream = createServer(async (req, res) => {
+      for await (const _chunk of req) {
+        // drain
+      }
+      res.setHeader('content-type', 'application/json');
+      if (req.url === '/v1/embeddings') {
+        res.end(JSON.stringify({ data: [{ embedding: Array(64).fill(1) }] }));
+        return;
+      }
+      searchCalls += 1;
+      res.end(
+        JSON.stringify({
+          results: [
+            {
+              title: '不应被调用',
+              url: 'https://example.org/should-not-happen',
+              snippet: 'blocked',
+            },
+          ],
+        }),
+      );
+    });
+    upstreams.push(searchUpstream);
+    await new Promise<void>((resolve) =>
+      searchUpstream.listen(0, '127.0.0.1', resolve),
+    );
+    const searchBaseUrl = `http://127.0.0.1:${(searchUpstream.address() as AddressInfo).port}`;
+
+    expect(
+      (
+        await request('/v1/providers', {
+          id: 'revoke-provider',
+          displayName: 'Revoke Test',
+          defaultProtocol: 'openai-chat',
+          baseUrl: llmBaseUrl,
+          apiKey: 'revoke-test-key-high-entropy-1234567890',
+        })
+      ).status,
+    ).toBe(201);
+    const fastCreated = await request('/v1/models', {
+      providerId: 'revoke-provider',
+      modelId: 'fast-model',
+      tier: 'fast',
+      contextWindow: 32000,
+      maxOutput: 4096,
+      reasoningLevels: ['low'],
+    });
+    expect(fastCreated.status).toBe(201);
+    const fastModelId = (
+      (await fastCreated.json()) as { model: { id: string } }
+    ).model.id;
+    const standardCreated = await request('/v1/models', {
+      providerId: 'revoke-provider',
+      modelId: 'chat-model',
+      tier: 'standard',
+      contextWindow: 32000,
+      maxOutput: 4096,
+      reasoningLevels: ['low'],
+    });
+    expect(standardCreated.status).toBe(201);
+    const standardModelId = (
+      (await standardCreated.json()) as { model: { id: string } }
+    ).model.id;
+    expect(
+      (
+        await request(
+          '/v1/models/routing-defaults',
+          {
+            slots: [
+              { tier: 'fast', catalogModelId: fastModelId },
+              { tier: 'standard', catalogModelId: standardModelId },
+            ],
+          },
+          'PUT',
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await request('/v1/settings/web-search', {
+          preset: 'deepseek-search',
+          baseUrl: searchBaseUrl,
+          apiKey: randomUUID(),
+          enabled: true,
+          isDefault: true,
+        })
+      ).status,
+    ).toBe(201);
+
+    // Case 1: revoke book outbound consent while query generation is in flight.
+    const bookThread = await freeThread(request, 'book');
+    const bookPending = request(`/v1/chat/threads/${bookThread.id}/messages`, {
+      requestId: 'revoke-book-in-flight',
+      content: '关于本书的联网问题',
+      physicalPage: 1,
+      scope: 'book',
+      useWebSearch: true,
+    });
+    await waitForQueryGen;
+    db.prepare(
+      "UPDATE books SET allow_outbound_content=0 WHERE id='book'",
+    ).run();
+    releaseQueryGen?.();
+    const bookRes = await bookPending;
+    expect(bookRes.status).toBe(403);
+    expect(searchCalls).toBe(0);
+
+    // Case 2: revoke allow_ai_read_notes while query generation is in flight on a thread with note history.
+    resetBarrier();
+    db.prepare(
+      "UPDATE books SET allow_outbound_content=1 WHERE id='book'",
+    ).run();
+    db.prepare(
+      'UPDATE runtime_settings SET allow_ai_read_notes=1 WHERE id=1',
+    ).run();
+    db.prepare(
+      `INSERT INTO notes (id,book_id,type,body,anchor_kind,chapter_id,created_at,updated_at)
+       VALUES ('hist-note','book','margin','历史笔记内容','chapter','chapter','now','now')`,
+    ).run();
+    const noteThread = await freeThread(request, 'book');
+    db.prepare(
+      `INSERT INTO chat_messages (id,thread_id,role,content,citations_json,jump_cards_json,web_sources_json,model_meta_json,created_at)
+       VALUES ('nu',?,'user','之前的问题','[]','[]','[]',NULL,'2026-12-14T11:59:00.000Z'),
+              ('na',?,'assistant','基于笔记的回答','[]','[]','[]',?,'2026-12-14T11:59:01.000Z')`,
+    ).run(
+      noteThread.id,
+      noteThread.id,
+      JSON.stringify({
+        sources: {
+          bookIds: [],
+          noteIds: ['hist-note'],
+          noteBookIds: ['book'],
+        },
+      }),
+    );
+    const notePending = request(`/v1/chat/threads/${noteThread.id}/messages`, {
+      requestId: 'revoke-notes-in-flight',
+      content: '关于笔记的联网问题',
+      physicalPage: 1,
+      scope: 'book',
+      useNoteSearch: true,
+      useWebSearch: true,
+    });
+    await waitForQueryGen;
+    db.prepare(
+      'UPDATE runtime_settings SET allow_ai_read_notes=0 WHERE id=1',
+    ).run();
+    releaseQueryGen?.();
+    const noteRes = await notePending;
+    expect(noteRes.status).toBe(403);
+    expect(searchCalls).toBe(0);
+  });
 });
 
 describe('reflective real ACP chat lifecycle', () => {

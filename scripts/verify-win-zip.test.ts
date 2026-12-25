@@ -11,6 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { PROMPT_REGISTRY } from '../apps/server/src/cognitive/prompt-registry.ts';
 import { REQUIRED_WEB_DIST_FILES } from './lib/build-artifacts-gate.ts';
 import {
   verifyWinPortableZip,
@@ -211,7 +212,7 @@ function verifyEntries(entries: readonly ZipWriteEntry[]): VerifyWinZipResult {
 
 describe('Windows portable zip completeness smoke verifier', () => {
   it('passes for a complete portable archive with a top-level folder', () => {
-    expect(promptFiles).toHaveLength(25);
+    expect(promptFiles).toHaveLength(PROMPT_REGISTRY.length);
     const result = verifyEntries(baseEntries());
     expect(result.ok).toBe(true);
     expect(result.violations).toEqual([]);

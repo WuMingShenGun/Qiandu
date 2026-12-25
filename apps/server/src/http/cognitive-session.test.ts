@@ -256,24 +256,25 @@ it('stores pure question snapshots and replays committed state without schedulin
   expect((await request(active)).session.stage).toBe('reading');
   await request(chapter, 'POST', { ...body, chapterGoal: 'changed' }, 409);
   const skip = { requestId: 'skip', action: 'skip', useBookGoal: true };
-  const skipped = await request<PreReadingStateResponse>(chapter, 'POST', skip);
-  expect(skipped).toMatchObject({
-    chapterGoal: null,
-    preReadingStatus: 'skipped',
-  });
-  expect(await request(chapter, 'POST', body)).toStrictEqual(skipped);
-  expect(await request(chapter)).toStrictEqual(skipped);
+  const skipError = await request<{ error: { code: string } }>(
+    chapter,
+    'POST',
+    skip,
+    409,
+  );
+  expect(skipError.error.code).toBe('SUBMISSION_CONFLICT');
+  expect(await request(chapter, 'POST', body)).toStrictEqual(receipt);
+  expect(await request(chapter)).toStrictEqual(receipt);
   const events = db
     .prepare('SELECT * FROM learning_events ORDER BY rowid')
     .all();
-  expect(events).toHaveLength(3);
+  expect(events).toHaveLength(2);
   expect(events[0]).toMatchObject({
     session_id: session.id,
     answer_text: '猜测一',
     local_day: '2026-01-01',
     tz_offset: 480,
   });
-  expect(events[2]?.answer_mode).toBe('skipped');
   for (const [index, event] of events.entries()) {
     const answer = answers[index];
     const snapshot: QuestionSnapshot = {
@@ -296,6 +297,28 @@ it('stores pure question snapshots and replays committed state without schedulin
   }
   for (const table of ['review_items', 'review_logs'])
     expect(db.prepare(`SELECT * FROM ${table}`).all()).toEqual([]);
+});
+
+it('allows skipping pre-reading when no question has been answered', async () => {
+  const { session } = await request(sessions, 'POST', {
+    stage: 'pre_reading',
+    chapterId: 'chapter',
+  });
+  const skipped = await request<PreReadingStateResponse>(chapter, 'POST', {
+    sessionId: session.id,
+    requestId: 'skip-unanswered',
+    action: 'skip',
+    useBookGoal: true,
+  });
+  expect(skipped).toMatchObject({
+    chapterGoal: null,
+    preReadingStatus: 'skipped',
+  });
+  expect((await request(active)).session.stage).toBe('reading');
+  const events = db
+    .prepare('SELECT answer_mode,state_write FROM learning_events')
+    .all();
+  expect(events).toEqual([{ answer_mode: 'skipped', state_write: 0 }]);
 });
 
 it('supports independent single-question submission, rejects overwrites, and allows submitting remaining questions', async () => {

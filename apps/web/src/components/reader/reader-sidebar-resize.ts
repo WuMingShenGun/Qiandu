@@ -1,3 +1,5 @@
+import { getStorage } from './browser-storage.ts';
+
 export const DEFAULT_DESKTOP_WIDTH = 344;
 export const MIN_DESKTOP_WIDTH = 280;
 export const MAX_DESKTOP_WIDTH = 480;
@@ -11,33 +13,25 @@ const DRAWER_KEYBOARD_RESIZE_STEP = 5;
 const DESKTOP_WIDTH_STORAGE_KEY = 'qiandu:reader-sidebar-width:v1';
 const DRAWER_HEIGHT_STORAGE_KEY = 'qiandu:reader-sidebar-drawer-height:v1';
 
-interface StorageLike {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-}
-
 let memoryDesktopWidth = DEFAULT_DESKTOP_WIDTH;
 let memoryDrawerHeight = DEFAULT_DRAWER_HEIGHT_DVH;
 let desktopWidthMemoryOnly = false;
 let drawerHeightMemoryOnly = false;
 
-function getStorage(): StorageLike | null {
-  try {
-    const candidate = (
-      globalThis as { readonly localStorage?: StorageLike | undefined }
-    ).localStorage;
-    return candidate &&
-      typeof candidate.getItem === 'function' &&
-      typeof candidate.setItem === 'function'
-      ? candidate
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
+}
+
+export function clampDesktopWidth(width: number): number {
+  return Number.isFinite(width)
+    ? clamp(Math.round(width), MIN_DESKTOP_WIDTH, MAX_DESKTOP_WIDTH)
+    : DEFAULT_DESKTOP_WIDTH;
+}
+
+export function clampDrawerHeight(height: number): number {
+  return Number.isFinite(height)
+    ? clamp(height, MIN_DRAWER_HEIGHT_DVH, MAX_DRAWER_HEIGHT_DVH)
+    : DEFAULT_DRAWER_HEIGHT_DVH;
 }
 
 function readBoundedNumber(options: {
@@ -88,9 +82,7 @@ export function readDesktopWidth(): number {
 }
 
 export function writeDesktopWidth(width: number): number {
-  const next = Number.isFinite(width)
-    ? clamp(Math.round(width), MIN_DESKTOP_WIDTH, MAX_DESKTOP_WIDTH)
-    : DEFAULT_DESKTOP_WIDTH;
+  const next = clampDesktopWidth(width);
   memoryDesktopWidth = next;
   const storage = getStorage();
   if (!storage) {
@@ -120,9 +112,7 @@ export function readDrawerHeight(): number {
 }
 
 export function writeDrawerHeight(height: number): number {
-  const next = Number.isFinite(height)
-    ? clamp(height, MIN_DRAWER_HEIGHT_DVH, MAX_DRAWER_HEIGHT_DVH)
-    : DEFAULT_DRAWER_HEIGHT_DVH;
+  const next = clampDrawerHeight(height);
   memoryDrawerHeight = next;
   const storage = getStorage();
   if (!storage) {

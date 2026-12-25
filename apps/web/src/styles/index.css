@@ -224,10 +224,6 @@
 
 [data-sidebar-font-size='md'] {
   --qiandu-sidebar-scale: 1;
-  --qiandu-motion-duration: 210ms;
-  --qiandu-motion-duration-fast: 180ms;
-  --qiandu-motion-duration-slow: 240ms;
-  --qiandu-motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 [data-sidebar-font-size='lg'] {
@@ -637,7 +633,7 @@ body,
 }
 
 .qiandu-reader-sidebar[data-reader-sidebar-layout='right-docked'][data-state='closed'] {
-  margin-right: calc(-1 * var(--reader-sidebar-width, 344px));
+  margin-right: calc(-1 * min(var(--reader-sidebar-width, 344px), 42vw));
   opacity: 0;
   visibility: hidden;
   pointer-events: none;

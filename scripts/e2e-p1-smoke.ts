@@ -56,7 +56,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
   } = cognitiveBrowser(browser);
   const openCompanion = async () => {
     await wait(
-      `one('[aria-label="阅读侧栏"]') || one('[aria-label="展开阅读侧栏"]')`,
+      `one('aside[aria-label="阅读侧栏"][data-state="open"]') || one('[aria-label="展开阅读侧栏"]')`,
     );
     await evaluate(`one('[aria-label="展开阅读侧栏"]')?.click()`);
     await press('伴读', `one('[aria-label="阅读侧栏内容"]')`);
@@ -106,22 +106,28 @@ await withSmokeServer('browser', async (server, url, resources) => {
   await wait(`one('[aria-label="管理模型 Loopback"]')`);
   await wait(`one('[aria-label="快速思考强度"]').value==='high'`);
   await wait(
-    `['快速','标准','深度','视觉'].every(name=>one('[aria-label="'+name+'默认模型"]').value===${json('model:' + catalogId)})`,
+    `['快速','标准','深度','视觉'].every(name=>one('[aria-label="'+name+'默认模型"]')?.dataset.value===${json('model:' + catalogId)})`,
   );
   await expandProvider(browser, 'Loopback');
   await press('已启用', 'modelRow');
   await wait(
-    `one('[aria-label="快速默认模型"]').selectedOptions[0].textContent.includes('不可用 ·')`,
+    `one('[aria-label="快速默认模型"]')?.textContent.includes('不可用 ·')`,
   );
-  await fill('[aria-label="快速默认模型"]', '');
+  await select('[aria-label="快速默认模型"]');
+  await wait(`!!one('[role="option"][data-value=""]')`);
+  await select('[role="option"][data-value=""]');
   await wait(
     `(await api('models/routing-defaults')).slots.find(slot=>slot.tier==='fast').catalogModelId===null`,
   );
   await press('已停用', 'modelRow');
   await wait(
-    `one('[aria-label="快速默认模型"] option[value="model:${catalogId}"]') && !one('[aria-label="快速默认模型"]').matches(':disabled')`,
+    `!!one('[aria-label="快速默认模型"]') && !one('[aria-label="快速默认模型"]').matches(':disabled')`,
   );
-  await fill('[aria-label="快速默认模型"]', 'model:' + catalogId);
+  await select('[aria-label="快速默认模型"]');
+  await wait(
+    `!!one('[role="option"][data-value=${json('model:' + catalogId)}]')`,
+  );
+  await select(`[role="option"][data-value=${json('model:' + catalogId)}]`);
   await wait(
     `(await api('models/routing-defaults')).slots.find(slot=>slot.tier==='fast').catalogModelId===${json(catalogId)}`,
   );
@@ -189,7 +195,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
     `!!one('[data-dialogue-host="sidebar"]') && !!one('[aria-label="阅读侧栏"]') && !one('[data-dialogue-drawer]') && one('[data-sidebar-tab="dialogue"]')?.getAttribute('aria-pressed') === 'true' && !!one('[aria-label="对话模型"]')`,
   );
   await wait(
-    `one('[aria-label="对话模型"]').selectedOptions[0].textContent === '默认 · Loopback · e2e-chat-model' && one('[aria-label="推理强度"]').selectedOptions[0].textContent === '推理 · 默认（中）' && !one('[aria-label="推理强度"]').matches(':disabled')`,
+    `one('[aria-label="对话模型"]').selectedOptions[0].textContent === 'e2e-chat-model（默认） · Loopback' && one('[aria-label="推理强度"]').selectedOptions[0].textContent === '推理 · 默认（中）' && !one('[aria-label="推理强度"]').matches(':disabled')`,
   );
   await wait(`(() => {
     const drawer = one('[data-dialogue-host="sidebar"]');
@@ -202,7 +208,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
   })()`);
   await select('[aria-label="关闭对话"]');
   await wait(
-    `!one('[data-dialogue-drawer]') && !one('[data-dialogue-host]') && !one('[aria-label="阅读侧栏"]')`,
+    `!one('[data-dialogue-drawer]') && !one('aside[aria-label="阅读侧栏"][data-state="open"]')`,
   );
   await openCompanion();
   await drawerButton('伴读', '收起阅读侧栏');
@@ -257,12 +263,12 @@ await withSmokeServer('browser', async (server, url, resources) => {
   await text('本簇检查点就绪');
   assert(
     await evaluate<boolean>(
-      `return !one('[role=dialog]') && !one('[aria-label="阅读侧栏"]')`,
+      `return !one('[role=dialog][data-state="open"]') && !one('aside[aria-label="阅读侧栏"][data-state="open"]')`,
     ),
   );
   await press('开始回顾');
   await wait(
-    `one('[aria-label="判定模型"]').selectedOptions[0].textContent === '默认 · Loopback · e2e-chat-model' && one('[aria-label="推理强度"]').selectedOptions[0].textContent === '推理 · 默认（中）' && !one('[aria-label="推理强度"]').matches(':disabled')`,
+    `one('[aria-label="判定模型"]').selectedOptions[0].textContent === 'e2e-chat-model（默认） · Loopback' && one('[aria-label="推理强度"]').selectedOptions[0].textContent === '推理 · 默认（中）' && !one('[aria-label="推理强度"]').matches(':disabled')`,
   );
   await evaluate(
     `one('aside[aria-label="阅读侧栏"] [role=separator]').dispatchEvent(new KeyboardEvent('keydown',{key:'Home',bubbles:true}))`,
@@ -399,7 +405,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
     });
   })()`);
   await wait(
-    `one('[aria-label="判定模型"]').value === '' && one('[aria-label="推理强度"]').value === 'high' && one('[aria-label="判定模型"]').selectedOptions[0].textContent === '默认 · Loopback · e2e-chat-model' && one('[aria-label="推理强度"]').selectedOptions[0].textContent === '推理 · 高' && one('[aria-label="推理强度"]').options[0].textContent === '推理 · 默认（中）'`,
+    `one('[aria-label="判定模型"]').value === '' && one('[aria-label="推理强度"]').value === 'high' && one('[aria-label="判定模型"]').selectedOptions[0].textContent === 'e2e-chat-model（默认） · Loopback' && one('[aria-label="推理强度"]').selectedOptions[0].textContent === '推理 · 高' && one('[aria-label="推理强度"]').options[0].textContent === '推理 · 默认（中）'`,
   );
   await wait(`(() => {
     const aside = one('aside[aria-label="阅读侧栏"]');
@@ -607,7 +613,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
   await wait(`!one('[data-cluster-bracket]') && !one('[data-cluster-edge]')`);
   await press('完整版（4 步）');
   await wait(
-    `one('[aria-label="读后模型"]')?.selectedOptions[0].textContent === '默认 · Loopback · e2e-chat-model' && one('[aria-label="推理强度"]')?.selectedOptions[0].textContent === '推理 · 默认（高）' && !one('[aria-label="推理强度"]').matches(':disabled')`,
+    `one('[aria-label="读后模型"]')?.selectedOptions[0].textContent === 'e2e-chat-model（默认） · Loopback' && one('[aria-label="推理强度"]')?.selectedOptions[0].textContent === '推理 · 默认（高）' && !one('[aria-label="推理强度"]').matches(':disabled')`,
   );
   await wait(`(() => {
     const aside = one('aside[aria-label="阅读侧栏"]');

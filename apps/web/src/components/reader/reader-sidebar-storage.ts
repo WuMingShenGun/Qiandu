@@ -1,4 +1,5 @@
 import type { CheckpointItemView } from '@qiandu/shared';
+import { getStorage } from './browser-storage.ts';
 import { recoverCheckpoint, type SidebarTab } from './checkpoint-ui-state.ts';
 
 type PersistedCompanionView =
@@ -15,30 +16,10 @@ const VALID_SIDEBAR_TABS: readonly SidebarTab[] = [
   'notes',
 ];
 
-interface StorageLike {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-}
-
 const memoryTabs = new Map<string, SidebarTab>();
 const memoryTabsOnly = new Set<string>();
 const memoryViews = new Map<string, PersistedCompanionView>();
 const memoryViewsOnly = new Set<string>();
-
-function getStorage(): StorageLike | null {
-  try {
-    const candidate = (
-      globalThis as { readonly localStorage?: StorageLike | undefined }
-    ).localStorage;
-    return candidate &&
-      typeof candidate.getItem === 'function' &&
-      typeof candidate.setItem === 'function'
-      ? candidate
-      : null;
-  } catch {
-    return null;
-  }
-}
 
 function tabStorageKey(bookId: string): string {
   return `${SIDEBAR_TAB_KEY_PREFIX}${bookId}`;
@@ -213,6 +194,27 @@ export function resolveInitialCompanionView({
     openCompanion: false,
     shouldPersist: null,
   };
+}
+
+export function resolvePostViewValidation({
+  stage,
+  hasConsolidation,
+  hasPost,
+  checkpointsLoading,
+}: {
+  readonly stage: 'post_reading' | 'consolidation';
+  readonly hasConsolidation: boolean;
+  readonly hasPost: boolean;
+  readonly checkpointsLoading: boolean;
+}): 'keep' | 'post_reading' | 'clear' | 'defer' {
+  if (checkpointsLoading) return 'defer';
+  if (stage === 'consolidation' && !hasConsolidation) {
+    return hasPost ? 'post_reading' : 'clear';
+  }
+  if (stage === 'post_reading' && !hasPost) {
+    return 'clear';
+  }
+  return 'keep';
 }
 
 export function resetSidebarPositionMemoryForTests(): void {

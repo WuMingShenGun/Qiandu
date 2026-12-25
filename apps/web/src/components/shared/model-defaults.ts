@@ -43,7 +43,7 @@ const DEFAULT_MODEL_UNAVAILABLE_LABEL = '默认 · 默认模型不可用';
 const NO_DEFAULT_MODEL_LABEL = '默认 · 暂无可用默认模型';
 const DEFAULT_REASONING_LABEL = '推理 · 默认';
 
-function resolveProviderName(
+export function resolveProviderName(
   model: Pick<ModelCatalogEntry, 'providerId' | 'providerDisplayName'>,
   providerDisplayNameOverride?: string,
 ): string {

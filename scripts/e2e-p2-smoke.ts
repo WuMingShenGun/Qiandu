@@ -13,7 +13,8 @@ const label=text=>one('[aria-label="'+text+'"]');
 const button=text=>all('button:enabled,a').find(el=>el.innerText.includes(text)&&el.getClientRects().length);
 const field=(text,section=document)=>[...section.querySelectorAll('label')].find(el=>el.innerText.includes(text))?.querySelector('select,input');
 const embedding=one('[aria-labelledby="embedding-heading"]'), web=one('[aria-labelledby="web-search-heading"]');
-const drawer=one('[data-dialogue-host]')||one('[data-dialogue-drawer]');
+const openSidebar=one('aside[aria-label="阅读侧栏"][data-state="open"]');
+const drawer=one('aside[aria-label="阅读侧栏"][data-state="open"] [data-dialogue-host]')||one('[data-dialogue-drawer]');
 function fill(node,value){Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node),'value').set.call(node,value);for(const name of ['input','change'])node.dispatchEvent(new Event(name,{bubbles:true}));}
 const get=async path=>(await fetch('/v1/'+path)).json();`;
 const json = JSON.stringify;
@@ -205,7 +206,7 @@ for (const [width, height] of [
       `drawer?.innerText.includes('输入已锁定')&&!label('对话输入')&&label('阅读侧栏')&&one('[data-sidebar-tab="dialogue"]')?.getAttribute('aria-pressed')==='true'&&!one('[data-dialogue-drawer]')`,
     );
     await click(`label('关闭对话')`);
-    await wait(`!label('阅读侧栏')`);
+    await wait(`!openSidebar`);
     await go('#/' + book);
     await press('生成全书结构');
     await wait(`has('主动回忆有助于巩固记忆')`);
@@ -290,13 +291,17 @@ for (const [width, height] of [
     );
     await click(`label('展开阅读侧栏')`);
     await wait(
-      `label('阅读侧栏') && label('收起阅读侧栏')?.innerText.includes('笔记')`,
+      `openSidebar && label('收起阅读侧栏')?.innerText.includes('笔记') && one('[data-sidebar-tab="dialogue"]')?.getAttribute('aria-pressed')==='true'`,
+    );
+    await click(`one('[data-sidebar-tab="notes"]')`);
+    await wait(
+      `openSidebar && one('[data-sidebar-tab="notes"]')?.getAttribute('aria-pressed')==='true'`,
     );
     await run(
       `window.dispatchEvent(new KeyboardEvent('keydown',{key:'j',${width === 720 ? 'metaKey' : 'ctrlKey'}:true,cancelable:true}))`,
     );
     await wait(
-      `drawer&&label('阅读侧栏')&&one('[data-sidebar-tab="dialogue"]')?.getAttribute('aria-pressed')==='true'&&!one('[data-dialogue-drawer]') && label('检索范围')?.value==='book'`,
+      `drawer&&openSidebar&&one('[data-sidebar-tab="dialogue"]')?.getAttribute('aria-pressed')==='true'&&!one('[data-dialogue-drawer]') && label('检索范围')?.value==='book'`,
     );
     await fill(`label('检索范围')`, 'library');
     for (const name of ['笔记', '联网']) await click(`field('${name}',drawer)`);

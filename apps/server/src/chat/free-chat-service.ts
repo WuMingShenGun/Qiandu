@@ -146,10 +146,19 @@ function isAbortError(error: unknown, signal: AbortSignal): boolean {
   return error instanceof Error && error.name === 'AbortError';
 }
 
+function isPolicyRevocationError(error: unknown): boolean {
+  return (
+    error instanceof ModelServiceError &&
+    (error.statusCode === 403 ||
+      error.category === 'auth' ||
+      error.reason === 'ai_off')
+  );
+}
+
 function isFastTierUnavailable(error: unknown): boolean {
   return (
     error instanceof ModelServiceError &&
-    error.reason !== 'ai_off' &&
+    !isPolicyRevocationError(error) &&
     (error.code === 'MODEL_UNAVAILABLE' ||
       error.category === 'model_unavailable')
   );
@@ -308,7 +317,10 @@ export function createFreeChatService(
     readonly historySources: Sources;
     readonly selection?: SessionModelFallback;
     readonly signal: AbortSignal;
-  }): Promise<readonly string[]> {
+  }): Promise<{
+    readonly queries: readonly string[];
+    readonly sources: Sources;
+  }> {
     const {
       thread,
       input,
@@ -320,7 +332,8 @@ export function createFreeChatService(
       signal,
     } = options;
     const fallback = fallbackQuery ? [fallbackQuery] : [];
-    if (!gateway || !fallback.length) return fallback;
+    if (!gateway || !fallback.length)
+      return { queries: fallback, sources: historySources };
 
     const queryBookIds = new Set<string>(historySources.bookIds);
     const context: Record<string, unknown> = {
@@ -398,9 +411,9 @@ export function createFreeChatService(
       );
     } catch (error) {
       if (isAbortError(error, signal)) throw error;
-      if (error instanceof ModelServiceError && error.reason === 'ai_off')
-        throw error;
-      if (!isFastTierUnavailable(error)) return fallback;
+      if (isPolicyRevocationError(error)) throw error;
+      if (!isFastTierUnavailable(error))
+        return { queries: fallback, sources: querySources };
       try {
         response = await gateway.invoke(
           {
@@ -415,12 +428,8 @@ export function createFreeChatService(
         );
       } catch (fallbackError) {
         if (isAbortError(fallbackError, signal)) throw fallbackError;
-        if (
-          fallbackError instanceof ModelServiceError &&
-          fallbackError.reason === 'ai_off'
-        )
-          throw fallbackError;
-        return fallback;
+        if (isPolicyRevocationError(fallbackError)) throw fallbackError;
+        return { queries: fallback, sources: querySources };
       }
     }
 
@@ -428,7 +437,10 @@ export function createFreeChatService(
       response.text,
       validateWebSearchQueries,
     );
-    return parsed.ok ? parsed.value : fallback;
+    return {
+      queries: parsed.ok ? parsed.value : fallback,
+      sources: querySources,
+    };
   }
 
   async function prepare(
@@ -494,7 +506,7 @@ export function createFreeChatService(
       query
     );
 
-    const [books, notes, webSearchQueries] = await Promise.all([
+    const [books, notes, webSearchPlan] = await Promise.all([
       !bookId || authorized(bookId)
         ? retrieval.searchBooks(query, retrievalOptions)
         : Array<BookHit>(),
@@ -512,12 +524,17 @@ export function createFreeChatService(
             selection: options?.selection,
             signal,
           })
-        : Promise.resolve<readonly string[] | undefined>(undefined),
+        : Promise.resolve<
+            | { readonly queries: readonly string[]; readonly sources: Sources }
+            | undefined
+          >(undefined),
     ]);
     signal.throwIfAborted();
+    const webSearchQueries = webSearchPlan?.queries;
 
     let pages: WebSearchResultItem[] = [];
     if (shouldWebSearch && web && webSearchQueries?.length) {
+      assertPolicy(input.requestId, webSearchPlan?.sources ?? historySources);
       options?.onEvent?.({ type: 'web_search', queries: webSearchQueries });
       const batches = await Promise.all(
         webSearchQueries.map((item) =>

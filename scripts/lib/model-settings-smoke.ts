@@ -7,7 +7,7 @@ export async function openProviderForm(
   const button = `[...document.querySelectorAll('button:enabled')].find(item => item.innerText.trim() === '添加 ${kind} 接入点')`;
   await browser.waitFor(
     'AI settings ready',
-    `!!(${button}) && document.querySelectorAll('select[aria-label$="默认模型"]').length === 4`,
+    `!!(${button}) && document.querySelectorAll('button[aria-haspopup="listbox"][aria-label$="默认模型"]').length === 4`,
   );
   await browser.evaluate(`(${button}).click()`);
   const heading =

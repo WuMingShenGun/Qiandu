@@ -224,8 +224,8 @@ await withSmokeServer(
         };
       })()`);
       assert(
-        sharedCard.lines > 1.9 && sharedCard.lines < 2.1,
-        `expected a two-line shared statement, got ${sharedCard.lines} lines`,
+        sharedCard.lines >= 2.9,
+        `expected shared statement to wrap without 2-line truncation, got ${sharedCard.lines} lines`,
       );
       assert.equal(sharedCard.badge, '共属 2 论点');
       assert.equal(sharedCard.quality, '部分掌握');

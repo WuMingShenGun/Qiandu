@@ -179,8 +179,7 @@ export async function reviewBookSections(options: {
 
   for (const [index, batch] of batches.entries()) {
     if (options.signal?.aborted) {
-      failedReasons.push('ABORTED');
-      break;
+      return { status: 'fallback', reason: 'ABORTED' };
     }
     const input =
       batches.length > 1
@@ -212,8 +211,17 @@ export async function reviewBookSections(options: {
         { signal: options.signal, ephemeral: true },
       );
     } catch (error) {
+      if (
+        options.signal?.aborted ||
+        (error instanceof Error && error.name === 'AbortError')
+      ) {
+        return { status: 'fallback', reason: 'ABORTED' };
+      }
       failedReasons.push(classificationFailureReason(error));
       continue;
+    }
+    if (options.signal?.aborted) {
+      return { status: 'fallback', reason: 'ABORTED' };
     }
 
     const parsed = parseStructuredModelOutput(

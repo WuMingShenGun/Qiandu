@@ -8,7 +8,10 @@ import {
   type ModelTier,
   type ReasoningLevel,
 } from '@qiandu/shared';
-import { sortModelsByProvider } from '../shared/model-defaults.ts';
+import {
+  resolveProviderName,
+  sortModelsByProvider,
+} from '../shared/model-defaults.ts';
 import { reasoningLabels } from '../shared/reasoning-labels.ts';
 import { modelsClient } from '../../lib/models-client.ts';
 import { SearchableModelSelect } from './SearchableModelSelect.tsx';
@@ -64,9 +67,7 @@ export function TierRoutingDefaultsSection({
     return status ? (acpAuthHintLabels[status] ?? null) : null;
   };
   const providerNameOf = (model: ModelCatalogEntry): string =>
-    providerById.get(model.providerId)?.displayName?.trim() ||
-    model.providerDisplayName.trim() ||
-    model.providerId;
+    resolveProviderName(model, providerById.get(model.providerId)?.displayName);
   useEffect(() => {
     const guard = saveGuard.current;
     guard.mounted = true;

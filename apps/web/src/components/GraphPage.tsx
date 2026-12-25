@@ -162,6 +162,24 @@ export function GraphView({ graph }: { graph: BookGraphResponse }) {
     selectedNode && 'claim' in selectedNode ? selectedNode : null;
   const selectedClusterExpanded =
     selectedCluster !== null && isClusterExpanded(expanded, selectedCluster);
+  function closeOverlayDetails() {
+    const nodeId = selected;
+    setSelected(null);
+    if (!nodeId) return;
+    const restore = () => {
+      const target = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-graph-node]'),
+      ).find((element) => element.dataset.graphNode === nodeId);
+      if (target && target.isConnected) {
+        target.focus({ preventScroll: true });
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(restore);
+    } else {
+      restore();
+    }
+  }
   function toggleExpand(viewId: string) {
     setExpanded((current) => {
       const next = new Set(current);
@@ -275,7 +293,7 @@ export function GraphView({ graph }: { graph: BookGraphResponse }) {
           selected={selectedNode}
           expanded={selectedClusterExpanded}
           fullscreen={fullscreen}
-          onClose={fullscreen ? () => setSelected(null) : undefined}
+          onClose={fullscreen ? closeOverlayDetails : undefined}
           onSelect={setSelected}
           onExpand={(clusterId) => toggleClusterExpand(clusterId)}
         />

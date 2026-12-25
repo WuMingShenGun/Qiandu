@@ -125,13 +125,24 @@ export function createPreReadingService(context: SessionContext) {
       if (skip && answers.length)
         sessionError(422, 'Skipped questions cannot have answers.');
       if (
+        skip &&
+        questions.some((question) => question.existingAnswer !== undefined)
+      )
+        sessionError(
+          409,
+          'Cannot skip pre-reading after questions have been answered.',
+        );
+      if (
         !skip &&
         !goalOnly &&
         (!answers.length ||
           new Set(answers.map((answer) => answer.questionId)).size !==
             answers.length)
       )
-        sessionError(422, 'Answer each prepared question once.');
+        sessionError(
+          422,
+          'Provide at least one non-empty answer with unique question IDs.',
+        );
       const entries = answers.map((answer) => {
         const question = questions.find(
           (item) => item.id === answer.questionId,

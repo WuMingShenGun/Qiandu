@@ -137,7 +137,7 @@ await withSmokeServer('dialogue', async (server, url, resources) => {
   );
   const browser = await CdpBrowser.launch({ width: 1280, height: 800 });
   resources.defer(() => browser.close());
-  const helpers = `const one=selector=>document.querySelector(selector), all=selector=>[...document.querySelectorAll(selector)], host=one('[data-dialogue-host]'), drawer=host&&host.getClientRects().length>0?host:null, canvas=one('.qiandu-zen-workbench'), label=name=>one('[aria-label="'+name+'"]'), button=name=>all('button').find(node=>node.innerText.trim()===name), has=text=>drawer?.innerText.includes(text);
+  const helpers = `const one=selector=>document.querySelector(selector), all=selector=>[...document.querySelectorAll(selector)], openSidebar=one('aside[aria-label="阅读侧栏"][data-state="open"]'), host=one('aside[aria-label="阅读侧栏"][data-state="open"] [data-dialogue-host]')||one('[data-dialogue-drawer]'), drawer=host&&host.getClientRects().length>0?host:null, canvas=one('.qiandu-zen-workbench'), label=name=>one('[aria-label="'+name+'"]'), button=name=>all('button').find(node=>node.innerText.trim()===name), has=text=>drawer?.innerText.includes(text);
     function fill(node,value){Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node),'value').set.call(node,value);for(const type of ['input','change'])node.dispatchEvent(new Event(type,{bubbles:true}));}`;
   const evaluate = <Result = void>(code: string) =>
     browser.evaluate<Result>(`(()=>{${helpers}${code}})()`);
@@ -157,8 +157,11 @@ await withSmokeServer('dialogue', async (server, url, resources) => {
     await evaluate(
       `(${selector}).scrollIntoView({block:'center',behavior:'instant'})`,
     );
-    await wait(
-      `(()=>{const node=(${selector}),rect=node.getBoundingClientRect();return node.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2))})()`,
+    await browser.waitFor(
+      `stable hit target for ${selector}`,
+      `(async()=>{${helpers}const node=(${selector});if(!node)return false;const before=node.getBoundingClientRect();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));const after=node.getBoundingClientRect();const x=after.left+after.width/2,y=after.top+after.height/2;const hit=document.elementFromPoint(x,y);return node.isConnected&&Math.abs(before.left-after.left)<0.5&&Math.abs(before.top-after.top)<0.5&&!!hit&&(node===hit||node.contains(hit));})()`,
+      12000,
+      50,
     );
     const point = await evaluate<{ x: number; y: number }>(
       `const rect=(${selector}).getBoundingClientRect();return {x:rect.left+rect.width/2,y:rect.top+rect.height/2}`,

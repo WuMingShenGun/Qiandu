@@ -110,10 +110,19 @@ export function SearchableModelSelect({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [prevDisabled, setPrevDisabled] = useState(disabled);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const listboxId = useId();
+  if (disabled !== prevDisabled) {
+    setPrevDisabled(disabled);
+    if (disabled && open) {
+      setOpen(false);
+      setQuery('');
+      setActiveIndex(0);
+    }
+  }
   const isOpen = open && !disabled;
 
   const selectedModel =
@@ -345,7 +354,14 @@ export function SearchableModelSelect({
       </button>
 
       {isOpen && (
-        <div className="absolute left-0 right-0 z-30 mt-1 min-w-[16rem] overflow-hidden rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] shadow-lg">
+        <div
+          onMouseDown={(event) => {
+            if (event.target !== searchInputRef.current) {
+              event.preventDefault();
+            }
+          }}
+          className="absolute left-0 right-0 z-30 mt-1 min-w-[16rem] overflow-hidden rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] shadow-lg"
+        >
           <div className="border-b border-[var(--qiandu-border)] p-2">
             <input
               ref={searchInputRef}
