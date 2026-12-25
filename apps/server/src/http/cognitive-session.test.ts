@@ -298,6 +298,120 @@ it('stores pure question snapshots and replays committed state without schedulin
     expect(db.prepare(`SELECT * FROM ${table}`).all()).toEqual([]);
 });
 
+it('supports independent single-question submission, rejects overwrites, and allows submitting remaining questions', async () => {
+  const { session } = await request(sessions, 'POST', {
+    stage: 'pre_reading',
+    chapterId: 'chapter',
+  });
+  const firstBody = {
+    sessionId: session.id,
+    action: 'submit',
+    requestId: 'single-1',
+    chapterGoal: '只先猜一题',
+    answers: [{ questionId: 'first', answerText: '第一题猜测' }],
+  };
+  const partial = await request<PreReadingStateResponse>(
+    chapter,
+    'POST',
+    firstBody,
+  );
+  expect(partial).toMatchObject({
+    chapterGoal: '只先猜一题',
+    preReadingStatus: 'completed',
+    questions: [
+      { questionId: 'first', existingAnswer: '第一题猜测' },
+      { questionId: 'second' },
+    ],
+  });
+  expect(partial.questions[1]?.existingAnswer).toBeUndefined();
+  expect((await request(active)).session.stage).toBe('reading');
+
+  // Idempotent replay of the committed single-question request must still succeed.
+  expect(await request(chapter, 'POST', firstBody)).toStrictEqual(partial);
+
+  // Re-submitting an already answered question (alone or mixed with an unanswered one) must fail with 409.
+  await request(
+    chapter,
+    'POST',
+    {
+      sessionId: session.id,
+      action: 'submit',
+      requestId: 'overwrite-1',
+      answers: [{ questionId: 'first', answerText: '想覆盖第一题' }],
+    },
+    409,
+  );
+  await request(
+    chapter,
+    'POST',
+    {
+      sessionId: session.id,
+      action: 'submit',
+      requestId: 'overwrite-mixed',
+      answers: [
+        { questionId: 'first', answerText: '想覆盖第一题' },
+        { questionId: 'second', answerText: '第二题不应落库' },
+      ],
+    },
+    409,
+  );
+  // Confirm transaction rolled back completely.
+  expect(await request(chapter)).toStrictEqual(partial);
+
+  // Submitting the remaining unanswered question succeeds and preserves the first guess.
+  const completed = await request<PreReadingStateResponse>(chapter, 'POST', {
+    sessionId: session.id,
+    action: 'submit',
+    requestId: 'single-2',
+    answers: [{ questionId: 'second', answerText: '第二题猜测' }],
+  });
+  expect(completed).toMatchObject({
+    chapterGoal: '只先猜一题',
+    preReadingStatus: 'completed',
+    questions: [
+      { questionId: 'first', existingAnswer: '第一题猜测' },
+      { questionId: 'second', existingAnswer: '第二题猜测' },
+    ],
+  });
+
+  // Duplicate questionId in the same request and blank answer remain rejected.
+  await request(
+    chapter,
+    'POST',
+    {
+      action: 'submit',
+      requestId: 'dup-in-req',
+      answers: [
+        { questionId: 'second', answerText: 'a' },
+        { questionId: 'second', answerText: 'b' },
+      ],
+    },
+    422,
+  );
+
+  const events = db
+    .prepare(
+      'SELECT question_id,answer_text,answer_mode,state_write FROM learning_events ORDER BY rowid',
+    )
+    .all();
+  expect(events).toEqual([
+    {
+      question_id: 'first',
+      answer_text: '第一题猜测',
+      answer_mode: 'free_text',
+      state_write: 0,
+    },
+    {
+      question_id: 'second',
+      answer_text: '第二题猜测',
+      answer_mode: 'free_text',
+      state_write: 0,
+    },
+  ]);
+  for (const table of ['review_items', 'review_logs'])
+    expect(db.prepare(`SELECT * FROM ${table}`).all()).toEqual([]);
+});
+
 it('rejects non-finite scroll ratios at the input boundary', () => {
   for (const scrollRatio of [NaN, Infinity, -Infinity])
     expect(() => parseProgress({ scrollRatio })).toThrow(

@@ -9,6 +9,7 @@ import type {
 } from '@qiandu/shared';
 import { acpClient } from '../../lib/acp-client.ts';
 import { AcpAccountList, acpAccountDisplayName } from './AcpAccountList.tsx';
+import { AcpAddAccountForm } from './AcpAddAccountForm.tsx';
 
 interface AcpAccountPoolSectionProps {
   readonly provider: AcpProviderSummary;
@@ -41,8 +42,11 @@ export function AcpAccountPoolSection({
   const [callbackInputs, setCallbackInputs] = useState<Record<string, string>>(
     {},
   );
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editNickname, setEditNickname] = useState('');
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [editingAuthHomeId, setEditingAuthHomeId] = useState<string | null>(
+    null,
+  );
   const [editAuthHome, setEditAuthHome] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<AcpAccountSummary | null>(
     null,
@@ -259,8 +263,11 @@ export function AcpAccountPoolSection({
         const res = await acpClient.deleteAccount(provider.id, target.id);
         setDeleteTarget(null);
         clearLoginSession(target.id);
-        if (editingId === target.id) {
-          setEditingId(null);
+        if (renamingId === target.id) {
+          setRenamingId(null);
+        }
+        if (editingAuthHomeId === target.id) {
+          setEditingAuthHomeId(null);
         }
         onNotice(res.message);
         refreshAccounts();
@@ -269,36 +276,73 @@ export function AcpAccountPoolSection({
     );
   };
 
-  const handleStartEdit = (account: AcpAccountSummary) => {
-    setEditingId(account.id);
-    setEditNickname(account.nickname ?? '');
-    setEditAuthHome(account.isManagedAuthHome ? '' : account.authHome);
+  const handleStartRename = (account: AcpAccountSummary) => {
+    setEditingAuthHomeId(null);
+    setRenamingId(account.id);
+    setRenameValue(account.nickname ?? '');
   };
 
-  const handleSaveEdit = (accountId: string) => {
+  const handleSaveRename = (accountId: string) => {
     const account = accounts.find((item) => item.id === accountId);
     if (!account) {
       return;
     }
-    const trimmedNickname = editNickname.trim();
-    const trimmedAuthHome = editAuthHome.trim();
+    const trimmedNickname = renameValue.trim();
     const payload: UpdateAcpAccountRequest = {
       nickname: trimmedNickname ? trimmedNickname : null,
-      ...(trimmedAuthHome ? { authHome: trimmedAuthHome } : {}),
     };
     void runAction(
-      `acp-account-edit:${accountId}`,
+      `acp-account-rename:${accountId}`,
       async () => {
         const res = await acpClient.updateAccount(
           provider.id,
           accountId,
           payload,
         );
-        setEditingId(null);
-        onNotice(`已更新 AGY 账号「${acpAccountDisplayName(res.account)}」。`);
+        setRenamingId(null);
+        onNotice(
+          `已更新 AGY 账号名称为「${acpAccountDisplayName(res.account)}」。`,
+        );
         refreshAccounts();
       },
-      '更新 AGY 账号备注失败。',
+      '更新 AGY 账号名称失败。',
+    );
+  };
+
+  const handleStartEditAuthHome = (account: AcpAccountSummary) => {
+    setRenamingId(null);
+    setEditingAuthHomeId(account.id);
+    setEditAuthHome(account.isManagedAuthHome ? '' : account.authHome);
+  };
+
+  const handleSaveAuthHome = (accountId: string) => {
+    const account = accounts.find((item) => item.id === accountId);
+    if (!account) {
+      return;
+    }
+    const trimmedAuthHome = editAuthHome.trim();
+    if (!trimmedAuthHome) {
+      setEditingAuthHomeId(null);
+      return;
+    }
+    const payload: UpdateAcpAccountRequest = {
+      authHome: trimmedAuthHome,
+    };
+    void runAction(
+      `acp-account-auth-home:${accountId}`,
+      async () => {
+        const res = await acpClient.updateAccount(
+          provider.id,
+          accountId,
+          payload,
+        );
+        setEditingAuthHomeId(null);
+        onNotice(
+          `已更新 AGY 账号「${acpAccountDisplayName(res.account)}」的凭据目录。`,
+        );
+        refreshAccounts();
+      },
+      '更新 AGY 账号凭据目录失败。',
     );
   };
 
@@ -352,57 +396,19 @@ export function AcpAccountPoolSection({
       </div>
 
       {addOpen && (
-        <form
-          aria-label="添加 AGY 账号表单"
+        <AcpAddAccountForm
+          busy={busy}
+          nickname={addNickname}
+          authHome={addAuthHome}
+          onChangeNickname={setAddNickname}
+          onChangeAuthHome={setAddAuthHome}
           onSubmit={(e) => void handleAdd(e)}
-          className="space-y-2 rounded-md border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-2.5"
-        >
-          <label className="block space-y-1 text-[11px]">
-            <span className="text-[var(--qiandu-muted)]">备注名（可选）</span>
-            <input
-              type="text"
-              aria-label="新账号备注名"
-              value={addNickname}
-              onChange={(e) => setAddNickname(e.target.value)}
-              placeholder="例如：主号 / 备用号"
-              className="w-full rounded-md border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-2 py-1 text-[11px]"
-            />
-          </label>
-          <label className="block space-y-1 text-[11px]">
-            <span className="text-[var(--qiandu-muted)]">
-              外部凭据目录（留空自动分配独立受管隔离目录）
-            </span>
-            <input
-              type="text"
-              aria-label="新账号外部凭据目录"
-              value={addAuthHome}
-              onChange={(e) => setAddAuthHome(e.target.value)}
-              placeholder="可选：挂载已有 agy 凭据目录（绝对路径）"
-              className="w-full rounded-md border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-2 py-1 font-mono text-[11px]"
-            />
-          </label>
-          <div className="flex items-center gap-2">
-            <button
-              type="submit"
-              disabled={busy}
-              className="rounded-md bg-[var(--qiandu-accent)] px-2.5 py-1 text-[11px] font-medium text-[var(--qiandu-contrast)] disabled:opacity-50"
-            >
-              添加账号
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setAddOpen(false);
-                setAddNickname('');
-                setAddAuthHome('');
-              }}
-              className="rounded-md border border-[var(--qiandu-border)] px-2.5 py-1 text-[11px] disabled:opacity-50"
-            >
-              取消
-            </button>
-          </div>
-        </form>
+          onCancel={() => {
+            setAddOpen(false);
+            setAddNickname('');
+            setAddAuthHome('');
+          }}
+        />
       )}
 
       <AcpAccountList
@@ -411,8 +417,9 @@ export function AcpAccountPoolSection({
         loading={loadingAccounts}
         loginSessions={loginSessions}
         callbackInputs={callbackInputs}
-        editingId={editingId}
-        editNickname={editNickname}
+        renamingId={renamingId}
+        renameValue={renameValue}
+        editingAuthHomeId={editingAuthHomeId}
         editAuthHome={editAuthHome}
         onActivate={handleActivate}
         onStartLogin={handleStartLogin}
@@ -421,11 +428,14 @@ export function AcpAccountPoolSection({
         }
         onCompleteLogin={handleCompleteLogin}
         onVerifyExisting={handleVerifyExisting}
-        onStartEdit={handleStartEdit}
-        onChangeEditNickname={setEditNickname}
+        onStartRename={handleStartRename}
+        onChangeRenameValue={setRenameValue}
+        onSaveRename={handleSaveRename}
+        onCancelRename={() => setRenamingId(null)}
+        onStartEditAuthHome={handleStartEditAuthHome}
         onChangeEditAuthHome={setEditAuthHome}
-        onSaveEdit={handleSaveEdit}
-        onCancelEdit={() => setEditingId(null)}
+        onSaveAuthHome={handleSaveAuthHome}
+        onCancelEditAuthHome={() => setEditingAuthHomeId(null)}
         onTest={handleTest}
         onLogout={handleLogout}
         onRequestDelete={(account) => setDeleteTarget(account)}

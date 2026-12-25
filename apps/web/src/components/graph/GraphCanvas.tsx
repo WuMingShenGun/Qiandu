@@ -23,6 +23,7 @@ type Props = {
   expanded: ReadonlySet<string>;
   selected: string | null;
   showAllRelations: boolean;
+  fullscreen?: boolean;
   onSelect: (id: string) => void;
   onToggleExpand: (viewId: string) => void;
   onExpandAll: () => void;
@@ -34,6 +35,7 @@ export function GraphCanvas({
   expanded,
   selected,
   showAllRelations,
+  fullscreen = false,
   onSelect,
   onToggleExpand,
   onExpandAll,
@@ -60,6 +62,8 @@ export function GraphCanvas({
     [graph, expanded],
   );
   const layoutRef = useRef(layout);
+  const pendingFitRef = useRef(false);
+  const prevFullscreenRef = useRef(fullscreen);
   useEffect(() => {
     layoutRef.current = layout;
   }, [layout]);
@@ -82,8 +86,9 @@ export function GraphCanvas({
           ? current
           : { width, height },
       );
-      if (!initialized) {
+      if (!initialized || pendingFitRef.current) {
         initialized = true;
+        pendingFitRef.current = false;
         setView(fitGraphView(layoutRef.current, { width, height }));
       }
     };
@@ -92,6 +97,28 @@ export function GraphCanvas({
     resize();
     return () => observer.disconnect();
   }, []);
+
+  useEffect(() => {
+    if (prevFullscreenRef.current === fullscreen) return;
+    prevFullscreenRef.current = fullscreen;
+    pendingFitRef.current = true;
+    const frame = requestAnimationFrame(() => {
+      const element = viewport.current;
+      if (!element || !pendingFitRef.current) return;
+      const width = element.clientWidth;
+      const height = element.clientHeight;
+      if (width > 0 && height > 0) {
+        pendingFitRef.current = false;
+        setSize((current) =>
+          current.width === width && current.height === height
+            ? current
+            : { width, height },
+        );
+        setView(fitGraphView(layoutRef.current, { width, height }));
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [fullscreen]);
 
   useEffect(() => {
     const element = viewport.current;
@@ -260,7 +287,7 @@ export function GraphCanvas({
         style={{
           width: layout.width,
           height: layout.height,
-          transform: `translate(${view.tx}px, ${view.ty}px) scale(${view.scale})`,
+          transform: `translate(${Math.round(view.tx)}px, ${Math.round(view.ty)}px) scale(${Math.round(view.scale * 1000) / 1000})`,
         }}
       >
         <svg

@@ -41,7 +41,11 @@ export function usePostReading(
     routingDefaults,
     reason,
     select,
+    postView,
     setPostView,
+    markPostRecovered,
+    items,
+    loading: checkpointsLoading,
   }: ChapterCheckpoints,
   progress: ReadingProgressRecord | null,
   sessionId: string | undefined,
@@ -94,11 +98,35 @@ export function usePostReading(
   const time = { tzOffset: -new Date().getTimezoneOffset() };
   const recover = useEffectEvent((next: PostReadingStateResponse) => {
     const eventId = pendingRecallRecoveryId(progress, next);
-    if (!eventId || openedEvents.current.has(eventId)) return;
-    openedEvents.current.add(eventId);
-    select(null);
-    setPostView({ chapterId: next.chapterId, stage: 'post_reading' });
-    onRecover();
+    if (eventId && !openedEvents.current.has(eventId)) {
+      openedEvents.current.add(eventId);
+      markPostRecovered(next.chapterId);
+      select(null, { persist: false });
+      setPostView({ chapterId: next.chapterId, stage: 'post_reading' });
+      onRecover();
+      return;
+    }
+    if (postView?.chapterId !== next.chapterId) return;
+    const summary = next.consolidation;
+    const evaluated = summary?.objects.some((object) => object.lastVerdict);
+    const hasConsolidation = !!(summary?.completedMode || evaluated);
+    const hasPost = !!(next.prepared || next.mode || items.length > 0);
+    if (postView.stage === 'consolidation' && !hasConsolidation) {
+      if (hasPost || checkpointsLoading) {
+        setPostView(
+          { chapterId: next.chapterId, stage: 'post_reading' },
+          { persist: false },
+        );
+      } else {
+        setPostView(null, { persist: false });
+      }
+    } else if (
+      postView.stage === 'post_reading' &&
+      !checkpointsLoading &&
+      !hasPost
+    ) {
+      setPostView(null, { persist: false });
+    }
   });
   useEffect(() => {
     if (!chapterId) return;

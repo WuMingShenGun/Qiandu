@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_DESKTOP_WIDTH,
   DEFAULT_DRAWER_HEIGHT_DVH,
@@ -7,19 +7,87 @@ import {
   MIN_DESKTOP_WIDTH,
   MIN_DRAWER_HEIGHT_DVH,
   computeKeyboardSidebarResize,
-  drawerHeightForBook,
-  rememberDrawerHeight,
+  readDesktopWidth,
+  readDrawerHeight,
+  resetSidebarSizeMemoryForTests,
+  writeDesktopWidth,
+  writeDrawerHeight,
 } from './reader-sidebar-resize.ts';
 
-describe('ReaderSidebar keyboard resize helpers', () => {
-  it('remembers the dragged height within this book, with an independent 45dvh default', () => {
-    expect(drawerHeightForBook('first')).toBe(45);
-    expect(rememberDrawerHeight('first', 150)).toBe(96);
-    expect(drawerHeightForBook('first')).toBe(96);
-    expect(drawerHeightForBook('second')).toBe(45);
-    expect(rememberDrawerHeight('second', 8)).toBe(30);
-    rememberDrawerHeight('first', 62.5);
-    expect(drawerHeightForBook('first')).toBe(62.5);
+function createMemoryStorage(initial: Record<string, string> = {}) {
+  const data = new Map(Object.entries(initial));
+  return {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      data.set(key, value);
+    },
+    data,
+  };
+}
+
+describe('ReaderSidebar resize and persistence helpers', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetSidebarSizeMemoryForTests();
+  });
+
+  it('persists desktop width globally with clamping and safe fallback on corrupt storage', () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+
+    expect(readDesktopWidth()).toBe(DEFAULT_DESKTOP_WIDTH);
+    expect(writeDesktopWidth(412)).toBe(412);
+    expect(readDesktopWidth()).toBe(412);
+    expect(writeDesktopWidth(999)).toBe(MAX_DESKTOP_WIDTH);
+    expect(readDesktopWidth()).toBe(MAX_DESKTOP_WIDTH);
+    expect(writeDesktopWidth(120)).toBe(MIN_DESKTOP_WIDTH);
+    expect(readDesktopWidth()).toBe(MIN_DESKTOP_WIDTH);
+
+    storage.data.set('qiandu:reader-sidebar-width:v1', '640');
+    expect(readDesktopWidth()).toBe(MAX_DESKTOP_WIDTH);
+    storage.data.set('qiandu:reader-sidebar-width:v1', '100');
+    expect(readDesktopWidth()).toBe(MIN_DESKTOP_WIDTH);
+    storage.data.set('qiandu:reader-sidebar-width:v1', 'not-a-number');
+    expect(readDesktopWidth()).toBe(DEFAULT_DESKTOP_WIDTH);
+    storage.data.set('qiandu:reader-sidebar-width:v1', 'NaN');
+    expect(readDesktopWidth()).toBe(DEFAULT_DESKTOP_WIDTH);
+  });
+
+  it('persists mobile drawer height globally with clamping and fractional precision', () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+
+    expect(readDrawerHeight()).toBe(DEFAULT_DRAWER_HEIGHT_DVH);
+    expect(writeDrawerHeight(150)).toBe(MAX_DRAWER_HEIGHT_DVH);
+    expect(readDrawerHeight()).toBe(MAX_DRAWER_HEIGHT_DVH);
+    expect(writeDrawerHeight(8)).toBe(MIN_DRAWER_HEIGHT_DVH);
+    expect(readDrawerHeight()).toBe(MIN_DRAWER_HEIGHT_DVH);
+    expect(writeDrawerHeight(62.5)).toBe(62.5);
+    expect(readDrawerHeight()).toBe(62.5);
+
+    storage.data.set('qiandu:reader-sidebar-drawer-height:v1', '120');
+    expect(readDrawerHeight()).toBe(MAX_DRAWER_HEIGHT_DVH);
+    storage.data.set('qiandu:reader-sidebar-drawer-height:v1', 'garbage');
+    expect(readDrawerHeight()).toBe(DEFAULT_DRAWER_HEIGHT_DVH);
+  });
+
+  it('degrades silently to in-memory state when localStorage throws', () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => {
+        throw new Error('SecurityError');
+      },
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+    });
+
+    expect(readDesktopWidth()).toBe(DEFAULT_DESKTOP_WIDTH);
+    expect(writeDesktopWidth(420)).toBe(420);
+    expect(readDesktopWidth()).toBe(420);
+
+    expect(readDrawerHeight()).toBe(DEFAULT_DRAWER_HEIGHT_DVH);
+    expect(writeDrawerHeight(70)).toBe(70);
+    expect(readDrawerHeight()).toBe(70);
   });
   it('resizes desktop right-docked sidebar via ArrowLeft/ArrowRight and Home/End within bounds', () => {
     // ArrowLeft expands a right-docked sidebar wider; ArrowRight shrinks it.

@@ -99,7 +99,6 @@ export function createWebProviderStore(deps: ServiceDeps) {
       const displayName = (input.displayName ?? defaults.displayName).trim();
       const enabled = input.enabled ?? current?.enabled ?? false;
       const isDefault = input.isDefault ?? current?.isDefault ?? false;
-      const enableFetch = input.enableFetch ?? (same && current.enableFetch);
       const method = input.httpMethod ?? (same ? current.httpMethod : 'POST');
       const authHeader =
         (input.authHeader === undefined
@@ -121,11 +120,7 @@ export function createWebProviderStore(deps: ServiceDeps) {
         (authPrefix && !/^[\w.-]+$/.test(authPrefix))
       )
         invalid();
-      if (
-        (enableFetch && preset !== 'deepseek-search') ||
-        (preset !== 'custom' && method !== 'POST')
-      )
-        invalid();
+      if (preset !== 'custom' && method !== 'POST') invalid();
       const secret = serviceKeys(deps, id).update(
         input.apiKey,
         providerId ? encrypted(id) : null,
@@ -155,7 +150,7 @@ export function createWebProviderStore(deps: ServiceDeps) {
         authHeader,
         authPrefix,
         method,
-        Number(enableFetch),
+        0,
         Number(enabled),
         Number(isDefault),
         input.sortOrder ?? current?.sortOrder ?? 0,

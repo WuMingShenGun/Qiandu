@@ -105,7 +105,7 @@ export function ReaderWorkbench({
     toggleSidebar,
     openCompanionSidebar,
     reflect,
-  } = useReaderPanels(offlineMode, refreshNotes);
+  } = useReaderPanels(offlineMode, refreshNotes, bookId);
   const onOpenReflectiveDialogue = offlineMode
     ? undefined
     : (customDialogue ?? reflect);

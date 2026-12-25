@@ -323,6 +323,37 @@ describe('model-settings modular components and state helpers', () => {
     expect(confirmItems[1]).toContain('<form');
     expect(confirmItems[1]).toContain('确认并启用');
     expect(confirmItems[1]).toContain('取消编辑');
+
+    // 5. Added models filter bar renders when models exist and hides when empty
+    expect(collapsed).toContain('type="search"');
+    expect(collapsed).toContain(
+      `aria-label="筛选 ${provider.displayName} 已添加的模型"`,
+    );
+    expect(collapsed).toContain('placeholder="按模型 ID 或名称筛选"');
+    expect(collapsed).toContain('2 / 2');
+
+    const emptyCatalog = renderToStaticMarkup(
+      createElement(ModelCatalogSection, {
+        provider,
+        available: [],
+        models: [],
+        form: baseForm,
+        addFormOpen: false,
+        busy: false,
+        onChangeField: () => undefined,
+        onToggleModality: () => undefined,
+        onToggleReasoning: () => undefined,
+        onOpenAddForm: () => undefined,
+        onCancelEdit: () => undefined,
+        onSubmit: () => undefined,
+        onMoveModel: () => undefined,
+        onEditModel: () => undefined,
+        onConfirmCapabilities: () => undefined,
+        onToggleModel: () => undefined,
+        onDeleteModel: () => undefined,
+      }),
+    );
+    expect(emptyCatalog).not.toContain('type="search"');
   });
 
   it('surfaces 「换一个模型」 action when MODEL_UNAVAILABLE has canSwitchModel=true and omits it when canSwitchModel=false', () => {
@@ -722,19 +753,23 @@ it('renders AGY account pool rows with display priority, badges, and all manual 
         loading: false,
         loginSessions: {},
         callbackInputs: {},
-        editingId: null,
-        editNickname: '',
+        renamingId: null,
+        renameValue: '',
+        editingAuthHomeId: null,
         editAuthHome: '',
         onActivate: () => undefined,
         onStartLogin: () => undefined,
         onChangeCallbackInput: () => undefined,
         onCompleteLogin: () => undefined,
         onVerifyExisting: () => undefined,
-        onStartEdit: () => undefined,
-        onChangeEditNickname: () => undefined,
+        onStartRename: () => undefined,
+        onChangeRenameValue: () => undefined,
+        onSaveRename: () => undefined,
+        onCancelRename: () => undefined,
+        onStartEditAuthHome: () => undefined,
         onChangeEditAuthHome: () => undefined,
-        onSaveEdit: () => undefined,
-        onCancelEdit: () => undefined,
+        onSaveAuthHome: () => undefined,
+        onCancelEditAuthHome: () => undefined,
         onTest: () => undefined,
         onLogout: () => undefined,
         onRequestDelete: () => undefined,
@@ -754,11 +789,15 @@ it('renders AGY account pool rows with display priority, badges, and all manual 
   expect(html).toContain('默认账号');
   expect(html).toContain('登录已过期');
   expect(html).toContain('外部挂载目录');
+  expect(html).toContain('aria-label="重命名账号 主号"');
+  expect(html).toContain('aria-label="重命名账号 默认账号"');
+  expect(html).toContain('aria-label="修改凭据目录 默认账号"');
+  expect(html).toContain('修改目录');
+  expect(html).not.toContain('编辑备注');
   for (const action of [
     '设为当前使用',
     'OAuth 登录',
     '校验已有目录',
-    '编辑备注',
     '测试',
     '登出',
     '删除',
@@ -828,15 +867,26 @@ it('renders AGY account pool rows with display priority, badges, and all manual 
   expect(html).toContain('id="acp-account-activate-hint-acct-logged-out"');
   expect(html).toContain(loggedOutMessage);
 
-  const editingHtml = renderList({
-    editingId: 'acct-backup',
-    editNickname: '备用号',
+  const renamingHtml = renderList({
+    renamingId: 'acct-backup',
+    renameValue: '备用号',
+  });
+  expect(renamingHtml).toContain('aria-label="账号名称 backup@example.test"');
+  expect(renamingHtml).toContain('value="备用号"');
+  expect(renamingHtml).toContain(
+    'aria-label="保存账号名称 backup@example.test"',
+  );
+  expect(renamingHtml).toContain('aria-label="取消重命名 backup@example.test"');
+
+  const authHomeEditingHtml = renderList({
+    editingAuthHomeId: 'acct-expired',
     editAuthHome: '/srv/external-agy-home',
   });
-  expect(editingHtml).toContain('账号备注名');
-  expect(editingHtml).toContain('value="备用号"');
-  expect(editingHtml).toContain('保存');
-  expect(editingHtml).toContain('取消');
+  expect(authHomeEditingHtml).toContain('凭据目录（留空保持当前目录');
+  expect(authHomeEditingHtml).toContain('aria-label="凭据目录 默认账号"');
+  expect(authHomeEditingHtml).toContain('value="/srv/external-agy-home"');
+  expect(authHomeEditingHtml).toContain('保存目录');
+  expect(authHomeEditingHtml).toContain('取消');
 
   const loginHtml = renderList({
     loginSessions: {
@@ -1003,19 +1053,23 @@ it('renders persisted per-account usage snapshots, refresh times, placeholders, 
       loading: false,
       loginSessions: {},
       callbackInputs: {},
-      editingId: null,
-      editNickname: '',
+      renamingId: null,
+      renameValue: '',
+      editingAuthHomeId: null,
       editAuthHome: '',
       onActivate: () => undefined,
       onStartLogin: () => undefined,
       onChangeCallbackInput: () => undefined,
       onCompleteLogin: () => undefined,
       onVerifyExisting: () => undefined,
-      onStartEdit: () => undefined,
-      onChangeEditNickname: () => undefined,
+      onStartRename: () => undefined,
+      onChangeRenameValue: () => undefined,
+      onSaveRename: () => undefined,
+      onCancelRename: () => undefined,
+      onStartEditAuthHome: () => undefined,
       onChangeEditAuthHome: () => undefined,
-      onSaveEdit: () => undefined,
-      onCancelEdit: () => undefined,
+      onSaveAuthHome: () => undefined,
+      onCancelEditAuthHome: () => undefined,
       onTest: () => undefined,
       onLogout: () => undefined,
       onRequestDelete: () => undefined,
@@ -1061,19 +1115,23 @@ it('hides manual usage refresh for logged_out accounts and allows it for the act
         loading: false,
         loginSessions: {},
         callbackInputs: {},
-        editingId: null,
-        editNickname: '',
+        renamingId: null,
+        renameValue: '',
+        editingAuthHomeId: null,
         editAuthHome: '',
         onActivate: () => undefined,
         onStartLogin: () => undefined,
         onChangeCallbackInput: () => undefined,
         onCompleteLogin: () => undefined,
         onVerifyExisting: () => undefined,
-        onStartEdit: () => undefined,
-        onChangeEditNickname: () => undefined,
+        onStartRename: () => undefined,
+        onChangeRenameValue: () => undefined,
+        onSaveRename: () => undefined,
+        onCancelRename: () => undefined,
+        onStartEditAuthHome: () => undefined,
         onChangeEditAuthHome: () => undefined,
-        onSaveEdit: () => undefined,
-        onCancelEdit: () => undefined,
+        onSaveAuthHome: () => undefined,
+        onCancelEditAuthHome: () => undefined,
         onTest: () => undefined,
         onLogout: () => undefined,
         onRequestDelete: () => undefined,
