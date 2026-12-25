@@ -326,12 +326,14 @@ it.skipIf(!hasBrowser())(
         await wait(`typeof window.mountReader === 'function'`);
         await run(`window.mountReader(${JSON.stringify(config)})`);
         await wait(
-          `document.querySelector('[data-test-open-sidebar]') && !document.querySelector('[aria-label="阅读侧栏"]')`,
+          `document.querySelector('[data-test-open-sidebar]') && document.querySelector('aside[aria-label="阅读侧栏"]')?.dataset.state === 'closed'`,
         );
       };
       const openSidebar = async () => {
         await run(`document.querySelector('[data-test-open-sidebar]').click()`);
-        await wait(`!!document.querySelector('[aria-label="阅读侧栏"]')`);
+        await wait(
+          `document.querySelector('aside[aria-label="阅读侧栏"]')?.dataset.state === 'open'`,
+        );
       };
       try {
         // Tab matrix: cognitive online
@@ -403,7 +405,7 @@ it.skipIf(!hasBrowser())(
         await mountReader({ readingMode: 'cognitive', offline: false });
         await run(`document.querySelector('[aria-label="自由对话"]').click()`);
         await wait(
-          `!!one('[aria-label="阅读侧栏"]') && one('[data-sidebar-tab="dialogue"]').getAttribute('aria-pressed') === 'true' && one('[data-dialogue-host="sidebar"]').getClientRects().length > 0`,
+          `one('aside[aria-label="阅读侧栏"]')?.dataset.state === 'open' && one('[data-sidebar-tab="dialogue"]').getAttribute('aria-pressed') === 'true' && one('[data-dialogue-host="sidebar"]').getClientRects().length > 0`,
         );
         expect(
           await run(
@@ -414,12 +416,14 @@ it.skipIf(!hasBrowser())(
         await run(
           `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', ctrlKey: true, bubbles: true, cancelable: true }))`,
         );
-        await wait(`!document.querySelector('[aria-label="阅读侧栏"]')`);
+        await wait(
+          `document.querySelector('aside[aria-label="阅读侧栏"]')?.dataset.state === 'closed'`,
+        );
         await run(
           `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', metaKey: true, bubbles: true, cancelable: true }))`,
         );
         await wait(
-          `!!one('[aria-label="阅读侧栏"]') && one('[data-sidebar-tab="dialogue"]').getAttribute('aria-pressed') === 'true'`,
+          `one('aside[aria-label="阅读侧栏"]')?.dataset.state === 'open' && one('[data-sidebar-tab="dialogue"]').getAttribute('aria-pressed') === 'true'`,
         );
         await run(`one('[data-sidebar-tab="companion"]').click()`);
         await wait(

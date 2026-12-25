@@ -678,7 +678,7 @@ it.skipIf(!hasBrowser())(
       );
       await click('[aria-label="自由对话"]');
       await wait(
-        `!!one('[data-dialogue-drawer]') && !!one('[data-dialogue-drawer] [data-sidebar-font-size-controls]')`,
+        `!!one('[data-dialogue-drawer]') && !!one('[data-dialogue-drawer] [data-sidebar-font-size-controls]') && one('[data-dialogue-drawer]').getAnimations().every((anim) => anim.playState !== 'running')`,
       );
       await wait(
         `all('[aria-label="切换会话"] option').some((node) => node.value === 't-book')`,
@@ -736,7 +736,7 @@ it.skipIf(!hasBrowser())(
       await expectNoOverflow('[data-dialogue-drawer]', 'external drawer xl');
       await browser.setViewport(720, 900);
       await wait(
-        `one('[data-dialogue-drawer]').getBoundingClientRect().width === 720`,
+        `one('[data-dialogue-drawer]').getBoundingClientRect().width === 720 && one('[data-dialogue-drawer]').getAnimations().every((anim) => anim.playState !== 'running')`,
       );
       await expectNoOverflow(
         '[data-dialogue-drawer]',

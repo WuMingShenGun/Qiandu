@@ -53,7 +53,7 @@ export function SaveInsightDialog({
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[70] bg-black/30" />
+        <Dialog.Overlay className="qiandu-dialog-overlay fixed inset-0 z-[70] bg-black/30" />
         <Dialog.Content
           data-dialogue-surface="true"
           data-qiandu-font-scope="sidebar"
@@ -65,7 +65,7 @@ export function SaveInsightDialog({
             if (document.activeElement !== trigger)
               drawer.focus({ preventScroll: true });
           }}
-          className="fixed top-1/2 left-1/2 z-[71] w-[min(440px,92vw)] -translate-x-1/2 -translate-y-1/2 space-y-3 rounded-2xl bg-[var(--qiandu-surface)] p-5 text-sm text-[var(--qiandu-ink)] shadow-xl"
+          className="qiandu-dialog-panel fixed top-1/2 left-1/2 z-[71] w-[min(440px,92vw)] -translate-x-1/2 -translate-y-1/2 space-y-3 rounded-2xl bg-[var(--qiandu-surface)] p-5 text-sm text-[var(--qiandu-ink)] shadow-xl"
         >
           <Dialog.Title className="font-serif text-lg font-semibold">
             存为体悟卡

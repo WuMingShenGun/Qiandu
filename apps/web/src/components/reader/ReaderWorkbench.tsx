@@ -292,7 +292,7 @@ export function ReaderWorkbench({
   );
 
   const canvas = (
-    <div className="flex min-h-0 min-w-0 flex-1 items-stretch">
+    <div className="flex min-h-0 min-w-0 flex-1 items-stretch overflow-x-clip">
       <div
         data-reader-workbench-pane="true"
         data-pinned={pinned ? 'true' : 'false'}

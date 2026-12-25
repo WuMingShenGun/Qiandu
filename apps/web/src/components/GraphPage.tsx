@@ -271,7 +271,6 @@ export function GraphView({ graph }: { graph: BookGraphResponse }) {
           {graph.clusters.length === 0 && <p>暂无论证簇</p>}
         </section>
         <GraphDetails
-          key={selected}
           graph={graph}
           selected={selectedNode}
           expanded={selectedClusterExpanded}

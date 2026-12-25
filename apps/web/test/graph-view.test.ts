@@ -179,11 +179,14 @@ it.skipIf(!hasBrowser())(
         headerDisplay: string;
         legendDisplay: string;
         missingDisplay: string;
-        detailsDisplay: string;
+        detailsOpen: string | null;
+        detailsVisibility: string;
+        detailsInert: boolean;
         toggleText: string;
       }>(`(() => {
         const ws = document.querySelector('.graph-workspace').getBoundingClientRect();
         const canvas = document.querySelector('.graph-canvas').getBoundingClientRect();
+        const details = document.querySelector('.graph-details');
         return {
           wsWidth: ws.width,
           wsHeight: ws.height,
@@ -191,7 +194,9 @@ it.skipIf(!hasBrowser())(
           headerDisplay: getComputedStyle(document.querySelector('.graph-header')).display,
           legendDisplay: getComputedStyle(document.querySelector('.graph-legend')).display,
           missingDisplay: getComputedStyle(document.querySelector('.graph-missing')).display,
-          detailsDisplay: getComputedStyle(document.querySelector('.graph-details')).display,
+          detailsOpen: details.getAttribute('data-open'),
+          detailsVisibility: getComputedStyle(details).visibility,
+          detailsInert: details.inert,
           toggleText: document.querySelector('.graph-fullscreen-toggle').textContent,
         };
       })()`);
@@ -201,7 +206,8 @@ it.skipIf(!hasBrowser())(
       expect(fsMetrics.headerDisplay).toBe('none');
       expect(fsMetrics.legendDisplay).toBe('none');
       expect(fsMetrics.missingDisplay).toBe('none');
-      expect(fsMetrics.detailsDisplay).toBe('none');
+      expect(fsMetrics.detailsOpen).toBe('false');
+      expect(fsMetrics.detailsInert).toBe(true);
       expect(fsMetrics.toggleText).toBe('退出全屏');
 
       // Clicking a node opens floating right details drawer; close button hides it again.
@@ -213,6 +219,11 @@ it.skipIf(!hasBrowser())(
         `document.querySelector('.graph-details')?.getAttribute('data-open') === 'true'`,
         3000,
       );
+      await browser.waitFor(
+        'overlay details drawer slid in',
+        `Math.abs(document.querySelector('.graph-details').getBoundingClientRect().right - 1280) < 0.01`,
+        3000,
+      );
       const drawerPosition = await browser.evaluate<{
         position: string;
         right: number;
@@ -222,7 +233,7 @@ it.skipIf(!hasBrowser())(
         return { position: getComputedStyle(el).position, right: rect.right };
       })()`);
       expect(drawerPosition.position).toBe('fixed');
-      expect(drawerPosition.right).toBe(1280);
+      expect(Math.round(drawerPosition.right)).toBe(1280);
 
       await browser.evaluate(
         `document.querySelector('[aria-label="关闭节点详情"]').click()`,

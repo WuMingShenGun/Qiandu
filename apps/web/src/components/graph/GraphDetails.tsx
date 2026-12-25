@@ -28,24 +28,41 @@ export function GraphDetails({
   fullscreen = false,
   onClose,
 }: Props) {
-  const [error, setError] = useState('');
+  const [errorState, setErrorState] = useState<{
+    nodeId: string | null;
+    message: string;
+  } | null>(null);
+  const [lastSelected, setLastSelected] = useState<
+    GraphCluster | GraphObject | null
+  >(selected);
   const lookup = useRef<AbortController | null>(null);
   useEffect(() => () => lookup.current?.abort(), [graph.bookId, selected?.id]);
+  if (selected && selected !== lastSelected) {
+    setLastSelected(selected);
+  }
+  const displayNode = fullscreen ? (selected ?? lastSelected) : selected;
+  const error =
+    errorState && errorState.nodeId === (displayNode?.id ?? null)
+      ? errorState.message
+      : '';
+  const isOpen = !fullscreen || selected !== null;
   const className = fullscreen
     ? 'graph-details graph-details--overlay'
     : 'graph-details';
-  if (!selected)
+  if (!displayNode)
     return (
       <aside
         className={className}
         aria-label="节点详情"
+        aria-hidden={fullscreen ? true : undefined}
+        inert={fullscreen ? true : undefined}
         data-open={fullscreen ? 'false' : undefined}
       >
         <p>选择节点查看详情</p>
       </aside>
     );
-  const cluster = 'claim' in selected ? selected : null;
-  const object = 'statement' in selected ? selected : null;
+  const cluster = 'claim' in displayNode ? displayNode : null;
+  const object = 'statement' in displayNode ? displayNode : null;
   const objectIds = new Set(graph.objects.map((item) => item.id));
   const clusterHasVisibleChildren =
     cluster !== null && cluster.childObjectIds.some((id) => objectIds.has(id));
@@ -55,7 +72,7 @@ export function GraphDetails({
   const neighbors = graph.edges.filter(
     (edge) =>
       edge.layer === (cluster ? 'l1' : 'l2') &&
-      (edge.sourceId === selected.id || edge.targetId === selected.id),
+      (edge.sourceId === displayNode.id || edge.targetId === displayNode.id),
   );
   const all = new Map(
     [...graph.clusters, ...graph.objects].map((node) => [node.id, node]),
@@ -72,7 +89,7 @@ export function GraphDetails({
     else if (edge.edgeType !== 'parallel')
       reasoning.add(edge.evidenceAnchor.quote);
   }
-  for (const anchor of selected.anchors) {
+  for (const anchor of displayNode.anchors) {
     if (
       /仅限|只有|除非|前提|不适用|条件下|仅当|\b(?:only if|unless|except|limited to)\b/iu.test(
         anchor.quote,
@@ -82,10 +99,12 @@ export function GraphDetails({
     else if (!reasoning.size) reasoning.add(anchor.quote);
   }
   async function jump(anchor: QuoteAnchor) {
+    if (!displayNode) return;
     lookup.current?.abort();
     const controller = new AbortController();
     lookup.current = controller;
-    setError('');
+    setErrorState(null);
+    const activeId = displayNode.id;
     try {
       const pages = await libraryClient.getBookPages(
         graph.bookId,
@@ -99,16 +118,23 @@ export function GraphDetails({
         pages.pages.find((page) => page.physicalPage === anchor.physicalPage),
       );
       if (url) window.location.hash = url;
-      else setError('原文已变化，无法精确定位。');
+      else
+        setErrorState({
+          nodeId: activeId,
+          message: '原文已变化，无法精确定位。',
+        });
     } catch {
-      if (!controller.signal.aborted) setError('无法读取原文，请重试。');
+      if (!controller.signal.aborted)
+        setErrorState({ nodeId: activeId, message: '无法读取原文，请重试。' });
     }
   }
   return (
     <aside
       className={className}
       aria-label="节点详情"
-      data-open={fullscreen ? 'true' : undefined}
+      aria-hidden={fullscreen ? !isOpen : undefined}
+      inert={fullscreen ? !isOpen : undefined}
+      data-open={fullscreen ? (isOpen ? 'true' : 'false') : undefined}
     >
       {onClose ? (
         <div className="graph-details-header">
@@ -200,8 +226,8 @@ export function GraphDetails({
         <p>原文锚点中暂无明确的限定条件</p>
       )}
       <h4>原文锚点</h4>
-      {selected.anchors.length ? (
-        selected.anchors.map((anchor, index) => (
+      {displayNode.anchors.length ? (
+        displayNode.anchors.map((anchor, index) => (
           <CitationBlock key={index} anchor={anchor} onJumpToAnchor={jump} />
         ))
       ) : (
@@ -239,7 +265,7 @@ export function GraphDetails({
         <ul>
           {neighbors.map((edge) => {
             const id =
-              edge.sourceId === selected.id ? edge.targetId : edge.sourceId;
+              edge.sourceId === displayNode.id ? edge.targetId : edge.sourceId;
             const node = all.get(id);
             if (!node) return null;
             return (
@@ -252,7 +278,7 @@ export function GraphDetails({
                   {'claim' in node ? node.claim : node.statement}
                 </button>{' '}
                 <small>
-                  {edge.sourceId === selected.id ? '→' : '←'}{' '}
+                  {edge.sourceId === displayNode.id ? '→' : '←'}{' '}
                   {relationLabels[edge.edgeType]}
                 </small>
                 <CitationBlock

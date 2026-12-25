@@ -60,8 +60,8 @@ export function TrashBooksDialog({
         }}
       >
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-40 bg-black/35 backdrop-blur-[1px]" />
-          <Dialog.Content className="fixed top-1/2 left-1/2 z-50 flex max-h-[82dvh] w-[min(540px,92vw)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-2xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-6 font-sans text-[var(--qiandu-ink)] shadow-xl">
+          <Dialog.Overlay className="qiandu-dialog-overlay fixed inset-0 z-40 bg-black/35 backdrop-blur-[1px]" />
+          <Dialog.Content className="qiandu-dialog-panel fixed top-1/2 left-1/2 z-50 flex max-h-[82dvh] w-[min(540px,92vw)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-2xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-6 font-sans text-[var(--qiandu-ink)] shadow-xl">
             <div className="flex items-start justify-between gap-3 border-b border-[var(--qiandu-border)] pb-4">
               <div>
                 <Dialog.Title className="font-serif text-lg font-bold">
@@ -178,8 +178,8 @@ export function TrashBooksDialog({
               }}
             >
               <AlertDialog.Portal>
-                <AlertDialog.Overlay className="fixed inset-0 z-[60] bg-black/40" />
-                <AlertDialog.Content className="fixed top-1/2 left-1/2 z-[61] w-[min(440px,92vw)] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-6 text-[var(--qiandu-ink)] shadow-xl">
+                <AlertDialog.Overlay className="qiandu-dialog-overlay fixed inset-0 z-[60] bg-black/40" />
+                <AlertDialog.Content className="qiandu-dialog-panel fixed top-1/2 left-1/2 z-[61] w-[min(440px,92vw)] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-6 text-[var(--qiandu-ink)] shadow-xl">
                   <AlertDialog.Title className="font-serif text-lg font-bold">
                     永久删除确认
                   </AlertDialog.Title>
@@ -247,8 +247,8 @@ export function ConfirmDeleteBookDialog({
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/35 backdrop-blur-[1px]" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(440px,92vw)] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-6 font-sans text-[var(--qiandu-ink)] shadow-xl">
+        <Dialog.Overlay className="qiandu-dialog-overlay fixed inset-0 z-40 bg-black/35 backdrop-blur-[1px]" />
+        <Dialog.Content className="qiandu-dialog-panel fixed top-1/2 left-1/2 z-50 w-[min(440px,92vw)] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-6 font-sans text-[var(--qiandu-ink)] shadow-xl">
           <Dialog.Title className="font-serif text-lg font-bold">
             移入 7 天回收站？
           </Dialog.Title>

@@ -4,6 +4,7 @@ import { useDialogueDrawer } from './DialogueDrawerProvider.tsx';
 import { SharedDialoguePanel } from './SharedDialoguePanel.tsx';
 
 interface Props {
+  open: boolean;
   bookId?: string;
   onSaved: (id: string) => void;
   width: number;
@@ -11,13 +12,14 @@ interface Props {
 }
 
 export function SharedDialogueDrawer({
+  open,
   bookId,
   onSaved,
   width,
   resize,
 }: Props) {
   return (
-    <DrawerFrame width={width} resize={resize}>
+    <DrawerFrame open={open} width={width} resize={resize}>
       <SharedDialoguePanel
         bookId={bookId}
         onSaved={onSaved}
@@ -28,10 +30,11 @@ export function SharedDialogueDrawer({
 }
 
 function DrawerFrame({
+  open,
   width,
   resize,
   children,
-}: Pick<Props, 'width' | 'resize'> & { children: ReactNode }) {
+}: Pick<Props, 'open' | 'width' | 'resize'> & { children: ReactNode }) {
   const { close } = useDialogueDrawer();
   const [narrow, setNarrow] = useState(() => innerWidth < 768);
   const clamp = (size: number) =>
@@ -49,18 +52,21 @@ function DrawerFrame({
   return (
     <Dialog.Root
       modal={narrow}
-      open
-      onOpenChange={(open) => {
-        if (!open) close();
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) close();
       }}
     >
       <Dialog.Portal>
+        {narrow && (
+          <Dialog.Overlay className="qiandu-dialog-overlay fixed inset-0 z-[59] bg-black/25" />
+        )}
         <Dialog.Content
           data-dialogue-drawer="true"
           data-dialogue-host="drawer"
           data-qiandu-font-scope="sidebar"
           aria-describedby={undefined}
-          className="fixed inset-y-0 right-0 z-[60] flex h-dvh flex-col border-l border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] font-sans text-[var(--qiandu-ink)] shadow-2xl outline-none"
+          className="qiandu-drawer-right fixed inset-y-0 right-0 z-[60] flex h-dvh flex-col border-l border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] font-sans text-[var(--qiandu-ink)] shadow-2xl outline-none"
           style={{ width: narrow ? '100vw' : width }}
           onInteractOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={(event) => {

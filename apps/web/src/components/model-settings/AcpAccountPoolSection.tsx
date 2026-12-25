@@ -451,8 +451,8 @@ export function AcpAccountPoolSection({
         }}
       >
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-50 bg-black/30" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[min(420px,92vw)] -translate-x-1/2 -translate-y-1/2 space-y-3 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-4 text-xs shadow-[var(--qiandu-shadow)]">
+          <Dialog.Overlay className="qiandu-dialog-overlay fixed inset-0 z-50 bg-black/30" />
+          <Dialog.Content className="qiandu-dialog-panel fixed left-1/2 top-1/2 z-50 w-[min(420px,92vw)] -translate-x-1/2 -translate-y-1/2 space-y-3 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-4 text-xs shadow-[var(--qiandu-shadow)]">
             <Dialog.Title className="text-sm font-medium text-[var(--qiandu-ink)]">
               删除 AGY 账号
             </Dialog.Title>

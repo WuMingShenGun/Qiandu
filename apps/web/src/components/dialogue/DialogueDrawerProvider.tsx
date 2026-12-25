@@ -112,6 +112,7 @@ export function DialogueDrawerProvider({
     seq: 0,
   });
   const [session, setSession] = useState(0);
+  const [hasOpenedDrawer, setHasOpenedDrawer] = useState(false);
   const [readerPresent, setReaderPresent] = useState(false);
   const [readerOpen, setReaderOpen] = useState(false);
   const opener = useRef<HTMLElement | null>(null);
@@ -151,6 +152,7 @@ export function DialogueDrawerProvider({
       if (!request.target && document.activeElement instanceof HTMLElement)
         opener.current = document.activeElement;
       setSession((value) => value + 1);
+      setHasOpenedDrawer(true);
       setRequest((previous) => ({
         target: next,
         seq: previous.seq + 1,
@@ -204,9 +206,10 @@ export function DialogueDrawerProvider({
       >
         {children}
       </div>
-      {drawerOpen && request.target && (
+      {hasOpenedDrawer && !offline && !readerPresent && (
         <SharedDialogueDrawer
           key={session}
+          open={drawerOpen}
           bookId={bookId}
           width={width}
           resize={setWidth}
