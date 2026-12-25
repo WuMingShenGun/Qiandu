@@ -76,22 +76,26 @@ export function PreReadingPanel({ learning }: { learning: Learning }) {
   const { state, session, chapter, busy, allowPaste, error } = learning;
   const goal = learning.draft?.goal ?? state?.chapterGoal ?? '';
   const guesses = learning.draft?.guesses ?? {};
-  const [missing, setMissing] = useState(false);
+  const [missingId, setMissingId] = useState<string | null>(null);
   if (!state || !chapter) return null;
   const { questions, preReadingStatus } = state;
   const chapterGoal = goal.trim() || null;
-  const completed = preReadingStatus === 'completed';
+  const hasSubmitted = questions.some(
+    (question) => question.existingAnswer !== undefined,
+  );
   const skip = () => learning.submit({ action: 'skip', chapterGoal });
-  async function submit() {
-    const answers = questions.map(({ questionId, existingAnswer }) => ({
-      questionId,
-      answerText: guesses[questionId] ?? existingAnswer ?? '',
-    }));
-    if (answers.some((answer) => !answer.answerText.trim())) {
-      setMissing(true);
+  async function submitQuestion(questionId: string) {
+    const answerText = guesses[questionId] ?? '';
+    if (!answerText.trim()) {
+      setMissingId(questionId);
       return;
     }
-    await learning.submit({ action: 'submit', answers, chapterGoal });
+    setMissingId(null);
+    await learning.submit({
+      action: 'submit',
+      answers: [{ questionId, answerText }],
+      chapterGoal,
+    });
   }
   return (
     <section
@@ -153,62 +157,66 @@ export function PreReadingPanel({ learning }: { learning: Learning }) {
         </p>
       )}
       {preReadingStatus === 'skipped' && <p>已跳过读前，仍可补答。</p>}
-      {questions.map((question, index) => (
-        <div
-          key={question.questionId}
-          className="space-y-2 border-t border-[var(--qiandu-border)] pt-3"
-        >
-          <SafeMarkdown>{question.stem}</SafeMarkdown>
-          {completed ? (
-            <p className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">
-              我的猜测 · {question.existingAnswer}
-            </p>
-          ) : (
-            <AnswerComposer
-              label={`预问 ${index + 1}`}
-              value={
-                guesses[question.questionId] ?? question.existingAnswer ?? ''
-              }
-              onChange={(value) => {
-                setMissing(false);
-                learning.editDraft({
-                  guesses: {
-                    ...guesses,
-                    [question.questionId]: value,
-                  },
-                });
-              }}
-              onSubmit={submit}
-              disabled={busy}
-              allowPaste={allowPaste}
-              footer={
-                index === questions.length - 1 && (
-                  <div className="flex items-center justify-between">
-                    {preReadingStatus === 'not_started' && (
+      {questions.map((question, index) => {
+        const submitted = question.existingAnswer !== undefined;
+        return (
+          <div
+            key={question.questionId}
+            className="space-y-2 border-t border-[var(--qiandu-border)] pt-3"
+          >
+            <SafeMarkdown>{question.stem}</SafeMarkdown>
+            {submitted ? (
+              <p className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">
+                我的猜测 · {question.existingAnswer}
+              </p>
+            ) : (
+              <>
+                <AnswerComposer
+                  label={`预问 ${index + 1}`}
+                  value={guesses[question.questionId] ?? ''}
+                  onChange={(value) => {
+                    if (missingId === question.questionId) setMissingId(null);
+                    learning.editDraft({
+                      guesses: { [question.questionId]: value },
+                    });
+                  }}
+                  onSubmit={() => submitQuestion(question.questionId)}
+                  disabled={busy}
+                  allowPaste={allowPaste}
+                  footer={
+                    <div className="flex justify-end">
                       <button
-                        type="button"
-                        className={link}
+                        type="submit"
+                        className="rounded-lg bg-[var(--qiandu-accent)] px-4 py-2 text-[var(--qiandu-contrast)] disabled:opacity-50"
                         disabled={busy}
-                        onClick={() => void skip()}
                       >
-                        跳过
+                        提交猜测
                       </button>
-                    )}
-                    <button
-                      type="submit"
-                      className="rounded-lg bg-[var(--qiandu-accent)] px-4 py-2 text-[var(--qiandu-contrast)] disabled:opacity-50"
-                      disabled={busy}
-                    >
-                      提交猜测
-                    </button>
-                  </div>
-                )
-              }
-            />
-          )}
-        </div>
-      ))}
-      {missing && <p role="status">每道预问都写一点想法，或先跳过。</p>}
+                    </div>
+                  }
+                />
+                {missingId === question.questionId && (
+                  <p role="status">请先写下这道预问的想法。</p>
+                )}
+              </>
+            )}
+          </div>
+        );
+      })}
+      {questions.length > 0 &&
+        !hasSubmitted &&
+        preReadingStatus === 'not_started' && (
+          <div className="flex justify-start border-t border-[var(--qiandu-border)] pt-3">
+            <button
+              type="button"
+              className={link}
+              disabled={busy}
+              onClick={() => void skip()}
+            >
+              跳过
+            </button>
+          </div>
+        )}
       {error && (
         <p role="status">
           {error}{' '}

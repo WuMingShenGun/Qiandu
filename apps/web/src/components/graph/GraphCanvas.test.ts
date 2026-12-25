@@ -479,3 +479,38 @@ it('hides the cluster expand toggle when no member objects are visible', () => {
   expect(missingHtml).not.toContain('graph-action');
   expect(missingHtml).not.toContain('收起知识对象');
 });
+
+it('renders a fullscreen toggle in GraphView and supports an overlay close button in GraphDetails', () => {
+  const graph = makeGraph();
+  const html = renderToStaticMarkup(createElement(GraphView, { graph }));
+  expect(html).toContain('全屏');
+  expect(html).toContain('graph-fullscreen-toggle');
+  expect(html).toContain('aria-pressed="false"');
+
+  const overlayHtml = renderToStaticMarkup(
+    createElement(GraphDetails, {
+      graph,
+      selected: cluster,
+      fullscreen: true,
+      onClose: noop,
+      onExpand: noop,
+      onSelect: noop,
+    }),
+  );
+  expect(overlayHtml).toContain('graph-details--overlay');
+  expect(overlayHtml).toContain('aria-label="关闭节点详情"');
+  expect(overlayHtml).toContain('data-open="true"');
+
+  const emptyOverlayHtml = renderToStaticMarkup(
+    createElement(GraphDetails, {
+      graph,
+      selected: null,
+      fullscreen: true,
+      onClose: noop,
+      onExpand: noop,
+      onSelect: noop,
+    }),
+  );
+  expect(emptyOverlayHtml).toContain('graph-details--overlay');
+  expect(emptyOverlayHtml).toContain('data-open="false"');
+});

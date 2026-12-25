@@ -134,6 +134,23 @@ export function GraphView({ graph }: { graph: BookGraphResponse }) {
     defaultExpanded(graph),
   );
   const [showAllRelations, setShowAllRelations] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  useEffect(() => {
+    if (!fullscreen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [fullscreen]);
   const selectedNode = useMemo(
     () =>
       [...graph.clusters, ...graph.objects].find(
@@ -171,7 +188,12 @@ export function GraphView({ graph }: { graph: BookGraphResponse }) {
     });
   }
   return (
-    <main className="graph-page">
+    <main
+      className={
+        fullscreen ? 'graph-page graph-page--fullscreen' : 'graph-page'
+      }
+      data-fullscreen={fullscreen ? 'true' : undefined}
+    >
       <header className="graph-header">
         <div>
           <a href={`#/books/${encodeURIComponent(graph.bookId)}`}>返回书籍</a>
@@ -205,24 +227,42 @@ export function GraphView({ graph }: { graph: BookGraphResponse }) {
           </span>
         </div>
       )}
-      <div className="graph-workspace">
+      <div
+        className={
+          fullscreen
+            ? 'graph-workspace graph-workspace--fullscreen'
+            : 'graph-workspace'
+        }
+        data-fullscreen={fullscreen ? 'true' : undefined}
+      >
         <section className="graph-main" aria-label="图谱">
           <div className="graph-toolbar">
             <strong>横向知识树</strong>
-            <button
-              type="button"
-              className="graph-relation-toggle"
-              aria-pressed={showAllRelations}
-              onClick={() => setShowAllRelations((value) => !value)}
-            >
-              显示全部关系线
-            </button>
+            <div className="graph-toolbar-actions">
+              <button
+                type="button"
+                className="graph-relation-toggle"
+                aria-pressed={showAllRelations}
+                onClick={() => setShowAllRelations((value) => !value)}
+              >
+                显示全部关系线
+              </button>
+              <button
+                type="button"
+                className="graph-relation-toggle graph-fullscreen-toggle"
+                aria-pressed={fullscreen}
+                onClick={() => setFullscreen((value) => !value)}
+              >
+                {fullscreen ? '退出全屏' : '全屏'}
+              </button>
+            </div>
           </div>
           <GraphCanvas
             graph={graph}
             expanded={expanded}
             selected={selected}
             showAllRelations={showAllRelations}
+            fullscreen={fullscreen}
             onSelect={setSelected}
             onToggleExpand={toggleExpand}
             onExpandAll={() => setExpanded(allExpanded(graph))}
@@ -235,6 +275,8 @@ export function GraphView({ graph }: { graph: BookGraphResponse }) {
           graph={graph}
           selected={selectedNode}
           expanded={selectedClusterExpanded}
+          fullscreen={fullscreen}
+          onClose={fullscreen ? () => setSelected(null) : undefined}
           onSelect={setSelected}
           onExpand={(clusterId) => toggleClusterExpand(clusterId)}
         />

@@ -16,6 +16,8 @@ type Props = {
   onSelect: (id: string) => void;
   onExpand: (id: string) => void;
   expanded?: boolean;
+  fullscreen?: boolean;
+  onClose?: () => void;
 };
 export function GraphDetails({
   graph,
@@ -23,13 +25,22 @@ export function GraphDetails({
   onSelect,
   onExpand,
   expanded = false,
+  fullscreen = false,
+  onClose,
 }: Props) {
   const [error, setError] = useState('');
   const lookup = useRef<AbortController | null>(null);
   useEffect(() => () => lookup.current?.abort(), [graph.bookId, selected?.id]);
+  const className = fullscreen
+    ? 'graph-details graph-details--overlay'
+    : 'graph-details';
   if (!selected)
     return (
-      <aside className="graph-details" aria-label="节点详情">
+      <aside
+        className={className}
+        aria-label="节点详情"
+        data-open={fullscreen ? 'false' : undefined}
+      >
         <p>选择节点查看详情</p>
       </aside>
     );
@@ -94,8 +105,26 @@ export function GraphDetails({
     }
   }
   return (
-    <aside className="graph-details" aria-label="节点详情">
-      <h2>{cluster ? '论证簇' : '知识对象'}</h2>
+    <aside
+      className={className}
+      aria-label="节点详情"
+      data-open={fullscreen ? 'true' : undefined}
+    >
+      {onClose ? (
+        <div className="graph-details-header">
+          <h2>{cluster ? '论证簇' : '知识对象'}</h2>
+          <button
+            type="button"
+            className="graph-details-close"
+            aria-label="关闭节点详情"
+            onClick={onClose}
+          >
+            关闭
+          </button>
+        </div>
+      ) : (
+        <h2>{cluster ? '论证簇' : '知识对象'}</h2>
+      )}
       <h3>{cluster?.claim ?? object?.statement}</h3>
       {cluster && clusterHasVisibleChildren && (
         <button

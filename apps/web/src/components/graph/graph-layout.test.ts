@@ -617,3 +617,140 @@ it('orders anchored clusters strictly before unanchored clusters for transitive 
     .map((node) => node.id);
   expect(ordered).toEqual(['c_early', 'c_late', 'c_none']);
 });
+
+it('grows chapter and object cards dynamically for long text, caps cluster cards at ~5 lines, prevents overlap and aligns tree edge anchors', () => {
+  const shortText = '短标题';
+  const longObjectStatement =
+    '智人并非孤立于动物界之外，而是属于人科巨猿家族，与黑猩猩的血缘最接近，两者在远古时期拥有共同的母猿祖先，并且这段演化分支塑造了后续全部社会合作能力的基础。';
+  const longChapterTitle =
+    '第一部分：认知革命与虚构故事如何让大规模陌生人合作成为可能（修订扩展完整版章节标题）';
+  const longClusterClaim = '这是一个极长的论证簇核心主张，'.repeat(16);
+  const mediumClusterClaim =
+    '这是一个中等长度的论证簇核心主张，需要超过两行才能完整显示。'.repeat(2);
+  const shortCluster = cluster('c_short', 'ch_short', 0, ['o_short']);
+  const mediumCluster = {
+    ...cluster('c_medium', 'ch_long', 0, ['o_long']),
+    claim: mediumClusterClaim,
+  };
+  const longCluster = {
+    ...cluster('c_long', 'ch_long', 1, ['o_short2']),
+    claim: longClusterClaim,
+    hasRed: true,
+  };
+  const graph: BookGraphResponse = {
+    bookId: 'book',
+    mode: 'cognitive',
+    targetRetention: 0.8,
+    redThreshold: 0.6,
+    chapters: [
+      {
+        chapterId: 'ch_short',
+        chapterIndex: 0,
+        title: shortText,
+        level: 1,
+        sectionKind: 'content',
+        structureState: 'available',
+        read: true,
+      },
+      {
+        chapterId: 'ch_long',
+        chapterIndex: 1,
+        title: longChapterTitle,
+        level: 1,
+        sectionKind: 'content',
+        structureState: 'available',
+        read: true,
+      },
+    ],
+    clusters: [shortCluster, mediumCluster, longCluster],
+    objects: [
+      object('o_short', 'ch_short', shortText),
+      {
+        ...object('o_long', 'ch_long', longObjectStatement),
+        lastVerdict: 'partial',
+      },
+      object('o_short2', 'ch_long', shortText),
+    ],
+    edges: [],
+  };
+  const layout = layoutGraphTree(graph, { expanded: allExpanded(graph) });
+  const byId = new Map(layout.nodes.map((node) => [node.viewId, node]));
+  const chShort = byId.get(viewIds.chapter('ch_short'))!;
+  const chLong = byId.get(viewIds.chapter('ch_long'))!;
+  const oShort = byId.get(
+    viewIds.object('o_short', viewIds.cluster('c_short')),
+  )!;
+  const oLong = byId.get(
+    viewIds.object('o_long', viewIds.cluster('c_medium')),
+  )!;
+  const cShort = byId.get(viewIds.cluster('c_short'))!;
+  const cMedium = byId.get(viewIds.cluster('c_medium'))!;
+  const cLong = byId.get(viewIds.cluster('c_long'))!;
+
+  expect(chLong.height).toBeGreaterThan(chShort.height);
+  expect(oLong.height).toBeGreaterThan(oShort.height);
+  expect(cMedium.height).toBeGreaterThan(cShort.height);
+  expect(cLong.height).toBeGreaterThanOrEqual(cMedium.height);
+  // Cluster cards are capped around 5 lines of text + metadata/padding (~185px ceiling).
+  expect(cLong.height).toBeLessThanOrEqual(190);
+  // Long object card is unbounded so it can grow past a 2-line box.
+  expect(oLong.height).toBeGreaterThan(130);
+
+  for (let i = 0; i < layout.nodes.length; i++) {
+    for (let j = i + 1; j < layout.nodes.length; j++) {
+      expect(overlaps(layout.nodes[i]!, layout.nodes[j]!)).toBe(false);
+    }
+  }
+  for (const edge of layout.treeEdges) {
+    const parent = byId.get(edge.parentViewId)!;
+    const child = byId.get(edge.childViewId)!;
+    const match = /^M ([\d.-]+) ([\d.-]+) C .+ ([\d.-]+) ([\d.-]+)$/.exec(
+      edge.d,
+    );
+    expect(match).not.toBeNull();
+    expect(Number(match![1])).toBeCloseTo(parent.x + parent.width, 1);
+    expect(Number(match![2])).toBeCloseTo(parent.y + parent.height / 2, 1);
+    expect(Number(match![3])).toBeCloseTo(child.x, 1);
+    expect(Number(match![4])).toBeCloseTo(child.y + child.height / 2, 1);
+  }
+});
+
+it('expands dynamic object card height for shared badge and explicit newlines', () => {
+  const baseObject = object('o1', 'ch1', '一行结论');
+  const multiLineObject = object(
+    'o2',
+    'ch1',
+    '第一行\n第二行\n第三行\n第四行\n第五行',
+  );
+  const graph: BookGraphResponse = {
+    bookId: 'book',
+    mode: 'cognitive',
+    targetRetention: 0.8,
+    redThreshold: 0.6,
+    chapters: [
+      {
+        chapterId: 'ch1',
+        chapterIndex: 0,
+        title: '第一章',
+        level: 1,
+        sectionKind: 'content',
+        structureState: 'available',
+        read: true,
+      },
+    ],
+    clusters: [
+      cluster('c1', 'ch1', 0, ['o1', 'o2']),
+      cluster('c2', 'ch1', 1, ['o1']),
+    ],
+    objects: [baseObject, multiLineObject],
+    edges: [],
+  };
+  const layout = layoutGraphTree(graph, { expanded: allExpanded(graph) });
+  const o1 = layout.nodes.find((node) => node.id === 'o1')!;
+  const o2 = layout.nodes.find((node) => node.id === 'o2')!;
+  expect(o1.sharedCount).toBe(2);
+  expect(o2.height).toBeGreaterThan(o1.height);
+  expect(layout.height).toBeGreaterThanOrEqual(
+    Math.max(...layout.nodes.map((node) => node.y + node.height)) + 32,
+  );
+});

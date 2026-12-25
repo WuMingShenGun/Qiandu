@@ -93,6 +93,12 @@
   font-family: var(--qiandu-serif);
   font-size: 0.95rem;
 }
+.graph-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
 .graph-relation-toggle {
   border: 1px solid var(--qiandu-border);
   border-radius: 0.5rem;
@@ -114,8 +120,8 @@
   margin: 0.75rem 0;
 }
 .graph-canvas {
-  height: min(62vh, 650px);
-  min-height: 420px;
+  height: min(76vh, 860px);
+  min-height: 460px;
   overflow: hidden;
   border: 1px solid var(--qiandu-border);
   border-radius: 0.65rem;
@@ -138,7 +144,6 @@
   left: 0;
   top: 0;
   transform-origin: 0 0;
-  will-change: transform;
 }
 .graph-tree-edges,
 .graph-relations {
@@ -266,11 +271,13 @@ div.graph-node {
   font-family: var(--qiandu-serif);
   font-size: 0.92rem;
   line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.graph-node--cluster .graph-node-content strong {
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 5;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  overflow-wrap: anywhere;
 }
 .graph-node-content small {
   font-size: 0.72rem;
@@ -388,6 +395,72 @@ div.graph-node {
   max-height: 75vh;
   overflow: auto;
 }
+.graph-details-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.graph-details-header h2 {
+  margin: 0;
+}
+.graph-details-close {
+  border: 1px solid var(--qiandu-border);
+  border-radius: 0.45rem;
+  padding: 0.25rem 0.6rem;
+  background: var(--qiandu-paper);
+  color: var(--qiandu-ink);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.graph-details-close:hover {
+  background: var(--qiandu-wash);
+}
+.graph-page--fullscreen .graph-header,
+.graph-page--fullscreen .graph-legend,
+.graph-page--fullscreen .graph-missing {
+  display: none;
+}
+.graph-workspace--fullscreen {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 60;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  background: var(--qiandu-paper);
+  padding: 0;
+}
+.graph-workspace--fullscreen .graph-main {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  border: 0;
+  border-radius: 0;
+  padding: 0.75rem;
+  box-sizing: border-box;
+}
+.graph-workspace--fullscreen .graph-canvas {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+}
+.graph-details--overlay {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(380px, 92vw);
+  max-height: none;
+  z-index: 62;
+  border-radius: 1rem 0 0 1rem;
+  box-shadow: -8px 0 32px rgba(0, 0, 0, 0.16);
+}
+.graph-details--overlay[data-open='false'] {
+  display: none;
+}
 .graph-details h2 {
   font-size: 0.8rem;
   color: var(--qiandu-muted);
@@ -422,7 +495,7 @@ div.graph-node {
     max-height: none;
   }
   .graph-canvas {
-    height: 52vh;
-    min-height: 380px;
+    height: 62vh;
+    min-height: 400px;
   }
 }
