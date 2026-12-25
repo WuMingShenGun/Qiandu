@@ -153,6 +153,12 @@ export const PROMPT_REGISTRY = [
     filename: 'section-classify.v1.md',
     taskType: 'classify',
   },
+  {
+    promptId: 'web-search-query',
+    promptVersion: 'v1',
+    filename: 'web-search-query.v1.md',
+    taskType: 'classify',
+  },
 ] as const;
 
 export type PromptId = (typeof PROMPT_REGISTRY)[number]['promptId'];

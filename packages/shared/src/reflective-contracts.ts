@@ -143,6 +143,7 @@ export interface SaveInsightResponse {
   readonly note: NoteRecord;
 }
 export type ChatStreamEvent =
+  | { readonly type: 'web_search'; readonly queries: readonly string[] }
   | { readonly type: 'thought_delta'; readonly text: string }
   | { readonly type: 'text_delta'; readonly text: string }
   | { readonly type: 'done'; readonly message: ChatMessageRecord }
@@ -305,6 +306,7 @@ export interface ChatMessageRecord {
   readonly citations: readonly NoteAiDraftCitation[];
   readonly jumpCards: readonly JumpCard[];
   readonly webSources: readonly WebSourceCitation[];
+  readonly webSearchQueries?: readonly string[];
   readonly modelMeta?: ModelExecutionMeta | null;
   readonly usage?: import('./model-contracts.ts').TokenUsage | null;
   readonly requestId?: string | null;

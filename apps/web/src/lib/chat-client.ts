@@ -46,7 +46,10 @@ export function createChatClient(options?: LibraryClientOptions) {
     return readSseStream<ChatStreamEvent>(
       response,
       onEvent,
-      (event) => event.type !== 'text_delta' && event.type !== 'thought_delta',
+      (event) =>
+        event.type !== 'web_search' &&
+        event.type !== 'text_delta' &&
+        event.type !== 'thought_delta',
     );
   }
   return {

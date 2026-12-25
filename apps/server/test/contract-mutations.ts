@@ -200,6 +200,12 @@ const replacements: Replacement[] = [
     'POST /v1/chat/threads/:param/messages thought_delta streaming contract',
   ],
   [
+    'POST /v1/chat/threads/:threadId/messages',
+    'web_search',
+    'search_status',
+    'POST /v1/chat/threads/:param/messages web_search streaming contract',
+  ],
+  [
     'POST /v1/books/:bookId/checkpoints/:questionId/submit',
     'CheckpointStreamEvent',
     'GatewayStreamEvent',

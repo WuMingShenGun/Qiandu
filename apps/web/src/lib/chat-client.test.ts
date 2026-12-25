@@ -70,6 +70,48 @@ it('does not treat thought_delta as a terminal event on an interrupted stream', 
   ).rejects.toThrow('连接中断，请重试。');
 });
 
+it('keeps web_search non-terminal and delivers ordered web_search, thought, text and done events', async () => {
+  const messageWithQueries = {
+    ...message,
+    webSearchQueries: ['认知革命 农业革命', '赫拉利 智人'],
+  };
+  const response = sse([
+    { type: 'web_search', queries: ['认知革命 农业革命', '赫拉利 智人'] },
+    { type: 'thought_delta', text: '先想' },
+    { type: 'text_delta', text: '回答' },
+    { type: 'done', message: messageWithQueries },
+  ]);
+  const fetchImpl = vi.fn(async () => response);
+  const client = createChatClient({ fetchImpl });
+  const events: unknown[] = [];
+  await client.sendMessage(
+    'thread',
+    { requestId: 'r-web', content: '问题', useWebSearch: true },
+    (event) => events.push(event),
+  );
+  expect(events).toEqual([
+    { type: 'web_search', queries: ['认知革命 农业革命', '赫拉利 智人'] },
+    { type: 'thought_delta', text: '先想' },
+    { type: 'text_delta', text: '回答' },
+    { type: 'done', message: messageWithQueries },
+  ]);
+});
+
+it('does not treat web_search as a terminal event on an interrupted stream', async () => {
+  const client = createChatClient({
+    fetchImpl: vi.fn(async () =>
+      sse([{ type: 'web_search', queries: ['智人 认知革命'] }]),
+    ),
+  });
+  await expect(
+    client.sendMessage(
+      'thread',
+      { requestId: 'r-web-cut', content: '问题', useWebSearch: true },
+      () => undefined,
+    ),
+  ).rejects.toThrow('连接中断，请重试。');
+});
+
 it('maps pre-stream JSON errors with actionable fields to ApiClientError', async () => {
   const client = createChatClient({
     fetchImpl: vi.fn(async () =>

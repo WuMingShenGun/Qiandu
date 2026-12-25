@@ -126,15 +126,8 @@ export function createWebSearchService(deps: ServiceDeps) {
       upstream('搜索结果缺少有效的网址或标题。');
     return stillCurrent() ? results : [];
   }
-  async function search(text: string, limit = 8, signal?: AbortSignal) {
-    if (signal?.aborted || !enabled() || !text.trim()) return [];
-    if (
-      !Number.isInteger(limit) ||
-      limit < 1 ||
-      limit > 50 ||
-      text.length > 2048
-    )
-      invalid();
+  function resolveActiveProvider() {
+    if (!enabled()) return undefined;
     const providers = store
       .list()
       .filter(
@@ -146,7 +139,21 @@ export function createWebSearchService(deps: ServiceDeps) {
             provider.preset,
           ),
       );
-    const provider = providers.find((item) => item.isDefault) ?? providers[0];
+    return providers.find((item) => item.isDefault) ?? providers[0];
+  }
+  function hasConfiguredProvider() {
+    return !!resolveActiveProvider();
+  }
+  async function search(text: string, limit = 8, signal?: AbortSignal) {
+    if (signal?.aborted || !enabled() || !text.trim()) return [];
+    if (
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > 50 ||
+      text.length > 2048
+    )
+      invalid();
+    const provider = resolveActiveProvider();
     if (!provider) return [];
     if (provider.preset === 'deepseek-search' && Array.from(text).length > 128)
       invalid('DeepSeek 检索词不能超过 128 个字符。');
@@ -167,6 +174,7 @@ export function createWebSearchService(deps: ServiceDeps) {
   return {
     get: store.get,
     list: store.list,
+    hasConfiguredProvider,
     save(...args: Parameters<typeof store.save>) {
       const provider = store.save(...args);
       invalidate();

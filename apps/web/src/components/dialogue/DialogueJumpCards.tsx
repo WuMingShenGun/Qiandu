@@ -1,9 +1,21 @@
 import type { ChatMessageRecord } from '@qiandu/shared';
-import { BookOpen, ExternalLink } from 'lucide-react';
+import { BookOpen, ExternalLink, Search } from 'lucide-react';
 import { useDialogueDrawer } from './DialogueDrawerProvider.tsx';
 
 export function DialogueJumpCards({ message }: { message: ChatMessageRecord }) {
   const { close } = useDialogueDrawer();
+  const webSources = message.webSources.filter(
+    (source) =>
+      URL.canParse(source.url) &&
+      ['http:', 'https:'].includes(new URL(source.url).protocol),
+  );
+  const webSearchQueries = message.webSearchQueries?.filter(Boolean) ?? [];
+  if (
+    message.jumpCards.length === 0 &&
+    webSources.length === 0 &&
+    webSearchQueries.length === 0
+  )
+    return null;
   return (
     <div className="grid gap-1.5 text-xs">
       {message.jumpCards.map((card) => (
@@ -37,24 +49,38 @@ export function DialogueJumpCards({ message }: { message: ChatMessageRecord }) {
           </span>
         </a>
       ))}
-      {message.webSources
-        .filter(
-          (source) =>
-            URL.canParse(source.url) &&
-            ['http:', 'https:'].includes(new URL(source.url).protocol),
-        )
-        .map((source) => (
-          <a
-            key={source.marker}
-            href={source.url}
-            rel="noopener noreferrer"
-            target="_blank"
-            className="flex items-center gap-1.5 text-[var(--qiandu-accent)] hover:underline"
-          >
-            <ExternalLink size={14} />
-            {source.marker} {source.title}
-          </a>
-        ))}
+      {webSearchQueries.length > 0 && (
+        <div
+          data-web-search-queries=""
+          aria-label="本次联网搜索词"
+          className="flex flex-wrap items-center gap-1.5 text-2xs text-[var(--qiandu-muted)]"
+        >
+          <span className="inline-flex items-center gap-1">
+            <Search size={12} aria-hidden="true" />
+            检索词
+          </span>
+          {webSearchQueries.map((query) => (
+            <span
+              key={query}
+              className="rounded-md border border-[var(--qiandu-border)] bg-[var(--qiandu-wash)] px-1.5 py-0.5 text-[var(--qiandu-ink)]"
+            >
+              {query}
+            </span>
+          ))}
+        </div>
+      )}
+      {webSources.map((source) => (
+        <a
+          key={source.marker}
+          href={source.url}
+          rel="noopener noreferrer"
+          target="_blank"
+          className="flex items-center gap-1.5 text-[var(--qiandu-accent)] hover:underline"
+        >
+          <ExternalLink size={14} />
+          {source.marker} {source.title}
+        </a>
+      ))}
     </div>
   );
 }

@@ -144,8 +144,15 @@ function toMessage(row: MessageRow): ChatMessageRecord {
         execution?: ChatMessageRecord['modelMeta'];
         usage?: ChatMessageRecord['usage'];
         requestOptions?: ChatMessageRecord['requestOptions'];
+        webSearchQueries?: unknown;
       })
     : null;
+  const webSearchQueries =
+    Array.isArray(meta?.webSearchQueries) &&
+    meta.webSearchQueries.length > 0 &&
+    meta.webSearchQueries.every((item) => typeof item === 'string')
+      ? (meta.webSearchQueries as readonly string[])
+      : undefined;
   return {
     id: row.id,
     threadId: row.thread_id,
@@ -155,6 +162,7 @@ function toMessage(row: MessageRow): ChatMessageRecord {
     citations: JSON.parse(row.citations_json),
     jumpCards: JSON.parse(row.jump_cards_json),
     webSources: JSON.parse(row.web_sources_json),
+    ...(webSearchQueries ? { webSearchQueries } : {}),
     modelMeta: normalizeStoredEffort(meta?.execution) ?? null,
     usage: meta?.usage ?? null,
     requestId: row.request_id,
@@ -186,6 +194,7 @@ export function createChatService(options: ChatServiceOptions) {
     options.retrieval,
     options.webSearch,
     promptsDir,
+    gateway,
   );
   const active = new Map<
     string,
@@ -773,6 +782,14 @@ export function createChatService(options: ChatServiceOptions) {
           toThread(thread),
           input,
           controller.signal,
+          {
+            onEvent,
+            selection: {
+              model: input.model,
+              providerId: input.providerId,
+              reasoningLevel: input.reasoningLevel,
+            },
+          },
         );
         messages = prepared.messages;
       } else if (thread.kind === 'selection_query') {
@@ -842,6 +859,9 @@ export function createChatService(options: ChatServiceOptions) {
             usage: response.usage,
             replyTo: requestId,
             sources: prepared?.sources,
+            ...(prepared?.webSearchQueries?.length
+              ? { webSearchQueries: prepared.webSearchQueries }
+              : {}),
           },
         });
         db.prepare(

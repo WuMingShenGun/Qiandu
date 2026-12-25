@@ -1,14 +1,19 @@
+import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   buildBookReadHashUrl,
+  parseStructuredModelOutput,
+  type ChatStreamEvent,
   type ChatThreadRecord,
   type JumpCard,
+  type ReasoningLevel,
   type SendChatMessageRequest,
   type WebSourceCitation,
 } from '@qiandu/shared';
 import { createCognitiveAiGate } from '../cognitive/cognitive-ai-gate.ts';
 import { loadPromptTemplate } from '../cognitive/prompt-registry.ts';
 import { ModelServiceError } from '../models/errors.ts';
+import type { ModelGatewayService } from '../models/gateway-service.ts';
 import type {
   HybridRetrievalService,
   BookHit,
@@ -26,6 +31,128 @@ interface HistoryRow {
   role: 'user' | 'assistant' | 'system';
   content: string;
   model_meta_json: string | null;
+  request_id: string | null;
+}
+
+interface SessionModelFallback {
+  readonly model?: string;
+  readonly providerId?: string;
+  readonly reasoningLevel?: ReasoningLevel;
+}
+
+type WebSearchResultItem = Pick<
+  WebSourceCitation,
+  'title' | 'url' | 'snippet' | 'providerName'
+>;
+
+const MAX_WEB_QUERY_CHARS = 128;
+const MAX_WEB_QUERIES = 2;
+const WEB_SEARCH_RESULT_LIMIT = 4;
+
+function truncateCodePoints(value: string, max: number): string {
+  return Array.from(value).slice(0, max).join('');
+}
+
+function sanitizeWebQuery(raw: string): string {
+  const collapsed = raw.replace(/\s+/g, ' ').trim();
+  return truncateCodePoints(collapsed, MAX_WEB_QUERY_CHARS).trim();
+}
+
+function validateWebSearchQueries(value: unknown):
+  | { readonly ok: true; readonly value: readonly string[] }
+  | {
+      readonly ok: false;
+      readonly errors: readonly {
+        readonly path: string;
+        readonly message: string;
+      }[];
+    } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return {
+      ok: false,
+      errors: [{ path: '$', message: 'Expected a JSON object.' }],
+    };
+  }
+  const rawQueries = (value as { queries?: unknown }).queries;
+  if (!Array.isArray(rawQueries)) {
+    return {
+      ok: false,
+      errors: [{ path: '$.queries', message: 'Expected queries array.' }],
+    };
+  }
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const item of rawQueries) {
+    if (typeof item !== 'string') continue;
+    const cleaned = sanitizeWebQuery(item);
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(cleaned);
+    if (unique.length >= MAX_WEB_QUERIES) break;
+  }
+  if (unique.length === 0) {
+    return {
+      ok: false,
+      errors: [
+        {
+          path: '$.queries',
+          message: 'Expected 1 to 2 non-empty search queries.',
+        },
+      ],
+    };
+  }
+  return { ok: true, value: unique };
+}
+
+function normalizeWebResultUrl(rawUrl: string): string | null {
+  if (!URL.canParse(rawUrl)) return null;
+  const parsed = new URL(rawUrl);
+  if (!['http:', 'https:'].includes(parsed.protocol)) return null;
+  parsed.hash = '';
+  parsed.searchParams.sort();
+  if (parsed.pathname.length > 1 && parsed.pathname.endsWith('/')) {
+    parsed.pathname = parsed.pathname.slice(0, -1);
+  }
+  return parsed.href;
+}
+
+function mergeWebResults(
+  batches: readonly (readonly WebSearchResultItem[])[],
+  limit: number,
+): WebSearchResultItem[] {
+  const merged: WebSearchResultItem[] = [];
+  const seen = new Set<string>();
+  const maxRows = Math.max(0, ...batches.map((batch) => batch.length));
+  for (let row = 0; row < maxRows && merged.length < limit; row += 1) {
+    for (const batch of batches) {
+      const item = batch[row];
+      if (!item) continue;
+      const normalized = normalizeWebResultUrl(item.url);
+      if (!normalized || seen.has(normalized)) continue;
+      seen.add(normalized);
+      merged.push(item);
+      if (merged.length >= limit) break;
+    }
+  }
+  return merged;
+}
+
+function isAbortError(error: unknown, signal: AbortSignal): boolean {
+  if (signal.aborted) return true;
+  if (error instanceof ModelServiceError && error.statusCode === 499)
+    return true;
+  return error instanceof Error && error.name === 'AbortError';
+}
+
+function isFastTierUnavailable(error: unknown): boolean {
+  return (
+    error instanceof ModelServiceError &&
+    error.reason !== 'ai_off' &&
+    (error.code === 'MODEL_UNAVAILABLE' ||
+      error.category === 'model_unavailable')
+  );
 }
 
 type Evidence = BookHit | (NoteHit & { version: string });
@@ -120,6 +247,7 @@ export function createFreeChatService(
   retrieval: HybridRetrievalService,
   web?: WebSearchService,
   promptsDir?: string,
+  gateway?: Pick<ModelGatewayService, 'invoke'>,
 ) {
   const gate = createCognitiveAiGate(db);
   const authorized = (bookId: string) =>
@@ -168,10 +296,149 @@ export function createFreeChatService(
       });
   }
 
+  async function generateWebSearchQueries(options: {
+    readonly thread: ChatThreadRecord;
+    readonly input: SendChatMessageRequest;
+    readonly fallbackQuery: string;
+    readonly page?: number;
+    readonly priorConversation: readonly {
+      readonly role: 'user' | 'assistant' | 'system';
+      readonly content: string;
+    }[];
+    readonly historySources: Sources;
+    readonly selection?: SessionModelFallback;
+    readonly signal: AbortSignal;
+  }): Promise<readonly string[]> {
+    const {
+      thread,
+      input,
+      fallbackQuery,
+      page,
+      priorConversation,
+      historySources,
+      selection,
+      signal,
+    } = options;
+    const fallback = fallbackQuery ? [fallbackQuery] : [];
+    if (!gateway || !fallback.length) return fallback;
+
+    const queryBookIds = new Set<string>(historySources.bookIds);
+    const context: Record<string, unknown> = {
+      question: truncateCodePoints(input.content.trim(), 1000),
+    };
+    if (priorConversation.length > 0) {
+      context.recentConversation = priorConversation.slice(-6).map((turn) => ({
+        role: turn.role,
+        content: truncateCodePoints(turn.content, 300),
+      }));
+    }
+    if (thread.bookId && authorized(thread.bookId)) {
+      const bookRow = db
+        .prepare(
+          'SELECT title FROM books WHERE id=? AND deleted_at IS NULL AND allow_outbound_content=1',
+        )
+        .get(thread.bookId) as { title: string } | undefined;
+      if (bookRow) {
+        queryBookIds.add(thread.bookId);
+        context.bookTitle = truncateCodePoints(bookRow.title, 120);
+        const chapterRow = (
+          page
+            ? db
+                .prepare(
+                  `SELECT title FROM book_chapters
+                   WHERE book_id=? AND start_physical_page<=? AND end_physical_page>=?
+                   ORDER BY level DESC, chapter_index DESC LIMIT 1`,
+                )
+                .get(thread.bookId, page, page)
+            : thread.chapterId
+              ? db
+                  .prepare(
+                    'SELECT title FROM book_chapters WHERE id=? AND book_id=?',
+                  )
+                  .get(thread.chapterId, thread.bookId)
+              : undefined
+        ) as { title: string } | undefined;
+        if (chapterRow?.title) {
+          context.chapterTitle = truncateCodePoints(chapterRow.title, 120);
+        }
+        if (thread.selectionContext?.content) {
+          context.selection = truncateCodePoints(
+            thread.selectionContext.content,
+            400,
+          );
+        }
+      }
+    }
+
+    const querySources: Sources = {
+      bookIds: [...queryBookIds],
+      noteIds: historySources.noteIds,
+      noteBookIds: historySources.noteBookIds,
+    };
+    const assertQueryPolicy = () => assertPolicy(input.requestId, querySources);
+    const prompt = loadPromptTemplate(appRoot, 'web-search-query', promptsDir);
+    const messages = [
+      { role: 'system' as const, content: prompt },
+      { role: 'user' as const, content: JSON.stringify(context) },
+    ];
+    const requestHash = createHash('sha256')
+      .update(input.requestId)
+      .digest('hex')
+      .slice(0, 24);
+
+    let response;
+    try {
+      response = await gateway.invoke(
+        {
+          requestId: `wsq:${requestHash}:fast`,
+          taskType: 'classify',
+          messages,
+        },
+        { ephemeral: true, signal, onSend: assertQueryPolicy },
+      );
+    } catch (error) {
+      if (isAbortError(error, signal)) throw error;
+      if (error instanceof ModelServiceError && error.reason === 'ai_off')
+        throw error;
+      if (!isFastTierUnavailable(error)) return fallback;
+      try {
+        response = await gateway.invoke(
+          {
+            requestId: `wsq:${requestHash}:session`,
+            taskType: 'chat',
+            model: selection?.model,
+            providerId: selection?.providerId,
+            reasoningLevel: selection?.reasoningLevel,
+            messages,
+          },
+          { ephemeral: true, signal, onSend: assertQueryPolicy },
+        );
+      } catch (fallbackError) {
+        if (isAbortError(fallbackError, signal)) throw fallbackError;
+        if (
+          fallbackError instanceof ModelServiceError &&
+          fallbackError.reason === 'ai_off'
+        )
+          throw fallbackError;
+        return fallback;
+      }
+    }
+
+    const parsed = parseStructuredModelOutput(
+      response.text,
+      validateWebSearchQueries,
+    );
+    return parsed.ok ? parsed.value : fallback;
+  }
+
   async function prepare(
     thread: ChatThreadRecord,
     input: SendChatMessageRequest,
     signal: AbortSignal,
+    options?: {
+      readonly onEvent?: (event: ChatStreamEvent) => void;
+      readonly selection?: SessionModelFallback;
+    },
   ) {
     signal.throwIfAborted();
     assertPolicy(input.requestId);
@@ -179,19 +446,88 @@ export function createFreeChatService(
       (input.scope ?? thread.scope) === 'book'
         ? (thread.bookId ?? undefined)
         : undefined;
-    const query = Array.from(input.content.trim()).slice(0, 128).join('');
-    const options = { bookId, limit: 6, signal };
-    const [books, notes, pages] = await Promise.all([
+    const page = input.physicalPage ?? thread.selectionContext?.physicalPage;
+    const query = truncateCodePoints(
+      input.content.trim(),
+      MAX_WEB_QUERY_CHARS,
+    ).trim();
+
+    const history = db
+      .prepare(
+        'SELECT role,content,model_meta_json,request_id FROM chat_messages WHERE thread_id=? ORDER BY created_at,rowid',
+      )
+      .all(thread.id) as unknown as HistoryRow[];
+    const historyBookIds = new Set<string>();
+    const historyNoteIds = new Set<string>();
+    const historyNoteBookIds = new Set<string>();
+    const permittedHistory = history.filter((row) => {
+      if (row.role === 'user') return true;
+      const prior: Sources | undefined =
+        row.model_meta_json && JSON.parse(row.model_meta_json).sources;
+      if (
+        !prior ||
+        !prior.bookIds.every(authorized) ||
+        (prior.noteIds.length &&
+          (!allowNotes() || !prior.noteIds.every(visibleNote)))
+      )
+        return false;
+      prior.bookIds.forEach((id) => historyBookIds.add(id));
+      prior.noteIds.forEach((id) => historyNoteIds.add(id));
+      prior.noteBookIds?.forEach((id) => historyNoteBookIds.add(id));
+      return true;
+    });
+    const priorConversation = permittedHistory
+      .filter(
+        (row) => !(row.role === 'user' && row.request_id === input.requestId),
+      )
+      .map(({ role, content }) => ({ role, content }));
+    const historySources: Sources = {
+      bookIds: [...historyBookIds],
+      noteIds: [...historyNoteIds],
+      noteBookIds: [...historyNoteBookIds],
+    };
+
+    const retrievalOptions = { bookId, limit: 6, signal };
+    const shouldWebSearch = !!(
+      input.useWebSearch &&
+      web?.hasConfiguredProvider() &&
+      query
+    );
+
+    const [books, notes, webSearchQueries] = await Promise.all([
       !bookId || authorized(bookId)
-        ? retrieval.searchBooks(query, options)
+        ? retrieval.searchBooks(query, retrievalOptions)
         : Array<BookHit>(),
       input.useNoteSearch && allowNotes()
-        ? retrieval.searchNotes(query, options)
+        ? retrieval.searchNotes(query, retrievalOptions)
         : [],
-      input.useWebSearch && web ? web.search(query, 4, signal) : [],
+      shouldWebSearch
+        ? generateWebSearchQueries({
+            thread,
+            input,
+            fallbackQuery: query,
+            page,
+            priorConversation,
+            historySources,
+            selection: options?.selection,
+            signal,
+          })
+        : Promise.resolve<readonly string[] | undefined>(undefined),
     ]);
     signal.throwIfAborted();
-    const page = input.physicalPage ?? thread.selectionContext?.physicalPage;
+
+    let pages: WebSearchResultItem[] = [];
+    if (shouldWebSearch && web && webSearchQueries?.length) {
+      options?.onEvent?.({ type: 'web_search', queries: webSearchQueries });
+      const batches = await Promise.all(
+        webSearchQueries.map((item) =>
+          web.search(item, WEB_SEARCH_RESULT_LIMIT, signal),
+        ),
+      );
+      signal.throwIfAborted();
+      pages = mergeWebResults(batches, WEB_SEARCH_RESULT_LIMIT);
+    }
+
     if (bookId && page && authorized(bookId)) {
       const current = db
         .prepare(
@@ -202,9 +538,9 @@ export function createFreeChatService(
         .all(bookId, page) as unknown as BookHit[];
       books.unshift(...current);
     }
-    const bookIds = new Set<string>();
-    const noteIds = new Set<string>();
-    const noteBookIds = new Set<string>();
+    const bookIds = new Set<string>(historyBookIds);
+    const noteIds = new Set<string>(historyNoteIds);
+    const noteBookIds = new Set<string>(historyNoteBookIds);
     const evidence = new Map<string, Evidence>();
     const websites = new Map<string, WebSourceCitation>();
     const lines = [loadPromptTemplate(appRoot, 'free-chat', promptsDir)];
@@ -265,29 +601,10 @@ export function createFreeChatService(
         `${marker} ${JSON.stringify({ title: result.title, snippet: result.snippet })}`,
       );
     }
-    const history = db
-      .prepare(
-        'SELECT role,content,model_meta_json FROM chat_messages WHERE thread_id=? ORDER BY created_at,rowid',
-      )
-      .all(thread.id) as unknown as HistoryRow[];
-    const conversation = history
-      .filter((row) => {
-        if (row.role === 'user') return true;
-        const prior: Sources | undefined =
-          row.model_meta_json && JSON.parse(row.model_meta_json).sources;
-        if (
-          !prior ||
-          !prior.bookIds.every(authorized) ||
-          (prior.noteIds.length &&
-            (!allowNotes() || !prior.noteIds.every(visibleNote)))
-        )
-          return false;
-        prior.bookIds.forEach((id) => bookIds.add(id));
-        prior.noteIds.forEach((id) => noteIds.add(id));
-        prior.noteBookIds?.forEach((id) => noteBookIds.add(id));
-        return true;
-      })
-      .map(({ role, content }) => ({ role, content }));
+    const conversation = permittedHistory.map(({ role, content }) => ({
+      role,
+      content,
+    }));
     const sources = {
       bookIds: [...bookIds],
       noteIds: [...noteIds],
@@ -307,6 +624,7 @@ export function createFreeChatService(
     }
     return {
       sources,
+      webSearchQueries,
       citations,
       messages: [
         { role: 'system' as const, content: lines.join('\n') },
