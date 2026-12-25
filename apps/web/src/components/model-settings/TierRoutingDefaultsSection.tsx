@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  MODEL_TIERS,
   REASONING_LEVELS,
   type AcpAuthStatus,
   type ModelCatalogEntry,
@@ -9,12 +8,10 @@ import {
   type ModelTier,
   type ReasoningLevel,
 } from '@qiandu/shared';
-import {
-  formatModelOptionLabel,
-  sortModelsByProvider,
-} from '../shared/model-defaults.ts';
+import { sortModelsByProvider } from '../shared/model-defaults.ts';
 import { reasoningLabels } from '../shared/reasoning-labels.ts';
 import { modelsClient } from '../../lib/models-client.ts';
+import { SearchableModelSelect } from './SearchableModelSelect.tsx';
 
 const labels: Record<ModelTier, string> = {
   fast: '快速',
@@ -66,6 +63,10 @@ export function TierRoutingDefaultsSection({
     const status = acpAuthStatusByProvider?.[model.providerId];
     return status ? (acpAuthHintLabels[status] ?? null) : null;
   };
+  const providerNameOf = (model: ModelCatalogEntry): string =>
+    providerById.get(model.providerId)?.displayName?.trim() ||
+    model.providerDisplayName.trim() ||
+    model.providerId;
   useEffect(() => {
     const guard = saveGuard.current;
     guard.mounted = true;
@@ -153,17 +154,20 @@ export function TierRoutingDefaultsSection({
               <span className="col-span-2 text-sm font-medium sm:col-span-1">
                 {labels[tier]}
               </span>
-              <select
-                aria-label={`${labels[tier]}默认模型`}
-                className={selectClass}
-                value={
-                  missing ? 'missing' : selected ? `model:${selected.id}` : ''
-                }
-                onChange={(event) => {
-                  const model = available.find(
-                    (entry) =>
-                      `model:${entry.id}` === event.currentTarget.value,
-                  );
+              <SearchableModelSelect
+                ariaLabel={`${labels[tier]}默认模型`}
+                tier={tier}
+                tierLabels={labels}
+                models={available}
+                selectedId={selected?.id ?? null}
+                missingId={missing}
+                providerNameOf={providerNameOf}
+                authHintOf={acpAuthHint}
+                disabled={disabled || saving}
+                onSelect={(modelId) => {
+                  const model = modelId
+                    ? available.find((entry) => entry.id === modelId)
+                    : undefined;
                   void save(
                     tier,
                     model?.id ?? null,
@@ -174,51 +178,7 @@ export function TierRoutingDefaultsSection({
                       : reasoningLevel,
                   );
                 }}
-              >
-                <option value="">自动选择同档模型</option>
-                {missing && (
-                  <option disabled value="missing">
-                    不可用 · {missing}
-                  </option>
-                )}
-                {[tier, ...MODEL_TIERS.filter((group) => group !== tier)].map(
-                  (group) => {
-                    const entries = available.filter(
-                      (model) => model.tier === group,
-                    );
-                    return (
-                      entries.length > 0 && (
-                        <optgroup
-                          key={group}
-                          label={
-                            group === tier
-                              ? `★ ${labels[group]} · 同档`
-                              : labels[group]
-                          }
-                        >
-                          {entries.map((model) => {
-                            const baseLabel = formatModelOptionLabel(
-                              model,
-                              providerById.get(model.providerId)?.displayName,
-                            );
-                            const authHint = acpAuthHint(model);
-                            return (
-                              <option
-                                key={model.id}
-                                value={`model:${model.id}`}
-                              >
-                                {authHint
-                                  ? `${baseLabel}（${authHint}）`
-                                  : baseLabel}
-                              </option>
-                            );
-                          })}
-                        </optgroup>
-                      )
-                    );
-                  },
-                )}
-              </select>
+              />
               <select
                 disabled={missing !== null}
                 aria-label={`${labels[tier]}思考强度`}

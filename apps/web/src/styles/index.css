@@ -94,6 +94,83 @@
   accent-color: var(--qiandu-sage);
 }
 
+.web-search-settings .web-search-provider-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.web-search-settings .web-search-status-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+
+.web-search-settings
+  .web-search-provider-tab[data-provider-enabled='true'][aria-pressed='false'] {
+  border-color: var(--qiandu-ok-border);
+  background: var(--qiandu-ok-bg);
+  color: var(--qiandu-ok-text);
+}
+
+.web-search-settings
+  .web-search-provider-tab[data-provider-enabled='true'][aria-pressed='false']
+  .web-search-status-dot {
+  background: var(--qiandu-ok-text);
+}
+
+.web-search-settings
+  .web-search-provider-tab[data-provider-enabled='true'][aria-pressed='true'] {
+  border-color: var(--qiandu-ok-border);
+  box-shadow: 0 0 0 1px var(--qiandu-ok-border);
+}
+
+.web-search-settings
+  .web-search-provider-tab[data-provider-enabled='true'][aria-pressed='true']
+  .web-search-status-dot {
+  background: var(--qiandu-ok-border);
+}
+
+.web-search-settings
+  .web-search-provider-tab[data-provider-enabled='false'][aria-pressed='false'] {
+  border-color: var(--qiandu-border);
+  background: transparent;
+  color: var(--qiandu-muted);
+}
+
+.web-search-settings
+  .web-search-provider-tab[data-provider-enabled='false'][aria-pressed='false']
+  .web-search-status-dot {
+  border: 1px solid var(--qiandu-muted);
+  background: transparent;
+}
+
+.web-search-settings
+  .web-search-provider-tab[data-provider-enabled='false'][aria-pressed='true'] {
+  border-color: var(--qiandu-accent);
+}
+
+.web-search-settings
+  .web-search-provider-tab[data-provider-enabled='false'][aria-pressed='true']
+  .web-search-status-dot {
+  border: 1px solid currentColor;
+  background: transparent;
+  opacity: 0.65;
+}
+
+.web-search-settings .web-search-add-btn {
+  border-style: dashed;
+  border-color: var(--qiandu-border);
+  background: transparent;
+  color: var(--qiandu-muted);
+}
+
+.web-search-settings .web-search-add-btn:hover:not(:disabled) {
+  border-color: var(--qiandu-ink);
+  color: var(--qiandu-ink);
+}
+
 :root {
   color-scheme: light;
   --qiandu-paper: #faf8f2;

@@ -24,14 +24,15 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
-  DEFAULT_DESKTOP_WIDTH,
-  drawerHeightForBook,
-  rememberDrawerHeight,
   MAX_DESKTOP_WIDTH,
   MAX_DRAWER_HEIGHT_DVH,
   MIN_DESKTOP_WIDTH,
   MIN_DRAWER_HEIGHT_DVH,
   computeKeyboardSidebarResize,
+  readDesktopWidth,
+  readDrawerHeight,
+  writeDesktopWidth,
+  writeDrawerHeight,
 } from './reader-sidebar-resize.ts';
 
 export interface ReaderSidebarProps extends ReaderNotesTabProps {
@@ -72,9 +73,9 @@ export function ReaderSidebar({
     typeof window !== 'undefined' ? window.innerWidth < 768 : false,
   );
   const [dialogueModalOpen, setDialogueModalOpen] = useState(false);
-  const [desktopWidth, setDesktopWidth] = useState(DEFAULT_DESKTOP_WIDTH);
+  const [desktopWidth, setDesktopWidth] = useState(() => readDesktopWidth());
   const [drawerHeightDvh, setDrawerHeightDvh] = useState(() =>
-    drawerHeightForBook(bookId),
+    readDrawerHeight(),
   );
   const asideRef = useRef<HTMLElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -84,6 +85,7 @@ export function ReaderSidebar({
     readonly pointerId: number;
     readonly startCoord: number;
     readonly startSize: number;
+    lastSize: number;
   } | null>(null);
 
   const {
@@ -258,10 +260,12 @@ export function ReaderSidebar({
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     event.currentTarget.setPointerCapture(event.pointerId);
+    const startSize = isNarrow ? drawerHeightDvh : desktopWidth;
     dragStateRef.current = {
       pointerId: event.pointerId,
       startCoord: isNarrow ? event.clientY : event.clientX,
-      startSize: isNarrow ? drawerHeightDvh : desktopWidth,
+      startSize,
+      lastSize: startSize,
     };
   };
 
@@ -273,22 +277,31 @@ export function ReaderSidebar({
     if (isNarrow) {
       const deltaPx = drag.startCoord - event.clientY;
       const deltaDvh = (deltaPx / Math.max(1, window.innerHeight)) * 100;
-      setDrawerHeightDvh(
-        rememberDrawerHeight(bookId, drag.startSize + deltaDvh),
-      );
+      const next = writeDrawerHeight(drag.startSize + deltaDvh);
+      drag.lastSize = next;
+      setDrawerHeightDvh(next);
     } else {
       const deltaPx = drag.startCoord - event.clientX;
-      const next = Math.min(
-        MAX_DESKTOP_WIDTH,
-        Math.max(MIN_DESKTOP_WIDTH, Math.round(drag.startSize + deltaPx)),
+      const next = writeDesktopWidth(
+        Math.min(
+          MAX_DESKTOP_WIDTH,
+          Math.max(MIN_DESKTOP_WIDTH, Math.round(drag.startSize + deltaPx)),
+        ),
       );
+      drag.lastSize = next;
       setDesktopWidth(next);
     }
   };
 
   const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (dragStateRef.current?.pointerId === event.pointerId) {
+    const drag = dragStateRef.current;
+    if (drag?.pointerId === event.pointerId) {
       dragStateRef.current = null;
+      if (isNarrow) {
+        writeDrawerHeight(drag.lastSize);
+      } else {
+        writeDesktopWidth(drag.lastSize);
+      }
     }
   };
 
@@ -306,9 +319,9 @@ export function ReaderSidebar({
     event.preventDefault();
     event.stopPropagation();
     if (isNarrow) {
-      setDrawerHeightDvh(rememberDrawerHeight(bookId, nextSize));
+      setDrawerHeightDvh(writeDrawerHeight(nextSize));
     } else {
-      setDesktopWidth(nextSize);
+      setDesktopWidth(writeDesktopWidth(nextSize));
     }
   };
 

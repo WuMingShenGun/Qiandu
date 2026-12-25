@@ -2,8 +2,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ACP_API_ROUTES, createManualClock } from '@qiandu/shared';
 import { createServer } from 'vite';
 import { expect, it, onTestFinished } from 'vitest';
+import { createQianduServer } from '../../server/src/http/server.ts';
 import {
   CdpBrowser,
   detectChromiumBinary,
@@ -1116,4 +1118,269 @@ it.skipIf(!hasBrowser())(
     }
   },
   30000,
+);
+
+it.skipIf(!hasBrowser())(
+  'renames default and added ACP accounts inline with reload persistence and keeps authHome editing separate',
+  async () => {
+    const dataDir = mkdtempSync(resolve(tmpdir(), 'qiandu-acp-rename-e2e-'));
+    const externalDir = mkdtempSync(resolve(tmpdir(), 'qiandu-acp-ext-auth-'));
+    onTestFinished(() => {
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(externalDir, { recursive: true, force: true });
+    });
+
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir,
+      webDistDir: resolve(dataDir, 'web'),
+      authMode: 'none',
+      clock: createManualClock('2026-12-25T03:00:00.000Z'),
+      appVersion: 'test',
+    });
+    const { url } = await server.start();
+    const vite = await createServer({
+      root: resolve(import.meta.dirname, '..'),
+      cacheDir: resolve(dataDir, 'vite'),
+      server: {
+        host: '127.0.0.1',
+        port: 0,
+        hmr: false,
+        watch: null,
+        proxy: { '/v1': { target: url, changeOrigin: false } },
+      },
+    });
+
+    try {
+      const createProviderRes = await fetch(
+        `${url}${ACP_API_ROUTES.providers}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            driver: 'agy',
+            displayName: 'ACP 内联重命名测试接入点',
+          }),
+        },
+      );
+      expect(createProviderRes.status).toBe(201);
+
+      await vite.listen();
+      const browser = await CdpBrowser.launch();
+      try {
+        const settingsUrl = `${vite.resolvedUrls!.local[0]}#/settings/models`;
+        await browser.navigate(settingsUrl);
+
+        await browser.waitFor(
+          'AGY account pool renders default account with inline rename and authHome controls',
+          `(() => {
+            const pool = document.querySelector('section[aria-label="AGY 账号池"]');
+            if (!pool) return false;
+            const renameBtn = pool.querySelector('button[aria-label="重命名账号 默认账号"]');
+            const authHomeBtn = pool.querySelector('button[aria-label="修改凭据目录 默认账号"]');
+            const hasPencil = !!renameBtn && !!renameBtn.querySelector('svg');
+            return hasPencil && !!authHomeBtn && !pool.innerText.includes('编辑备注');
+          })()`,
+          15000,
+        );
+
+        const defaultAccountId = await browser.evaluate<string>(`(() => {
+          const li = document.querySelector('section[aria-label="AGY 账号池"] li[data-account-id]');
+          if (!li) throw new Error('Default account row missing');
+          return li.getAttribute('data-account-id');
+        })()`);
+
+        const setInputValue = (selector: string, value: string) =>
+          browser.evaluate(`(() => {
+            const el = document.querySelector(${JSON.stringify(selector)});
+            if (!el) throw new Error('Missing input: ' + ${JSON.stringify(selector)});
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(value)});
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+          })()`);
+
+        // 1. Esc cancels inline rename without mutating display name.
+        await browser.evaluate(
+          `document.querySelector('button[aria-label="重命名账号 默认账号"]').click()`,
+        );
+        await browser.waitFor(
+          'inline rename input shown for default account',
+          `!!document.querySelector('input[aria-label="账号名称 默认账号"]')`,
+          5000,
+        );
+        await setInputValue('input[aria-label="账号名称 默认账号"]', '临时名');
+        await browser.evaluate(`(() => {
+          const input = document.querySelector('input[aria-label="账号名称 默认账号"]');
+          input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        })()`);
+        await browser.waitFor(
+          'Esc exits inline rename and retains 默认账号',
+          `!document.querySelector('input[aria-label="账号名称 默认账号"]') &&
+            !!document.querySelector('button[aria-label="重命名账号 默认账号"]')`,
+          5000,
+        );
+
+        // 2. Enter submits inline rename and persists across full page reload.
+        await browser.evaluate(
+          `document.querySelector('button[aria-label="重命名账号 默认账号"]').click()`,
+        );
+        await browser.waitFor(
+          'inline rename input reopened',
+          `!!document.querySelector('input[aria-label="账号名称 默认账号"]')`,
+          5000,
+        );
+        await setInputValue('input[aria-label="账号名称 默认账号"]', '主力号');
+        await browser.evaluate(`(() => {
+          const form = document.querySelector('input[aria-label="账号名称 默认账号"]').closest('form');
+          form.requestSubmit();
+        })()`);
+        await browser.waitFor(
+          'default account renamed immediately to 主力号',
+          `(() => {
+            const row = document.querySelector('li[data-account-id="${defaultAccountId}"]');
+            return !!row &&
+              !!row.querySelector('button[aria-label="重命名账号 主力号"]') &&
+              !!row.querySelector('button[aria-label="设为当前使用 主力号"]');
+          })()`,
+          5000,
+        );
+
+        await browser.navigate('about:blank');
+        await browser.navigate(settingsUrl);
+        await browser.waitFor(
+          '主力号 persists after full reload',
+          `!!document.querySelector('li[data-account-id="${defaultAccountId}"] button[aria-label="重命名账号 主力号"]')`,
+          15000,
+        );
+
+        // 3. Clearing the name falls back smoothly to 默认账号.
+        await browser.evaluate(
+          `document.querySelector('button[aria-label="重命名账号 主力号"]').click()`,
+        );
+        await browser.waitFor(
+          'inline rename input shown for 主力号',
+          `!!document.querySelector('input[aria-label="账号名称 主力号"]')`,
+          5000,
+        );
+        await setInputValue('input[aria-label="账号名称 主力号"]', '');
+        await browser.evaluate(
+          `document.querySelector('button[aria-label="保存账号名称 主力号"]').click()`,
+        );
+        await browser.waitFor(
+          'cleared nickname falls back to 默认账号',
+          `!!document.querySelector('li[data-account-id="${defaultAccountId}"] button[aria-label="重命名账号 默认账号"]')`,
+          5000,
+        );
+
+        // 4. Add-account form keeps nickname as the first field; added account can be renamed and authHome updated independently.
+        await browser.evaluate(`(() => {
+          const pool = document.querySelector('section[aria-label="AGY 账号池"]');
+          const addBtn = Array.from(pool.querySelectorAll('button')).find((b) =>
+            (b.textContent || '').includes('添加 AGY 账号'),
+          );
+          if (!addBtn) throw new Error('Add account button missing');
+          addBtn.click();
+        })()`);
+        await browser.waitFor(
+          'add account form opened with nickname first',
+          `(() => {
+            const form = document.querySelector('form[aria-label="添加 AGY 账号表单"]');
+            if (!form) return false;
+            const firstInput = form.querySelector('input');
+            return !!firstInput && firstInput.getAttribute('aria-label') === '新账号备注名';
+          })()`,
+          5000,
+        );
+        await setInputValue('input[aria-label="新账号备注名"]', '备用工作号');
+        await browser.evaluate(`(() => {
+          const form = document.querySelector('form[aria-label="添加 AGY 账号表单"]');
+          form.requestSubmit();
+        })()`);
+        await browser.waitFor(
+          'added account appears with enabled rename entry',
+          `!!document.querySelector('button[aria-label="重命名账号 备用工作号"]:not(:disabled)')`,
+          5000,
+        );
+
+        // Rename the added account inline.
+        await browser.evaluate(
+          `document.querySelector('button[aria-label="重命名账号 备用工作号"]').click()`,
+        );
+        await browser.waitFor(
+          'inline rename input shown for added account',
+          `!!document.querySelector('input[aria-label="账号名称 备用工作号"]')`,
+          5000,
+        );
+        await setInputValue(
+          'input[aria-label="账号名称 备用工作号"]',
+          '备用二号',
+        );
+        await browser.evaluate(
+          `document.querySelector('button[aria-label="保存账号名称 备用工作号"]').click()`,
+        );
+        await browser.waitFor(
+          'added account renamed to 备用二号',
+          `!!document.querySelector('button[aria-label="重命名账号 备用二号"]:not(:disabled)')`,
+          5000,
+        );
+
+        // Update external authHome via dedicated 修改目录 entry without losing nickname.
+        await browser.evaluate(
+          `document.querySelector('button[aria-label="修改凭据目录 备用二号"]').click()`,
+        );
+        await browser.waitFor(
+          'authHome editor opened for 备用二号',
+          `!!document.querySelector('input[aria-label="凭据目录 备用二号"]')`,
+          5000,
+        );
+        await setInputValue(
+          'input[aria-label="凭据目录 备用二号"]',
+          externalDir,
+        );
+        await browser.evaluate(`(() => {
+          const form = document.querySelector('input[aria-label="凭据目录 备用二号"]').closest('form');
+          form.requestSubmit();
+        })()`);
+        await browser.waitFor(
+          'updated authHome displayed while keeping nickname',
+          `(() => {
+            const btn = document.querySelector('button[aria-label="重命名账号 备用二号"]');
+            const row = btn ? btn.closest('li[data-account-id]') : null;
+            return !!row &&
+              row.innerText.includes(${JSON.stringify(externalDir)}) &&
+              row.innerText.includes('外部挂载目录');
+          })()`,
+          5000,
+        );
+
+        // Reload and verify both nickname and external authHome persisted in SQLite.
+        await browser.navigate('about:blank');
+        await browser.navigate(settingsUrl);
+        await browser.waitFor(
+          'renamed account and external authHome persist after reload',
+          `(() => {
+            const defaultBtn = document.querySelector('li[data-account-id="${defaultAccountId}"] button[aria-label="重命名账号 默认账号"]');
+            const backupBtn = document.querySelector('button[aria-label="重命名账号 备用二号"]');
+            const backupRow = backupBtn ? backupBtn.closest('li[data-account-id]') : null;
+            return !!defaultBtn &&
+              !!backupRow &&
+              backupRow.innerText.includes(${JSON.stringify(externalDir)}) &&
+              backupRow.innerText.includes('外部挂载目录');
+          })()`,
+          15000,
+        );
+
+        expect(browser.getErrors()).toEqual([]);
+      } catch (error) {
+        throw new Error(JSON.stringify(browser.getErrors()), { cause: error });
+      } finally {
+        await browser.close();
+      }
+    } finally {
+      await vite.close();
+      await server.stop();
+    }
+  },
+  60000,
 );

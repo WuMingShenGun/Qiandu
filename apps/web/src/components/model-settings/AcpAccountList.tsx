@@ -1,5 +1,7 @@
 import {
+  Check,
   CheckCircle2,
+  FolderCog,
   KeyRound,
   LogIn,
   LogOut,
@@ -7,6 +9,7 @@ import {
   ShieldCheck,
   Trash2,
   UserCheck,
+  X,
 } from 'lucide-react';
 import type {
   AcpAccountSummary,
@@ -72,19 +75,23 @@ interface AcpAccountListProps {
   readonly loading: boolean;
   readonly loginSessions: Readonly<Record<string, AcpLoginStartResponse>>;
   readonly callbackInputs: Readonly<Record<string, string>>;
-  readonly editingId: string | null;
-  readonly editNickname: string;
+  readonly renamingId: string | null;
+  readonly renameValue: string;
+  readonly editingAuthHomeId: string | null;
   readonly editAuthHome: string;
   readonly onActivate: (accountId: string) => void;
   readonly onStartLogin: (accountId: string) => void;
   readonly onChangeCallbackInput: (accountId: string, value: string) => void;
   readonly onCompleteLogin: (accountId: string) => void;
   readonly onVerifyExisting: (accountId: string) => void;
-  readonly onStartEdit: (account: AcpAccountSummary) => void;
-  readonly onChangeEditNickname: (value: string) => void;
+  readonly onStartRename: (account: AcpAccountSummary) => void;
+  readonly onChangeRenameValue: (value: string) => void;
+  readonly onSaveRename: (accountId: string) => void;
+  readonly onCancelRename: () => void;
+  readonly onStartEditAuthHome: (account: AcpAccountSummary) => void;
   readonly onChangeEditAuthHome: (value: string) => void;
-  readonly onSaveEdit: (accountId: string) => void;
-  readonly onCancelEdit: () => void;
+  readonly onSaveAuthHome: (accountId: string) => void;
+  readonly onCancelEditAuthHome: () => void;
   readonly onTest: (accountId: string) => void;
   readonly onLogout: (accountId: string) => void;
   readonly onRequestDelete: (account: AcpAccountSummary) => void;
@@ -97,19 +104,23 @@ export function AcpAccountList({
   loading,
   loginSessions,
   callbackInputs,
-  editingId,
-  editNickname,
+  renamingId,
+  renameValue,
+  editingAuthHomeId,
   editAuthHome,
   onActivate,
   onStartLogin,
   onChangeCallbackInput,
   onCompleteLogin,
   onVerifyExisting,
-  onStartEdit,
-  onChangeEditNickname,
+  onStartRename,
+  onChangeRenameValue,
+  onSaveRename,
+  onCancelRename,
+  onStartEditAuthHome,
   onChangeEditAuthHome,
-  onSaveEdit,
-  onCancelEdit,
+  onSaveAuthHome,
+  onCancelEditAuthHome,
   onTest,
   onLogout,
   onRequestDelete,
@@ -137,7 +148,8 @@ export function AcpAccountList({
         const statusMeta = ACP_ACCOUNT_STATUS_META[account.authStatus];
         const activeLogin = loginSessions[account.id];
         const callbackValue = callbackInputs[account.id] ?? '';
-        const isEditing = editingId === account.id;
+        const isRenaming = renamingId === account.id;
+        const isEditingAuthHome = editingAuthHomeId === account.id;
         const activateHint = acpActivateHint(account, busy);
         const needsActivateHint =
           !account.isActive && account.authStatus !== 'logged_in';
@@ -155,9 +167,65 @@ export function AcpAccountList({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="space-y-0.5">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-medium text-[var(--qiandu-ink)]">
-                    {displayName}
-                  </span>
+                  {isRenaming ? (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        onSaveRename(account.id);
+                      }}
+                      className="flex flex-wrap items-center gap-1.5"
+                    >
+                      <input
+                        type="text"
+                        autoFocus
+                        disabled={busy}
+                        aria-label={`账号名称 ${displayName}`}
+                        value={renameValue}
+                        onChange={(e) => onChangeRenameValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            onCancelRename();
+                          }
+                        }}
+                        placeholder="留空回退默认名称"
+                        className="w-40 rounded-md border border-[var(--qiandu-accent)] bg-[var(--qiandu-surface)] px-2 py-0.5 text-xs text-[var(--qiandu-ink)] focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--qiandu-accent)] disabled:opacity-50"
+                      />
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        aria-label={`保存账号名称 ${displayName}`}
+                        className="inline-flex items-center gap-1 rounded-md bg-[var(--qiandu-accent)] px-2 py-0.5 text-[11px] font-medium text-[var(--qiandu-contrast)] disabled:opacity-50"
+                      >
+                        <Check className="h-3 w-3" aria-hidden="true" />
+                        保存
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        aria-label={`取消重命名 ${displayName}`}
+                        onClick={onCancelRename}
+                        className="inline-flex items-center gap-1 rounded-md border border-[var(--qiandu-border)] px-2 py-0.5 text-[11px] text-[var(--qiandu-ink)] hover:bg-[var(--qiandu-wash)] disabled:opacity-50"
+                      >
+                        <X className="h-3 w-3" aria-hidden="true" />
+                        取消
+                      </button>
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      title="点击重命名账号"
+                      aria-label={`重命名账号 ${displayName}`}
+                      onClick={() => onStartRename(account)}
+                      className="group inline-flex items-center gap-1.5 rounded border border-transparent px-1 py-0.5 text-left font-medium text-[var(--qiandu-ink)] hover:border-[var(--qiandu-border)] hover:bg-[var(--qiandu-wash)] focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--qiandu-accent)] disabled:opacity-50"
+                    >
+                      <span>{displayName}</span>
+                      <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] text-[var(--qiandu-muted)] group-hover:text-[var(--qiandu-accent)]">
+                        <Pencil className="h-2.5 w-2.5" aria-hidden="true" />
+                      </span>
+                    </button>
+                  )}
                   {account.isActive && (
                     <span className="inline-flex items-center gap-1 rounded bg-[var(--qiandu-ok-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--qiandu-ok-text)]">
                       <UserCheck className="h-3 w-3" aria-hidden="true" />
@@ -185,6 +253,16 @@ export function AcpAccountList({
                     <KeyRound className="h-3 w-3" aria-hidden="true" />
                     {account.authHome}
                   </span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-label={`修改凭据目录 ${displayName}`}
+                    onClick={() => onStartEditAuthHome(account)}
+                    className="inline-flex items-center gap-1 rounded border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-1.5 py-0.5 text-[10px] text-[var(--qiandu-muted)] hover:bg-[var(--qiandu-wash)] hover:text-[var(--qiandu-ink)] disabled:opacity-50"
+                  >
+                    <FolderCog className="h-2.5 w-2.5" aria-hidden="true" />
+                    修改目录
+                  </button>
                 </p>
               </div>
             </div>
@@ -225,16 +303,6 @@ export function AcpAccountList({
               >
                 <ShieldCheck className="h-3 w-3" aria-hidden="true" />
                 校验已有目录
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                aria-label={`编辑备注 ${displayName}`}
-                onClick={() => onStartEdit(account)}
-                className="inline-flex items-center gap-1 rounded-md border border-[var(--qiandu-border)] px-2 py-1 text-[11px] hover:bg-[var(--qiandu-wash)] disabled:opacity-50"
-              >
-                <Pencil className="h-3 w-3" aria-hidden="true" />
-                编辑备注
               </button>
               <button
                 type="button"
@@ -285,49 +353,52 @@ export function AcpAccountList({
               onAccountChanged={onAccountChanged}
             />
 
-            {isEditing && (
-              <div className="space-y-2 rounded-md border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-2">
-                <label className="block space-y-1 text-[11px]">
-                  <span className="text-[var(--qiandu-muted)]">账号备注名</span>
-                  <input
-                    type="text"
-                    value={editNickname}
-                    onChange={(e) => onChangeEditNickname(e.target.value)}
-                    placeholder="例如：主号 / 备用号"
-                    className="w-full rounded-md border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-2 py-1 text-[11px]"
-                  />
-                </label>
+            {isEditingAuthHome && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  onSaveAuthHome(account.id);
+                }}
+                className="space-y-2 rounded-md border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-2"
+              >
                 <label className="block space-y-1 text-[11px]">
                   <span className="text-[var(--qiandu-muted)]">
                     凭据目录（留空保持当前目录；填写外部挂载目录可切换）
                   </span>
                   <input
                     type="text"
+                    autoFocus
+                    aria-label={`凭据目录 ${displayName}`}
                     value={editAuthHome}
                     onChange={(e) => onChangeEditAuthHome(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        onCancelEditAuthHome();
+                      }
+                    }}
                     placeholder={account.authHome}
                     className="w-full rounded-md border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-2 py-1 font-mono text-[11px]"
                   />
                 </label>
                 <div className="flex items-center gap-2">
                   <button
-                    type="button"
+                    type="submit"
                     disabled={busy}
-                    onClick={() => onSaveEdit(account.id)}
                     className="rounded-md bg-[var(--qiandu-accent)] px-2.5 py-1 text-[11px] font-medium text-[var(--qiandu-contrast)] disabled:opacity-50"
                   >
-                    保存
+                    保存目录
                   </button>
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={onCancelEdit}
+                    onClick={onCancelEditAuthHome}
                     className="rounded-md border border-[var(--qiandu-border)] px-2.5 py-1 text-[11px] disabled:opacity-50"
                   >
                     取消
                   </button>
                 </div>
-              </div>
+              </form>
             )}
 
             {activeLogin?.authUrl && (

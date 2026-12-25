@@ -112,7 +112,9 @@ describe('shared default model and reasoning resolution', () => {
       models: defaultModels,
     });
     expect(learn.effectiveModel?.id).toBe('helium');
-    expect(learn.defaultModelLabel).toBe('默认 · Provider One · Gemini Helium');
+    expect(learn.defaultModelLabel).toBe(
+      'Gemini Helium（默认） · Provider One',
+    );
     expect(learn.defaultReasoningLabel).toBe('推理 · 默认（中）');
     expect(learn.reasoningLevels).toEqual(['low', 'medium', 'high']);
     expect(learn.reasoningLevel).toBeUndefined();
@@ -125,7 +127,7 @@ describe('shared default model and reasoning resolution', () => {
       models: defaultModels,
     });
     expect(post.effectiveModel?.id).toBe('depth');
-    expect(post.defaultModelLabel).toBe('默认 · Provider One · Gemini Depth');
+    expect(post.defaultModelLabel).toBe('Gemini Depth（默认） · Provider One');
     expect(post.defaultReasoningLabel).toBe('推理 · 默认（高）');
 
     const chat = resolveModelSelector({
@@ -318,7 +320,7 @@ describe('shared default model and reasoning resolution', () => {
     expect(clamped.reasoningLevel).toBeUndefined();
     expect(clamped.defaultReasoningLabel).toBe('推理 · 默认');
     expect(clamped.defaultModelLabel).toBe(
-      '默认 · Provider One · Gemini Helium',
+      'Gemini Helium（默认） · Provider One',
     );
     expect(clamped.request).toEqual({ model: 'explicit' });
 
@@ -505,6 +507,6 @@ describe('shared default model and reasoning resolution', () => {
       models: interleaved,
     });
     expect(resolved.effectiveModel?.id).toBe('alpha-1');
-    expect(resolved.defaultModelLabel).toBe('默认 · Alpha Studio · Alpha One');
+    expect(resolved.defaultModelLabel).toBe('Alpha One（默认） · Alpha Studio');
   });
 });

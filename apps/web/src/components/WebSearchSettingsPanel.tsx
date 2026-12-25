@@ -14,7 +14,6 @@ function draft(preset: WebSearchPreset): UpdateWebSearchRequest {
     ...WEB_SEARCH_DEFAULTS[preset],
     enabled: false,
     isDefault: false,
-    enableFetch: false,
     httpMethod: 'POST',
   };
 }
@@ -63,7 +62,6 @@ export function WebSearchSettingsPanel() {
       authPrefix: form.authPrefix,
       enabled: form.enabled,
       isDefault: form.isDefault,
-      enableFetch: form.enableFetch,
       ...(clearKey
         ? { apiKey: null }
         : key.trim()
@@ -103,7 +101,7 @@ export function WebSearchSettingsPanel() {
     );
   return (
     <section
-      className="retrieval-settings"
+      className="retrieval-settings web-search-settings"
       aria-labelledby="web-search-heading"
     >
       <h2 id="web-search-heading">联网搜索</h2>
@@ -128,15 +126,18 @@ export function WebSearchSettingsPanel() {
           重新加载搜索源
         </button>
       )}
-      <div className="service-actions">
+      <div className="service-actions web-search-provider-tabs">
         {providers.map((provider) => (
           <button
             type="button"
             key={provider.id}
+            className="web-search-provider-tab"
+            data-provider-enabled={provider.enabled ? 'true' : 'false'}
             aria-pressed={selected === provider.id}
             disabled={writing}
             onClick={() => select(provider)}
           >
+            <span className="web-search-status-dot" aria-hidden="true" />
             {provider.displayName}
             {provider.isDefault ? ' · 默认' : ''}
             {provider.enabled ? ' · 已启用' : ' · 已停用'}
@@ -144,6 +145,8 @@ export function WebSearchSettingsPanel() {
         ))}
         <button
           type="button"
+          className="web-search-add-btn"
+          data-provider-action="add"
           disabled={!loaded || writing}
           onClick={() => select()}
         >
@@ -260,18 +263,6 @@ export function WebSearchSettingsPanel() {
             />
             清除已存密钥
           </label>
-          {form.preset === 'deepseek-search' && (
-            <label className="check-row">
-              <input
-                type="checkbox"
-                checked={!!form.enableFetch}
-                onChange={(event) =>
-                  change({ enableFetch: event.target.checked })
-                }
-              />
-              由潜读服务器直接读取公开网页（最多三页，不跟随跳转，失败时保留搜索摘要）
-            </label>
-          )}
           <label className="check-row">
             <input
               type="checkbox"

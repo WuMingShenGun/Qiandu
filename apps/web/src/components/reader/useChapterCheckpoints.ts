@@ -33,9 +33,13 @@ import {
   checkpointCues,
   checkpointDraftsAfter,
   checkpointError,
-  recoverCheckpoint,
   type Adjustments,
 } from './checkpoint-ui-state.ts';
+import {
+  readCompanionView,
+  resolveInitialCompanionView,
+  writeCompanionView,
+} from './reader-sidebar-storage.ts';
 
 type Issue = ReturnType<typeof checkpointError>;
 interface ChapterData {
@@ -213,11 +217,46 @@ export function useChapterCheckpoints({
   } | null>(null);
   const { choice, setChoice } = useModelChoice(bookId);
   const [attempt, setAttempt] = useState(0);
-  const [postView, setPostView] = useState<{
-    chapterId: string;
-    stage: 'post_reading' | 'consolidation';
+  const [postView, setPostViewState] = useState<{
+    readonly chapterId: string;
+    readonly stage: 'post_reading' | 'consolidation';
   } | null>();
+  const recoveredPostChapterRef = useRef<{
+    bookId: string;
+    chapterId: string;
+  } | null>(null);
+  const markPostRecovered = useCallback(
+    (recoveredChapterId: string) => {
+      recoveredPostChapterRef.current = {
+        bookId,
+        chapterId: recoveredChapterId,
+      };
+    },
+    [bookId],
+  );
   const [loaded, setLoaded] = useState<ChapterData | null>(null);
+  const setPostView = useCallback(
+    (
+      view: {
+        readonly chapterId: string;
+        readonly stage: 'post_reading' | 'consolidation';
+      } | null,
+      options?: { readonly persist?: boolean },
+    ) => {
+      setPostViewState(view);
+      if (view) {
+        setLoaded((previous) =>
+          previous?.bookId === bookId && previous.chapterId === view.chapterId
+            ? { ...previous, selected: null }
+            : previous,
+        );
+        if (options?.persist !== false) {
+          writeCompanionView(bookId, view.chapterId, { kind: view.stage });
+        }
+      }
+    },
+    [bookId],
+  );
   const [failure, setFailure] = useState('');
   const [fallback, setFallback] = useState<{
     bookId: string;
@@ -228,6 +267,7 @@ export function useChapterCheckpoints({
     setRequestedChapter(chapterId);
     setLoaded(null);
     setFailure('');
+    setPostViewState(undefined);
   }
   const caps =
     capabilities ?? (fallback?.bookId === bookId ? fallback.caps : null);
@@ -284,16 +324,37 @@ export function useChapterCheckpoints({
         if (!valid()) return;
         const list = await client.listChapterCheckpoints(bookId, id, signal);
         if (!valid() || list.chapterId !== id || list.bookId !== bookId) return;
-        const recovery = recoverCheckpoint(
-          list.checkpoints,
-          openedEvents.current,
-        );
+        const persisted = readCompanionView(bookId, id);
+        const recovery = resolveInitialCompanionView({
+          items: list.checkpoints,
+          openedEvents: openedEvents.current,
+          persisted,
+        });
+        if (recovery.shouldPersist) {
+          writeCompanionView(bookId, id, recovery.shouldPersist);
+        }
+        const recallRecoveredHere =
+          recoveredPostChapterRef.current?.bookId === bookId &&
+          recoveredPostChapterRef.current.chapterId === id;
         setFailure('');
+        if (recovery.openCompanion) {
+          recoveredPostChapterRef.current = null;
+          setPostViewState(null);
+        } else if (!recallRecoveredHere) {
+          setPostViewState(
+            recovery.postViewStage
+              ? { chapterId: id, stage: recovery.postViewStage }
+              : null,
+          );
+        }
         setLoaded({
           bookId,
           chapterId: id,
           items: list.checkpoints,
-          selected: recovery.selected,
+          selected:
+            !recovery.openCompanion && recallRecoveredHere
+              ? null
+              : recovery.selected,
           busy: null,
           errors: {},
           deferred: [],
@@ -332,7 +393,7 @@ export function useChapterCheckpoints({
     );
   }
   const select = useCallback(
-    (selected: string | null) => {
+    (selected: string | null, options?: { readonly persist?: boolean }) => {
       const active = activeSubmit.current;
       if (active) {
         manualCancel.current = false;
@@ -340,12 +401,21 @@ export function useChapterCheckpoints({
           new DOMException('Checkpoint selection changed.', 'AbortError'),
         );
       }
-      setPostView(null);
+      setPostViewState(null);
       setLoaded((previous) =>
         previous?.bookId === bookId && previous.chapterId === chapterId
           ? { ...previous, selected }
           : previous,
       );
+      if (chapterId && options?.persist !== false) {
+        writeCompanionView(
+          bookId,
+          chapterId,
+          selected
+            ? { kind: 'cluster', questionId: selected }
+            : { kind: 'pre_reading' },
+        );
+      }
     },
     [bookId, chapterId],
   );
@@ -1069,6 +1139,7 @@ export function useChapterCheckpoints({
     chapterId,
     postView,
     setPostView,
+    markPostRecovered,
     enabled: !!chapterId,
     items,
     selected,

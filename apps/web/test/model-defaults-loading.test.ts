@@ -190,13 +190,13 @@ it.skipIf(!hasBrowser())(
         );
         await browser.waitFor(
           'resolved defaults after both requests settle',
-          `window.probe?.label === '默认 · Antigravity ACP · Gemini Helium' && window.probe?.routingLoaded === true`,
+          `window.probe?.label === 'Gemini Helium（默认） · Antigravity ACP' && window.probe?.routingLoaded === true`,
           5000,
         );
         expect(
           await browser.evaluate<Record<string, unknown>>(`window.probe`),
         ).toMatchObject({
-          label: '默认 · Antigravity ACP · Gemini Helium',
+          label: 'Gemini Helium（默认） · Antigravity ACP',
           reasoningLabel: '推理 · 默认（中）',
           reasoningLevels: ['low', 'medium', 'high'],
           request: {},

@@ -23,7 +23,7 @@ function browserAvailable() {
 }
 
 it.skipIf(!browserAvailable())(
-  'renders provider-first labels and aggregates models by provider then model priority in settings tier dropdowns and dialogue switcher',
+  'renders model-first labels, searchable tier comboboxes with keyboard nav, and native dialogue switcher aggregated by provider priority',
   async () => {
     const dataDir = mkdtempSync(`${tmpdir()}/qiandu-model-dropdown-order-`);
     const server = createQianduServer({
@@ -115,106 +115,224 @@ it.skipIf(!browserAvailable())(
         `${vite.resolvedUrls!.local[0]!}#/settings/models`,
       );
       await browser.waitFor(
-        'tier routing dropdowns populated',
-        `document.querySelectorAll('select[aria-label$="默认模型"]').length === 4 && document.querySelectorAll('select[aria-label="标准默认模型"] optgroup option').length === 6`,
+        'tier routing combobox triggers populated',
+        `document.querySelectorAll('button[aria-label$="默认模型"]').length === 4 && document.querySelectorAll('select[aria-label$="默认模型"]').length === 0`,
         10_000,
       );
 
-      const readTierSelect = (label: string) =>
-        browser!.evaluate<{
+      const readTierCombobox = async (label: string) => {
+        await browser!.evaluate(
+          `document.querySelector('button[aria-label="${label}"]').click()`,
+        );
+        await browser!.waitFor(
+          `${label} search input auto-focused`,
+          `document.activeElement === document.querySelector('input[aria-label="搜索${label}"]')`,
+          5_000,
+        );
+        const snapshot = await browser!.evaluate<{
           topOptions: string[];
           groups: Array<{ label: string; options: string[] }>;
         }>(`(() => {
-          const select = document.querySelector('select[aria-label="${label}"]');
-          const topOptions = [...select.children]
-            .filter((el) => el.tagName === 'OPTION')
-            .map((el) => el.textContent.trim());
-          const groups = [...select.querySelectorAll('optgroup')].map((group) => ({
-            label: group.label,
-            options: [...group.querySelectorAll('option')].map((opt) => opt.textContent.trim()),
+          const listbox = document.querySelector('[role="listbox"][aria-label="${label}候选项"]');
+          const topOptions = [...listbox.children]
+            .filter((el) => el.getAttribute('role') === 'option')
+            .map((el) => el.querySelector('[data-option-label]')?.textContent?.trim() ?? '');
+          const groups = [...listbox.querySelectorAll('[role="group"]')].map((group) => ({
+            label: group.querySelector('[data-group-label]')?.textContent?.trim() ?? '',
+            options: [...group.querySelectorAll('[role="option"]')].map(
+              (opt) => opt.querySelector('[data-option-label]')?.textContent?.trim() ?? '',
+            ),
           }));
           return { topOptions, groups };
         })()`);
+        await browser!.evaluate(`(() => {
+          const input = document.querySelector('input[aria-label="搜索${label}"]');
+          input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        })()`);
+        await browser!.waitFor(
+          `${label} closed on Escape and returned focus to trigger`,
+          `!document.querySelector('[role="listbox"][aria-label="${label}候选项"]') && document.activeElement === document.querySelector('button[aria-label="${label}"]')`,
+          5_000,
+        );
+        return snapshot;
+      };
 
-      // Standard tier: same-tier group pinned first, provider-first labels, Alpha before Beta.
-      expect(await readTierSelect('标准默认模型')).toEqual({
+      const typeSearchQuery = (label: string, value: string) =>
+        browser!.evaluate(`(() => {
+          const input = document.querySelector('input[aria-label="搜索${label}"]');
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`);
+
+      // Standard tier: same-tier group pinned first, model-first labels, Alpha before Beta.
+      expect(await readTierCombobox('标准默认模型')).toEqual({
         topOptions: ['自动选择同档模型'],
         groups: [
           {
             label: '★ 标准 · 同档',
             options: [
-              'Alpha Cloud · Alpha Std 1',
-              'Alpha Cloud · Alpha Std 2',
-              'Beta Studio · Beta Std 1',
-              'Beta Studio · Beta Std 2',
+              'Alpha Std 1 · Alpha Cloud',
+              'Alpha Std 2 · Alpha Cloud',
+              'Beta Std 1 · Beta Studio',
+              'Beta Std 2 · Beta Studio',
             ],
           },
           {
             label: '深度',
             options: [
-              'Alpha Cloud · Alpha Deep 1',
-              'Beta Studio · Beta Deep 1',
+              'Alpha Deep 1 · Alpha Cloud',
+              'Beta Deep 1 · Beta Studio',
             ],
           },
         ],
       });
 
-      // Vision tier: only image-capable models, provider-first and Alpha before Beta.
-      expect(await readTierSelect('视觉默认模型')).toEqual({
+      // Vision tier: only image-capable models, model-first and Alpha before Beta.
+      expect(await readTierCombobox('视觉默认模型')).toEqual({
         topOptions: ['自动选择同档模型'],
         groups: [
           {
             label: '标准',
-            options: ['Alpha Cloud · Alpha Std 1', 'Beta Studio · Beta Std 1'],
+            options: ['Alpha Std 1 · Alpha Cloud', 'Beta Std 1 · Beta Studio'],
           },
         ],
       });
 
-      // Reorder Beta Studio above Alpha Cloud via the live UI button; dropdowns
+      // Reorder Beta Studio above Alpha Cloud via the live UI button; combobox
       // should immediately re-aggregate Beta Studio ahead of Alpha Cloud.
       await browser.evaluate(
         `document.querySelector('button[aria-label="上移接入点 Beta Studio"]').click()`,
       );
       await browser.waitFor(
-        'standard dropdown re-aggregated after provider reorder',
-        `document.querySelector('select[aria-label="标准默认模型"] optgroup option')?.textContent?.trim() === 'Beta Studio · Beta Std 1'`,
+        'standard combobox re-aggregated after provider reorder',
+        `document.querySelector('button[aria-label="上移接入点 Beta Studio"]')?.disabled === true && !document.querySelector('button[aria-label="标准默认模型"]')?.disabled`,
         5_000,
       );
-      expect(await readTierSelect('标准默认模型')).toEqual({
+      expect(await readTierCombobox('标准默认模型')).toEqual({
         topOptions: ['自动选择同档模型'],
         groups: [
           {
             label: '★ 标准 · 同档',
             options: [
-              'Beta Studio · Beta Std 1',
-              'Beta Studio · Beta Std 2',
-              'Alpha Cloud · Alpha Std 1',
-              'Alpha Cloud · Alpha Std 2',
+              'Beta Std 1 · Beta Studio',
+              'Beta Std 2 · Beta Studio',
+              'Alpha Std 1 · Alpha Cloud',
+              'Alpha Std 2 · Alpha Cloud',
             ],
           },
           {
             label: '深度',
             options: [
-              'Beta Studio · Beta Deep 1',
-              'Alpha Cloud · Alpha Deep 1',
+              'Beta Deep 1 · Beta Studio',
+              'Alpha Deep 1 · Alpha Cloud',
             ],
           },
         ],
       });
 
-      // Bind standard tier default to Beta Std 1, then open Free Dialogue drawer
-      // and verify default label + option naming & provider aggregation.
-      await browser.evaluate(`(() => {
-        const select = document.querySelector('select[aria-label="标准默认模型"]');
-        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, ${JSON.stringify(`model:${betaStd1.id}`)});
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-      })()`);
+      // Verify multi-keyword case-insensitive search (display name, model ID, provider),
+      // empty state, outside-click/blur close, and keyboard ArrowDown + Enter selection.
+      await browser.evaluate(
+        `document.querySelector('button[aria-label="标准默认模型"]').click()`,
+      );
       await browser.waitFor(
-        'standard default binding saved',
-        `!document.querySelector('select[aria-label="标准默认模型"]').disabled && document.querySelector('select[aria-label="标准默认模型"]').value === ${JSON.stringify(`model:${betaStd1.id}`)}`,
+        'search input focused for keyword test',
+        `document.activeElement === document.querySelector('input[aria-label="搜索标准默认模型"]')`,
         5_000,
       );
 
+      const readVisibleOptionLabels = () =>
+        browser!.evaluate<string[]>(`
+          [...document.querySelectorAll('[role="listbox"][aria-label="标准默认模型候选项"] [role="option"] [data-option-label]')]
+            .map((el) => el.textContent.trim())
+        `);
+
+      // Cross-field multi-keyword match: provider + model number
+      await typeSearchQuery('标准默认模型', 'alpha 2');
+      await browser.waitFor(
+        'alpha 2 filter applied',
+        `document.querySelectorAll('[role="listbox"][aria-label="标准默认模型候选项"] [role="option"]').length === 1`,
+        3_000,
+      );
+      expect(await readVisibleOptionLabels()).toEqual([
+        'Alpha Std 2 · Alpha Cloud',
+      ]);
+
+      // Model ID match
+      await typeSearchQuery('标准默认模型', 'beta-deep-1');
+      await browser.waitFor(
+        'beta-deep-1 filter applied',
+        `document.querySelector('[role="listbox"][aria-label="标准默认模型候选项"] [role="option"] [data-option-label]')?.textContent?.trim() === 'Beta Deep 1 · Beta Studio'`,
+        3_000,
+      );
+
+      // Empty state
+      await typeSearchQuery('标准默认模型', 'nonexistent-keyword');
+      await browser.waitFor(
+        'empty state shown for unmatched search',
+        `document.querySelector('[role="listbox"][aria-label="标准默认模型候选项"] [role="status"]')?.textContent?.includes('没有匹配的模型')`,
+        3_000,
+      );
+
+      // Blur / outside click closes combobox
+      await browser.evaluate(
+        `document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`,
+      );
+      await browser.waitFor(
+        'combobox closed on outside click',
+        `!document.querySelector('[role="listbox"][aria-label="标准默认模型候选项"]')`,
+        3_000,
+      );
+
+      // Reopen, filter to Beta Std, navigate with ArrowDown/ArrowUp, select Beta Std 1 via Enter
+      await browser.evaluate(
+        `document.querySelector('button[aria-label="标准默认模型"]').click()`,
+      );
+      await browser.waitFor(
+        'combobox reopened',
+        `document.activeElement === document.querySelector('input[aria-label="搜索标准默认模型"]')`,
+        5_000,
+      );
+      await typeSearchQuery('标准默认模型', 'beta std');
+      await browser.waitFor(
+        'two Beta Std options shown',
+        `document.querySelectorAll('[role="listbox"][aria-label="标准默认模型候选项"] [role="option"]').length === 2`,
+        3_000,
+      );
+      await browser.evaluate(`(() => {
+        const input = document.querySelector('input[aria-label="搜索标准默认模型"]');
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+      })()`);
+      await browser.waitFor(
+        'second option highlighted via ArrowDown',
+        `document.querySelector('[role="option"][data-active="true"] [data-option-label]')?.textContent?.trim() === 'Beta Std 2 · Beta Studio'`,
+        3_000,
+      );
+      await browser.evaluate(`(() => {
+        const input = document.querySelector('input[aria-label="搜索标准默认模型"]');
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+      })()`);
+      await browser.waitFor(
+        'first option highlighted again via ArrowUp',
+        `document.querySelector('[role="option"][data-active="true"] [data-option-label]')?.textContent?.trim() === 'Beta Std 1 · Beta Studio'`,
+        3_000,
+      );
+      await browser.evaluate(`(() => {
+        const input = document.querySelector('input[aria-label="搜索标准默认模型"]');
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      })()`);
+      await browser.waitFor(
+        'standard default binding saved via keyboard Enter',
+        `(() => {
+          const btn = document.querySelector('button[aria-label="标准默认模型"]');
+          return !!btn && !btn.disabled && btn.getAttribute('data-value') === ${JSON.stringify(`model:${betaStd1.id}`)} && btn.textContent.trim() === 'Beta Std 1 · Beta Studio';
+        })()`,
+        5_000,
+      );
+
+      // Open Free Dialogue drawer and verify native <select> (no search input)
+      // plus model-first default label + option naming & provider aggregation.
       await browser.evaluate(
         `document.querySelector('button[aria-label="自由对话"]').click()`,
       );
@@ -228,13 +346,13 @@ it.skipIf(!browserAvailable())(
         [...document.querySelectorAll('select[aria-label="对话模型"] option')].map((opt) => opt.textContent.trim())
       `);
       expect(dialogueOptions).toEqual([
-        '默认 · Beta Studio · Beta Std 1',
-        'Beta Studio · Beta Std 1',
-        'Beta Studio · Beta Std 2',
-        'Beta Studio · Beta Deep 1',
-        'Alpha Cloud · Alpha Std 1',
-        'Alpha Cloud · Alpha Std 2',
-        'Alpha Cloud · Alpha Deep 1',
+        'Beta Std 1（默认） · Beta Studio',
+        'Beta Std 1 · Beta Studio',
+        'Beta Std 2 · Beta Studio',
+        'Beta Deep 1 · Beta Studio',
+        'Alpha Std 1 · Alpha Cloud',
+        'Alpha Std 2 · Alpha Cloud',
+        'Alpha Deep 1 · Alpha Cloud',
       ]);
     } finally {
       await browser?.close();
