@@ -43,6 +43,17 @@ const DEFAULT_MODEL_UNAVAILABLE_LABEL = '默认 · 默认模型不可用';
 const NO_DEFAULT_MODEL_LABEL = '默认 · 暂无可用默认模型';
 const DEFAULT_REASONING_LABEL = '推理 · 默认';
 
+function resolveProviderName(
+  model: Pick<ModelCatalogEntry, 'providerId' | 'providerDisplayName'>,
+  providerDisplayNameOverride?: string,
+): string {
+  return (
+    providerDisplayNameOverride?.trim() ||
+    model.providerDisplayName.trim() ||
+    model.providerId
+  );
+}
+
 export function formatModelOptionLabel(
   model: Pick<
     ModelCatalogEntry,
@@ -50,11 +61,8 @@ export function formatModelOptionLabel(
   >,
   providerDisplayNameOverride?: string,
 ): string {
-  const providerName =
-    providerDisplayNameOverride?.trim() ||
-    model.providerDisplayName.trim() ||
-    model.providerId;
-  return `${providerName} · ${model.displayName}`;
+  const providerName = resolveProviderName(model, providerDisplayNameOverride);
+  return `${model.displayName} · ${providerName}`;
 }
 
 export function sortModelsByProvider(
@@ -145,7 +153,7 @@ function resolveTierDefault({
     }
   }
   const label = model
-    ? `默认 · ${formatModelOptionLabel(model)}`
+    ? `${model.displayName}（默认） · ${resolveProviderName(model)}`
     : boundId !== null || missingBinding
       ? DEFAULT_MODEL_UNAVAILABLE_LABEL
       : NO_DEFAULT_MODEL_LABEL;
