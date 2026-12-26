@@ -5,11 +5,13 @@ import {
   isTerminalJobStatus,
   type AsyncJobType,
   type CapabilityReasonCode,
+  type ChapterDetectionMethod,
   type Clock,
   type JobResponse,
   type JobStatus,
   type ParseJobSummary,
   type ParseStage,
+  type RedetectChaptersResponse,
   type TriggerBookOcrResponse,
 } from '@qiandu/shared';
 import type { CapabilitiesService } from '../capabilities/capabilities-service.ts';
@@ -19,16 +21,20 @@ import {
   type BookService,
 } from '../library/book-service.ts';
 import {
-  detectBookChapters,
+  detectBookChaptersDetailed,
   detectTextChapters,
   detectBookSourceLanguage,
   type DetectedChapter,
 } from '../library/chapter-detector.ts';
-import { loadChapterPages } from '../library/chapter-pages.ts';
+import {
+  loadChapterPages,
+  type ChapterPage,
+} from '../library/chapter-pages.ts';
 import {
   extractNativePdfPage,
   openPdfDocument,
   readPdfDocumentOverview,
+  type PDFDocumentProxy,
 } from '../library/pdf-parser.ts';
 import {
   OcrServiceError,
@@ -48,6 +54,11 @@ import {
   classifyChaptersByRules,
   type SectionFields,
 } from '../library/section-classifier.ts';
+import {
+  needsAiChapterRecognition,
+  recognizeBookChaptersWithAi,
+} from '../cognitive/chapter-recognition.ts';
+import { clearPrepHistory } from '../cognitive/prep-rerun.ts';
 import { reviewBookSections } from '../cognitive/section-classification.ts';
 import type { SseHub } from './sse-hub.ts';
 
@@ -172,6 +183,10 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
   const activeAttemptTokenByJob = new Map<string, number>();
   const pendingRestarts = new Set<string>();
   const scheduledSet = new Set<string>();
+  const activeRedetects = new Map<
+    string,
+    { readonly controller: AbortController; readonly settled: Promise<void> }
+  >();
 
   function isCurrentAttempt(task: ActiveTaskHandle): boolean {
     return (
@@ -899,11 +914,13 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     chapters: DetectedChapter[],
     fields: ReadonlyMap<number, SectionFields>,
     timestamp: string,
+    replaceOptions?: { readonly forceReplace?: boolean },
   ) {
     // A chapter delete cascades even when the replacement has the same ID.
-    const retained = db
-      .prepare(
-        `SELECT count(*) AS total FROM book_chapters WHERE book_id=:bookId
+    if (!replaceOptions?.forceReplace) {
+      const retained = db
+        .prepare(
+          `SELECT count(*) AS total FROM book_chapters WHERE book_id=:bookId
        HAVING count(*)>0 AND (
          EXISTS (SELECT 1 FROM chapter_prep_states WHERE book_id=:bookId AND status NOT IN ('needs_ocr','not_started'))
          OR EXISTS (SELECT 1 FROM reading_units WHERE book_id=:bookId)
@@ -914,9 +931,10 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
          OR EXISTS (SELECT 1 FROM learning_events WHERE book_id=:bookId)
          OR EXISTS (SELECT 1 FROM chat_threads WHERE book_id=:bookId AND chapter_id IS NOT NULL)
        )`,
-      )
-      .get({ bookId });
-    if (retained) return Number(retained.total);
+        )
+        .get({ bookId });
+      if (retained) return Number(retained.total);
+    }
     if (
       db
         .prepare('SELECT 1 FROM chapter_prep_states WHERE book_id=?')
@@ -1013,6 +1031,20 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       );
       if (typeof chapter?.id === 'string') updateNote.run(chapter.id, note.id);
     }
+    if (hasTable('book_chunks')) {
+      db.prepare(
+        `UPDATE book_chunks
+         SET chapter_id = (
+           SELECT c.id FROM book_chapters c
+           WHERE c.book_id = book_chunks.book_id
+             AND c.start_physical_page <= book_chunks.physical_page
+             AND c.end_physical_page >= book_chunks.physical_page
+           ORDER BY c.level DESC, c.chapter_index DESC
+           LIMIT 1
+         )
+         WHERE book_id = ?`,
+      ).run(bookId);
+    }
     if (!progress) return chapters.length;
     const { currentPage, currentId, pausePage, pauseId } = progress;
     if (currentId && typeof currentPage === 'number') {
@@ -1034,6 +1066,339 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       ).run(paused?.id ?? null, paused?.title ?? null, bookId);
     }
     return chapters.length;
+  }
+
+  async function resolveChaptersForBook(params: {
+    readonly doc: PDFDocumentProxy;
+    readonly pages: readonly ChapterPage[];
+    readonly bookId: string;
+    readonly bookTitle: string;
+    readonly signal?: AbortSignal;
+  }): Promise<{
+    readonly chapters: DetectedChapter[];
+    readonly method: ChapterDetectionMethod;
+    readonly aiRecognition:
+      | { readonly status: 'applied'; readonly droppedCount: number }
+      | { readonly status: 'fallback' | 'skipped'; readonly reason: string };
+  }> {
+    const report = await detectBookChaptersDetailed({
+      doc: params.doc,
+      pages: params.pages,
+      bookTitle: params.bookTitle,
+    });
+    if (!needsAiChapterRecognition(report, params.pages)) {
+      return {
+        chapters: report.chapters,
+        method: report.method,
+        aiRecognition: {
+          status: 'skipped',
+          reason: `deterministic_${report.method}_sufficient`,
+        },
+      };
+    }
+
+    const aiResult = await recognizeBookChaptersWithAi({
+      db,
+      gateway: options.gateway,
+      appRoot: options.appRoot,
+      promptsDir: options.promptsDir,
+      bookId: params.bookId,
+      bookTitle: params.bookTitle,
+      pages: params.pages,
+      deterministicReport: report,
+      signal: params.signal,
+    });
+    if (aiResult.status === 'applied') {
+      return {
+        chapters: aiResult.chapters,
+        method: 'ai',
+        aiRecognition: {
+          status: 'applied',
+          droppedCount: aiResult.droppedCount,
+        },
+      };
+    }
+    return {
+      chapters: report.chapters,
+      method: report.method,
+      aiRecognition: {
+        status: aiResult.status,
+        reason: aiResult.reason,
+      },
+    };
+  }
+
+  function inspectRedetectPreconditions(
+    bookId: string,
+    clearExistingPrep: boolean,
+  ): {
+    readonly title: string;
+    readonly hasPrepArtifacts: boolean;
+  } {
+    const bookRow = db
+      .prepare(
+        'SELECT title, import_status, prep_status FROM books WHERE id = ? AND deleted_at IS NULL',
+      )
+      .get(bookId) as
+      | {
+          readonly title: string;
+          readonly import_status: string;
+          readonly prep_status: string;
+        }
+      | undefined;
+    if (!bookRow) {
+      throw new LibraryServiceError({
+        statusCode: 404,
+        code: 'NOT_FOUND',
+        message: `Book not found: ${bookId}`,
+      });
+    }
+    if (bookRow.import_status !== 'readable') {
+      throw new LibraryServiceError({
+        statusCode: 409,
+        code: 'SUBMISSION_CONFLICT',
+        message: '请等待书籍解析完成后再重新识别章节。',
+      });
+    }
+    const hasPages = db
+      .prepare('SELECT 1 FROM book_pages WHERE book_id = ? LIMIT 1')
+      .get(bookId);
+    if (!hasPages) {
+      throw new LibraryServiceError({
+        statusCode: 409,
+        code: 'SUBMISSION_CONFLICT',
+        message: '本书尚未完成页面提取，请等待解析完成后再试。',
+      });
+    }
+
+    const activeJob = db
+      .prepare(
+        `SELECT job_type FROM async_jobs
+         WHERE book_id = ? AND status IN ('queued', 'running', 'retrying')
+         LIMIT 1`,
+      )
+      .get(bookId);
+    if (activeJob) {
+      throw new LibraryServiceError({
+        statusCode: 409,
+        code: 'SUBMISSION_CONFLICT',
+        message:
+          '当前书籍正在执行解析或备课任务，请先等待完成或取消后再重新识别章节。',
+      });
+    }
+
+    const hasLearningHistory = Boolean(
+      db
+        .prepare(
+          `SELECT 1 FROM learning_events WHERE book_id = ?
+           UNION ALL
+           SELECT 1 FROM learning_sessions WHERE book_id = ?
+           UNION ALL
+           SELECT 1 FROM review_items WHERE book_id = ?
+           UNION ALL
+           SELECT 1 FROM review_logs WHERE book_id = ?
+           LIMIT 1`,
+        )
+        .get(bookId, bookId, bookId, bookId) ||
+      (hasTable('checkpoint_threads') &&
+        db
+          .prepare('SELECT 1 FROM checkpoint_threads WHERE book_id = ? LIMIT 1')
+          .get(bookId)),
+    );
+    if (hasLearningHistory) {
+      throw new LibraryServiceError({
+        statusCode: 409,
+        code: 'SUBMISSION_CONFLICT',
+        message:
+          '本书已有学习记录或复习进度，为保护学习历史暂不允许重新识别章节。',
+      });
+    }
+
+    const hasPrepArtifacts = Boolean(
+      bookRow.prep_status !== 'not_started' ||
+      db
+        .prepare(
+          `SELECT 1 FROM chapter_prep_states WHERE book_id = ? AND status NOT IN ('not_started', 'needs_ocr')
+             UNION ALL
+             SELECT 1 FROM reading_units WHERE book_id = ?
+             UNION ALL
+             SELECT 1 FROM knowledge_objects WHERE book_id = ?
+             UNION ALL
+             SELECT 1 FROM argument_clusters WHERE book_id = ?
+             UNION ALL
+             SELECT 1 FROM questions WHERE book_id = ?
+             UNION ALL
+             SELECT 1 FROM async_jobs WHERE book_id = ? AND job_type IN ('prep', 'qc')
+             LIMIT 1`,
+        )
+        .get(bookId, bookId, bookId, bookId, bookId, bookId),
+    );
+    if (hasPrepArtifacts && !clearExistingPrep) {
+      throw new LibraryServiceError({
+        statusCode: 409,
+        code: 'SUBMISSION_CONFLICT',
+        message: '本书已有备课数据，请确认清理旧备课后再重新识别章节。',
+      });
+    }
+
+    return { title: bookRow.title, hasPrepArtifacts };
+  }
+
+  async function redetectBookChapters(
+    bookId: string,
+    redetectOptions?: {
+      readonly clearExistingPrep?: boolean;
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<RedetectChaptersResponse> {
+    const clearExistingPrep = redetectOptions?.clearExistingPrep === true;
+    if (activeRedetects.has(bookId)) {
+      throw new LibraryServiceError({
+        statusCode: 409,
+        code: 'SUBMISSION_CONFLICT',
+        message: '本书正在重新识别章节，请稍候。',
+      });
+    }
+
+    const initial = inspectRedetectPreconditions(bookId, clearExistingPrep);
+
+    const controller = new AbortController();
+    const externalSignal = redetectOptions?.signal;
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, {
+          once: true,
+        });
+      }
+    }
+    let resolveSettled!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      resolveSettled = resolve;
+    });
+    activeRedetects.set(bookId, { controller, settled });
+
+    let opened: Awaited<ReturnType<typeof openPdfDocument>> | null = null;
+    try {
+      const pdfBytes = bookService.readActiveBookPdfBytes(bookId);
+      opened = await openPdfDocument(pdfBytes, {
+        pdfjsAssetsDir: options.pdfjsAssetsDir,
+      });
+
+      const storedPages = loadChapterPages(db, bookId);
+      const resolved = await resolveChaptersForBook({
+        doc: opened.doc,
+        pages: storedPages,
+        bookId,
+        bookTitle: initial.title,
+        signal: controller.signal,
+      });
+
+      const ruleFields = classifyChaptersByRules(
+        resolved.chapters,
+        storedPages,
+      );
+      const review = await reviewBookSections({
+        db,
+        gateway: options.gateway,
+        appRoot: options.appRoot,
+        promptsDir: options.promptsDir,
+        bookId,
+        bookTitle: initial.title,
+        chapters: resolved.chapters,
+        pages: storedPages,
+        ruleFields,
+        signal: controller.signal,
+      });
+      const sectionFields =
+        review.status === 'applied'
+          ? applyAiSectionKinds(ruleFields, review.sections)
+          : ruleFields;
+      const sectionClassification =
+        review.status === 'applied'
+          ? review.partialFailureReason
+            ? {
+                status: 'applied',
+                partialFallbackReason: review.partialFailureReason,
+              }
+            : { status: 'applied' }
+          : { status: review.status, reason: review.reason };
+
+      if (controller.signal.aborted || shuttingDown) {
+        throw new LibraryServiceError({
+          statusCode: 409,
+          code: 'TASK_FAILED',
+          message: '章节重新识别已取消。',
+          retryable: true,
+        });
+      }
+
+      const timestamp = clock.toIsoString();
+      const clearedExistingPrep = withImmediateTransaction(db, () => {
+        const verified = inspectRedetectPreconditions(
+          bookId,
+          clearExistingPrep,
+        );
+        if (verified.hasPrepArtifacts) {
+          clearPrepHistory(db, bookId);
+          db.prepare(
+            "DELETE FROM async_jobs WHERE book_id = ? AND job_type IN ('prep', 'qc')",
+          ).run(bookId);
+          db.prepare(
+            "UPDATE books SET prep_status = 'not_started', prep_denominator_locked = 0, active_l2_denominator = 0, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+          ).run(timestamp, bookId);
+        }
+
+        const chapterCount = replaceChapters(
+          bookId,
+          resolved.chapters,
+          sectionFields,
+          timestamp,
+          { forceReplace: true },
+        );
+
+        db.prepare(
+          `UPDATE parse_checkpoints
+           SET payload_json = ?, updated_at = ?
+           WHERE book_id = ? AND stage = 'chapterize' AND item_key = 'chapters'`,
+        ).run(
+          JSON.stringify({
+            chapterCount,
+            detectionMethod: resolved.method,
+            aiRecognition: resolved.aiRecognition,
+            sectionClassification,
+          }),
+          timestamp,
+          bookId,
+        );
+        db.prepare(
+          'UPDATE books SET updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+        ).run(timestamp, bookId);
+
+        return verified.hasPrepArtifacts;
+      });
+
+      return {
+        bookId,
+        chapters: bookService.getBookChapters(bookId),
+        detectionMethod: resolved.method,
+        clearedExistingPrep,
+        aiReviewStatus: review.status,
+      };
+    } finally {
+      activeRedetects.delete(bookId);
+      resolveSettled();
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+      if (opened !== null) {
+        try {
+          await opened.destroy();
+        } catch {
+          // Ignore destroy errors during teardown.
+        }
+      }
+    }
   }
 
   async function executeJob(task: ActiveTaskHandle): Promise<void> {
@@ -1307,11 +1672,14 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       }
 
       const storedPages = loadChapterPages(db, bookId);
-      const detectedChapters = await detectBookChapters({
+      const resolvedChapters = await resolveChaptersForBook({
         doc: opened.doc,
         pages: storedPages,
+        bookId,
         bookTitle: bookRow.title,
+        signal: controller.signal,
       });
+      const detectedChapters = resolvedChapters.chapters;
 
       if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
         return;
@@ -1372,7 +1740,12 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
         ).run(
           jobId,
           bookId,
-          JSON.stringify({ chapterCount, sectionClassification }),
+          JSON.stringify({
+            chapterCount,
+            detectionMethod: resolvedChapters.method,
+            aiRecognition: resolvedChapters.aiRecognition,
+            sectionClassification,
+          }),
           chapterTimestamp,
         );
 
@@ -2026,6 +2399,10 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     sseHub.closeAll();
 
     const inFlightPromises: Promise<void>[] = [];
+    for (const redetect of activeRedetects.values()) {
+      redetect.controller.abort();
+      inFlightPromises.push(redetect.settled);
+    }
     for (const task of activeTasks.values()) {
       task.mode = 'shutdown';
       task.controller.abort();
@@ -2045,6 +2422,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     cancelJob,
     cancelJobsForBook,
     retryJob,
+    redetectBookChapters,
     recoverInterruptedJobs,
     shutdown,
   };

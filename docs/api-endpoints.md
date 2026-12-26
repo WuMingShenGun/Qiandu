@@ -387,6 +387,10 @@ GET /v1/books/:bookId/chapters
   Request  none
   Success  200 BookChaptersResponse
   Errors   404 NOT_FOUND
+POST /v1/books/:bookId/chapters/redetect
+  Request  RedetectChaptersRequest
+  Success  200 RedetectChaptersResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT
 GET /v1/jobs/:jobId
   Request  none
   Success  200 JobResponse

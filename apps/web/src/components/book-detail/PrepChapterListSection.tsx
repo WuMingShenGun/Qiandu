@@ -14,6 +14,7 @@ import {
 } from '../../lib/section-kind.ts';
 import { SectionKindSelect } from '../shared/SectionKindSelect.tsx';
 import { PrepRerunDialog } from './PrepRerunDialog.tsx';
+import { RedetectChaptersDialog } from './RedetectChaptersDialog.tsx';
 import { chapterBadge, hasPreparedStructure } from './prep-state.ts';
 
 interface PrepChapterListSectionProps {
@@ -24,6 +25,13 @@ interface PrepChapterListSectionProps {
   readonly blocked: string | null;
   readonly disabled: boolean;
   readonly pending: boolean;
+  readonly redetectDisabled?: boolean;
+  readonly redetectPending?: boolean;
+  readonly hasExistingPrep?: boolean;
+  readonly hasLearningHistory?: boolean;
+  readonly redetectNotice?: string | null;
+  readonly redetectError?: string | null;
+  readonly onRedetectChapters?: (clearExistingPrep: boolean) => void;
   readonly onChapterSectionKindChange: (
     chapterId: string,
     sectionKind: SectionKind,
@@ -43,6 +51,13 @@ export function PrepChapterListSection({
   blocked,
   disabled,
   pending,
+  redetectDisabled = false,
+  redetectPending = false,
+  hasExistingPrep = false,
+  hasLearningHistory = false,
+  redetectNotice = null,
+  redetectError = null,
+  onRedetectChapters,
   onChapterSectionKindChange,
   onRerun,
   onJump,
@@ -57,9 +72,30 @@ export function PrepChapterListSection({
   );
   return (
     <section className="space-y-3 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-4 text-xs">
-      <h2 className="font-serif text-sm font-bold text-[var(--qiandu-ink)]">
-        目录与章节
-      </h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-serif text-sm font-bold text-[var(--qiandu-ink)]">
+          目录与章节
+        </h2>
+        {onRedetectChapters && (
+          <RedetectChaptersDialog
+            disabled={redetectDisabled}
+            pending={redetectPending}
+            hasExistingPrep={hasExistingPrep}
+            hasLearningHistory={hasLearningHistory}
+            onConfirm={onRedetectChapters}
+          />
+        )}
+      </div>
+      {redetectNotice && (
+        <p role="status" className="text-[var(--qiandu-sage)]">
+          {redetectNotice}
+        </p>
+      )}
+      {redetectError && (
+        <p role="alert" className="text-[var(--qiandu-warn-text)]">
+          {redetectError}
+        </p>
+      )}
       {content.length > 0 && (
         <ol className="space-y-2" aria-label="正文章节">
           {content.map((chapter) => {

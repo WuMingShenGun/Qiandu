@@ -28,6 +28,10 @@ interface Props {
   book: BookSummary;
   chapters: readonly BookChapterSummary[];
   capabilities: CapabilitiesResponse | null;
+  redetectPending?: boolean;
+  redetectNotice?: string | null;
+  redetectError?: string | null;
+  onRedetectChapters?: (clearExistingPrep: boolean) => void;
   onJump: (page: number) => void;
 }
 
@@ -182,6 +186,10 @@ export function BookPrepProgressSection({
   book,
   chapters,
   capabilities,
+  redetectPending = false,
+  redetectNotice = null,
+  redetectError = null,
+  onRedetectChapters,
   onJump,
 }: Props) {
   const { id } = book;
@@ -251,6 +259,23 @@ export function BookPrepProgressSection({
         : prepClient.rerunBookPrep(id, strategy, signal),
     );
   }
+  const hasLearningHistory =
+    prep?.chapters.some((chapter) => chapter.evaluatedObjectCount > 0) ?? false;
+  const hasExistingPrep = Boolean(
+    prep &&
+    (prep.prepStatus !== 'not_started' ||
+      prep.latestPrepJob !== null ||
+      prep.chapters.some(
+        (chapter) =>
+          chapter.preparedAt !== null ||
+          chapter.objectCount > 0 ||
+          chapter.unitCount > 0 ||
+          chapter.clusterCount > 0 ||
+          chapter.questionCount > 0,
+      )),
+  );
+  const redetectDisabled =
+    pending || !!active || book.importStatus !== 'readable' || !prep;
   return (
     <>
       <section className="space-y-3 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-4 text-xs text-[var(--qiandu-ink)]">
@@ -373,6 +398,13 @@ export function BookPrepProgressSection({
         blocked={blocked}
         disabled={disabled}
         pending={pending}
+        redetectDisabled={redetectDisabled}
+        redetectPending={redetectPending}
+        hasExistingPrep={hasExistingPrep}
+        hasLearningHistory={hasLearningHistory}
+        redetectNotice={redetectNotice}
+        redetectError={redetectError}
+        onRedetectChapters={onRedetectChapters}
         onChapterSectionKindChange={changeChapterSectionKind}
         onRerun={rerun}
         onJump={onJump}

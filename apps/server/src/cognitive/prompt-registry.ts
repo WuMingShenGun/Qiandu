@@ -154,6 +154,12 @@ export const PROMPT_REGISTRY = [
     taskType: 'classify',
   },
   {
+    promptId: 'chapter-recognize',
+    promptVersion: 'v1',
+    filename: 'chapter-recognize.v1.md',
+    taskType: 'parse',
+  },
+  {
     promptId: 'web-search-query',
     promptVersion: 'v1',
     filename: 'web-search-query.v1.md',

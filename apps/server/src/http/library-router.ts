@@ -694,6 +694,65 @@ export function createLibraryRouter(deps: LibraryRouterDeps) {
           return true;
         }
       }
+
+      const routeShape =
+        segments.length === 3
+          ? `/v1/books/:bookId/${segments[1]}/${segments[2]}`
+          : '';
+      if (routeShape === '/v1/books/:bookId/chapters/redetect') {
+        if (method !== 'POST') {
+          sendMethodNotAllowed(res, method, pathname, headOnly);
+          return true;
+        }
+        const parseQueue = deps.getParseJobQueue();
+        if (parseQueue === null) {
+          respond.sendError(
+            res,
+            503,
+            {
+              error: {
+                code: 'INTERNAL_ERROR',
+                category: 'network',
+                message: 'Parse job queue is not initialized.',
+                retryable: true,
+              },
+            },
+            { headOnly },
+          );
+          return true;
+        }
+        const hasBody =
+          Number(req.headers['content-length']) > 0 ||
+          Boolean(req.headers['transfer-encoding']);
+        const body = hasBody ? await readJsonBody(req) : {};
+        if (
+          body.clearExistingPrep !== undefined &&
+          typeof body.clearExistingPrep !== 'boolean'
+        ) {
+          throw new LibraryServiceError({
+            statusCode: 400,
+            code: 'VALIDATION_ERROR',
+            message: 'Field "clearExistingPrep" must be a boolean.',
+          });
+        }
+        const controller = new AbortController();
+        const onClose = () => {
+          if (!res.writableEnded) {
+            controller.abort();
+          }
+        };
+        res.once('close', onClose);
+        try {
+          const result = await parseQueue.redetectBookChapters(bookId, {
+            clearExistingPrep: body.clearExistingPrep === true,
+            signal: controller.signal,
+          });
+          respond.sendJson(res, 200, result);
+        } finally {
+          res.off('close', onClose);
+        }
+        return true;
+      }
     }
 
     if (isJobsRoute) {

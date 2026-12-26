@@ -26,6 +26,10 @@ import { readingPositionStore } from '../lib/reading-position.ts';
 import { BookCoverArt } from './editorial/EditorialArtwork.tsx';
 import { BookPrepProgressSection } from './book-detail/BookPrepProgressSection.tsx';
 import { BookReadingSettings } from './book-detail/BookReadingSettings.tsx';
+import {
+  RedetectChaptersDialog,
+  useRedetectChapters,
+} from './book-detail/RedetectChaptersDialog.tsx';
 import { ReflectiveStructureSection } from './book-detail/ReflectiveStructureSection.tsx';
 import { GraphEntryLink } from './book-detail/GraphEntryLink.tsx';
 
@@ -64,6 +68,14 @@ export function BookDetailPanel({
 }: BookDetailPanelProps) {
   const [state, setState] = useState<BookDetailState>({ status: 'loading' });
   const [revision, setRevision] = useState(0);
+  const redetect = useRedetectChapters(bookId, (result) => {
+    setState((previous) =>
+      previous.status === 'ready' && previous.book.id === bookId
+        ? { ...previous, chapters: result.chapters }
+        : previous,
+    );
+    setRevision((previous) => previous + 1);
+  });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -356,6 +368,10 @@ export function BookDetailPanel({
             book={state.book}
             chapters={state.chapters}
             capabilities={state.capabilities}
+            redetectPending={redetect.pending}
+            redetectNotice={redetect.notice}
+            redetectError={redetect.error}
+            onRedetectChapters={redetect.run}
             onJump={handlePrepareChapter}
           />
         )}
@@ -370,14 +386,35 @@ export function BookDetailPanel({
         )}
       {book.readingMode !== 'cognitive' && chapters.length > 0 && (
         <section className="space-y-2.5 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-4 text-xs">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-serif text-sm font-bold text-[var(--qiandu-ink)]">
               目录与章节
             </h2>
-            <span className="text-[11px] text-[var(--qiandu-muted)]">
-              点击章节直达对应页码
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-[var(--qiandu-muted)]">
+                点击章节直达对应页码
+              </span>
+              {state.status === 'ready' && !isOffline && (
+                <RedetectChaptersDialog
+                  disabled={state.book.importStatus !== 'readable'}
+                  pending={redetect.pending}
+                  hasExistingPrep={redetect.needsClearPrep}
+                  hasLearningHistory={false}
+                  onConfirm={redetect.run}
+                />
+              )}
+            </div>
           </div>
+          {redetect.notice && (
+            <p role="status" className="text-[var(--qiandu-sage)]">
+              {redetect.notice}
+            </p>
+          )}
+          {redetect.error && (
+            <p role="alert" className="text-[var(--qiandu-warn-text)]">
+              {redetect.error}
+            </p>
+          )}
           <ol className="space-y-1.5">
             {chapters.map((chapter) => (
               <li key={chapter.id}>

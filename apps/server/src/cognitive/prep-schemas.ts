@@ -227,3 +227,12 @@ export const validateSectionClassification = schema((root) => ({
     confidence: section.get('confidence').optionalUnitInterval(),
   })),
 }));
+
+export const validateChapterRecognition = schema((root) => ({
+  chapters: root.get('chapters').list((chapter) => ({
+    title: chapter.get('title').text(),
+    startPhysicalPage: chapter.get('startPhysicalPage').positive(),
+    level:
+      chapter.get('level').value == null ? 1 : chapter.get('level').positive(2),
+  })),
+}));

@@ -20,6 +20,9 @@ export type TextLayerType = (typeof TEXT_LAYER_TYPES)[number];
 
 export type ChapterSource = 'outline' | 'heuristic' | 'fallback';
 
+export type ChapterDetectionMethod =
+  'outline' | 'toc' | 'heuristic' | 'ai' | 'fallback';
+
 export const SECTION_KINDS = [
   'content',
   'front_matter',
@@ -67,6 +70,10 @@ export function buildBookPagesRoute(
 
 export function buildBookChaptersRoute(bookId: string): string {
   return `${buildBookRoute(bookId)}/chapters`;
+}
+
+export function buildBookChaptersRedetectRoute(bookId: string): string {
+  return `${buildBookChaptersRoute(bookId)}/redetect`;
 }
 
 export function buildBookRestoreRoute(bookId: string): string {
@@ -218,6 +225,18 @@ export interface BookPagesResponse {
 export interface BookChaptersResponse {
   readonly bookId: string;
   readonly chapters: readonly BookChapterSummary[];
+}
+
+export interface RedetectChaptersRequest {
+  readonly clearExistingPrep?: boolean;
+}
+
+export interface RedetectChaptersResponse {
+  readonly bookId: string;
+  readonly chapters: readonly BookChapterSummary[];
+  readonly detectionMethod: ChapterDetectionMethod;
+  readonly clearedExistingPrep: boolean;
+  readonly aiReviewStatus: 'applied' | 'fallback' | 'skipped';
 }
 
 export interface SoftDeleteBookResponse {

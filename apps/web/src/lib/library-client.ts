@@ -1,5 +1,6 @@
 import {
   LIBRARY_API_ROUTES,
+  buildBookChaptersRedetectRoute,
   buildBookChaptersRoute,
   buildBookPagesRoute,
   buildBookRestoreRoute,
@@ -23,6 +24,8 @@ import {
   type ClearTrashResponse,
   type PurgeExpiredBooksResponse,
   type ReadingMode,
+  type RedetectChaptersRequest,
+  type RedetectChaptersResponse,
   type ReflectiveSubGenre,
   type RestoreBookResponse,
   type SoftDeleteBookResponse,
@@ -290,6 +293,21 @@ export function createLibraryClient(options?: LibraryClientOptions) {
       return requestJson<BookChaptersResponse>(buildBookChaptersRoute(bookId), {
         signal,
       });
+    },
+
+    redetectBookChapters(
+      bookId: string,
+      request?: RedetectChaptersRequest,
+      signal?: AbortSignal,
+    ): Promise<RedetectChaptersResponse> {
+      return requestJson<RedetectChaptersResponse>(
+        buildBookChaptersRedetectRoute(bookId),
+        {
+          method: 'POST',
+          body: request ?? {},
+          signal,
+        },
+      );
     },
 
     async uploadPdf(input: UploadPdfClientInput): Promise<UploadBookResponse> {

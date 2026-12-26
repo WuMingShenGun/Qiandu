@@ -4,6 +4,7 @@ import type { Generation } from '../src/cognitive/prep-schemas.ts';
 export const sourceText = 'Active recall strengthens memory through practice.';
 
 export function prepAnswer(prompt: string, rejectSecond = false) {
+  if (prompt.includes('Task chapter-recognize')) return { chapters: [] };
   const physicalPage = Number(prompt.match(/\[Page (\d+)\]/)?.[1]);
   const anchor = { physicalPage, quote: sourceText };
   const fake = { physicalPage, quote: 'A completely fabricated book excerpt.' };

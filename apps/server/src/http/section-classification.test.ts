@@ -418,7 +418,11 @@ it('classifies bookmarked chapters, prepares only own content pages, and runs fa
     prep.chapters.every((chapter) => Object.keys(chapter).length > 0),
   ).toBe(true);
   const prepPrompts = requests
-    .filter((entry) => !entry.prompt.includes('Task section-classify'))
+    .filter(
+      (entry) =>
+        !entry.prompt.includes('Task section-classify') &&
+        !entry.prompt.includes('Task chapter-recognize'),
+    )
     .map((entry) => entry.prompt);
   for (const title of ['封面', '版权', '目录', '致谢', '索引'])
     expect(
@@ -633,7 +637,11 @@ it('drops copyright and table-of-contents pages from fallback chunk prep input',
     ),
   ).toEqual(['fallback:1-15', 'fallback:16-21']);
   const prepPrompts = requests
-    .filter((entry) => !entry.prompt.includes('Task section-classify'))
+    .filter(
+      (entry) =>
+        !entry.prompt.includes('Task section-classify') &&
+        !entry.prompt.includes('Task chapter-recognize'),
+    )
     .map((entry) => entry.prompt);
   expect(prepPrompts.length).toBeGreaterThan(0);
   for (const prompt of prepPrompts) {
