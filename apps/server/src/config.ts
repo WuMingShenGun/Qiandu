@@ -24,7 +24,7 @@ const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 3721;
 const DEFAULT_AUTH_MODE: AuthMode = 'password';
 const DEFAULT_LOG_LEVEL: LogLevel = 'info';
-export const APP_VERSION = '0.2.3';
+export const APP_VERSION = '0.2.4';
 const VALID_LOG_LEVELS: readonly LogLevel[] = [
   'debug',
   'info',
