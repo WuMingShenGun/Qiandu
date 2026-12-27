@@ -34,6 +34,12 @@ export const PROMPT_REGISTRY = [
     taskType: 'parse',
   },
   {
+    promptId: 'cognitive-infer-archetype',
+    promptVersion: 'v1',
+    filename: 'cognitive-infer-archetype.v1.md',
+    taskType: 'parse',
+  },
+  {
     promptId: 'prep-structure',
     promptVersion: 'v3',
     filename: 'prep-structure.v3.md',
@@ -41,8 +47,8 @@ export const PROMPT_REGISTRY = [
   },
   {
     promptId: 'prep-questions',
-    promptVersion: 'v3',
-    filename: 'prep-questions.v3.md',
+    promptVersion: 'v4',
+    filename: 'prep-questions.v4.md',
     taskType: 'prep',
   },
   {
@@ -143,8 +149,8 @@ export const PROMPT_REGISTRY = [
   },
   {
     promptId: 'prep-qc-chapter',
-    promptVersion: 'v1',
-    filename: 'prep-qc-chapter.v1.md',
+    promptVersion: 'v2',
+    filename: 'prep-qc-chapter.v2.md',
     taskType: 'prep',
   },
   {

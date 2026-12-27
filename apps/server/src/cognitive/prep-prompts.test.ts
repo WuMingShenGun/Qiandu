@@ -14,11 +14,13 @@ import {
 
 const appRoot = resolve(import.meta.dirname, '../..');
 
-it('registers v3 files for extraction, structure and questions', () => {
+it('registers current versions for extraction, structure, questions, chapter QC, and archetype inference', () => {
   for (const [promptId, promptVersion] of [
     ['prep-extract-chapter', 'v3'],
     ['prep-structure', 'v3'],
-    ['prep-questions', 'v3'],
+    ['prep-questions', 'v4'],
+    ['prep-qc-chapter', 'v2'],
+    ['cognitive-infer-archetype', 'v1'],
   ] as const) {
     expect(
       PROMPT_REGISTRY.find((entry) => entry.promptId === promptId),
@@ -114,9 +116,44 @@ it('caps clusters at six children and tells structure not to pad', () => {
 
 it('lets the questions prompt return nothing when there is nothing to ask', () => {
   const prompt = loadPromptTemplate(appRoot, 'prep-questions');
-  expect(prompt).toContain('Task prep-questions.v3');
+  expect(prompt).toContain('Task prep-questions.v4');
   expect(prompt).toContain('fewer than three current objects');
   expect(prompt).toContain('"questions": []');
+  expect(prompt).toContain('"stance": null');
+});
+
+it('defines pre-reading chain + stance choice, 4+1 cognitiveArchetype lenses, and non-leaking dimension skeleton in prep-questions.v4', () => {
+  const prompt = loadPromptTemplate(appRoot, 'prep-questions');
+  expect(prompt).toMatch(/2[–-]4\s+`?pre_reading`?/i);
+  expect(prompt).toContain('"stance"');
+  expect(prompt).toContain('stance-1');
+  expect(prompt).toContain('暂无直觉');
+  expect(prompt).toContain('cognitiveArchetype');
+  for (const archetype of [
+    'system_tech',
+    'argument_history',
+    'methodology',
+    'conceptual_theory',
+    'general',
+  ]) {
+    expect(prompt).toContain(archetype);
+  }
+  expect(prompt).toMatch(/dimension skeleton|作答切入维度/i);
+  expect(prompt).toMatch(/2[–-]3\b/);
+  expect(prompt).toMatch(/4[–-]6\b/);
+});
+
+it('upgrades prep-qc-chapter.v2 to verify stance choice and cluster dimension skeleton with four booleans', () => {
+  const qcPrompt = loadPromptTemplate(appRoot, 'prep-qc-chapter');
+  expect(qcPrompt).toContain('Task prep-qc-chapter.v2');
+  expect(qcPrompt).toContain('stance.questionKey');
+  expect(qcPrompt).toContain('暂无直觉');
+  expect(qcPrompt).toContain('clusterSizes');
+  expect(qcPrompt).toContain('missing non-leaking dimension skeleton');
+  expect(qcPrompt).toContain('noAnswerLeakage');
+  expect(qcPrompt).toContain('guessableBeforeReading');
+  expect(qcPrompt).toContain('textAnswerable');
+  expect(qcPrompt).toContain('answerableFromBook');
 });
 
 it('separates pre-reading from checkpoint and variant targets and forbids meta-narrative framing', () => {
