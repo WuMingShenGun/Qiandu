@@ -770,7 +770,7 @@ it('retains the repaired question and its cluster when only textAnswerable remai
   ).toEqual({ status: 'ready' });
 });
 
-it('still drops the question and its cluster when a hard QC error accompanies textAnswerable=false after repair', async () => {
+it('drops the cluster checkpoint question while keeping its cluster when a hard QC error accompanies textAnswerable=false after repair', async () => {
   const { db, run } = setupPipeline([sourceText]);
   const calls: Call[] = [];
   let qcCalls = 0;
@@ -793,7 +793,8 @@ it('still drops the question and its cluster when a hard QC error accompanies te
     return prepAnswer(prompt);
   }, calls);
   await run(gateway, 1);
-  expect(qcCalls).toBe(2);
+  // 3rd QC call verifies the fallback single_checkpoint generated when 0 cluster_checkpoints pass.
+  expect(qcCalls).toBe(3);
   expect(
     db
       .prepare(
@@ -805,12 +806,18 @@ it('still drops the question and its cluster when a hard QC error accompanies te
     db
       .prepare('SELECT count(*) AS n FROM argument_clusters WHERE chapter_id=?')
       .get('chapter-1')?.n,
-  ).toBe(0);
+  ).toBe(1);
   expect(
     db
-      .prepare('SELECT status FROM chapter_prep_states WHERE chapter_id=?')
+      .prepare(
+        'SELECT status, total_clusters, usable_clusters FROM chapter_prep_states WHERE chapter_id=?',
+      )
       .get('chapter-1'),
-  ).toEqual({ status: 'partial_available' });
+  ).toEqual({
+    status: 'partial_available',
+    total_clusters: 1,
+    usable_clusters: 0,
+  });
 });
 
 it('regenerates only questions for questions_only while preserving structure and history', async () => {
@@ -1176,8 +1183,8 @@ it('sorts stage 2 argument clusters strictly by earliest anchor (then end anchor
           questionType: 'cluster_checkpoint',
           clusterKey: cluster.clusterKey,
           stem: `Explain ${cluster.clusterKey}`,
-          answerPoints: [{ objectId: objIds[0], text: 'ans' }],
-          coverageObjectIds: [objIds[0]],
+          answerPoints: objIds.map((objectId) => ({ objectId, text: 'ans' })),
+          coverageObjectIds: objIds,
           evidenceAnchors: [{ physicalPage: 1, quote: 'Alpha opens' }],
         })),
         ...objIds.map((objectId, index) => ({
@@ -1193,14 +1200,22 @@ it('sorts stage 2 argument clusters strictly by earliest anchor (then end anchor
   }, calls);
   await run(gateway, 1);
   expect(
-    db.prepare('SELECT status, error_code FROM chapter_prep_states').get(),
-  ).toMatchObject({ status: 'partial_available' });
+    db
+      .prepare(
+        'SELECT status, total_clusters, usable_clusters, error_code FROM chapter_prep_states',
+      )
+      .get(),
+  ).toMatchObject({
+    status: 'partial_available',
+    total_clusters: 5,
+    usable_clusters: 4,
+  });
   const rows = db
     .prepare(
       'SELECT cluster_seq, claim, importance FROM argument_clusters ORDER BY cluster_seq',
     )
     .all();
-  // c_page1_beta is rejected by QC, so the remaining 4 clusters must have contiguous cluster_seq 0..3.
+  // D75: c_page1_beta's checkpoint question is rejected by QC, yet all 5 clusters persist with contiguous cluster_seq 0..4.
   expect(rows).toEqual([
     {
       cluster_seq: 0,
@@ -1219,6 +1234,11 @@ it('sorts stage 2 argument clusters strictly by earliest anchor (then end anchor
     },
     {
       cluster_seq: 3,
+      claim: 'Page 1 beta mid claim',
+      importance: 4,
+    },
+    {
+      cluster_seq: 4,
       claim: 'Page 2 high importance claim',
       importance: 5,
     },

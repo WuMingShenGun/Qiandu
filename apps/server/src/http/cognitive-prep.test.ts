@@ -1471,7 +1471,10 @@ it('questions_only reuses structure and preserves IDs, notes, history and stale 
   ).toBe(202);
   const second = await finish(id);
   expect(second.latestPrepJob?.status).toBe('succeeded');
-  expect(second.prepStatus).toBe('completed');
+  // D75: stale cluster is skipped in questions_only yet retained in total_clusters, so chapter 2 is partial_available.
+  expect(second.prepStatus).toBe('partial');
+  expect(second.chapters[0]?.chapterPrepState.status).toBe('ready');
+  expect(second.chapters[1]?.chapterPrepState.status).toBe('partial_available');
   expect(second.chapters[1]?.staleClusterCount).toBe(1);
   expect(snapshots()).toEqual(before);
   expect(count('prep-extract')).toBe(beforeCounts.extract);
@@ -2990,8 +2993,9 @@ it('trims globally on a single-chapter rerun and refreshes the locked denominato
   expect(
     calls.slice(countCalls).every((prompt) => prompt.includes('Topic 1')),
   ).toBe(true);
+  // D75: enforceL2Budget atomically resyncs affected chapters whose questions were deleted to partial_available.
   expect(result).toMatchObject({
-    prepStatus: 'completed',
+    prepStatus: 'partial',
     prepDenominatorLocked: true,
     activeL2Denominator: 800,
   });
@@ -3093,7 +3097,8 @@ it('gives every chapter the same cluster budget regardless of existing clusters'
   const calls = await model();
   await request(`/v1/books/${id}`, 'PATCH', { readingMode: 'cognitive' });
   const result = await finish(id);
-  expect(result.prepStatus).toBe('completed');
+  // D75: seeded 80 clusters have no cluster_checkpoint questions, so actual chapter counts report partial_available (usable < total).
+  expect(result.prepStatus).toBe('partial');
   expect(calls.some((prompt) => prompt.includes('repairFailures'))).toBe(false);
   const structurePrompts = calls.filter((prompt) =>
     prompt.includes('Task prep-structure'),
@@ -3736,9 +3741,11 @@ it('repairs non-textAnswerable questions via HTTP prep, soft-retains borderline 
   const repairPrompts = calls.filter((prompt) =>
     prompt.includes('repairFailures'),
   );
-  expect(repairPrompts).toHaveLength(3);
-  for (const repairPrompt of repairPrompts)
+  // 3 textAnswerable=false repairs + 1 fallback single_checkpoint request when Topic 3 ends with 0 qualified cluster checkpoints.
+  expect(repairPrompts).toHaveLength(4);
+  for (const repairPrompt of repairPrompts.slice(0, 3))
     expect(repairPrompt).toContain('textAnswerable=false');
+  expect(repairPrompts[3]).toContain('single_checkpoint');
   expect(
     result.chapters.map((chapter) => chapter.chapterPrepState?.status),
   ).toEqual(['ready', 'ready', 'partial_available']);
@@ -3757,7 +3764,12 @@ it('repairs non-textAnswerable questions via HTTP prep, soft-retains borderline 
       return body.checkpoints.map((item) => item.stem);
     }),
   );
-  expect(chapterStems).toEqual([[cleanRewrite], [borderlineRewrite], []]);
+  // D75: Topic 3 has 0 qualified cluster_checkpoints, so the checkpoints endpoint surfaces its 2 fallback single_checkpoints.
+  expect(chapterStems).toEqual([
+    [cleanRewrite],
+    [borderlineRewrite],
+    ['怎样改善记忆？', '怎样改善记忆？'],
+  ]);
   const storedCheckpoints = db
     .prepare(
       `SELECT ch.chapter_index AS chapterIndex, q.stem
@@ -3771,9 +3783,85 @@ it('repairs non-textAnswerable questions via HTTP prep, soft-retains borderline 
     { chapterIndex: 0, stem: cleanRewrite },
     { chapterIndex: 1, stem: borderlineRewrite },
   ]);
+  // D75: Topic 3's cluster persists even though its checkpoint question failed hard QC.
   expect(
     db
       .prepare('SELECT count(*) AS n FROM argument_clusters WHERE book_id=?')
       .get(id)?.n,
-  ).toBe(2);
+  ).toBe(3);
+});
+
+it('supports stage2_only rerun (202), rejects invalid strategies (400), and rejects chapters without extracted knowledge (409)', async () => {
+  const { model, upload, request, finish, db } = await setup();
+  const calls = await model();
+  const id = await upload(1, undefined, [1]);
+  await finish(id);
+  const base = `/v1/books/${id}`;
+
+  // 400 on invalid strategy with updated error text
+  const invalidRes = await request(`${base}/prep/rerun`, 'POST', {
+    strategy: 'bogus',
+  });
+  expect(invalidRes.status).toBe(400);
+  expect(await invalidRes.json()).toMatchObject({
+    error: {
+      code: 'VALIDATION_ERROR',
+      message:
+        'Expected strategy: keep_history, clear_history, questions_only or stage2_only.',
+    },
+  });
+
+  // 409 when chapter has no extracted reading_units / knowledge_objects
+  const info = await finish(id);
+  const chapterId = info.chapters[0]!.chapterId;
+  const rejectedRes = await request(
+    `${base}/chapters/${chapterId}/prep/rerun`,
+    'POST',
+    { strategy: 'stage2_only' },
+  );
+  expect(rejectedRes.status).toBe(409);
+  expect(await rejectedRes.json()).toMatchObject({
+    error: {
+      code: 'SUBMISSION_CONFLICT',
+      message:
+        '该章节尚无已提取的知识点，无法只重跑结构与出题；请先完成整章备课或选择其他重跑方式。',
+    },
+  });
+
+  // Seed extracted units + knowledge objects (without prepared_at or clusters/questions)
+  const book2 = await upload(1);
+  const finished2 = await finish(book2);
+  const ch2 = finished2.chapters[0]!.chapterId;
+  db.prepare('DELETE FROM questions WHERE chapter_id=?').run(ch2);
+  db.prepare('DELETE FROM argument_clusters WHERE chapter_id=?').run(ch2);
+  db.prepare(
+    "UPDATE chapter_prep_states SET status='partial_available', prepared_at=NULL, total_clusters=0, usable_clusters=0 WHERE chapter_id=?",
+  ).run(ch2);
+  const before = calls.length;
+  const accepted = await request(
+    `/v1/books/${book2}/chapters/${ch2}/prep/rerun`,
+    'POST',
+    { strategy: 'stage2_only' },
+  );
+  expect(accepted.status).toBe(202);
+  const recovered = await finish(book2);
+  expect(recovered.latestPrepJob?.status).toBe('succeeded');
+  expect(recovered.chapters[0]?.chapterPrepState).toMatchObject({
+    status: 'ready',
+    totalClusters: 1,
+    usableClusters: 1,
+  });
+  const rerunCalls = calls.slice(before);
+  expect(
+    rerunCalls.some((prompt) => prompt.includes('Task prep-extract')),
+  ).toBe(false);
+  expect(
+    rerunCalls.filter((prompt) => prompt.includes('Task prep-structure')),
+  ).toHaveLength(1);
+  expect(
+    rerunCalls.filter((prompt) => prompt.includes('Task prep-questions')),
+  ).toHaveLength(1);
+  expect(
+    rerunCalls.filter((prompt) => prompt.includes('Task prep-qc')),
+  ).toHaveLength(1);
 });

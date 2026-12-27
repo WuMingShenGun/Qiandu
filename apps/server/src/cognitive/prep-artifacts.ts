@@ -13,7 +13,7 @@ import {
 import type { ChapterPage } from '../library/chapter-pages.ts';
 import { compareAnchorEnd, compareAnchorStart } from './anchor-order.ts';
 import { createAnchorResolver } from './prep-anchor-resolver.ts';
-import { STRUCTURE_ANCHOR_INVALID } from '@qiandu/shared';
+import { QC_REPAIR_FAILED, STRUCTURE_ANCHOR_INVALID } from '@qiandu/shared';
 import { MIN_OBJECT_IMPORTANCE } from './prep-quality-gate.ts';
 import type {
   ChapterContext,
@@ -21,7 +21,7 @@ import type {
   qualityGate,
 } from './prep-quality-gate.ts';
 import type { Extraction, Generation } from './prep-schemas.ts';
-import { beginReconciliation } from './prep-rerun.ts';
+import { beginReconciliation, countChapterClusters } from './prep-rerun.ts';
 
 function writeEdge(
   db: DatabaseSync,
@@ -223,6 +223,7 @@ export function loadChapterContext(
       importance: Number(row.importance),
       objectType: String(row.object_type),
       stateVersion: Number(row.state_version),
+      status: String(row.status),
     });
   }
   for (const row of db
@@ -258,23 +259,61 @@ export function chapterHasReusableStructure(
   );
 }
 
+export function chapterHasExtractedKnowledge(
+  db: DatabaseSync,
+  chapterId: string,
+): boolean {
+  return !!(
+    db
+      .prepare('SELECT 1 FROM reading_units WHERE chapter_id=? LIMIT 1')
+      .get(chapterId) &&
+    db
+      .prepare(
+        'SELECT 1 FROM knowledge_objects WHERE chapter_id=? AND is_orphaned=0 LIMIT 1',
+      )
+      .get(chapterId)
+  );
+}
+
 export function loadStructure(
   db: DatabaseSync,
   chapterId: string,
+  options: { readonly skipDegraded?: boolean } = {},
 ): Generation['clusters'] {
-  return db
+  const rows = db
     .prepare(
       `SELECT * FROM argument_clusters WHERE chapter_id=? AND is_orphaned=0 AND stale=0 ORDER BY cluster_seq`,
     )
     .all(chapterId)
     .map((row) => ({
+      bookId: String(row.book_id),
       clusterKey: String(row.id),
       claim: String(row.claim),
       importance: Number(row.importance),
-      childObjectIds: JSON.parse(String(row.child_object_ids_json)),
-      unitIds: JSON.parse(String(row.unit_ids_json)),
+      childObjectIds: JSON.parse(String(row.child_object_ids_json)) as string[],
+      unitIds: JSON.parse(String(row.unit_ids_json)) as string[],
       anchors: JSON.parse(String(row.anchors_json)),
     }));
+  if (!options.skipDegraded || !rows.length) {
+    return rows.map(({ bookId: _bookId, ...cluster }) => cluster);
+  }
+  const bookId = rows[0]!.bookId;
+  const validObjectIds = new Set(
+    (
+      db
+        .prepare(
+          `SELECT id FROM knowledge_objects WHERE book_id=? AND is_orphaned=0 AND status!='disabled'`,
+        )
+        .all(bookId) as Array<{ id: string }>
+    ).map((row) => String(row.id)),
+  );
+  return rows
+    .filter(
+      (cluster) =>
+        new Set(cluster.childObjectIds.filter((id) => validObjectIds.has(id)))
+          .size >= 3,
+    )
+    .map(({ bookId: _bookId, ...cluster }) => cluster);
 }
 
 export function loadPreparedQuestions(
@@ -490,7 +529,7 @@ export function storeQualityResult(
       now,
     });
   }
-  if (questionsOnly)
+  if (questionsOnly || (keepHistory && !reuseStructure))
     db.prepare('DELETE FROM questions WHERE chapter_id=?').run(id);
   const insertQuestion =
     db.prepare(`INSERT INTO questions (id,book_id,chapter_id,cluster_id,question_type,stem,answer_points_json,coverage_object_ids_json,evidence_anchors_json,created_at)
@@ -514,17 +553,20 @@ export function storeQualityResult(
       now,
     );
   }
-  const usable =
-    questionsOnly && previousState
-      ? Number(previousState.usable_clusters ?? 0)
-      : prepMode === 'structure_only'
-        ? claims.size
-        : clusters.length;
-  const total =
-    questionsOnly && previousState
-      ? Number(previousState.total_clusters ?? 0)
-      : usable + (result.totalClusters - clusters.length);
+  const counts =
+    prepMode === 'structure_only'
+      ? {
+          usable: claims.size,
+          total: claims.size + (result.totalClusters - clusters.length),
+        }
+      : countChapterClusters(db, id);
+  const { usable, total } = counts;
   const preserveFull = questionsOnly && previousState?.prep_mode === 'full';
+  const errorCode = result.invalidStructureAnchors
+    ? STRUCTURE_ANCHOR_INVALID
+    : result.repairFailed
+      ? QC_REPAIR_FAILED
+      : null;
   db.prepare(
     `UPDATE chapter_prep_states SET prep_mode=?,total_clusters=?,usable_clusters=?,status=?,error_code=?,prepared_at=?,updated_at=?,qa_language_used=? WHERE chapter_id=?`,
   ).run(
@@ -534,7 +576,7 @@ export function storeQualityResult(
     total,
     usable,
     result.incomplete || usable < total ? 'partial_available' : 'ready',
-    result.invalidStructureAnchors ? STRUCTURE_ANCHOR_INVALID : null,
+    errorCode,
     now,
     now,
     qaLanguage,

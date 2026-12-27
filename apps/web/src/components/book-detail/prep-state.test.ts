@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import {
   chapterBadge,
+  hasExtractedKnowledge,
   hasPreparedStructure,
   languageHint,
 } from './prep-state.ts';
@@ -47,6 +48,12 @@ it('detects chapters with reusable prepared structure for questions_only', () =>
       clusterCount: 1,
     }),
   ).toBe(false);
+});
+
+it('detects chapters with extracted units and objects for stage2_only even without preparedAt', () => {
+  expect(hasExtractedKnowledge({ unitCount: 1, objectCount: 3 })).toBe(true);
+  expect(hasExtractedKnowledge({ unitCount: 0, objectCount: 3 })).toBe(false);
+  expect(hasExtractedKnowledge({ unitCount: 1, objectCount: 0 })).toBe(false);
 });
 
 it('shows all chapter states and usable counts', () => {

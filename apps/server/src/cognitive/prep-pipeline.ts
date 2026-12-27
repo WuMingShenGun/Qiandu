@@ -36,6 +36,7 @@ import {
   loadStructure,
   loadPreparedQuestions,
   chapterHasReusableStructure,
+  chapterHasExtractedKnowledge,
   readStructureStates,
 } from './prep-artifacts.ts';
 import { qualityGate, MAX_CLUSTERS_PER_CHAPTER } from './prep-quality-gate.ts';
@@ -237,6 +238,7 @@ export async function runPipeline(
     prepMode: PrepMode;
     incremental: boolean;
     questionsOnly?: boolean;
+    stage2Only?: boolean;
     queue: ReturnType<typeof createExtractionQueue>;
     signal: AbortSignal;
     progress: (stage: 'prep' | 'qc', completed: number) => void;
@@ -255,6 +257,7 @@ export async function runPipeline(
     prepMode,
     incremental,
     questionsOnly = false,
+    stage2Only = false,
     signal,
     queue,
     progress,
@@ -492,6 +495,12 @@ export async function runPipeline(
       else skipped.add(chapter.id);
       continue;
     }
+    if (stage2Only) {
+      if (skipped.has(chapter.id)) continue;
+      if (!chapterHasExtractedKnowledge(db, chapter.id))
+        skipped.add(chapter.id);
+      continue;
+    }
     const state = db
       .prepare(
         `SELECT prep_mode,prepared_at,status FROM chapter_prep_states WHERE chapter_id=?`,
@@ -519,7 +528,12 @@ export async function runPipeline(
   }
   const extracted = chapters.map((chapter) =>
     queue.schedule(async () => {
-      if (signal.aborted || skipped.has(chapter.id) || reuse.has(chapter.id))
+      if (
+        signal.aborted ||
+        skipped.has(chapter.id) ||
+        reuse.has(chapter.id) ||
+        stage2Only
+      )
         return;
       try {
         const { pages, invoke, inputHash } = chapterInput(chapter);
@@ -637,6 +651,7 @@ export async function runPipeline(
           const { pages, invoke, qaLanguage } = chapterInput(chapter);
           const staged =
             keepHistory &&
+            !stage2Only &&
             db
               .prepare(
                 `SELECT payload_json FROM parse_checkpoints WHERE job_id=? AND stage='prep' AND item_key=?`,
@@ -679,7 +694,9 @@ export async function runPipeline(
             );
             clusters = [];
           } else if (reuseStructure) {
-            clusters = loadStructure(db, chapter.id);
+            clusters = loadStructure(db, chapter.id, {
+              skipDegraded: questionsOnly,
+            });
             input = {
               ...(await invoke('prep-questions', validateQuestions, {
                 ...context,

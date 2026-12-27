@@ -38,6 +38,15 @@ export function hasPreparedStructure(
   );
 }
 
+export function hasExtractedKnowledge(
+  chapter: Pick<
+    BookPrepResponse['chapters'][number],
+    'unitCount' | 'objectCount'
+  >,
+) {
+  return chapter.unitCount > 0 && chapter.objectCount > 0;
+}
+
 export function chapterBadge(
   state: BookPrepResponse['chapters'][number]['chapterPrepState'],
 ) {

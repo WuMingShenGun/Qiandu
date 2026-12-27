@@ -131,11 +131,12 @@ export async function handlePrepRequest(
     if (
       (strategy !== 'keep_history' &&
         strategy !== 'clear_history' &&
-        strategy !== 'questions_only') ||
+        strategy !== 'questions_only' &&
+        strategy !== 'stage2_only') ||
       Object.keys(body).length !== 1
     )
       invalid(
-        'Expected strategy: keep_history, clear_history or questions_only.',
+        'Expected strategy: keep_history, clear_history, questions_only or stage2_only.',
       );
     respond.sendJson(res, 202, {
       job: prep.enqueue(bookId, { strategy, chapterId }),

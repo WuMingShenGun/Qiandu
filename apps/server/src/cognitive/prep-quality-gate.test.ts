@@ -1,0 +1,539 @@
+import { expect, it } from 'vitest';
+import type { QuoteAnchor } from '@qiandu/shared';
+import {
+  qualityGate,
+  type ChapterContext,
+  type ClusterKnowledgeObject,
+} from './prep-quality-gate.ts';
+import type { Generation } from './prep-schemas.ts';
+
+const VALID_QUOTE = 'Active recall strengthens durable memory traces.';
+const FAKE_QUOTE = 'Fabricated excerpt absent from source.';
+
+function makeAnchor(quote = VALID_QUOTE, physicalPage = 1): QuoteAnchor {
+  return {
+    kind: 'quote',
+    physicalPage,
+    printedPage: String(physicalPage),
+    layerType: 'native',
+    startOffset: 0,
+    endOffset: quote.length,
+    quote,
+    contextBefore: '',
+    contextAfter: '',
+  };
+}
+
+const resolveAnchor = (raw: { physicalPage: number; quote: string }) =>
+  raw.quote === VALID_QUOTE ? makeAnchor(raw.quote, raw.physicalPage) : null;
+
+function makeObjects(
+  count: number,
+  overrides: Partial<ClusterKnowledgeObject> = {},
+): ClusterKnowledgeObject[] {
+  return Array.from({ length: count }, (_, index) => ({
+    objectId: `o${index + 1}`,
+    statement: `Concept ${index + 1}`,
+    anchors: [makeAnchor()],
+    importance: Math.max(2, 5 - (index % 3)),
+    objectType: 'concept',
+    stateVersion: 1,
+    ...overrides,
+  }));
+}
+
+function makeContext(
+  count = 6,
+  overrides: Partial<ClusterKnowledgeObject> = {},
+): ChapterContext {
+  return {
+    objects: makeObjects(count, overrides),
+    units: [
+      {
+        unitId: 'u1',
+        title: 'Unit 1',
+        startAnchor: makeAnchor(),
+        endAnchor: makeAnchor(),
+      },
+    ],
+    prior: { objects: [], clusters: [] },
+  };
+}
+
+function makeCluster(
+  clusterKey: string,
+  childObjectIds: string[],
+  claim = `Claim for ${clusterKey}`,
+  importance = 5,
+): Generation['clusters'][number] {
+  return {
+    clusterKey,
+    claim,
+    importance,
+    childObjectIds,
+    unitIds: ['u1'],
+    anchors: [{ physicalPage: 1, quote: VALID_QUOTE }],
+  };
+}
+
+function makeQuestion(
+  questionKey: string,
+  questionType: Generation['questions'][number]['questionType'],
+  coverageObjectIds: string[],
+  clusterKey: string | null = null,
+  overrides: Partial<Generation['questions'][number]> = {},
+): Generation['questions'][number] {
+  return {
+    questionKey,
+    questionType,
+    clusterKey,
+    stem:
+      questionType === 'pre_reading'
+        ? 'How might spacing affect long-term retention?'
+        : `Explain ${questionKey}?`,
+    answerPoints: coverageObjectIds.map((objectId) => ({
+      objectId,
+      text: `Answer point for ${objectId}`,
+    })),
+    coverageObjectIds,
+    evidenceAnchors: [{ physicalPage: 1, quote: VALID_QUOTE }],
+    ...overrides,
+  };
+}
+
+function passAllVerdicts(questions: readonly { questionKey: string }[]) {
+  return Promise.resolve(
+    questions.map((question) => ({
+      questionKey: question.questionKey,
+      answerableFromBook: true,
+      noAnswerLeakage: true,
+      guessableBeforeReading: true,
+      textAnswerable: true,
+      reason: null,
+    })),
+  );
+}
+
+it('keeps all selected clusters and edges even when every cluster_checkpoint fails QC', async () => {
+  const context = makeContext(3);
+  const ids = context.objects.map((o) => o.objectId);
+  const c1 = makeCluster('c1', ids, 'First distinct claim');
+  const c2 = makeCluster('c2', ids, 'Second distinct claim');
+  const input: Generation = {
+    clusters: [c1, c2],
+    edges: [
+      {
+        source: 'c1',
+        target: 'c2',
+        edgeType: 'parallel',
+        evidenceAnchor: { physicalPage: 1, quote: VALID_QUOTE },
+      },
+    ],
+    questions: [
+      makeQuestion('warm', 'pre_reading', [ids[0]!]),
+      makeQuestion('qc1', 'cluster_checkpoint', ids, 'c1'),
+      makeQuestion('qc2', 'cluster_checkpoint', ids, 'c2'),
+      ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
+    ],
+  };
+
+  const result = await qualityGate({
+    existingQuestions: [],
+    prepMode: 'full',
+    reuseStructure: false,
+    input,
+    context,
+    resolve: resolveAnchor,
+    bookHash: 'book-hash',
+    chapterId: 'ch-1',
+    chapterTitle: 'Chapter 1',
+    remainingClusterBudget: 6,
+    review: async (questions) =>
+      questions.map((q) => ({
+        questionKey: q.questionKey,
+        answerableFromBook: q.questionType !== 'cluster_checkpoint',
+        noAnswerLeakage: true,
+        guessableBeforeReading: true,
+        textAnswerable: true,
+        reason:
+          q.questionType === 'cluster_checkpoint' ? 'unsupported claim' : null,
+      })),
+    repair: async () => ({ clusters: [], edges: [], questions: [] }),
+  });
+
+  expect(result.clusters).toHaveLength(2);
+  expect(result.usableClusters).toHaveLength(0);
+  expect(result.unusableClusters.map((c) => c.clusterKey).sort()).toEqual([
+    'c1',
+    'c2',
+  ]);
+  expect(result.edges).toHaveLength(1);
+  expect(
+    result.questions.filter((q) => q.questionType === 'cluster_checkpoint'),
+  ).toHaveLength(0);
+  expect(result.incomplete).toBe(true);
+});
+
+it('reports usableClusters=2 and unusableClusters=1 when 2 of 3 clusters have passing checkpoints', async () => {
+  const context = makeContext(3);
+  const ids = context.objects.map((o) => o.objectId);
+  const input: Generation = {
+    clusters: [
+      makeCluster('c1', ids, 'Claim one'),
+      makeCluster('c2', ids, 'Claim two'),
+      makeCluster('c3', ids, 'Claim three'),
+    ],
+    edges: [
+      {
+        source: 'c1',
+        target: 'c3',
+        edgeType: 'premise_conclusion',
+        evidenceAnchor: { physicalPage: 1, quote: VALID_QUOTE },
+      },
+    ],
+    questions: [
+      makeQuestion('warm', 'pre_reading', [ids[0]!]),
+      makeQuestion('qc1', 'cluster_checkpoint', ids, 'c1'),
+      makeQuestion('qc2', 'cluster_checkpoint', ids, 'c2'),
+      makeQuestion('qc3', 'cluster_checkpoint', ids, 'c3'),
+      ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
+    ],
+  };
+
+  const result = await qualityGate({
+    existingQuestions: [],
+    prepMode: 'full',
+    reuseStructure: false,
+    input,
+    context,
+    resolve: resolveAnchor,
+    bookHash: 'book-hash',
+    chapterId: 'ch-1',
+    chapterTitle: 'Chapter 1',
+    remainingClusterBudget: 6,
+    review: async (questions) =>
+      questions.map((q) => ({
+        questionKey: q.questionKey,
+        answerableFromBook: q.questionKey !== 'qc3',
+        noAnswerLeakage: true,
+        guessableBeforeReading: true,
+        textAnswerable: true,
+        reason: q.questionKey === 'qc3' ? 'bad question' : null,
+      })),
+    repair: async () => ({ clusters: [], edges: [], questions: [] }),
+  });
+
+  expect(result.clusters).toHaveLength(3);
+  expect(result.usableClusters.map((c) => c.clusterKey).sort()).toEqual([
+    'c1',
+    'c2',
+  ]);
+  expect(result.unusableClusters.map((c) => c.clusterKey)).toEqual(['c3']);
+  expect(result.edges).toHaveLength(1);
+  expect(result.incomplete).toBe(true);
+});
+
+it('does not throw when repair throws and zero questions passed', async () => {
+  const context = makeContext(3);
+  const ids = context.objects.map((o) => o.objectId);
+  const input: Generation = {
+    clusters: [makeCluster('c1', ids, 'Claim one')],
+    edges: [],
+    questions: [
+      makeQuestion('warm', 'pre_reading', [ids[0]!]),
+      makeQuestion('qc1', 'cluster_checkpoint', ids, 'c1'),
+      ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
+    ],
+  };
+
+  const result = await qualityGate({
+    existingQuestions: [],
+    prepMode: 'full',
+    reuseStructure: false,
+    input,
+    context,
+    resolve: resolveAnchor,
+    bookHash: 'book-hash',
+    chapterId: 'ch-1',
+    chapterTitle: 'Chapter 1',
+    remainingClusterBudget: 6,
+    review: async (questions) =>
+      questions.map((q) => ({
+        questionKey: q.questionKey,
+        answerableFromBook: false,
+        noAnswerLeakage: true,
+        guessableBeforeReading: true,
+        textAnswerable: true,
+        reason: 'not supported',
+      })),
+    repair: async () => {
+      throw new Error('repair model crashed');
+    },
+  });
+
+  expect(result.clusters).toHaveLength(1);
+  expect(result.usableClusters).toHaveLength(0);
+  expect(result.unusableClusters).toHaveLength(1);
+  expect(result.questions).toEqual([]);
+  expect(result.incomplete).toBe(true);
+  expect(result.repairFailed).toBe(true);
+});
+
+it('rejects 2/6 coverage with coverage_below_minimum and accepts 3/6 coverage', async () => {
+  const context = makeContext(6);
+  const ids = context.objects.map((o) => o.objectId);
+  const repairReasons: Array<{
+    questionKey: string;
+    reason: { code: string; detail: string };
+  }> = [];
+
+  const result = await qualityGate({
+    existingQuestions: [],
+    prepMode: 'full',
+    reuseStructure: false,
+    input: {
+      clusters: [makeCluster('c1', ids, 'Six-child claim')],
+      edges: [],
+      questions: [
+        makeQuestion('warm', 'pre_reading', [ids[0]!]),
+        makeQuestion('qc_short', 'cluster_checkpoint', ids.slice(0, 2), 'c1'),
+        ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
+      ],
+    },
+    context,
+    resolve: resolveAnchor,
+    bookHash: 'book-hash',
+    chapterId: 'ch-1',
+    chapterTitle: 'Chapter 1',
+    remainingClusterBudget: 6,
+    review: passAllVerdicts,
+    repair: async (failures) => {
+      for (const failure of failures) {
+        repairReasons.push({
+          questionKey: failure.questionKey,
+          reason: failure.reason,
+        });
+      }
+      return {
+        clusters: [],
+        edges: [],
+        questions: [
+          makeQuestion('qc_short', 'cluster_checkpoint', ids.slice(0, 3), 'c1'),
+        ],
+      };
+    },
+  });
+
+  const coverageFailure = repairReasons.find(
+    (entry) => entry.questionKey === 'qc_short',
+  );
+  expect(coverageFailure).toBeDefined();
+  expect(coverageFailure!.reason.code).toBe('coverage_below_minimum');
+  expect(coverageFailure!.reason.detail).toContain('2');
+  expect(coverageFailure!.reason.detail).toContain('3');
+  const savedCheckpoint = result.questions.find(
+    (q) => q.questionType === 'cluster_checkpoint',
+  );
+  expect(savedCheckpoint?.coverageObjectIds).toEqual(ids.slice(0, 3));
+  expect(result.usableClusters).toHaveLength(1);
+  expect(result.incomplete).toBe(false);
+});
+
+it('generates fallback single_checkpoint targets when all clusters fail QC and active L2 >= 3', async () => {
+  const context = makeContext(3);
+  const ids = context.objects.map((o) => o.objectId);
+  const repairedBatches: Array<
+    readonly {
+      questionKey: string;
+      questionType: string;
+      objectIds: string[];
+    }[]
+  > = [];
+
+  const result = await qualityGate({
+    existingQuestions: [],
+    prepMode: 'full',
+    reuseStructure: false,
+    input: {
+      clusters: [makeCluster('c1', ids, 'Unqualified cluster claim')],
+      edges: [],
+      questions: [
+        makeQuestion('warm', 'pre_reading', [ids[0]!]),
+        makeQuestion('qc1', 'cluster_checkpoint', ids, 'c1'),
+        ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
+      ],
+    },
+    context,
+    resolve: resolveAnchor,
+    bookHash: 'book-hash',
+    chapterId: 'ch-1',
+    chapterTitle: 'Chapter 1',
+    remainingClusterBudget: 6,
+    review: async (questions) =>
+      questions.map((q) => ({
+        questionKey: q.questionKey,
+        answerableFromBook: q.questionType !== 'cluster_checkpoint',
+        noAnswerLeakage: true,
+        guessableBeforeReading: true,
+        textAnswerable: true,
+        reason:
+          q.questionType === 'cluster_checkpoint' ? 'fails hard qc' : null,
+      })),
+    repair: async (failures) => {
+      repairedBatches.push(
+        failures.map((f) => ({
+          questionKey: f.questionKey,
+          questionType: f.questionType,
+          objectIds: f.objectIds,
+        })),
+      );
+      return {
+        clusters: [],
+        edges: [],
+        questions: failures.map((f) =>
+          makeQuestion(
+            f.questionKey,
+            f.questionType,
+            f.objectIds,
+            f.clusterKey,
+          ),
+        ),
+      };
+    },
+  });
+
+  const fallbackBatch = repairedBatches.find((batch) =>
+    batch.some((f) => f.questionType === 'single_checkpoint'),
+  );
+  expect(fallbackBatch).toBeDefined();
+  expect(fallbackBatch!.length).toBeGreaterThanOrEqual(1);
+  expect(fallbackBatch!.length).toBeLessThanOrEqual(2);
+  const fallbacks = result.questions.filter(
+    (q) => q.questionType === 'single_checkpoint',
+  );
+  expect(fallbacks.length).toBeGreaterThanOrEqual(1);
+  expect(fallbacks.every((q) => q.clusterId === null)).toBe(true);
+  expect(result.clusters).toHaveLength(1);
+  expect(result.usableClusters).toHaveLength(0);
+  expect(result.incomplete).toBe(true);
+});
+
+it('does not generate fallback single_checkpoint when active L2 < 3 (excluding disabled objects)', async () => {
+  const objects = makeObjects(3);
+  objects[2] = { ...objects[2]!, status: 'disabled' };
+  const context: ChapterContext = {
+    objects,
+    units: [
+      {
+        unitId: 'u1',
+        title: 'Unit 1',
+        startAnchor: makeAnchor(),
+        endAnchor: makeAnchor(),
+      },
+    ],
+    prior: { objects: [], clusters: [] },
+  };
+  const repairedTypes: string[] = [];
+
+  const result = await qualityGate({
+    existingQuestions: [],
+    prepMode: 'full',
+    reuseStructure: false,
+    input: {
+      clusters: [],
+      edges: [],
+      questions: [
+        makeQuestion('warm', 'pre_reading', ['o1']),
+        makeQuestion('v0', 'variant', ['o1']),
+        makeQuestion('v1', 'variant', ['o2']),
+      ],
+    },
+    context,
+    resolve: resolveAnchor,
+    bookHash: 'book-hash',
+    chapterId: 'ch-1',
+    chapterTitle: 'Chapter 1',
+    remainingClusterBudget: 6,
+    review: passAllVerdicts,
+    repair: async (failures) => {
+      repairedTypes.push(...failures.map((f) => f.questionType));
+      return { clusters: [], edges: [], questions: [] };
+    },
+  });
+
+  expect(repairedTypes).not.toContain('single_checkpoint');
+  expect(
+    result.questions.filter((q) => q.questionType === 'single_checkpoint'),
+  ).toHaveLength(0);
+});
+
+it('emits structured Repair.reason codes for every failure category', async () => {
+  const context = makeContext(6);
+  const ids = context.objects.map((o) => o.objectId);
+  const seenCodes = new Set<string>();
+
+  await qualityGate({
+    existingQuestions: [],
+    prepMode: 'full',
+    reuseStructure: false,
+    input: {
+      clusters: [makeCluster('c1', ids, 'Six-child claim')],
+      edges: [],
+      questions: [
+        // pre_reading_meta_narrative
+        makeQuestion('warm', 'pre_reading', [ids[0]!], null, {
+          stem: '本章作者提出了怎样的观点？',
+        }),
+        // coverage_below_minimum (2/6)
+        makeQuestion('qc_short', 'cluster_checkpoint', ids.slice(0, 2), 'c1'),
+        // invalid_stem
+        makeQuestion('v0', 'variant', [ids[0]!], null, { stem: '' }),
+        // invalid_answer_points (empty answerPoints)
+        makeQuestion('v1', 'variant', [ids[1]!], null, { answerPoints: [] }),
+        // invalid_evidence_anchor
+        makeQuestion('v2', 'variant', [ids[2]!], null, {
+          evidenceAnchors: [{ physicalPage: 1, quote: FAKE_QUOTE }],
+        }),
+        // qc_verdict_failed
+        makeQuestion('v3', 'variant', [ids[3]!]),
+        // qc_verdict_missing
+        makeQuestion('v4', 'variant', [ids[4]!]),
+        // v5 intentionally omitted -> missing_question
+      ],
+    },
+    context,
+    resolve: resolveAnchor,
+    bookHash: 'book-hash',
+    chapterId: 'ch-1',
+    chapterTitle: 'Chapter 1',
+    remainingClusterBudget: 6,
+    review: async (questions) =>
+      questions
+        .filter((q) => q.questionKey !== 'v4')
+        .map((q) => ({
+          questionKey: q.questionKey,
+          answerableFromBook: q.questionKey !== 'v3',
+          noAnswerLeakage: true,
+          guessableBeforeReading: true,
+          textAnswerable: true,
+          reason: q.questionKey === 'v3' ? 'unverifiable' : null,
+        })),
+    repair: async (failures) => {
+      for (const failure of failures) {
+        seenCodes.add(failure.reason.code);
+      }
+      return { clusters: [], edges: [], questions: [] };
+    },
+  });
+
+  expect([...seenCodes].sort()).toEqual([
+    'coverage_below_minimum',
+    'invalid_answer_points',
+    'invalid_evidence_anchor',
+    'invalid_stem',
+    'missing_question',
+    'pre_reading_meta_narrative',
+    'qc_verdict_failed',
+    'qc_verdict_missing',
+  ]);
+});

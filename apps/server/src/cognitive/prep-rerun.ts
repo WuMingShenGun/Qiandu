@@ -7,6 +7,7 @@ import {
   type PrepMode,
   type QuoteAnchor,
 } from '@qiandu/shared';
+import { withImmediateTransaction } from '../db/database.ts';
 
 export interface PrepJobSpec {
   prepMode: PrepMode;
@@ -65,6 +66,11 @@ export function clearPrepHistory(
       .all(chapter.id)
       .map((row) => String(row.id));
     invalidateDependents(db, chapter, objects);
+    if (objects.length)
+      db.prepare(
+        `DELETE FROM questions WHERE book_id=? AND EXISTS (SELECT 1 FROM json_each(coverage_object_ids_json)
+        WHERE value IN (SELECT value FROM json_each(?)))`,
+      ).run(bookId, JSON.stringify(objects));
     removeEdges(db, bookId, [
       ...objects,
       ...db
@@ -133,39 +139,101 @@ function l2HistoryPreserveSql(alias = '') {
       OR ${column('id')} IN (SELECT member.value FROM learning_events event,json_each(event.object_ids_json) member WHERE event.book_id=?)`;
 }
 
+export function countChapterClusters(db: DatabaseSync, chapterId: string) {
+  const total = Number(
+    db
+      .prepare(
+        'SELECT count(*) AS n FROM argument_clusters WHERE chapter_id=? AND is_orphaned=0',
+      )
+      .get(chapterId)?.n ?? 0,
+  );
+  const usable = Number(
+    db
+      .prepare(
+        `SELECT count(DISTINCT ac.id) AS n
+         FROM argument_clusters ac
+         JOIN questions q ON q.cluster_id=ac.id AND q.chapter_id=ac.chapter_id
+         WHERE ac.chapter_id=? AND ac.is_orphaned=0 AND q.question_type='cluster_checkpoint'`,
+      )
+      .get(chapterId)?.n ?? 0,
+  );
+  return { total, usable };
+}
+
 /**
  * Trims a book to the L2 budget, keeping the most important objects. Objects
- * carrying learning history are orphaned, the rest are deleted, and questions
- * that covered a dropped object go with it.
+ * carrying learning history are orphaned, the rest are deleted, questions
+ * that covered a dropped object go with it, and affected chapter states are
+ * resynced within the same BEGIN IMMEDIATE transaction.
  */
 export function enforceL2Budget(db: DatabaseSync, bookId: string, now: string) {
-  const trimmed = db
-    .prepare(
-      `SELECT ko.id,(${l2HistoryPreserveSql('ko')}) AS preserve
-    FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id
-    WHERE ko.book_id=? AND ko.is_orphaned=0 AND ko.status!='disabled' AND ch.section_kind='content'
-    ORDER BY ko.importance DESC,ch.chapter_index ASC,ko.chapter_seq ASC,ko.id ASC
-    LIMIT -1 OFFSET ?`,
-    )
-    .all(bookId, bookId, bookId, L2_BUDGET) as Array<{
-    id: string;
-    preserve: number;
-  }>;
-  if (!trimmed.length) return;
-  const ids = trimmed.map((row) => String(row.id));
-  removeEdges(db, bookId, ids);
-  db.prepare(
-    `DELETE FROM questions WHERE book_id=? AND EXISTS (SELECT 1 FROM json_each(coverage_object_ids_json)
-    WHERE value IN (SELECT value FROM json_each(?)))`,
-  ).run(bookId, JSON.stringify(ids));
-  for (const row of trimmed) {
-    if (row.preserve)
-      db.prepare(
-        'UPDATE knowledge_objects SET is_orphaned=1,updated_at=? WHERE id=?',
-      ).run(now, row.id);
-    else db.prepare('DELETE FROM knowledge_objects WHERE id=?').run(row.id);
-  }
-  refreshLockedDenominator(db, bookId);
+  const apply = () => {
+    const trimmed = db
+      .prepare(
+        `SELECT ko.id,ko.chapter_id,(${l2HistoryPreserveSql('ko')}) AS preserve
+      FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id
+      WHERE ko.book_id=? AND ko.is_orphaned=0 AND ko.status!='disabled' AND ch.section_kind='content'
+      ORDER BY ko.importance DESC,ch.chapter_index ASC,ko.chapter_seq ASC,ko.id ASC
+      LIMIT -1 OFFSET ?`,
+      )
+      .all(bookId, bookId, bookId, L2_BUDGET) as Array<{
+      id: string;
+      chapter_id: string | null;
+      preserve: number;
+    }>;
+    if (!trimmed.length) return;
+    const ids = trimmed.map((row) => String(row.id));
+    const serializedIds = JSON.stringify(ids);
+    const affectedQuestionChapters = db
+      .prepare(
+        `SELECT DISTINCT chapter_id FROM questions WHERE book_id=? AND chapter_id IS NOT NULL
+        AND EXISTS (SELECT 1 FROM json_each(coverage_object_ids_json)
+        WHERE value IN (SELECT value FROM json_each(?)))`,
+      )
+      .all(bookId, serializedIds) as Array<{ chapter_id: string }>;
+    const deletedQuestionChapters = new Set(
+      affectedQuestionChapters.map((row) => String(row.chapter_id)),
+    );
+    const affectedChapterIds = new Set<string>([
+      ...trimmed
+        .map((row) => (row.chapter_id === null ? '' : String(row.chapter_id)))
+        .filter(Boolean),
+      ...deletedQuestionChapters,
+    ]);
+    removeEdges(db, bookId, ids);
+    db.prepare(
+      `DELETE FROM questions WHERE book_id=? AND EXISTS (SELECT 1 FROM json_each(coverage_object_ids_json)
+      WHERE value IN (SELECT value FROM json_each(?)))`,
+    ).run(bookId, serializedIds);
+    for (const row of trimmed) {
+      if (row.preserve)
+        db.prepare(
+          'UPDATE knowledge_objects SET is_orphaned=1,updated_at=? WHERE id=?',
+        ).run(now, row.id);
+      else db.prepare('DELETE FROM knowledge_objects WHERE id=?').run(row.id);
+    }
+    refreshLockedDenominator(db, bookId);
+    const readState = db.prepare(
+      'SELECT status FROM chapter_prep_states WHERE chapter_id=?',
+    );
+    const updateState = db.prepare(
+      'UPDATE chapter_prep_states SET total_clusters=?,usable_clusters=?,status=?,updated_at=? WHERE chapter_id=?',
+    );
+    for (const chapterId of affectedChapterIds) {
+      const state = readState.get(chapterId) as { status?: string } | undefined;
+      if (!state?.status) continue;
+      const { total, usable } = countChapterClusters(db, chapterId);
+      const nextStatus =
+        state.status === 'ready' || state.status === 'partial_available'
+          ? deletedQuestionChapters.has(chapterId) || usable < total
+            ? 'partial_available'
+            : state.status
+          : state.status;
+      updateState.run(total, usable, nextStatus, now, chapterId);
+    }
+  };
+  if (db.isTransaction) apply();
+  else withImmediateTransaction(db, apply);
 }
 
 export function beginReconciliation(

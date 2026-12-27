@@ -15,7 +15,11 @@ import {
 import { SectionKindSelect } from '../shared/SectionKindSelect.tsx';
 import { PrepRerunDialog } from './PrepRerunDialog.tsx';
 import { RedetectChaptersDialog } from './RedetectChaptersDialog.tsx';
-import { chapterBadge, hasPreparedStructure } from './prep-state.ts';
+import {
+  chapterBadge,
+  hasExtractedKnowledge,
+  hasPreparedStructure,
+} from './prep-state.ts';
 
 interface PrepChapterListSectionProps {
   readonly bookId: string;
@@ -148,6 +152,9 @@ export function PrepChapterListSection({
                       disabled={disabled}
                       questionsOnlyAvailable={
                         !!info && hasPreparedStructure(info)
+                      }
+                      stage2OnlyAvailable={
+                        !!info && hasExtractedKnowledge(info)
                       }
                       onConfirm={onRerun}
                     />
