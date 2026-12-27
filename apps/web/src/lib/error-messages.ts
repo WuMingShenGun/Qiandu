@@ -7,7 +7,10 @@ interface ApiErrorMessageInput {
   lockedUntil?: string | null;
   fallback?: string;
 }
+export const visionRequiredMessage =
+  '当前对话模型不支持图片识别，请在模型设置中选用支持视觉输入的模型。';
 const messages: Record<string, string> = {
+  vision_required: visionRequiredMessage,
   INTERNAL_ERROR: '服务暂时出了问题，请稍后重试',
   NOT_FOUND: '没有找到请求的内容',
   VALIDATION_ERROR: '提交的信息有误，请检查后重试',
@@ -69,7 +72,10 @@ export function formatApiErrorMessage(input: ApiErrorMessageInput): {
   userMessage: string;
   rawDetail: string | null;
 } {
-  const key = input.code || input.reason || '';
+  const key =
+    input.reason === 'vision_required'
+      ? input.reason
+      : input.code || input.reason || '';
   let userMessage = messages[key];
   if (
     key === 'SUBMISSION_CONFLICT' &&

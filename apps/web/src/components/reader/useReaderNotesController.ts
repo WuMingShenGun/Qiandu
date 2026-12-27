@@ -11,6 +11,7 @@ import {
   type BookPageLayer,
   type NoteCategory,
   type NoteRecord,
+  type RegionAnchor,
 } from '@qiandu/shared';
 import { notesClient, toCachedReadOnlyNotes } from '../../lib/notes-client.ts';
 import { offlineCache } from '../../lib/offline-cache.ts';
@@ -854,6 +855,25 @@ export function useReaderNotesController({
     [onCloseChapters, onOpenSidebar],
   );
 
+  const createRegionNote = useCallback(
+    async (anchor: RegionAnchor, body: string, clientRequestId: string) => {
+      const result = await saveReaderNote(() =>
+        notesClient.createNote(bookId, {
+          type: 'margin',
+          body,
+          anchor,
+          clientRequestId,
+        }),
+      );
+      if (!mountedRef.current || bookIdRef.current !== bookId) return;
+      setNotes((prev) =>
+        mergeUpsertNotes(prev, result.notes, chaptersRef.current),
+      );
+      handleSelectNoteFromPage(result.note.id);
+    },
+    [bookId, saveReaderNote, setNotes, handleSelectNoteFromPage],
+  );
+
   const startRebind = useCallback(
     (noteId: string) => {
       if (offlineMode) return;
@@ -898,6 +918,7 @@ export function useReaderNotesController({
     handleCreateChapterThought,
     handleUndoDelete,
     handleSelectNoteFromPage,
+    createRegionNote,
     showToast,
   };
 }

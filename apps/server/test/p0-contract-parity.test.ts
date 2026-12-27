@@ -1061,6 +1061,7 @@ function successShape(text: string) {
   const inline = /^`2\d\d`\s+`(\{[^}]*\})`/.exec(text)?.[1];
   if (inline) shape = inline.replace(/\s/g, '');
   else if (/application\/pdf/.test(text)) shape = 'pdf';
+  else if (/image\/png/.test(text)) shape = 'image/png';
   else if (/text\/event-stream/.test(text)) {
     const stream = names.find((name) => /(?:Event|Payload)$/.test(name));
     shape =

@@ -112,7 +112,7 @@ function writeSseEvent(
   res.write(`event: ${event.type}\ndata: ${safeData}\n\n`);
 }
 
-function createRequestAbortScope(res: ServerResponse): {
+export function createRequestAbortScope(res: ServerResponse): {
   readonly signal: AbortSignal;
   readonly cleanup: () => void;
 } {

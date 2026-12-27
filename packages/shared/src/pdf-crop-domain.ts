@@ -1,3 +1,5 @@
+import type { NormalizedRegionBox } from './note-contracts.ts';
+
 const MAX_CROP_MARGIN = 0.35 as const;
 export const CROP_SAFETY_PADDING = 0.018 as const;
 export const CROP_OVERFLOW_EXEMPT_THRESHOLD = 0.01 as const;
@@ -22,13 +24,6 @@ export interface BookCropMargins {
   readonly exemptedPages: readonly number[];
   readonly sampledPageCount: number;
   readonly computedAt: string;
-}
-
-interface NormalizedRegionBox {
-  readonly x: number;
-  readonly y: number;
-  readonly w: number;
-  readonly h: number;
 }
 
 interface StagePointPx {

@@ -1,3 +1,5 @@
+import { PdfRegionSelectorOverlay } from './PdfRegionSelectorOverlay.tsx';
+import type { RegionTool } from './usePdfRegionTool.ts';
 import { Loader2 } from 'lucide-react';
 import { memo, type CSSProperties } from 'react';
 import type {
@@ -44,6 +46,7 @@ export interface PdfPageCanvasProps {
   ) => void;
   readonly onPostReading?: (chapterId: string) => void;
   readonly cropMargins?: BookCropMargins | null;
+  readonly regionTool?: RegionTool;
   readonly cropEnabled?: boolean;
 }
 
@@ -73,6 +76,7 @@ export function arePdfPageCanvasPropsEqual(
     prev.onOpenReflectiveDialogue === next.onOpenReflectiveDialogue &&
     prev.onPostReading === next.onPostReading &&
     prev.cropMargins === next.cropMargins &&
+    prev.regionTool === next.regionTool &&
     prev.cropEnabled === next.cropEnabled &&
     arePageNoteListsEqual(prev.notes, next.notes)
   );
@@ -92,6 +96,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas(
     onSelectNote,
     onOpenChapterThought,
   } = props;
+  const view = usePdfPageCanvasController(props);
   const {
     stageRef,
     canvasRef,
@@ -112,7 +117,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas(
     rendering,
     renderError,
     renderRevision,
-  } = usePdfPageCanvasController(props);
+  } = view;
   const showOcrLayer =
     isInWindow &&
     !nativeLayer?.hasNativeText &&
@@ -158,6 +163,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas(
           stageHeight={stageHeight}
         />
       )}
+      <PdfRegionSelectorOverlay page={props} view={view} />
       {isCropExempted && (
         <span
           data-crop-exempted-badge="true"

@@ -7,6 +7,7 @@ import {
   type CompositionEvent,
 } from 'react';
 import type { AnchorStatus, NoteCategory, NoteRecord } from '@qiandu/shared';
+import { RegionNoteFigure } from '../notes/RegionNoteFigure.tsx';
 
 const CATEGORY_OPTIONS: readonly {
   readonly value: NoteCategory;
@@ -246,6 +247,7 @@ export function ReaderNoteCard({
           : 'border-[var(--qiandu-border)]'
       }`}
     >
+      <RegionNoteFigure note={note} onJumpToPage={onJumpToPage} />
       {/* Top metadata row */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 text-2xs text-[var(--qiandu-muted)]">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -261,11 +263,13 @@ export function ReaderNoteCard({
             </button>
           ) : (
             <span className="rounded bg-[var(--qiandu-wash)] px-1.5 py-0.5 font-medium text-[var(--qiandu-ink)]">
-              {isInsight
-                ? (chapterTitle ?? '全书体悟')
-                : chapterTitle
-                  ? `本章想法 · ${chapterTitle}`
-                  : '本章想法'}
+              {note.anchor.kind === 'region'
+                ? '附图批注'
+                : isInsight
+                  ? (chapterTitle ?? '全书体悟')
+                  : chapterTitle
+                    ? `本章想法 · ${chapterTitle}`
+                    : '本章想法'}
             </span>
           )}
 

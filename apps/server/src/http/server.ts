@@ -66,6 +66,8 @@ import {
   createBookService,
   type BookService,
 } from '../library/book-service.ts';
+import { createRegionCropService } from '../notes/region-crop-service.ts';
+import type { rasterizePdfPage } from '../ocr/pdf-rasterizer.ts';
 import { createNoteService, type NoteService } from '../notes/note-service.ts';
 import {
   createNoteBackgroundAiService,
@@ -167,6 +169,7 @@ export type QianduServerOptions = Pick<
   readonly extraRedactedSecrets?: readonly string[];
   readonly maxUploadBytes?: number;
   readonly parseQueueHooks?: ParseQueueHooks;
+  readonly regionRasterizer?: typeof rasterizePdfPage;
   readonly noteAiDebounceMs?: number;
   readonly ocrEngine?: OcrEngine;
   readonly purgeSweepIntervalMs?: number;
@@ -846,6 +849,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     if (catalogToStop !== null) {
       await catalogToStop.stop();
     }
+    await noteService?.regions?.shutdown();
     await noteBackground?.stop();
     noteBackground = null;
     webSearch?.stop();
@@ -1100,6 +1104,17 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         db: database.db,
         clock,
         background: noteBackground,
+        regions: createRegionCropService({
+          db: database.db,
+          dataDir,
+          appRoot,
+          books: bookService,
+          gateway: gatewayService,
+          pdftoppmPath: options.pdftoppmPath,
+          promptsDir: options.promptsDir,
+          rasterize: options.regionRasterizer,
+          logger,
+        }),
       });
       embedding.resume();
 
@@ -1338,6 +1353,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     cognitiveArchetypeService = null;
     chatService?.shutdown();
     chatService = null;
+    await noteService?.regions?.shutdown();
     await noteBackground?.stop();
     await prepOrchestrator?.shutdown();
     prepOrchestrator = null;

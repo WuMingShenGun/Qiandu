@@ -547,6 +547,19 @@ export function createBookService(options: BookServiceOptions) {
     // error surfaces cleanly while keeping the expired row retryable (zero silent orphans).
     removeDirectory(bookZoneDir);
     removeDirectory(derivedZoneDir);
+    const crops = dataDir.resolveRelative(
+      'derived',
+      'crops',
+      bookId,
+    ).absolutePath;
+    removeDirectory(crops);
+    if (existsSync(crops))
+      throw new LibraryServiceError({
+        statusCode: 500,
+        code: 'INTERNAL_ERROR',
+        message:
+          'Failed to remove book crops. Database record retained for retry.',
+      });
 
     if (existsSync(bookZoneDir)) {
       throw new LibraryServiceError({

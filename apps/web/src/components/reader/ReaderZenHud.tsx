@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Crop,
+  Scan,
   Eye,
   Info,
   List,
@@ -34,6 +35,8 @@ interface ReaderZenHudProps {
   readonly currentPhysicalPage: number;
   readonly currentPrintedPage: string;
   readonly pageOffset?: number | null;
+  readonly selecting?: boolean;
+  readonly onToggleRegion?: () => void;
   readonly cropEnabled?: boolean;
   readonly cropBusy?: boolean;
   readonly totalPages: number;
@@ -64,6 +67,8 @@ export function ReaderZenHud({
   currentPhysicalPage,
   currentPrintedPage,
   pageOffset = null,
+  selecting,
+  onToggleRegion,
   cropEnabled = false,
   cropBusy = false,
   totalPages,
@@ -173,6 +178,19 @@ export function ReaderZenHud({
               </span>
             )}
 
+            {onToggleRegion && (
+              <button
+                type="button"
+                title="框选读图"
+                aria-label="框选读图"
+                aria-pressed={selecting}
+                onClick={onToggleRegion}
+                className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[var(--qiandu-muted)] hover:bg-[var(--qiandu-wash)] aria-pressed:bg-[var(--qiandu-tint)] aria-pressed:text-[var(--qiandu-accent)]"
+              >
+                <Scan className="size-4" aria-hidden="true" />
+                <span className="hidden md:inline">框选读图</span>
+              </button>
+            )}
             <DialogueButton offline={isOffline} />
             <a
               href={buildBookHashUrl(bookId)}

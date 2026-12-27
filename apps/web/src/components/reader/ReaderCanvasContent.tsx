@@ -31,6 +31,7 @@ export function ReaderCanvasContent({
   setChaptersOpen,
   activeChapter,
   onOpenReflectiveDialogue,
+  regionTool,
   cropEnabled,
 }: {
   bookId: string;
@@ -45,6 +46,7 @@ export function ReaderCanvasContent({
   setChaptersOpen: (open: boolean) => void;
   activeChapter: { id: string } | null;
   onOpenReflectiveDialogue: ZenPdfReaderViewProps['onOpenReflectiveDialogue'];
+  regionTool?: import('./usePdfRegionTool.ts').RegionTool;
   cropEnabled?: boolean;
 }) {
   const {
@@ -147,6 +149,7 @@ export function ReaderCanvasContent({
               onOpenReflectiveDialogue={onOpenReflectiveDialogue}
               postReading={tracks.postReading}
               cropMargins={bookMeta?.cropMargins ?? null}
+              regionTool={regionTool}
               cropEnabled={cropEnabled}
             />
           </ChapterQuestionsContext.Provider>

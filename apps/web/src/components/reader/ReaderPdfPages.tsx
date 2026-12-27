@@ -39,6 +39,7 @@ export const ReaderPdfPages = memo(function ReaderPdfPages({
   readingMode,
   postReading,
   cropMargins,
+  regionTool,
   cropEnabled,
 }: Pick<
   ReturnType<typeof useReaderDocument>,
@@ -67,6 +68,7 @@ export const ReaderPdfPages = memo(function ReaderPdfPages({
   onOpenReflectiveDialogue?: (context: ReflectiveDialogueContext) => void;
   postReading?: { bookId: string; open: (chapterId: string) => void };
   cropMargins?: BookCropMargins | null;
+  regionTool?: import('./usePdfRegionTool.ts').RegionTool;
   cropEnabled?: boolean;
 }) {
   const [prepared, setPrepared] = useState<ReadonlySet<string>>(new Set());
@@ -190,6 +192,7 @@ export const ReaderPdfPages = memo(function ReaderPdfPages({
               onSelectNote={handleSelectNoteFromPage}
               onOpenChapterThought={handleCreateChapterThought}
               cropMargins={cropMargins}
+              regionTool={regionTool}
               cropEnabled={cropEnabled}
             />
           );

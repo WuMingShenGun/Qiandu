@@ -15,6 +15,8 @@ it('keeps research separate from the reader’s words with a collapsed, quiet ci
         category: 'question',
         categorySource: 'ai',
         anchor: { kind: 'chapter', chapterId: 'chapter' },
+        regionBox: null,
+        cropImageUrl: null,
         anchorStatus: 'anchored',
         createdAt: 'today',
         updatedAt: 'today',
