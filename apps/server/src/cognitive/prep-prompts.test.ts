@@ -17,7 +17,7 @@ const appRoot = resolve(import.meta.dirname, '../..');
 it('registers current versions for extraction, structure, questions, chapter QC, and archetype inference', () => {
   for (const [promptId, promptVersion] of [
     ['prep-extract-chapter', 'v3'],
-    ['prep-structure', 'v3'],
+    ['prep-structure', 'v4'],
     ['prep-questions', 'v4'],
     ['prep-qc-chapter', 'v2'],
     ['cognitive-infer-archetype', 'v1'],
@@ -61,7 +61,7 @@ it('writes exclusions, importance levels and empty results into the extraction p
   );
 });
 
-it('writes the three statement style rules with paired examples into both v3 prompts', () => {
+it('writes the three statement style rules with paired examples into extraction and structure prompts', () => {
   for (const promptId of ['prep-extract-chapter', 'prep-structure'] as const) {
     const prompt = loadPromptTemplate(appRoot, promptId);
     for (const rule of [
@@ -104,14 +104,32 @@ it('gives empty-result examples that pass each prompt validator', () => {
   });
 });
 
-it('caps clusters at six children and tells structure not to pad', () => {
+it('caps clusters at six children, tells structure not to pad, and enforces D82 priorClusters read-only cross-chapter l1 edge rules in prep-structure.v4', () => {
   const prompt = loadPromptTemplate(appRoot, 'prep-structure');
-  expect(prompt).toContain('Task prep-structure.v3');
+  expect(prompt).toContain('Task prep-structure.v4');
   expect(prompt).toContain('3 to 6');
   expect(prompt).toContain('Never pad');
   expect(prompt).toContain('"clusters": []');
   for (const level of ['5', '4', '3', '2', '1'])
     expect(prompt).toMatch(new RegExp(`^${level} = `, 'm'));
+  expect(prompt).toContain('priorClusters');
+  expect(prompt).toContain('60');
+  expect(prompt).toContain('clusterId');
+  expect(prompt).toContain('chapterTitle');
+  expect(prompt).toMatch(/read-only/i);
+  expect(prompt).toMatch(
+    /never\b.*priorClusters.*clusters\[\]|never\b.*place.*priorClusters/i,
+  );
+  for (const edgeType of [
+    'problem_answer',
+    'premise_conclusion',
+    'parallel',
+    'rebuttal',
+  ])
+    expect(prompt).toContain(edgeType);
+  expect(prompt).toMatch(/bidirectional/i);
+  expect(prompt).toContain('evidenceAnchor');
+  expect(prompt).toMatch(/current chapter/i);
 });
 
 it('lets the questions prompt return nothing when there is nothing to ask', () => {
@@ -484,4 +502,186 @@ it('supports optional crossChapterLink callback follow-up in learn-checkpoint-gr
   expect(prompt).toContain('```qiandu-verdict');
   expect(prompt).toContain('overallFeedback');
   expect(prompt).toContain('pointJudgments');
+});
+
+it('registers all seven Wave 3 prompt templates with exact versions and task types', () => {
+  const wave3Entries = [
+    ['quiz-generate', 'v1', 'learn'],
+    ['quiz-grade', 'v1', 'learn'],
+    ['quiz-followup', 'v1', 'learn'],
+    ['book-synthesis-init', 'v1', 'post'],
+    ['book-synthesis-grade', 'v1', 'post'],
+    ['region-visual-query', 'v1', 'chat'],
+    ['local-search-query', 'v1', 'classify'],
+  ] as const;
+
+  for (const [promptId, promptVersion, taskType] of wave3Entries) {
+    expect(
+      PROMPT_REGISTRY.find((entry) => entry.promptId === promptId),
+    ).toEqual({
+      promptId,
+      promptVersion,
+      filename: `${promptId}.${promptVersion}.md`,
+      taskType,
+    });
+  }
+});
+
+it('enforces anti-spoiler fence, six lenses, fallacy_trap ratio, and plain-text rules in quiz-generate.v1', () => {
+  const prompt = loadPromptTemplate(appRoot, 'quiz-generate');
+  expect(prompt).toContain('Task quiz-generate.v1');
+  expect(prompt).toContain('allowedChapters');
+  expect(prompt).toMatch(/never\b.*unread|spoil/i);
+  expect(prompt).toContain('cognitiveArchetype');
+  for (const lens of [
+    'fallacy_trap',
+    'boundary_failure',
+    'cross_chapter_bridge',
+    'case_diagnosis',
+    'personal_clash',
+    'core_skeleton',
+  ]) {
+    expect(prompt, `quiz-generate missing lens ${lens}`).toContain(lens);
+  }
+  expect(prompt).toContain('80%');
+  expect(prompt).toContain('20%');
+  expect(prompt).toContain('requiresStanceChoice');
+  expect(prompt).toContain('hiddenTruthStance');
+  expect(prompt).toContain('trapExplanation');
+  expect(prompt).toContain('referencePoints');
+  expect(prompt).toContain('evidenceAnchors');
+  expect(prompt).toMatch(/3[–-]6\s+sentences/i);
+  expect(prompt).toMatch(/\bdraw\b/i);
+  expect(prompt).toMatch(/\btable\b/i);
+});
+
+it('enforces dual verdicts, qiandu-quiz-verdict fence, and bounded canonicalTerms tolerance in quiz-grade.v1 and quiz-followup.v1', () => {
+  const grade = loadPromptTemplate(appRoot, 'quiz-grade');
+  expect(grade.startsWith('# Quiz grade v1')).toBe(true);
+  for (const token of [
+    '```qiandu-quiz-verdict',
+    'groundedVerdict',
+    'reasoningVerdict',
+    'matchedObjectIds',
+    'weakObjectIds',
+    'evidenceAnchors',
+    'followupPrompt',
+    'allowedChapters',
+    'canonicalTerms',
+  ]) {
+    expect(grade, `quiz-grade missing ${token}`).toContain(token);
+  }
+  expect(grade).toMatch(/homophone|phonetically/i);
+  expect(grade).toMatch(/causal|logic/i);
+  expect(grade).toMatch(/standard (?:spelling|term|form)|书中标准写法/i);
+  expect(grade).toMatch(/never\b.*(?:forgive|excuse|lenien|award)/i);
+  expect(grade).toMatch(/differ(?:s|ing)? from the author|independent view/i);
+
+  const followup = loadPromptTemplate(appRoot, 'quiz-followup');
+  expect(followup.startsWith('# Quiz followup v1')).toBe(true);
+  for (const token of [
+    'Socratic',
+    'allowedChapters',
+    'canonicalTerms',
+    'conversationHistory',
+  ]) {
+    expect(followup, `quiz-followup missing ${token}`).toContain(token);
+  }
+  expect(followup).toMatch(/homophone|phonetically/i);
+  expect(followup).toMatch(/never\b.*verdict|overturn|alter/i);
+  expect(followup).not.toContain('```qiandu-quiz-verdict');
+  expect(followup).not.toContain('```qiandu-verdict');
+  expect(followup).not.toContain('```json');
+});
+
+it('enforces blind-box skeleton, tension questions, and qiandu-synthesis-verdict in book synthesis prompts', () => {
+  const init = loadPromptTemplate(appRoot, 'book-synthesis-init');
+  expect(init).toContain('Task book-synthesis-init.v1');
+  for (const token of [
+    'overviewPremise',
+    'skeletonNodes',
+    'nodeKey',
+    'chapterId',
+    'clusterIds',
+    'visibleSummary',
+    'isBlindBox',
+    'hiddenBridgeAnswer',
+    'tensionQuestions',
+    'questionKey',
+    'involvedClusterIds',
+    'referencePoints',
+    'evidenceAnchors',
+  ]) {
+    expect(init, `book-synthesis-init missing ${token}`).toContain(token);
+  }
+  expect(init).toMatch(/2[–-]3\b/);
+  expect(init).toMatch(/1[–-]2\b/);
+
+  const grade = loadPromptTemplate(appRoot, 'book-synthesis-grade');
+  expect(grade.startsWith('# Book synthesis grade v1')).toBe(true);
+  for (const token of [
+    '```qiandu-synthesis-verdict',
+    'bridgePass',
+    'tensionVerdicts',
+    'questionKey',
+    'distilledTakeawayTitle',
+    'distilledTakeawayBody',
+    'evidenceAnchors',
+    'canonicalTerms',
+  ]) {
+    expect(grade, `book-synthesis-grade missing ${token}`).toContain(token);
+  }
+  expect(grade).toMatch(/homophone|phonetically/i);
+  expect(grade).toMatch(/causal|logic/i);
+  expect(grade).toMatch(/standard (?:spelling|term|form)|书中标准写法/i);
+  expect(grade).toMatch(/never\b.*(?:forgive|excuse|lenien|pass)/i);
+});
+
+it('enforces multimodal grounding in region-visual-query.v1 and homophone search rewrite in local-search-query.v1', () => {
+  const visual = loadPromptTemplate(appRoot, 'region-visual-query');
+  expect(visual.startsWith('# Region visual query v1')).toBe(true);
+  expect(visual).toContain(
+    '请结合本页上下文精确解读框选区域中的图表、架构或公式含义',
+  );
+  expect(visual).toMatch(/never\b.*fabricat|invent/i);
+
+  const search = loadPromptTemplate(appRoot, 'local-search-query');
+  expect(search).toContain('Task local-search-query.v1');
+  for (const token of [
+    'userQuery',
+    'recentTurns',
+    'chapterTitles',
+    'rewrittenQuery',
+    'ftsTerms',
+    'correctedHomophones',
+  ]) {
+    expect(search, `local-search-query missing ${token}`).toContain(token);
+  }
+  expect(search).toMatch(/同音|homophone/i);
+});
+
+it('enforces page citation rules across Wave 3 reader-facing prompts', () => {
+  for (const promptId of [
+    'quiz-generate',
+    'quiz-grade',
+    'quiz-followup',
+    'book-synthesis-init',
+    'book-synthesis-grade',
+    'region-visual-query',
+  ] as const) {
+    const prompt = loadPromptTemplate(appRoot, promptId);
+    expect(prompt, `${promptId} should specify PDF 第 X 页`).toContain(
+      'PDF 第 X 页',
+    );
+    expect(prompt, `${promptId} should mention optional printed page`).toMatch(
+      /printed page/i,
+    );
+    expect(
+      prompt,
+      `${promptId} should anchor to supplied [Page X] markers`,
+    ).toContain('[Page X]');
+    expect(prompt, `${promptId} should forbid inventing page numbers`).toMatch(
+      /never\b.*\binvent\b/i,
+    );
+  }
 });
