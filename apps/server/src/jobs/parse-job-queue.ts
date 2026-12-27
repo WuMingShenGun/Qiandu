@@ -11,6 +11,7 @@ import {
   type JobStatus,
   type ParseJobSummary,
   type ParseStage,
+  type ReclassifyChaptersResponse,
   type RedetectChaptersResponse,
   type TriggerBookOcrResponse,
 } from '@qiandu/shared';
@@ -1401,6 +1402,244 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     }
   }
 
+  function inspectReclassifyPreconditions(bookId: string): {
+    readonly title: string;
+  } {
+    const bookRow = db
+      .prepare(
+        'SELECT title, import_status FROM books WHERE id = ? AND deleted_at IS NULL',
+      )
+      .get(bookId) as
+      | {
+          readonly title: string;
+          readonly import_status: string;
+        }
+      | undefined;
+    if (!bookRow) {
+      throw new LibraryServiceError({
+        statusCode: 404,
+        code: 'NOT_FOUND',
+        message: `Book not found: ${bookId}`,
+      });
+    }
+    if (bookRow.import_status !== 'readable') {
+      throw new LibraryServiceError({
+        statusCode: 409,
+        code: 'SUBMISSION_CONFLICT',
+        message: '请等待书籍解析完成后再重归类章节。',
+      });
+    }
+    const activePrepOrQc = db
+      .prepare(
+        `SELECT job_type FROM async_jobs
+         WHERE book_id = ? AND job_type IN ('prep', 'qc') AND status IN ('queued', 'running', 'retrying')
+         LIMIT 1`,
+      )
+      .get(bookId);
+    if (activePrepOrQc) {
+      throw new LibraryServiceError({
+        statusCode: 409,
+        code: 'SUBMISSION_CONFLICT',
+        message:
+          '当前书籍正在执行备课或质检任务，请先等待完成或取消后再重归类章节。',
+      });
+    }
+    return { title: bookRow.title };
+  }
+
+  async function reclassifyBookChapters(
+    bookId: string,
+    reclassifyOptions?: {
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<ReclassifyChaptersResponse> {
+    if (activeRedetects.has(bookId)) {
+      throw new LibraryServiceError({
+        statusCode: 409,
+        code: 'SUBMISSION_CONFLICT',
+        message: '本书正在重新识别或重归类章节，请稍候。',
+      });
+    }
+
+    const initial = inspectReclassifyPreconditions(bookId);
+
+    const controller = new AbortController();
+    const externalSignal = reclassifyOptions?.signal;
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, {
+          once: true,
+        });
+      }
+    }
+    let resolveSettled!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      resolveSettled = resolve;
+    });
+    activeRedetects.set(bookId, { controller, settled });
+
+    try {
+      const readChapterRows = () =>
+        db
+          .prepare(
+            `SELECT id, chapter_index, title, level, start_physical_page, end_physical_page,
+                    source, section_kind, kind_source,
+                    prep_start_physical_page, prep_end_physical_page
+             FROM book_chapters
+             WHERE book_id = ?
+             ORDER BY chapter_index ASC`,
+          )
+          .all(bookId) as Array<{
+          readonly id: string;
+          readonly chapter_index: number;
+          readonly title: string;
+          readonly level: number;
+          readonly start_physical_page: number;
+          readonly end_physical_page: number;
+          readonly source: 'outline' | 'heuristic' | 'fallback';
+          readonly section_kind: string;
+          readonly kind_source: string;
+          readonly prep_start_physical_page: number | null;
+          readonly prep_end_physical_page: number | null;
+        }>;
+
+      const existingChapters = readChapterRows().map((row) => ({
+        id: row.id,
+        chapterIndex: row.chapter_index,
+        title: row.title,
+        level: row.level,
+        startPhysicalPage: row.start_physical_page,
+        endPhysicalPage: row.end_physical_page,
+        source: row.source,
+      }));
+      const storedPages = loadChapterPages(db, bookId);
+      const ruleFields = classifyChaptersByRules(existingChapters, storedPages);
+      const review = await reviewBookSections({
+        db,
+        gateway: options.gateway,
+        appRoot: options.appRoot,
+        promptsDir: options.promptsDir,
+        bookId,
+        bookTitle: initial.title,
+        chapters: existingChapters,
+        pages: storedPages,
+        ruleFields,
+        signal: controller.signal,
+      });
+      const sectionFields =
+        review.status === 'applied'
+          ? applyAiSectionKinds(ruleFields, review.sections)
+          : ruleFields;
+
+      if (controller.signal.aborted || shuttingDown) {
+        throw new LibraryServiceError({
+          statusCode: 409,
+          code: 'TASK_FAILED',
+          message: '章节重归类已取消。',
+          retryable: true,
+        });
+      }
+
+      const { changedCount, preservedUserCount } = withImmediateTransaction(
+        db,
+        () => {
+          inspectReclassifyPreconditions(bookId);
+          const currentRows = readChapterRows();
+          const chapterColumns = db
+            .prepare('PRAGMA table_info(book_chapters)')
+            .all() as Array<{ readonly name: string }>;
+          const hasPrepEnabledColumn = chapterColumns.some(
+            (column) => column.name === 'prep_enabled',
+          );
+
+          const updateStmt = hasPrepEnabledColumn
+            ? db.prepare(
+                `UPDATE book_chapters
+                 SET section_kind = ?, kind_source = ?, kind_confidence = ?,
+                     kind_disagreement = ?, prep_start_physical_page = ?,
+                     prep_end_physical_page = ?,
+                     prep_enabled = CASE WHEN ? = 'content' THEN 1 ELSE 0 END
+                 WHERE id = ? AND book_id = ? AND kind_source <> 'user'`,
+              )
+            : db.prepare(
+                `UPDATE book_chapters
+                 SET section_kind = ?, kind_source = ?, kind_confidence = ?,
+                     kind_disagreement = ?, prep_start_physical_page = ?,
+                     prep_end_physical_page = ?
+                 WHERE id = ? AND book_id = ? AND kind_source <> 'user'`,
+              );
+
+          let changed = 0;
+          let preservedUser = 0;
+          for (const row of currentRows) {
+            if (row.kind_source === 'user') {
+              preservedUser += 1;
+              continue;
+            }
+            const next = sectionFields.get(row.chapter_index);
+            if (!next) continue;
+
+            const result = hasPrepEnabledColumn
+              ? updateStmt.run(
+                  next.sectionKind,
+                  next.kindSource,
+                  next.kindConfidence,
+                  next.kindDisagreement ? 1 : 0,
+                  next.prepStartPhysicalPage,
+                  next.prepEndPhysicalPage,
+                  next.sectionKind,
+                  row.id,
+                  bookId,
+                )
+              : updateStmt.run(
+                  next.sectionKind,
+                  next.kindSource,
+                  next.kindConfidence,
+                  next.kindDisagreement ? 1 : 0,
+                  next.prepStartPhysicalPage,
+                  next.prepEndPhysicalPage,
+                  row.id,
+                  bookId,
+                );
+            if (
+              Number(result.changes) > 0 &&
+              (row.section_kind !== next.sectionKind ||
+                row.prep_start_physical_page !== next.prepStartPhysicalPage ||
+                row.prep_end_physical_page !== next.prepEndPhysicalPage)
+            ) {
+              changed += 1;
+            }
+          }
+
+          db.prepare(
+            `UPDATE books SET active_l2_denominator = (
+               SELECT count(*) FROM knowledge_objects ko
+               JOIN book_chapters ch ON ch.id = ko.chapter_id AND ch.book_id = ko.book_id
+               WHERE ko.book_id = ? AND ko.is_orphaned = 0 AND ko.status != 'disabled' AND ch.section_kind = 'content'
+             ) WHERE id = ? AND deleted_at IS NULL`,
+          ).run(bookId, bookId);
+
+          return { changedCount: changed, preservedUserCount: preservedUser };
+        },
+      );
+
+      return {
+        bookId,
+        chapters: bookService.getBookChapters(bookId),
+        changedCount,
+        preservedUserCount,
+        aiReviewStatus: review.status,
+      };
+    } finally {
+      activeRedetects.delete(bookId);
+      resolveSettled();
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
   async function executeJob(task: ActiveTaskHandle): Promise<void> {
     const { jobId, bookId, controller } = task;
     let opened: Awaited<ReturnType<typeof openPdfDocument>> | null = null;
@@ -2423,6 +2662,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     cancelJobsForBook,
     retryJob,
     redetectBookChapters,
+    reclassifyBookChapters,
     recoverInterruptedJobs,
     shutdown,
   };

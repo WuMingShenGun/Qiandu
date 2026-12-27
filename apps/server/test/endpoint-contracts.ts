@@ -492,6 +492,12 @@ group('library-router.ts', [
     '200 RedetectChaptersResponse',
     '400 404 409',
   ],
+  [
+    'POST /v1/books/:bookId/chapters/reclassify',
+    'optional-empty',
+    '200 ReclassifyChaptersResponse',
+    '400 404 409',
+  ],
   ['GET /v1/jobs/:jobId', 'none', '200 JobResponse', '404'],
   [
     'GET /v1/jobs/:jobId/events',

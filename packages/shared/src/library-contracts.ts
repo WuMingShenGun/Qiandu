@@ -76,6 +76,10 @@ export function buildBookChaptersRedetectRoute(bookId: string): string {
   return `${buildBookChaptersRoute(bookId)}/redetect`;
 }
 
+export function buildBookChaptersReclassifyRoute(bookId: string): string {
+  return `${buildBookChaptersRoute(bookId)}/reclassify`;
+}
+
 export function buildBookRestoreRoute(bookId: string): string {
   return `${buildBookRoute(bookId)}/restore`;
 }
@@ -236,6 +240,14 @@ export interface RedetectChaptersResponse {
   readonly chapters: readonly BookChapterSummary[];
   readonly detectionMethod: ChapterDetectionMethod;
   readonly clearedExistingPrep: boolean;
+  readonly aiReviewStatus: 'applied' | 'fallback' | 'skipped';
+}
+
+export interface ReclassifyChaptersResponse {
+  readonly bookId: string;
+  readonly chapters: readonly BookChapterSummary[];
+  readonly changedCount: number;
+  readonly preservedUserCount: number;
   readonly aiReviewStatus: 'applied' | 'fallback' | 'skipped';
 }
 
