@@ -32,7 +32,7 @@ export function ChapterConsolidationCard({
           </p>
         )}
       </header>
-      <h4 className="font-semibold">论证簇 · {summary.clusters.length}</h4>
+      <h4 className="font-semibold">论点 · {summary.clusters.length}</h4>
       {summary.clusters.map((cluster) => (
         <article key={cluster.clusterId} className="space-y-2">
           <p className="text-sm">{cluster.claim}</p>

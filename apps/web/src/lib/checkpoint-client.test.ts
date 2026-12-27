@@ -80,7 +80,7 @@ it('sends the signal, encoded path and body and retains actionable model errors 
     code: 'MODEL_UNAVAILABLE',
     category: 'model_unavailable',
     reason: 'acp_auth_required',
-    message: 'Login required',
+    message: '当前没有可用的 AI 模型',
     canSwitchModel: true,
     retryable: false,
   };
@@ -178,7 +178,7 @@ it('maps SSE error events to actionable ApiClientError and canceled to AbortErro
       error: {
         code: 'QUALITY_GATE_FAILED',
         category: 'task_failed',
-        message: 'Invalid or ungrounded learning output.',
+        message: '内容质量检查未通过，请重试',
         retryable: true,
         requestId: 'req-1',
       },
@@ -199,7 +199,7 @@ it('maps SSE error events to actionable ApiClientError and canceled to AbortErro
     status: 422,
     code: 'QUALITY_GATE_FAILED',
     category: 'task_failed',
-    message: 'Invalid or ungrounded learning output.',
+    message: '内容质量检查未通过，请重试',
     retryable: true,
     requestId: 'req-1',
   });
@@ -361,7 +361,7 @@ it('maps followup HTTP, SSE error, canceled and interrupted streams like submit'
           error: {
             code: 'NOT_FOUND',
             category: 'validation',
-            message: 'Checkpoint thread not found.',
+            message: '没有找到请求的内容',
             retryable: false,
           },
         },
@@ -380,7 +380,7 @@ it('maps followup HTTP, SSE error, canceled and interrupted streams like submit'
   expect(notFound).toMatchObject({
     status: 404,
     code: 'NOT_FOUND',
-    message: 'Checkpoint thread not found.',
+    message: '没有找到请求的内容',
   });
 
   vi.stubGlobal(
@@ -393,7 +393,7 @@ it('maps followup HTTP, SSE error, canceled and interrupted streams like submit'
             error: {
               code: 'QUALITY_GATE_FAILED',
               category: 'task_failed',
-              message: '模型回答失败',
+              message: '内容质量检查未通过，请重试',
               retryable: true,
             },
           },
@@ -412,7 +412,7 @@ it('maps followup HTTP, SSE error, canceled and interrupted streams like submit'
   expect(failed).toMatchObject({
     status: 422,
     code: 'QUALITY_GATE_FAILED',
-    message: '模型回答失败',
+    message: '内容质量检查未通过，请重试',
   });
 
   vi.stubGlobal(

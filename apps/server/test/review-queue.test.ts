@@ -39,7 +39,7 @@ async function setup() {
       calls.keywords.push(ids);
       return { keywords: ['虚构', '支持', '主张', '证据', '核心', '需要'] };
     }
-    if (prompt.includes('Review grade v1')) calls.grades.push(ids);
+    if (prompt.includes('# Review grade')) calls.grades.push(ids);
     if (prompt.includes('Review variant quality check v1')) calls.qc++;
     if (prompt.includes('Review variant v1')) {
       const variantInput = JSON.parse(

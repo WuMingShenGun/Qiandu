@@ -397,3 +397,91 @@ it('guides reader-facing feedback and follow-up prompts to cite physical pages a
     );
   }
 });
+
+it('registers v2 files for the six grading and follow-up prompts with bounded canonicalTerms homophone tolerance', () => {
+  const upgraded = [
+    ['learn-checkpoint-grade', 'learn', '# Learn checkpoint grade v2'],
+    ['post-free-recall-grade', 'post', '# Post free recall grade v2'],
+    ['post-explain-followup', 'post', '# Post explain followup v2'],
+    ['post-apply-scenario', 'post', '# Post apply scenario v2'],
+    ['review-grade', 'review', '# Review grade v2'],
+    ['review-variant-grade', 'review', '# Review variant grade v2'],
+  ] as const;
+
+  for (const [promptId, taskType, heading] of upgraded) {
+    expect(
+      PROMPT_REGISTRY.find((entry) => entry.promptId === promptId),
+    ).toMatchObject({
+      promptVersion: 'v2',
+      filename: `${promptId}.v2.md`,
+      taskType,
+    });
+    const prompt = loadPromptTemplate(appRoot, promptId);
+    expect(prompt.startsWith(heading), `${promptId} heading`).toBe(true);
+    expect(prompt, `${promptId} canonicalTerms`).toContain('canonicalTerms');
+    expect(prompt, `${promptId} homophone/phonetic condition`).toMatch(
+      /homophone|phonetically/i,
+    );
+    expect(prompt, `${promptId} causal/logical coherence condition`).toMatch(
+      /causal|logic/i,
+    );
+    expect(prompt, `${promptId} gentle spelling reminder`).toMatch(
+      /standard (?:spelling|term|form)|书中标准写法/i,
+    );
+    expect(prompt, `${promptId} concept-confusion red line`).toMatch(
+      /confus(?:e|es|ing)|conflat(?:e|es|ing)|revers(?:e|ed|ing) caus/i,
+    );
+    expect(prompt, `${promptId} no-leniency red line`).toMatch(
+      /never\b.*(?:hit|excuse|forgive|lenien)/i,
+    );
+  }
+
+  for (const unchangedId of [
+    'review-keywords',
+    'learn-checkpoint-hint',
+    'learn-checkpoint-followup',
+  ] as const) {
+    expect(
+      PROMPT_REGISTRY.find((entry) => entry.promptId === unchangedId),
+    ).toMatchObject({
+      promptVersion: 'v1',
+      filename: `${unchangedId}.v1.md`,
+    });
+  }
+});
+
+it('supports dual full/skeleton recall mode in post-free-recall-grade v2 without referencing stem', () => {
+  const prompt = loadPromptTemplate(appRoot, 'post-free-recall-grade');
+  expect(prompt.startsWith('# Post free recall grade v2')).toBe(true);
+  for (const term of [
+    'recallMode',
+    'full',
+    'skeleton',
+    'skeletonClaims',
+    'clusterId',
+    'remediationTargets',
+    'readInVerdict',
+    'exemptObjectIds',
+    '"pointJudgments": []',
+    'coverageObjects',
+    'closed-book free recall',
+    'core claim',
+  ])
+    expect(prompt, `post-free-recall-grade missing ${term}`).toContain(term);
+  expect(prompt).toMatch(/2[–-]3\s+sentences/i);
+  expect(prompt).toMatch(/never\b.*exemptObjectIds/i);
+  expect(prompt).not.toMatch(/\bstem\b/i);
+});
+
+it('supports optional crossChapterLink callback follow-up in learn-checkpoint-grade v2 while preserving verdict contract', () => {
+  const prompt = loadPromptTemplate(appRoot, 'learn-checkpoint-grade');
+  expect(prompt.startsWith('# Learn checkpoint grade v2')).toBe(true);
+  expect(prompt).toContain('crossChapterLink');
+  expect(prompt).toMatch(/prior.*chapter|earlier.*chapter/i);
+  expect(prompt).toMatch(/relationship/i);
+  expect(prompt).toMatch(/evolution|tension|premise/i);
+  expect(prompt).toMatch(/never\b.*spoil|unread/i);
+  expect(prompt).toContain('```qiandu-verdict');
+  expect(prompt).toContain('overallFeedback');
+  expect(prompt).toContain('pointJudgments');
+});

@@ -32,7 +32,7 @@ export function ClusterReadyCue({
   const pending = checkpointPhase(ready) === 'pending';
   return (
     <div className="fixed bottom-6 right-5 z-20 flex max-w-[90vw] flex-wrap items-center gap-2 rounded-2xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-4 py-2 text-xs shadow-sm">
-      <span role="status">{pending ? '检查点待确认' : '本簇检查点就绪'}</span>
+      <span role="status">{pending ? '回顾待确认' : '本论点回顾就绪'}</span>
       <button
         type="button"
         className="text-[var(--qiandu-accent)] hover:underline"

@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   applyCheckpointAdjustment,
+  assertAnswerMode,
+  normalizeAnswerMode,
   type BacktrackCheckpointThreadRequest,
   type BacktrackCheckpointThreadResponse,
   type CheckpointDraftRequest,
@@ -199,7 +201,7 @@ function threadPendingVerdict(event: EventRow | undefined) {
   return event &&
     !event.confirmed_at &&
     !event.superseded_by &&
-    event.answer_mode === 'free_text' &&
+    normalizeAnswerMode(event.answer_mode) === 'free_text' &&
     event.pending_draft_json
     ? (JSON.parse(event.pending_draft_json) as PendingCheckpointVerdict)
     : null;
@@ -285,7 +287,9 @@ export function createCheckpointService(runtime: PrepRuntime) {
     const startedAt = event?.started_at ?? change.startedAt ?? nowIso;
     const eventId = event?.id ?? verdict?.eventId ?? randomUUID();
     const closed = status === 'skipped' || status === 'rescued';
-    const mode = closed ? status : verdict ? 'free_text' : 'draft';
+    const mode = assertAnswerMode(
+      closed ? status : verdict ? 'free_text' : 'draft',
+    );
     const trace = [...view.hintsReceived, ...(hint ? [hint] : [])].map(
       (entry) => ({ ...entry, at: entry.requestedAt }),
     );
@@ -437,6 +441,7 @@ export function createCheckpointService(runtime: PrepRuntime) {
     chapterId: string,
     questionId: string,
   ) {
+    // SQL 仅筛选 event_type='checkpoint'；stance_choice(读前) 与 mental_self_check(复习) 不会出现在此，故不改 SQL。
     const existing = db
       .prepare(
         `SELECT * FROM learning_events
@@ -813,7 +818,7 @@ export function createCheckpointService(runtime: PrepRuntime) {
         existingThreads.length === 0 &&
         !!item.event &&
         !item.event.confirmed_at &&
-        item.event.answer_mode === 'draft';
+        normalizeAnswerMode(item.event.answer_mode) === 'draft';
       const eventId = reuseDraft ? item.event!.id : randomUUID();
       if (thread!.active_event_id && thread!.active_event_id !== eventId)
         db.prepare(
@@ -1117,7 +1122,7 @@ export function createCheckpointService(runtime: PrepRuntime) {
       !event ||
       event.confirmed_at ||
       event.superseded_by ||
-      event.answer_mode !== 'free_text' ||
+      normalizeAnswerMode(event.answer_mode) !== 'free_text' ||
       !event.pending_draft_json ||
       (!!hasThreads && !activeThreadEvent) ||
       view.stale ||

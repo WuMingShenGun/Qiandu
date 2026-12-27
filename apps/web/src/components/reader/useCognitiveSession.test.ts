@@ -54,5 +54,5 @@ it('only uses an active stage for the saved chapter', () => {
       ...session,
       chapterId: 'next',
     }),
-  ).toBe('上次停在：导论 · 检查点');
+  ).toBe('上次停在：导论 · 回顾');
 });

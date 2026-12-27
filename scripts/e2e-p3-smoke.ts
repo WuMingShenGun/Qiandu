@@ -22,8 +22,8 @@ for (const [width, height] of [
       const upstream = await startLlmUpstreamStub(secret, (prompt) => {
         if (prompt.includes('# Review keyword extraction v1'))
           return { keywords: ['主动', '练习', '反馈'] };
-        const variant = prompt.includes('# Review variant grade v1');
-        if (!variant && !prompt.includes('# Review grade v1'))
+        const variant = prompt.includes('# Review variant grade');
+        if (!variant && !prompt.includes('# Review grade'))
           return model.answer(prompt);
         grades++;
         const input = JSON.parse(
@@ -75,7 +75,7 @@ for (const [width, height] of [
           : 'article[data-physical-page="1"] [data-cluster-bracket]',
       );
       await text('如何巩固记忆？');
-      await answer('检查点回答', '主动练习能巩固记忆。');
+      await answer('回顾回答', '主动练习能巩固记忆。');
       await press('提交回答');
       // Split one cluster across two due dates via a real checkpoint adjustment.
       await press('逐点调整');
@@ -118,7 +118,7 @@ for (const [width, height] of [
       await go('#/review');
       await text('近期复习计划');
       await wait(
-        `all('[data-upcoming-status="judged"]').length===3 && has('次日待入队') && has('100 分') && !!one('[aria-label="更晚"]')`,
+        `all('[data-upcoming-status="judged"]').length===3 && has('次日等待排入复习') && has('100 分') && !!one('[aria-label="更晚"]')`,
       );
       assert(
         await evaluate(
@@ -142,7 +142,7 @@ for (const [width, height] of [
         "one('a[href=\"#/review\"]')?.innerText.includes('1 到期 · 1 新 · 1 组')",
       );
       await select('a[href="#/review"]');
-      await text('今天 1 个到期 · 1 个新 · 分 1 组 · 积压 0');
+      await text('今天 1 个到期 · 1 个新 · 分 1 组 · 待安排复习 0');
       await press('开始复习');
       await answer('自由回忆', '暂时想不起来。');
       await press('提交回忆');
@@ -216,32 +216,32 @@ for (const [width, height] of [
       assert.deepEqual(lease.all(), active);
       await go('#/books/' + bookId);
       await press('知识图谱');
-      await text('2 个论证簇 · 6 个知识对象');
+      await text('2 个论点 · 6 个知识点');
       await wait(
         '!!one(\'[data-graph-kind="root"]\') && !!one(\'[data-graph-kind="chapter"]\') && !!one(\'[data-graph-kind="cluster"]\') && all(\'[data-graph-kind="object"]\').length===0',
       );
       await press('主动回忆能巩固记忆。');
-      await wait("one('.graph-details').innerText.includes('展开知识对象')");
+      await wait("one('.graph-details').innerText.includes('展开知识点')");
       await wait("!one('.graph-relations')");
       await select('[data-graph-toggle^="cluster:"]');
       await wait(
-        "all('[data-graph-kind=\"object\"]').length===3 && one('.graph-details').innerText.includes('收起知识对象')",
+        "all('[data-graph-kind=\"object\"]').length===3 && one('.graph-details').innerText.includes('收起知识点')",
       );
       await select('[data-graph-toggle^="cluster:"]');
       await wait(
-        "all('[data-graph-kind=\"object\"]').length===0 && one('.graph-details').innerText.includes('展开知识对象')",
+        "all('[data-graph-kind=\"object\"]').length===0 && one('.graph-details').innerText.includes('展开知识点')",
       );
-      await press('展开知识对象');
+      await press('展开知识点');
       await wait(
-        "all('[data-graph-kind=\"object\"]').length===3 && one('.graph-details').innerText.includes('收起知识对象')",
+        "all('[data-graph-kind=\"object\"]').length===3 && one('.graph-details').innerText.includes('收起知识点')",
       );
       await select('[data-graph-toggle^="chapter:"]');
       await wait(
-        "all('[data-graph-kind=\"object\"]').length===0 && one('.graph-details').innerText.includes('展开知识对象')",
+        "all('[data-graph-kind=\"object\"]').length===0 && one('.graph-details').innerText.includes('展开知识点')",
       );
-      await press('展开知识对象');
+      await press('展开知识点');
       await wait(
-        "all('[data-graph-kind=\"object\"]').length===3 && one('.graph-details').innerText.includes('收起知识对象')",
+        "all('[data-graph-kind=\"object\"]').length===3 && one('.graph-details').innerText.includes('收起知识点')",
       );
       await press('全部展开');
       await press('适应画布');

@@ -108,7 +108,7 @@ describe('ReviewUpcomingSection', () => {
       '预计复习 2026-12-25',
     ])
       expect(html).toContain(text);
-    expect(html.match(/次日待入队/g)).toHaveLength(2);
+    expect(html.match(/次日等待排入复习/g)).toHaveLength(2);
     expect(html.match(/已排期/g)).toHaveLength(1);
     expect(html).toContain('data-upcoming-status="judged"');
     expect(html).toContain('data-upcoming-status="scheduled"');

@@ -4,8 +4,11 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  ANSWER_MODES,
+  assertAnswerMode,
   createManualClock,
   createInitialFsrsCardState,
+  normalizeAnswerMode,
   scheduleFsrsReview,
 } from '@qiandu/shared';
 import { initializeDataDir } from '../storage/data-dir.ts';
@@ -1270,7 +1273,7 @@ describe('versioned sqlite database', () => {
 
     const handle = openDatabase({ dataDir, clock });
     try {
-      expect(handle.schemaVersion).toBe(19);
+      expect(handle.schemaVersion).toBe(20);
       expect(handle.dbRelativePath).toBe('db/qiandu.sqlite');
       expect(handle.snapshotPaths).toEqual([]);
 
@@ -1376,11 +1379,16 @@ describe('versioned sqlite database', () => {
           name: 'prep_strategy_chapter_switch_and_usage_detail',
           applied_at: '2026-12-14T08:00:00.000Z',
         },
+        {
+          version: 20,
+          name: 'cognitive_archetype_review_freeze_and_graph_corrections',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
       ]);
 
       const tables = handle.db
         .prepare(
-          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('owner_credential', 'auth_sessions', 'password_reset_tokens', 'runtime_settings', 'model_providers', 'model_catalog', 'model_usage_logs', 'gateway_idempotency', 'books', 'book_pages', 'book_chapters', 'async_jobs', 'parse_checkpoints', 'ocr_settings', 'book_page_word_boxes', 'ocr_job_targets', 'acp_provider_accounts', 'acp_provider_configs', 'tier_model_defaults', 'chapter_prep_states', 'reading_units', 'reading_progress', 'learning_sessions', 'learning_events', 'knowledge_objects', 'knowledge_edges', 'argument_clusters', 'questions', 'review_items', 'review_logs', 'note_ai_drafts', 'book_chunks', 'embedding_settings', 'embedding_index_state', 'chunk_embeddings', 'note_embeddings', 'web_search_providers', 'chat_threads', 'chat_messages', 'checkpoint_threads', 'checkpoint_messages') ORDER BY name ASC",
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('owner_credential', 'auth_sessions', 'password_reset_tokens', 'runtime_settings', 'model_providers', 'model_catalog', 'model_usage_logs', 'gateway_idempotency', 'books', 'book_pages', 'book_chapters', 'async_jobs', 'parse_checkpoints', 'ocr_settings', 'book_page_word_boxes', 'ocr_job_targets', 'acp_provider_accounts', 'acp_provider_configs', 'tier_model_defaults', 'chapter_prep_states', 'reading_units', 'reading_progress', 'learning_sessions', 'learning_events', 'knowledge_objects', 'knowledge_edges', 'argument_clusters', 'questions', 'review_items', 'review_logs', 'note_ai_drafts', 'book_chunks', 'embedding_settings', 'embedding_index_state', 'chunk_embeddings', 'note_embeddings', 'web_search_providers', 'chat_threads', 'chat_messages', 'checkpoint_threads', 'checkpoint_messages', 'review_freeze_logs', 'graph_corrections') ORDER BY name ASC",
         )
         .all() as Array<{ name: string }>;
 
@@ -1404,6 +1412,7 @@ describe('versioned sqlite database', () => {
         'embedding_index_state',
         'embedding_settings',
         'gateway_idempotency',
+        'graph_corrections',
         'knowledge_edges',
         'knowledge_objects',
         'learning_events',
@@ -1421,6 +1430,7 @@ describe('versioned sqlite database', () => {
         'questions',
         'reading_progress',
         'reading_units',
+        'review_freeze_logs',
         'review_items',
         'review_logs',
         'runtime_settings',
@@ -1752,9 +1762,13 @@ describe('versioned sqlite database', () => {
       previous.close();
     }
 
-    const upgraded = openDatabase({ dataDir, clock });
+    const v19Migrations = DEFAULT_MIGRATIONS.filter((m) => m.version <= 19);
+    const upgraded = openDatabase({
+      dataDir,
+      clock,
+      migrations: v19Migrations,
+    });
     try {
-      expect(LATEST_SCHEMA_VERSION).toBe(19);
       expect(upgraded.schemaVersion).toBe(19);
       expect(upgraded.db.prepare('PRAGMA user_version').get()).toEqual({
         user_version: 19,
@@ -1849,12 +1863,378 @@ describe('versioned sqlite database', () => {
     }
 
     // Reopening does not re-run v19 or create another snapshot.
-    const reopened = openDatabase({ dataDir, clock });
+    const reopened = openDatabase({
+      dataDir,
+      clock,
+      migrations: v19Migrations,
+    });
     try {
       expect(reopened.schemaVersion).toBe(19);
       expect(reopened.snapshotPaths).toHaveLength(0);
     } finally {
       reopened.close();
+    }
+  });
+
+  it('opens an empty database at schema v20 with v20 columns, tables, and partial indexes', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-27T02:00:00.000Z');
+    const handle = openDatabase({ dataDir, clock });
+    try {
+      expect(LATEST_SCHEMA_VERSION).toBe(20);
+      expect(handle.schemaVersion).toBe(20);
+      expect(handle.db.prepare('PRAGMA user_version').get()).toEqual({
+        user_version: 20,
+      });
+      expect(
+        handle.db
+          .prepare(
+            'SELECT version, name FROM schema_migrations WHERE version = 20',
+          )
+          .get(),
+      ).toEqual({
+        version: 20,
+        name: 'cognitive_archetype_review_freeze_and_graph_corrections',
+      });
+    } finally {
+      handle.close();
+    }
+  });
+
+  it('migrates v19 to v20 preserving legacy rows and enforcing CHECK, FK cascade, partial indexes, and no answer_mode CHECK', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-27T02:00:00.000Z');
+    const v19Migrations = DEFAULT_MIGRATIONS.filter((m) => m.version <= 19);
+    let legacyBook: Record<string, unknown> | undefined;
+    let legacyChapterPrep: Record<string, unknown> | undefined;
+    let legacyEvent: Record<string, unknown> | undefined;
+    let legacySettings: Record<string, unknown> | undefined;
+    let legacyReviewItem: Record<string, unknown> | undefined;
+
+    const previous = openDatabase({
+      dataDir,
+      clock,
+      migrations: v19Migrations,
+    });
+    try {
+      expect(previous.schemaVersion).toBe(19);
+      previous.db
+        .prepare(
+          `INSERT INTO books (id, file_hash, title, original_filename, file_size_bytes, original_pdf_path, reading_mode, allow_outbound_content, page_count, import_status, created_at, updated_at)
+           VALUES ('b1', 'h1', 'Book 1', 'b1.pdf', 100, 'books/b1.pdf', 'cognitive', 1, 20, 'readable', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+      previous.db
+        .prepare(
+          `INSERT INTO book_chapters (id, book_id, chapter_index, title, level, start_physical_page, end_physical_page, start_printed_page, end_printed_page, source, confidence, section_kind, created_at)
+           VALUES ('ch1', 'b1', 0, '第一章', 1, 1, 10, '1', '10', 'outline', 1.0, 'content', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+      previous.db
+        .prepare(
+          `INSERT INTO chapter_prep_states (chapter_id, book_id, status, total_clusters, usable_clusters, total_objects, updated_at)
+           VALUES ('ch1', 'b1', 'ready', 1, 1, 1, '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+      previous.db
+        .prepare(
+          `INSERT INTO knowledge_objects (id, book_id, chapter_id, object_type, statement, anchors_json, status, created_at, updated_at)
+           VALUES ('ko1', 'b1', 'ch1', 'claim', '示例观点', '[]', 'judged', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+      previous.db
+        .prepare(
+          `INSERT INTO review_items (id, book_id, knowledge_object_id, fsrs_state_json, due_at, created_at, updated_at)
+           VALUES ('ri1', 'b1', 'ko1', '{"reps":1}', '2026-12-28T00:00:00Z', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+      previous.db
+        .prepare(
+          `INSERT INTO learning_events (id, book_id, chapter_id, object_ids_json, event_type, trigger_reason, question_snapshot_json, answer_text, answer_mode, started_at, local_day, created_at)
+           VALUES ('le1', 'b1', 'ch1', '["ko1"]', 'checkpoint', 'cluster_end', '{}', '作答', 'free_text', '2026-12-27T00:00:00Z', '2026-12-27', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+      // runtime_settings id=1 is pre-seeded by an earlier migration; update its timestamp to assert it stays unchanged.
+      previous.db
+        .prepare(
+          `UPDATE runtime_settings SET updated_at = '2026-12-27T00:00:00Z' WHERE id = 1`,
+        )
+        .run();
+
+      legacyBook = previous.db
+        .prepare("SELECT * FROM books WHERE id = 'b1'")
+        .get();
+      legacyChapterPrep = previous.db
+        .prepare("SELECT * FROM chapter_prep_states WHERE chapter_id = 'ch1'")
+        .get();
+      legacyEvent = previous.db
+        .prepare("SELECT * FROM learning_events WHERE id = 'le1'")
+        .get();
+      legacySettings = previous.db
+        .prepare('SELECT * FROM runtime_settings WHERE id = 1')
+        .get();
+      legacyReviewItem = previous.db
+        .prepare("SELECT * FROM review_items WHERE id = 'ri1'")
+        .get();
+    } finally {
+      previous.close();
+    }
+
+    const upgraded = openDatabase({ dataDir, clock });
+    try {
+      expect(upgraded.schemaVersion).toBe(20);
+      expect(upgraded.snapshotPaths).toHaveLength(1);
+
+      expect(
+        upgraded.db.prepare("SELECT * FROM books WHERE id = 'b1'").get(),
+      ).toEqual({
+        ...legacyBook,
+        cognitive_archetype: 'general',
+        archetype_confirmed: 0,
+      });
+      expect(
+        upgraded.db
+          .prepare("SELECT * FROM chapter_prep_states WHERE chapter_id = 'ch1'")
+          .get(),
+      ).toEqual({
+        ...legacyChapterPrep,
+        pre_reading_map_json: null,
+      });
+      expect(
+        upgraded.db
+          .prepare("SELECT * FROM learning_events WHERE id = 'le1'")
+          .get(),
+      ).toEqual({
+        ...legacyEvent,
+        takeaway_json: null,
+      });
+      expect(
+        upgraded.db
+          .prepare('SELECT * FROM runtime_settings WHERE id = 1')
+          .get(),
+      ).toEqual({
+        ...legacySettings,
+        vacation_paused_at: null,
+        backlog_soft_landing_until_day: null,
+      });
+      expect(
+        upgraded.db
+          .prepare("SELECT * FROM review_items WHERE id = 'ri1'")
+          .get(),
+      ).toEqual({
+        ...legacyReviewItem,
+        postponed_until_at: null,
+      });
+
+      // CHECK constraints on books
+      expect(() =>
+        upgraded.db
+          .prepare(
+            "UPDATE books SET cognitive_archetype = 'poetry' WHERE id = 'b1'",
+          )
+          .run(),
+      ).toThrow(/CHECK/);
+      expect(() =>
+        upgraded.db
+          .prepare("UPDATE books SET archetype_confirmed = 2 WHERE id = 'b1'")
+          .run(),
+      ).toThrow(/CHECK/);
+      expect(
+        upgraded.db
+          .prepare(
+            "UPDATE books SET cognitive_archetype = 'system_tech', archetype_confirmed = 1 WHERE id = 'b1'",
+          )
+          .run().changes,
+      ).toBe(1);
+
+      // CHECK constraints on review_freeze_logs
+      expect(() =>
+        upgraded.db
+          .prepare(
+            `INSERT INTO review_freeze_logs (id, action_kind, scope, shifted_days, created_at)
+             VALUES ('f1', 'x', 'all', 0, '2026-12-27T02:00:00Z')`,
+          )
+          .run(),
+      ).toThrow(/CHECK/);
+      expect(() =>
+        upgraded.db
+          .prepare(
+            `INSERT INTO review_freeze_logs (id, action_kind, scope, shifted_days, created_at)
+             VALUES ('f2', 'pause_start', 'x', 0, '2026-12-27T02:00:00Z')`,
+          )
+          .run(),
+      ).toThrow(/CHECK/);
+      expect(() =>
+        upgraded.db
+          .prepare(
+            `INSERT INTO review_freeze_logs (id, action_kind, scope, shifted_days, created_at)
+             VALUES ('f3', 'pause_resume', 'all', 366, '2026-12-27T02:00:00Z')`,
+          )
+          .run(),
+      ).toThrow(/CHECK/);
+      expect(
+        upgraded.db
+          .prepare(
+            `INSERT INTO review_freeze_logs (id, action_kind, scope, book_id, shifted_days, affected_items, note, created_at)
+             VALUES ('f-ok', 'postpone_due', 'book', 'b1', 7, 1, 'vacation', '2026-12-27T02:00:00Z')`,
+          )
+          .run().changes,
+      ).toBe(1);
+
+      // CHECK constraints and FK ON DELETE CASCADE on graph_corrections
+      expect(() =>
+        upgraded.db
+          .prepare(
+            `INSERT INTO graph_corrections (id, book_id, action_type, target_layer, target_id, anchor_fingerprint_json, payload_json, created_at)
+             VALUES ('gc1', 'b1', 'restore', 'l1', 'c1', '{}', '{}', '2026-12-27T02:00:00Z')`,
+          )
+          .run(),
+      ).toThrow(/CHECK/);
+      expect(() =>
+        upgraded.db
+          .prepare(
+            `INSERT INTO graph_corrections (id, book_id, action_type, target_layer, target_id, anchor_fingerprint_json, payload_json, created_at)
+             VALUES ('gc2', 'b1', 'hide_node', 'l3', 'c1', '{}', '{}', '2026-12-27T02:00:00Z')`,
+          )
+          .run(),
+      ).toThrow(/CHECK/);
+      expect(() =>
+        upgraded.db
+          .prepare(
+            `INSERT INTO graph_corrections (id, book_id, action_type, target_layer, target_id, anchor_fingerprint_json, payload_json, review_status, created_at)
+             VALUES ('gc3', 'b1', 'hide_node', 'l2', 'ko1', '{}', '{}', 'pending', '2026-12-27T02:00:00Z')`,
+          )
+          .run(),
+      ).toThrow(/CHECK/);
+      upgraded.db
+        .prepare(
+          `INSERT INTO graph_corrections (id, book_id, action_type, target_layer, target_id, anchor_fingerprint_json, payload_json, created_at)
+           VALUES ('gc-ok', 'b1', 'hide_node', 'l2', 'ko1', '{}', '{}', '2026-12-27T02:00:00Z')`,
+        )
+        .run();
+
+      // Partial indexes exist with WHERE clauses
+      const takeawayIndex = upgraded.db
+        .prepare(
+          "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_learning_events_book_takeaway'",
+        )
+        .get() as { name: string; sql: string } | undefined;
+      expect(takeawayIndex?.name).toBe('idx_learning_events_book_takeaway');
+      expect(takeawayIndex?.sql).toMatch(/WHERE takeaway_json IS NOT NULL/i);
+
+      const correctionIndex = upgraded.db
+        .prepare(
+          "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_graph_corrections_book_active'",
+        )
+        .get() as { name: string; sql: string } | undefined;
+      expect(correctionIndex?.name).toBe('idx_graph_corrections_book_active');
+      expect(correctionIndex?.sql).toMatch(/WHERE revoked_at IS NULL/i);
+
+      // Q12A: learning_events.answer_mode remains TEXT NOT NULL DEFAULT 'free_text' with no DB CHECK
+      const answerModeCol = (
+        upgraded.db
+          .prepare('PRAGMA table_info(learning_events)')
+          .all() as Array<{
+          name: string;
+          type: string;
+          notnull: number;
+          dflt_value: string | null;
+        }>
+      ).find((col) => col.name === 'answer_mode');
+      expect(answerModeCol).toMatchObject({
+        name: 'answer_mode',
+        type: 'TEXT',
+        notnull: 1,
+        dflt_value: "'free_text'",
+      });
+      const eventsTableSql = (
+        upgraded.db
+          .prepare(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'learning_events'",
+          )
+          .get() as { sql: string }
+      ).sql;
+      expect(eventsTableSql).not.toMatch(/CHECK\s*\(\s*answer_mode/i);
+
+      // Deleting the book cascades to graph_corrections
+      upgraded.db.prepare("DELETE FROM books WHERE id = 'b1'").run();
+      expect(
+        upgraded.db
+          .prepare("SELECT id FROM graph_corrections WHERE id = 'gc-ok'")
+          .get(),
+      ).toBeUndefined();
+    } finally {
+      upgraded.close();
+    }
+  });
+
+  it('validates learning_events.answer_mode via shared contract helpers without a DB CHECK', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-27T02:00:00.000Z');
+    const handle = openDatabase({ dataDir, clock });
+    try {
+      handle.db
+        .prepare(
+          `INSERT INTO books (id, file_hash, title, original_filename, file_size_bytes, original_pdf_path, reading_mode, allow_outbound_content, page_count, import_status, created_at, updated_at)
+           VALUES ('b1', 'h1', 'Book 1', 'b1.pdf', 100, 'books/b1.pdf', 'cognitive', 1, 20, 'readable', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+      const insertEvent = handle.db.prepare(
+        `INSERT INTO learning_events (id, book_id, object_ids_json, event_type, trigger_reason, question_snapshot_json, answer_mode, started_at, local_day, created_at)
+         VALUES (?, 'b1', '[]', 'pre_reading', 'manual', '{}', ?, '2026-12-27T00:00:00Z', '2026-12-27', '2026-12-27T00:00:00Z')`,
+      );
+      const writeValidated = (id: string, rawMode: string) => {
+        insertEvent.run(id, assertAnswerMode(rawMode));
+      };
+
+      // 'typed' is normalized to 'free_text' before persisting
+      writeValidated('le-typed', 'typed');
+      expect(
+        handle.db
+          .prepare(
+            "SELECT answer_mode FROM learning_events WHERE id = 'le-typed'",
+          )
+          .get(),
+      ).toEqual({ answer_mode: 'free_text' });
+
+      // Invalid value is rejected at the service boundary without inserting a row
+      const countBefore = (
+        handle.db
+          .prepare('SELECT COUNT(*) AS count FROM learning_events')
+          .get() as { count: number }
+      ).count;
+      expect(() => writeValidated('le-invalid', 'foo')).toThrow(/answer_mode/);
+      const countAfter = (
+        handle.db
+          .prepare('SELECT COUNT(*) AS count FROM learning_events')
+          .get() as { count: number }
+      ).count;
+      expect(countAfter).toBe(countBefore);
+
+      // All 7 canonical values are accepted; distinct set has at most 7 values
+      ANSWER_MODES.forEach((mode, idx) => {
+        writeValidated(`le-mode-${idx}`, mode);
+      });
+      const distinctModes = (
+        handle.db
+          .prepare(
+            'SELECT DISTINCT answer_mode FROM learning_events ORDER BY answer_mode',
+          )
+          .all() as Array<{ answer_mode: string }>
+      ).map((row) => row.answer_mode);
+      expect(distinctModes.length).toBeLessThanOrEqual(7);
+      expect(distinctModes).toEqual([...ANSWER_MODES].sort());
+
+      // Legacy raw 'typed' row is allowed at DB layer (no CHECK) and normalizes on read
+      insertEvent.run('le-legacy-typed', 'typed');
+      const legacyRow = handle.db
+        .prepare(
+          "SELECT answer_mode FROM learning_events WHERE id = 'le-legacy-typed'",
+        )
+        .get() as { answer_mode: string };
+      expect(normalizeAnswerMode(legacyRow.answer_mode)).toBe('free_text');
+    } finally {
+      handle.close();
     }
   });
 

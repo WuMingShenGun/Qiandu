@@ -103,7 +103,7 @@ export function GraphNodeView({
           <strong>全书</strong>
           <small>
             {graph.mode === 'reflective' ? '阅读体悟' : '认知理解'} ·{' '}
-            {graph.clusters.length} 个论点 · {graph.objects.length} 个知识对象
+            {graph.clusters.length} 个论点 · {graph.objects.length} 个知识点
           </small>
         </span>
       )}
@@ -133,7 +133,7 @@ export function GraphNodeView({
           <span className="graph-node-content">
             <strong>{cluster.claim}</strong>
             <small>
-              {cluster.stale ? '结构待更新' : '论证簇'}
+              {cluster.stale ? '结构待更新' : '论点'}
               {unprepared ? ' · 未备课' : ''}
               {node.childCount ? ` · ${node.childCount} 个知识点` : ''}
             </small>
@@ -143,9 +143,7 @@ export function GraphNodeView({
               <span
                 className={`graph-risk ${cluster.hasRed ? 'graph-risk--red' : 'graph-risk--yellow'}`}
                 aria-label={
-                  cluster.hasRed
-                    ? '包含需复习的知识对象'
-                    : '包含接近阈值的知识对象'
+                  cluster.hasRed ? '包含需复习的知识点' : '包含接近阈值的知识点'
                 }
               />
             )}
@@ -159,13 +157,13 @@ export function GraphNodeView({
               {unprepared
                 ? '未备课'
                 : graph.mode === 'reflective'
-                  ? '知识对象'
+                  ? '知识点'
                   : relearn
                     ? '待重学'
                     : colorLabels[color]}
-              {object.waitingForAdmission ? ' · 待入队' : ''}
+              {object.waitingForAdmission ? ' · 等待排入复习' : ''}
               {graph.mode === 'cognitive' && object.status === 'paused_quota'
-                ? ' · 超额暂停'
+                ? ' · 超出本书复习上限，暂缓排入'
                 : ''}
             </small>
             {node.sharedCount > 1 && (

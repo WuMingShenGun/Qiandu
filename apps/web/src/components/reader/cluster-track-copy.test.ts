@@ -5,7 +5,7 @@ import {
 } from './cluster-track-copy.ts';
 
 describe('cluster track copy', () => {
-  it('uses 论点 instead of the avoided single-character 簇', () => {
+  it('uses 论点 instead of the avoided single-character 论点', () => {
     const title = clusterTrackTitle(2);
     const ariaLabel = clusterTrackAriaLabel(2);
     expect(title).toBe('论点 2 范围 · 点击查看本部分伴读');

@@ -89,14 +89,14 @@ function seedInvertedClusters(
   ).run(
     BOOK_ID,
     'hash-cluster-order',
-    '论证簇顺序测试书',
+    '论点顺序测试书',
     'order.pdf',
     pdf.byteLength,
     `books/${BOOK_ID}/original.pdf`,
     'cognitive',
     'undecided',
     1,
-    '验证簇顺序',
+    '验证论点顺序',
     PAGE_SPECS.length,
     'readable',
     NOW,
@@ -305,17 +305,17 @@ it.skipIf(!hasBrowser())(
       const visibleTexts = await run<string[]>(
         `return all('[data-cluster-tab]').map((el) => el.textContent.trim())`,
       );
-      expect(visibleTexts).toEqual(['簇 1待办', '簇 2待办', '簇 3待办']);
+      expect(visibleTexts).toEqual(['论点 1待办', '论点 2待办', '论点 3待办']);
 
       const landedPages: number[] = [];
       for (const [index, expectedPage] of [2, 3, 4].entries()) {
         const number = index + 1;
         await run(`one('[data-cluster-tab="${number}"]').click()`);
         await wait(
-          `!!one('section[aria-label="簇 ${number} · 检查点"] [data-checkpoint-start-jump]')`,
+          `!!one('section[aria-label="论点 ${number} · 回顾"] [data-checkpoint-start-jump]')`,
         );
         await run(
-          `one('section[aria-label="簇 ${number} · 检查点"] [data-checkpoint-start-jump]').click()`,
+          `one('section[aria-label="论点 ${number} · 回顾"] [data-checkpoint-start-jump]').click()`,
         );
         await wait(`one('form[title*="物理页 ${expectedPage} /"]') !== null`);
         const title = await run<string>(

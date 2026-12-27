@@ -180,6 +180,6 @@ describe('bookshelf loader stale-offline race & HTTP error guards', () => {
 
     expect(offlineDetected).toBe(false);
     expect(offlineReads).toBe(0);
-    expect(errors).toEqual(['Session expired']);
+    expect(errors).toEqual(['请求失败，请稍后重试']);
   });
 });
