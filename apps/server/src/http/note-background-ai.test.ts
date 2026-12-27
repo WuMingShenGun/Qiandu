@@ -802,8 +802,8 @@ it.each([
     if (route === 'low-text')
       db.exec("UPDATE book_pages SET char_count=25 WHERE book_id='ours'");
     if (route === 'scan')
-      db.exec(`INSERT INTO book_pages SELECT book_id,physical_page,'ocr',printed_page,canonical_text,
-    paragraphs_json,0,char_count,width,height,extracted_at FROM book_pages WHERE book_id='ours'`);
+      db.exec(`INSERT INTO book_pages (book_id,physical_page,layer_type,printed_page,canonical_text,paragraphs_json,has_native_text,char_count,width,height,extracted_at)
+    SELECT book_id,physical_page,'ocr',printed_page,canonical_text,paragraphs_json,0,char_count,width,height,extracted_at FROM book_pages WHERE book_id='ours'`);
     if (route === 'missing-pdf')
       db.exec("UPDATE books SET original_pdf_path='books/missing.pdf'");
     if (route === 'visual-failure')

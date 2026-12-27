@@ -17,6 +17,8 @@ function sampleDetail(): BookDetailResponse {
       originalFilename: 'deep-work.pdf',
       fileSizeBytes: 2048,
       originalPdfPath: 'books/book_1.pdf',
+      fileFormat: 'pdf',
+      preferredRenderMode: 'auto',
       pageCount: 200,
       pageOffset: null,
       cropMargins: null,

@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   computeDeterministicChapterId,
+  isBookParseJobType,
   isTerminalJobStatus,
   type AsyncJobType,
   type CapabilityReasonCode,
@@ -88,6 +89,13 @@ export interface ParseQueueHooks {
   }) => void;
 }
 
+interface EpubParseHandlerContext {
+  readonly jobId: string;
+  readonly bookId: string;
+  readonly attempt: number;
+  readonly signal: AbortSignal;
+}
+
 interface ParseJobQueueOptions {
   readonly db: DatabaseSync;
   readonly clock: Clock;
@@ -99,6 +107,7 @@ interface ParseJobQueueOptions {
   readonly ocrEngine?: OcrEngine;
   readonly redactor?: SecretRedactor;
   readonly hooks?: ParseQueueHooks;
+  readonly epubParseHandler?: (ctx: EpubParseHandlerContext) => Promise<void>;
   readonly maxConcurrency?: number;
   readonly gateway?: ModelGatewayService;
   readonly appRoot?: string;
@@ -218,7 +227,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
                 processed_pages, total_pages, attempt, error_code, error_message,
                 created_at, updated_at, started_at, finished_at
          FROM async_jobs
-         WHERE id = ? AND job_type IN ('pdf_parse','ocr')`,
+         WHERE id = ? AND job_type IN ('pdf_parse','epub_parse','ocr')`,
       )
       .get(jobId) as AsyncJobRow | undefined;
   }
@@ -251,7 +260,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
                 processed_pages, total_pages, attempt, error_code, error_message,
                 created_at, updated_at, started_at, finished_at
          FROM async_jobs
-         WHERE book_id = ? AND job_type IN ('pdf_parse','ocr')
+         WHERE book_id = ? AND job_type IN ('pdf_parse','epub_parse','ocr')
          ORDER BY created_at DESC, rowid DESC
          LIMIT 1`,
       )
@@ -1635,6 +1644,19 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
         return;
       }
 
+      if (initialRow.job_type === 'epub_parse') {
+        if (!options.epubParseHandler) {
+          throw new Error('epub_parse handler pending ticket 05');
+        }
+        await options.epubParseHandler({
+          jobId,
+          bookId,
+          attempt: initialRow.attempt,
+          signal: controller.signal,
+        });
+        return;
+      }
+
       const attempt = initialRow.attempt;
       const nowIso = clock.toIsoString();
 
@@ -2025,7 +2047,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
             }
             const canceledAt = clock.toIsoString();
             // OCR jobs only enrich/rebuild the 'ocr' layer and must never overwrite books.import_status.
-            if (current.job_type !== 'ocr') {
+            if (isBookParseJobType(current.job_type)) {
               db.prepare(
                 `UPDATE books
                  SET import_status = CASE WHEN import_status = 'readable' THEN 'readable' ELSE 'parse_canceled' END,
@@ -2062,7 +2084,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
           return null;
         }
         // OCR jobs only enrich/rebuild the 'ocr' layer and must never overwrite books.import_status.
-        if (current.job_type !== 'ocr') {
+        if (isBookParseJobType(current.job_type)) {
           db.prepare(
             `UPDATE books
              SET import_status = CASE WHEN import_status = 'readable' THEN 'readable' ELSE 'parse_failed' END,
@@ -2280,7 +2302,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
           `SELECT id, job_type, status
            FROM async_jobs
            WHERE book_id = ?
-             AND job_type IN ('pdf_parse', 'ocr')
+             AND job_type IN ('pdf_parse', 'epub_parse', 'ocr')
              AND status IN ('queued', 'running', 'retrying')
            LIMIT 1`,
         )
@@ -2373,7 +2395,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     const canceledAt = clock.toIsoString();
     const canceledSummary = withImmediateTransaction(db, () => {
       // OCR jobs only enrich/rebuild the 'ocr' layer and must never overwrite books.import_status.
-      if (row.job_type !== 'ocr') {
+      if (isBookParseJobType(row.job_type)) {
         db.prepare(
           `UPDATE books
            SET import_status = CASE WHEN import_status = 'readable' THEN 'readable' ELSE 'parse_canceled' END,
@@ -2443,7 +2465,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       const nonTerminalRows = db
         .prepare(
           `SELECT id FROM async_jobs
-           WHERE book_id = ? AND job_type IN ('pdf_parse','ocr') AND status IN ('queued', 'running', 'retrying')`,
+           WHERE book_id = ? AND job_type IN ('pdf_parse','epub_parse','ocr') AND status IN ('queued', 'running', 'retrying')`,
         )
         .all(bookId) as unknown as Array<{ readonly id: string }>;
 
@@ -2506,7 +2528,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
            FROM async_jobs
            WHERE book_id = ?
              AND id != ?
-             AND job_type IN ('pdf_parse', 'ocr')
+             AND job_type IN ('pdf_parse', 'epub_parse', 'ocr')
              AND status IN ('queued', 'running', 'retrying')
            LIMIT 1`,
         )
@@ -2540,7 +2562,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
          WHERE id = ?`,
       ).run(completedPages, nowIso, jobId);
 
-      if (row.job_type !== 'ocr') {
+      if (isBookParseJobType(row.job_type)) {
         db.prepare(
           `UPDATE books
            SET import_status = CASE WHEN import_status = 'readable' THEN 'readable' ELSE 'parsing' END,
@@ -2567,7 +2589,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
         `SELECT j.id, j.job_type, j.status, j.book_id
          FROM async_jobs j
          INNER JOIN books b ON b.id = j.book_id
-         WHERE j.job_type IN ('pdf_parse', 'ocr')
+         WHERE j.job_type IN ('pdf_parse', 'epub_parse', 'ocr')
            AND b.deleted_at IS NULL
            AND j.status IN ('queued', 'running', 'retrying')
          ORDER BY j.created_at ASC, j.rowid ASC`,

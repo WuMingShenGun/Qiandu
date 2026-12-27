@@ -25,6 +25,7 @@ import {
   type BookChapterSummary,
   type BookCropMargins,
   type BookDetailResponse,
+  type BookFileFormat,
   type BookImportStatus,
   type BookPageLayer,
   type BookSummary,
@@ -33,6 +34,7 @@ import {
   type CognitiveArchetype,
   type ErrorCategory,
   type ParseJobSummary,
+  type PreferredRenderMode,
   type PrepStrategy,
   type OcrWordBox,
   type PdfParagraph,
@@ -92,6 +94,8 @@ interface BookRow {
   readonly original_filename: string;
   readonly file_size_bytes: number;
   readonly original_pdf_path: string;
+  readonly file_format: BookFileFormat;
+  readonly preferred_render_mode: PreferredRenderMode;
   readonly reading_mode: ReadingMode;
   readonly prep_strategy: PrepStrategy;
   readonly cognitive_archetype: CognitiveArchetype;
@@ -181,6 +185,8 @@ function mapBookRow(row: BookRow): BookSummary {
     originalFilename: row.original_filename,
     fileSizeBytes: row.file_size_bytes,
     originalPdfPath: row.original_pdf_path,
+    fileFormat: row.file_format,
+    preferredRenderMode: row.preferred_render_mode,
     readingMode: row.reading_mode,
     prepStrategy: row.prep_strategy,
     cognitiveArchetype: row.cognitive_archetype,
@@ -466,6 +472,8 @@ export function createBookService(options: BookServiceOptions) {
     }> = [
       { table: 'books', column: 'id' },
       { table: 'book_pages', column: 'book_id' },
+      { table: 'book_page_blocks', column: 'book_id', optional: true },
+      { table: 'book_media_assets', column: 'book_id', optional: true },
       { table: 'book_page_word_boxes', column: 'book_id', optional: true },
       { table: 'book_chapters', column: 'book_id' },
       { table: 'async_jobs', column: 'book_id' },
@@ -688,7 +696,7 @@ export function createBookService(options: BookServiceOptions) {
              AND j.status IN ('failed','canceled')
              AND (json_extract(p.payload_json,'$.textlessRecovery')=1 OR EXISTS (
                SELECT 1 FROM async_jobs previous WHERE previous.book_id=j.book_id
-               AND previous.job_type='pdf_parse' AND previous.status='succeeded' AND previous.id<>j.id
+               AND previous.job_type IN ('pdf_parse','epub_parse') AND previous.status='succeeded' AND previous.id<>j.id
              ))`,
       )
       .get(bookId);

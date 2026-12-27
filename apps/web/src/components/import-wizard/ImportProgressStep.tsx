@@ -1,5 +1,13 @@
 import { RotateCcw, XCircle } from 'lucide-react';
-import type { ParseJobSummary, ParseStage } from '@qiandu/shared';
+import type { AsyncJobType, ParseJobSummary, ParseStage } from '@qiandu/shared';
+
+const JOB_TYPE_LABELS: Readonly<Record<AsyncJobType, string>> = {
+  pdf_parse: '解析 PDF',
+  epub_parse: '解析电子书',
+  ocr: 'OCR 识别',
+  prep: '章节备课',
+  qc: '质量检查',
+};
 
 const STAGE_LABELS: Readonly<Record<ParseStage, string>> = {
   upload: '文件校验与建档',
@@ -40,6 +48,7 @@ export function ImportProgressStep({
         <div>
           <h3 className="text-sm font-medium">正在解析《{bookTitle}》</h3>
           <p className="text-xs text-[var(--qiandu-muted)]">
+            {job ? `${JOB_TYPE_LABELS[job.jobType]} · ` : ''}
             切换页面或重启服务不会丢失已完成页的断点进度，返回本页将自动续接实时进度。
           </p>
         </div>
