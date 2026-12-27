@@ -16,6 +16,7 @@ import {
   type NoteRecord,
   type QuoteAnchor,
 } from '@qiandu/shared';
+import type { useReaderViewportSync } from './useReaderViewportSync.ts';
 import type { BookReadRange } from '../../lib/hash-route.ts';
 import { computeNoteHighlightRects } from './reader-highlight-rects.ts';
 import {
@@ -99,7 +100,7 @@ export function useReaderNoteUrlJump(options: {
   container: RefObject<HTMLDivElement | null>;
   notes: readonly NoteRecord[];
   chapters: readonly BookChapterSummary[];
-  jump: (page: number, userInitiated?: boolean) => void;
+  jump: ReturnType<typeof useReaderViewportSync>['jumpToPhysicalPage'];
   select: (noteId: string) => void;
   message: (text: string) => void;
 }) {
@@ -205,6 +206,14 @@ export function useReaderNoteUrlJump(options: {
       pageLayerType: target.layerType,
     });
     if (relocation.status !== 'anchored') return fallback();
+    if (container.current?.querySelector('[data-reflow-reader]')) {
+      jump(page, false, 0, {
+        ...target,
+        startOffset: relocation.startOffset,
+        endOffset: relocation.endOffset,
+      });
+      return;
+    }
     jump(page, false);
     const overlay = document.createElement('div');
     overlay.dataset.sourcePulse = noteId ?? 'range';

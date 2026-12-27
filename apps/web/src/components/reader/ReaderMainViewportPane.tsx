@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { ChapterQuestionsContext } from './ChapterQuestionsCallout.tsx';
+import { ReaderReflowPane, RenderModeToggle } from './ReaderReflowPane.tsx';
 import { ReaderPdfPages } from './ReaderPdfPages.tsx';
 import { ClusterTrackContext } from './OuterClusterTrack.tsx';
 import { OfflineTextPageView } from './OfflineTextPageView.tsx';
@@ -86,9 +87,12 @@ export function ReaderMainViewportPane({
       onNextPage={() => viewport.jumpToPhysicalPage(currentPage + 1)}
       onJumpByInput={navigation.handleJumpByInput}
       onChangeZoom={viewport.changeZoom}
-      onToggleCrop={cropState.toggleCrop}
+      renderModeToggle={
+        !offlineMode && bookMeta && <RenderModeToggle controller={controller} />
+      }
+      onToggleCrop={controller.reflow ? undefined : cropState.toggleCrop}
       selecting={!!regionTool}
-      onToggleRegion={controller.toggleRegion}
+      onToggleRegion={controller.reflow ? undefined : controller.toggleRegion}
       onSavePageOffset={offlineMode ? undefined : cropState.savePageOffset}
     />
   );
@@ -157,6 +161,8 @@ export function ReaderMainViewportPane({
             onSelectPage={viewport.jumpToPhysicalPage}
             onRetryOnline={readerDocument.retryOnline}
           />
+        ) : controller.reflow ? (
+          <ReaderReflowPane key={bookId} controller={controller} />
         ) : (
           <ClusterTrackContext.Provider value={cluster.tracks}>
             <ChapterQuestionsContext.Provider value={chapterQuestionsValue}>

@@ -1,0 +1,75 @@
+import { useEffect, useMemo, useState } from 'react';
+import type {
+  PageBlocksEntry,
+  GetBookPageBlocksResponse,
+} from '@qiandu/shared';
+import { libraryClient } from '../../lib/library-client.ts';
+
+export function computeReflowBlockWindow(
+  targetPage: number,
+  totalPages: number,
+) {
+  return {
+    fromPage: Math.max(1, targetPage - 1),
+    toPage: Math.min(totalPages, targetPage + 3),
+  };
+}
+
+export function useReflowPageBlocks(
+  bookId: string,
+  targetPage: number,
+  totalPages: number,
+  preloadedPages?: readonly PageBlocksEntry[],
+) {
+  const { fromPage, toPage } = computeReflowBlockWindow(targetPage, totalPages);
+  const key = fromPage + ':' + toPage;
+  const [cache] = useState(() => new Map<string, GetBookPageBlocksResponse>());
+  const [loaded, setLoaded] = useState<GetBookPageBlocksResponse>();
+  const [failed, setFailed] = useState<string>();
+  const [attempt, retry] = useState(0);
+  const requestKey = JSON.stringify([bookId, key, attempt]);
+  useEffect(() => {
+    if (preloadedPages || !bookId || toPage < fromPage) return;
+    const controller = new AbortController();
+    const cached = cache.get(key);
+    const request =
+      cached?.bookId === bookId
+        ? Promise.resolve(cached)
+        : libraryClient.getBookPageBlocks(
+            bookId,
+            fromPage,
+            toPage,
+            controller.signal,
+          );
+    void request
+      .then((result) => {
+        if (controller.signal.aborted || result.bookId !== bookId) return;
+        cache.delete(key);
+        cache.set(key, result);
+        if (cache.size > 8) cache.delete(cache.keys().next().value!);
+        setLoaded(result);
+        setFailed(undefined);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setFailed(requestKey);
+      });
+    return () => controller.abort();
+  }, [bookId, cache, fromPage, key, preloadedPages, requestKey, toPage]);
+  const pages = useMemo(
+    () =>
+      preloadedPages?.filter(
+        (p) => p.physicalPage >= fromPage && p.physicalPage <= toPage,
+      ) ?? (loaded?.bookId === bookId ? loaded.pages : []),
+    [bookId, loaded, fromPage, toPage, preloadedPages],
+  );
+  return {
+    pages,
+    ready:
+      !!preloadedPages ||
+      (loaded?.bookId === bookId &&
+        loaded.fromPage === fromPage &&
+        loaded.toPage === toPage),
+    failed: failed === requestKey,
+    retry: () => retry((n) => n + 1),
+  };
+}

@@ -1,4 +1,12 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { TtsReaderController } from './TtsReaderController.ts';
 import { DEFAULT_READER_ZOOM } from '../../lib/reading-position.ts';
 import {
   useCognitiveSession,
@@ -77,6 +85,12 @@ export function useReaderWorkbenchController({
     setNotes,
     loading,
   } = readerDocument;
+  const reflow =
+    !offlineMode &&
+    (bookMeta?.preferredRenderMode === 'reflow' ||
+      bookMeta?.fileFormat === 'epub');
+  const tts = useMemo(() => new TtsReaderController(), []);
+  useEffect(() => () => tts.dispose(), [tts]);
   const panels = useReaderPanels(offlineMode, refreshNotes, bookId);
   const onOpenReflectiveDialogue = offlineMode
     ? undefined
@@ -140,9 +154,9 @@ export function useReaderWorkbenchController({
     enabled: !loading && !offlineMode && bookMeta?.readingMode === 'cognitive',
     allowed: !!bookMeta?.allowOutboundContent,
   });
-  const jumpRef = useRef<(page: number, userInitiated?: boolean) => void>(
-    () => undefined,
-  );
+  const jumpRef = useRef<
+    ReturnType<typeof useReaderViewportSync>['jumpToPhysicalPage']
+  >(() => undefined);
   const annotations = useReaderWorkbenchNotes({
     bookId,
     refreshNoteAi:
@@ -167,13 +181,12 @@ export function useReaderWorkbenchController({
     requestedNoteId,
     requestedRange,
     inspecting: inspection.inspecting,
-    jumpToPhysicalPage: (page, userInitiated) =>
-      jumpRef.current(page, userInitiated),
+    jumpToPhysicalPage: (...args) => jumpRef.current(...args),
   });
   const { rebindingNoteId, pendingDeleteNote } = annotations;
   const { closeSidebarDirect } = panels;
   const { regionTool, toggleRegion } = usePdfRegionTool(
-    !offlineMode && !rebindingNoteId && !!pdfDocument,
+    !reflow && !offlineMode && !rebindingNoteId && !!pdfDocument,
     annotations.createRegionNote,
   );
   const closeSidebar = useCallback(() => {
@@ -181,6 +194,7 @@ export function useReaderWorkbenchController({
     closeSidebarDirect();
   }, [closeSidebarDirect, pendingDeleteNote, rebindingNoteId]);
   const viewport = useReaderViewportSync({
+    reflow,
     inspection,
     viewportChapterId: session.chapter?.id ?? null,
     sourceRequested: !!(requestedNoteId || requestedRange),
@@ -236,6 +250,8 @@ export function useReaderWorkbenchController({
     setSidebarOpen: panels.setSidebarOpen,
   });
   return {
+    reflow,
+    tts,
     bookId,
     currentPage,
     zoom,
