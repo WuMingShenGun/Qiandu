@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  INTERACTIVE_IDLE_TIMEOUT_RANGE,
   PREP_HARD_TIMEOUT_RANGE,
   PREP_IDLE_TIMEOUT_RANGE,
   REASONING_LEVELS,
@@ -58,11 +59,14 @@ export function parseCognitiveSettings(
         break;
       }
       case 'prepIdleTimeoutSeconds':
-      case 'prepHardTimeoutSeconds': {
+      case 'prepHardTimeoutSeconds':
+      case 'interactiveIdleTimeoutSeconds': {
         const range =
           field === 'prepIdleTimeoutSeconds'
             ? PREP_IDLE_TIMEOUT_RANGE
-            : PREP_HARD_TIMEOUT_RANGE;
+            : field === 'prepHardTimeoutSeconds'
+              ? PREP_HARD_TIMEOUT_RANGE
+              : INTERACTIVE_IDLE_TIMEOUT_RANGE;
         if (
           typeof value !== 'number' ||
           !Number.isInteger(value) ||
@@ -113,6 +117,7 @@ export function createCognitiveSettingsService(db: DatabaseSync, clock: Clock) {
         `SELECT prep_max_parallel AS prepMaxParallel,
       prep_idle_timeout_seconds AS prepIdleTimeoutSeconds,
       prep_hard_timeout_seconds AS prepHardTimeoutSeconds,
+      interactive_idle_timeout_seconds AS interactiveIdleTimeoutSeconds,
       prep_reasoning_level AS prepReasoningLevel,
       allow_answer_paste AS allowAnswerPaste,timezone,
       daily_new AS dailyNew,daily_total AS dailyTotal,per_book_ratio AS perBookRatio,target_retention AS targetRetention,
@@ -128,11 +133,12 @@ export function createCognitiveSettingsService(db: DatabaseSync, clock: Clock) {
     return withImmediateTransaction(db, () => {
       const settings = { ...getCognitiveSettings(), ...patch };
       db.prepare(
-        `UPDATE runtime_settings SET prep_max_parallel=?,prep_idle_timeout_seconds=?,prep_hard_timeout_seconds=?,prep_reasoning_level=?,allow_answer_paste=?,timezone=?,daily_new=?,daily_total=?,per_book_ratio=?,target_retention=?,updated_at=? WHERE id=1`,
+        `UPDATE runtime_settings SET prep_max_parallel=?,prep_idle_timeout_seconds=?,prep_hard_timeout_seconds=?,interactive_idle_timeout_seconds=?,prep_reasoning_level=?,allow_answer_paste=?,timezone=?,daily_new=?,daily_total=?,per_book_ratio=?,target_retention=?,updated_at=? WHERE id=1`,
       ).run(
         settings.prepMaxParallel,
         settings.prepIdleTimeoutSeconds,
         settings.prepHardTimeoutSeconds,
+        settings.interactiveIdleTimeoutSeconds,
         settings.prepReasoningLevel,
         Number(settings.allowAnswerPaste),
         settings.timezone,

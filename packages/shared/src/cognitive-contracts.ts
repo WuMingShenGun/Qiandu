@@ -173,14 +173,17 @@ export interface UpdateTierRoutingDefaultsRequest {
 
 export const DEFAULT_PREP_IDLE_TIMEOUT_SECONDS = 90;
 export const DEFAULT_PREP_HARD_TIMEOUT_SECONDS = 900;
+export const DEFAULT_INTERACTIVE_IDLE_TIMEOUT_SECONDS = 90;
 export const DEFAULT_PREP_REASONING_LEVEL: ReasoningLevel = 'medium';
 export const PREP_IDLE_TIMEOUT_RANGE = { min: 30, max: 600 } as const;
 export const PREP_HARD_TIMEOUT_RANGE = { min: 120, max: 3600 } as const;
+export const INTERACTIVE_IDLE_TIMEOUT_RANGE = { min: 15, max: 600 } as const;
 
 export interface CognitiveRuntimeSettings {
   readonly prepMaxParallel: number;
   readonly prepIdleTimeoutSeconds: number;
   readonly prepHardTimeoutSeconds: number;
+  readonly interactiveIdleTimeoutSeconds: number;
   readonly prepReasoningLevel: ReasoningLevel;
   readonly allowAnswerPaste: boolean;
   readonly timezone: string;

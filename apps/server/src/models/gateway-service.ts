@@ -2,9 +2,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  DEFAULT_INTERACTIVE_IDLE_TIMEOUT_SECONDS,
   DEFAULT_MODEL_CALL_TIMEOUT_MS,
   DEFAULT_TASK_TYPE_MAX_CONCURRENCY,
+  FOREGROUND_TASK_TYPES,
   GATEWAY_TASK_TYPES,
+  INTERACTIVE_IDLE_TIMEOUT_RANGE,
   REASONING_LEVELS,
   USAGE_LOG_STATUSES,
   type Clock,
@@ -31,6 +34,7 @@ import type {
 import {
   createTwoLevelConcurrencyQueue,
   type ConcurrencyQueueSnapshot,
+  type GatewayLane,
   type SemaphorePermit,
 } from './concurrency-queue.ts';
 import { ChatOnlyViolationError, ModelServiceError } from './errors.ts';
@@ -87,6 +91,7 @@ interface ModelGatewayServiceOptions {
 export interface InvokeOptions {
   readonly conversationId?: string;
   readonly subTask?: string;
+  readonly lane?: GatewayLane;
   readonly onSend?: () => void;
   readonly singleAttempt?: boolean;
   readonly researchEnhanced?: boolean;
@@ -774,10 +779,45 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
     );
   }
 
+  function readInteractiveIdleTimeoutMs(): number {
+    try {
+      const row = db
+        .prepare(
+          'SELECT interactive_idle_timeout_seconds FROM runtime_settings WHERE id = 1',
+        )
+        .get() as { interactive_idle_timeout_seconds?: unknown } | undefined;
+      const seconds = row?.interactive_idle_timeout_seconds;
+      if (
+        typeof seconds === 'number' &&
+        Number.isInteger(seconds) &&
+        seconds >= INTERACTIVE_IDLE_TIMEOUT_RANGE.min &&
+        seconds <= INTERACTIVE_IDLE_TIMEOUT_RANGE.max
+      ) {
+        return seconds * 1_000;
+      }
+    } catch {
+      // Pre-v21 schemas fall back to the default foreground idle timeout.
+    }
+    return DEFAULT_INTERACTIVE_IDLE_TIMEOUT_SECONDS * 1_000;
+  }
+
+  function resolveEffectiveLane(
+    taskType: GatewayTaskType,
+    lane?: GatewayLane,
+  ): GatewayLane {
+    if (lane !== undefined) {
+      return lane;
+    }
+    return FOREGROUND_TASK_TYPES.includes(taskType)
+      ? 'interactive'
+      : 'background';
+  }
+
   async function executeCandidateWithRetry(input: {
     readonly conversationId: string;
     readonly onSend?: () => void;
     readonly subTask?: string;
+    readonly lane?: GatewayLane;
     readonly singleAttempt?: boolean;
     readonly candidate: ResolvedModelCandidate;
     readonly request: ReturnType<typeof validateInvokeRequest>;
@@ -830,6 +870,7 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
     try {
       permit = await queue.acquirePermit({
         taskType: request.taskType,
+        lane: input.lane,
         providerId,
         providerLimit: candidate.provider.summary.maxConcurrency,
         signal,
@@ -1204,9 +1245,25 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
       candidates: eligibleCandidates,
     } = resolveSelection(request, invokeOptions?.researchEnhanced);
 
+    const effectiveLane = resolveEffectiveLane(
+      request.taskType,
+      invokeOptions?.lane,
+    );
+    const hasExplicitTimeout =
+      invokeOptions?.timeoutMs !== undefined ||
+      invokeOptions?.idleTimeoutMs !== undefined ||
+      invokeOptions?.hardTimeoutMs !== undefined;
+    const useDefaultInteractiveIdle =
+      !hasExplicitTimeout &&
+      options.defaultTimeoutMs === undefined &&
+      (invokeOptions?.onEvent !== undefined || effectiveLane === 'interactive');
     const timeoutMs = invokeOptions?.timeoutMs ?? defaultTimeoutMs;
-    const idleTimeoutMs = invokeOptions?.idleTimeoutMs;
-    const hardTimeoutMs = invokeOptions?.hardTimeoutMs;
+    const idleTimeoutMs = useDefaultInteractiveIdle
+      ? readInteractiveIdleTimeoutMs()
+      : invokeOptions?.idleTimeoutMs;
+    const hardTimeoutMs = useDefaultInteractiveIdle
+      ? Math.max(idleTimeoutMs! * 6, 600_000)
+      : invokeOptions?.hardTimeoutMs;
     const sharedController = new AbortController();
     const activeCallers = new Set<CoalescedCaller>();
     let primaryCaller: CoalescedCaller | null = null;
@@ -1241,6 +1298,7 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
           const result = await executeCandidateWithRetry({
             conversationId,
             subTask: invokeOptions?.subTask,
+            lane: invokeOptions?.lane,
             singleAttempt: invokeOptions?.singleAttempt,
             onSend: invokeOptions?.onSend,
             candidate,

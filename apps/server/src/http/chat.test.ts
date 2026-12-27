@@ -3525,13 +3525,22 @@ describe('reflective HTTP boundary regressions', () => {
       expectedQuery1,
       expectedQuery2,
     ]);
-    // Verify fast tier used for query generation, standard tier for main chat, tool_call = 0
-    expect(llmPayloads).toHaveLength(2);
-    expect(llmPayloads[0]?.model).toBe('fast-model');
-    expect(llmPayloads[0]).not.toHaveProperty('tools');
-    expect(llmPayloads[1]?.model).toBe('chat-model');
-    expect(llmPayloads[1]).not.toHaveProperty('tools');
-    const queryGenUserText = llmPayloads[0]?.messages.at(-1)?.content ?? '';
+    // Verify fast tier used for query generation and local search rewrite, standard tier for main chat, tool_call = 0
+    const localRewritePayload = llmPayloads.find((item) =>
+      item.messages[0]?.content.includes('local-search-query.v1'),
+    );
+    const webQueryPayload = llmPayloads.find((item) =>
+      item.messages[0]?.content.includes('web-search-query'),
+    );
+    const chatPayload = llmPayloads.find((item) => item.model === 'chat-model');
+    expect(llmPayloads).toHaveLength(3);
+    expect(localRewritePayload?.model).toBe('fast-model');
+    expect(localRewritePayload).not.toHaveProperty('tools');
+    expect(webQueryPayload?.model).toBe('fast-model');
+    expect(webQueryPayload).not.toHaveProperty('tools');
+    expect(chatPayload?.model).toBe('chat-model');
+    expect(chatPayload).not.toHaveProperty('tools');
+    const queryGenUserText = webQueryPayload?.messages.at(-1)?.content ?? '';
     expect(queryGenUserText).toContain('合成体悟书');
     expect(queryGenUserText).toContain('第一章');
     expect(queryGenUserText).toContain('选段中的核心论证');
@@ -3990,12 +3999,14 @@ describe('reflective real ACP chat lifecycle', () => {
     expect(await (await send('原来', 'acp-free')).text()).toContain(
       'event: done',
     );
-    expect(prompts()).toHaveLength(basePrompts + 2);
+    // selection (1) + free-chat local-search-query (1) + free-chat (1)
+    expect(prompts()).toHaveLength(basePrompts + 3);
     expect(cancels()).toHaveLength(0);
     const blocked = await send('CHAT_TOOL_CALL', 'acp-tool');
     expect(await blocked.text()).not.toContain('event: done');
-    expect(prompts()).toHaveLength(basePrompts + 3);
-    expect(cancels()).toHaveLength(1);
+    // + local-search-query (1, canceled by guardrail) + free-chat (1, canceled by guardrail)
+    expect(prompts()).toHaveLength(basePrompts + 5);
+    expect(cancels()).toHaveLength(2);
     expect(
       db
         .prepare(
@@ -4189,4 +4200,176 @@ describe('reflective real ACP chat lifecycle', () => {
         .all(),
     ).toEqual([{ status: 'succeeded' }]);
   });
+
+  it('rewrites homophone typos via local-search-query before free-chat retrieval to produce JumpCard, and silently falls back on >4s timeout', async () => {
+    const { db, request } = await fixture();
+    const now = clock.toIsoString();
+    const targetText =
+      '认知失调是指个体持有相互冲突的信念或行为时产生的心理不适感，通常通过调整态度来解决。';
+    db.prepare(
+      `INSERT INTO book_pages (book_id,physical_page,layer_type,printed_page,canonical_text,paragraphs_json,has_native_text,char_count,height,extracted_at)
+       VALUES ('book',2,'native','2',?,'[]',1,?,850,?)`,
+    ).run(targetText, targetText.length, now);
+    db.prepare('UPDATE book_chapters SET end_physical_page=2 WHERE id=?').run(
+      'chapter',
+    );
+
+    const sseDone = 'data: [DONE]\n\n';
+    let rewriteMode: 'ok' | 'timeout' = 'ok';
+    const rewritePrompts: string[] = [];
+    const llmUpstream = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const payload = JSON.parse(Buffer.concat(chunks).toString()) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      const firstContent = payload.messages[0]?.content ?? '';
+      res.setHeader('content-type', 'text/event-stream');
+      if (firstContent.includes('local-search-query.v1')) {
+        rewritePrompts.push(firstContent);
+        if (rewriteMode === 'timeout') {
+          const timer = setTimeout(() => {
+            if (!res.destroyed && !res.writableEnded) {
+              res.end(
+                `data: ${JSON.stringify({ choices: [{ delta: { content: '{}' } }] })}\n\n${sseDone}`,
+              );
+            }
+          }, 5_000);
+          res.on('close', () => clearTimeout(timer));
+          return;
+        }
+        const json = JSON.stringify({
+          rewrittenQuery: '为什么会出现认知失调及其解决机制',
+          ftsTerms: ['认知失调', '解决'],
+          correctedHomophones: [{ from: '任知师调', to: '认知失调' }],
+        });
+        res.end(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: json } }], usage: { prompt_tokens: 10, completion_tokens: 10 } })}\n\n${sseDone}`,
+        );
+        return;
+      }
+      const hasRetrievedChunk = firstContent.includes('认知失调');
+      const reply = hasRetrievedChunk
+        ? '书中解释了认知失调的成因与缓解方式 [B1]。'
+        : '已收到你的提问。';
+      res.end(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: reply } }], usage: { prompt_tokens: 12, completion_tokens: 8 } })}\n\n${sseDone}`,
+      );
+    });
+    upstreams.push(llmUpstream);
+    await new Promise<void>((resolve) =>
+      llmUpstream.listen(0, '127.0.0.1', resolve),
+    );
+    const llmBaseUrl = `http://127.0.0.1:${(llmUpstream.address() as AddressInfo).port}/v1`;
+
+    expect(
+      (
+        await request('/v1/providers', {
+          id: 'homophone-provider',
+          displayName: 'Homophone Test',
+          defaultProtocol: 'openai-chat',
+          baseUrl: llmBaseUrl,
+          apiKey: 'homophone-test-key-high-entropy-1234567890',
+        })
+      ).status,
+    ).toBe(201);
+    const fastCreated = await request('/v1/models', {
+      providerId: 'homophone-provider',
+      modelId: 'fast-model',
+      tier: 'fast',
+      contextWindow: 32000,
+      maxOutput: 4096,
+      reasoningLevels: ['low'],
+    });
+    expect(fastCreated.status).toBe(201);
+    const fastModelId = (
+      (await fastCreated.json()) as { model: { id: string } }
+    ).model.id;
+    const standardCreated = await request('/v1/models', {
+      providerId: 'homophone-provider',
+      modelId: 'chat-model',
+      tier: 'standard',
+      contextWindow: 32000,
+      maxOutput: 4096,
+      reasoningLevels: ['low'],
+    });
+    expect(standardCreated.status).toBe(201);
+    const standardModelId = (
+      (await standardCreated.json()) as { model: { id: string } }
+    ).model.id;
+    expect(
+      (
+        await request(
+          '/v1/models/routing-defaults',
+          {
+            slots: [
+              { tier: 'fast', catalogModelId: fastModelId },
+              { tier: 'standard', catalogModelId: standardModelId },
+            ],
+          },
+          'PUT',
+        )
+      ).status,
+    ).toBe(200);
+
+    const threadRes = await request('/v1/chat/threads', {
+      kind: 'free_chat',
+      bookId: 'book',
+    });
+    expect(threadRes.status).toBe(201);
+    const thread = ((await threadRes.json()) as { thread: ChatThreadRecord })
+      .thread;
+    db.prepare(
+      `INSERT INTO chat_messages (id,thread_id,role,content,citations_json,jump_cards_json,web_sources_json,model_meta_json,created_at)
+       VALUES ('prev-u',?,'user','上一章讨论了什么核心概念？','[]','[]','[]',NULL,'2026-12-14T11:59:00.000Z'),
+              ('prev-a',?,'assistant','讨论了认知失调。','[]','[]','[]',?,'2026-12-14T11:59:01.000Z')`,
+    ).run(
+      thread.id,
+      thread.id,
+      JSON.stringify({
+        sources: { bookIds: ['book'], noteIds: [], noteBookIds: [] },
+      }),
+    );
+
+    // 1. Homophone rewrite recalls chunk on page 2 (without pinning physicalPage=2) and attaches verified JumpCard.
+    const okRes = await request(`/v1/chat/threads/${thread.id}/messages`, {
+      requestId: 'homophone-ok-1',
+      content: '为什么会出现任知师调，它怎么解决？',
+      scope: 'book',
+    });
+    expect(okRes.status).toBe(200);
+    const okDone = frames(await okRes.text()).at(-1);
+    expect(okDone?.type).toBe('done');
+    expect(rewritePrompts).toHaveLength(1);
+    expect(rewritePrompts[0]).toContain('任知师调');
+    expect(rewritePrompts[0]).toContain('讨论了认知失调');
+    expect(okDone?.message?.jumpCards).toEqual([
+      expect.objectContaining({
+        marker: '[B1]',
+        kind: 'book_chunk',
+        bookId: 'book',
+        physicalPage: 2,
+        excerpt: expect.stringContaining('认知失调'),
+      }),
+    ]);
+
+    // 2. >4s hung local-search-query aborts cleanly at ~4s and free-chat still returns 200.
+    rewriteMode = 'timeout';
+    const started = Date.now();
+    const fallbackRes = await request(
+      `/v1/chat/threads/${thread.id}/messages`,
+      {
+        requestId: 'homophone-timeout-1',
+        content: '任知师调的例子有哪些？',
+        physicalPage: 1,
+        scope: 'book',
+      },
+    );
+    expect(fallbackRes.status).toBe(200);
+    const fallbackDone = frames(await fallbackRes.text()).at(-1);
+    expect(fallbackDone?.type).toBe('done');
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(3_900);
+    expect(elapsed).toBeLessThan(4_900);
+  }, 15_000);
 });
