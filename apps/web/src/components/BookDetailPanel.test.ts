@@ -30,6 +30,8 @@ const book: BookSummary = {
   originalPdfPath: 'example.pdf',
   readingMode: 'cognitive',
   prepStrategy: 'progressive',
+  cognitiveArchetype: 'system_tech',
+  archetypeConfirmed: false,
   subGenre: 'undecided',
   allowOutboundContent: true,
   readingGoal: '回顾第一章',
@@ -63,12 +65,15 @@ const chapter: BookChapterSummary = {
 };
 
 const noop = () => undefined;
-function readyDetail(readingMode: BookSummary['readingMode']) {
+function readyDetail(
+  readingMode: BookSummary['readingMode'],
+  overrides: Partial<BookSummary> = {},
+) {
   return {
     status: 'loaded',
     state: {
       status: 'ready',
-      book: { ...book, readingMode },
+      book: { ...book, readingMode, ...overrides },
       chapters: [chapter],
       capabilities: null,
       offline: false,
@@ -123,6 +128,52 @@ it('shows the cached book with an offline badge and a reading link', () => {
   expect(html).toContain('进入阅读工作台');
   expect(html).not.toContain('打开原版 PDF');
   expect(html).not.toContain('/v1/books/book/pdf');
+});
+
+it('shows cognitive archetype auto-detected or confirmed state only in cognitive mode and disables editing offline', () => {
+  const unconfirmed = renderDetail(
+    readyDetail('cognitive', {
+      cognitiveArchetype: 'system_tech',
+      archetypeConfirmed: false,
+    }),
+  );
+  expect(unconfirmed).toContain('体裁：系统技术（自动识别，点此修改）');
+
+  const confirmed = renderDetail(
+    readyDetail('cognitive', {
+      cognitiveArchetype: 'methodology',
+      archetypeConfirmed: true,
+    }),
+  );
+  expect(confirmed).toContain('体裁：方法实践（点此修改）');
+  expect(confirmed).not.toContain('自动识别');
+
+  const reflective = renderDetail(readyDetail('reflective'));
+  expect(reflective).not.toContain('体裁：');
+  expect(reflective).not.toContain('自动识别');
+
+  const offlineCognitive = renderDetail(
+    {
+      ...readyDetail('cognitive'),
+      state: {
+        status: 'offline',
+        offline: true,
+        book: {
+          id: book.id,
+          title: book.title,
+          readingMode: 'cognitive',
+          cognitiveArchetype: 'argument_history',
+          archetypeConfirmed: true,
+          pageCount: book.pageCount,
+          allowOutboundContent: false,
+          updatedAt: timestamp,
+        },
+      },
+    },
+    true,
+  );
+  expect(offlineCognitive).toContain('体裁：论证历史');
+  expect(offlineCognitive).not.toContain('点此修改');
 });
 
 it('shows the loading state before details are available', () => {

@@ -53,6 +53,7 @@ export {
 } from './contracts.ts';
 
 export {
+  COGNITIVE_ARCHETYPES,
   LIBRARY_API_ROUTES,
   PREP_STRATEGIES,
   READING_MODES,
@@ -85,6 +86,7 @@ export {
   type BooksListResponse,
   type ChapterDetectionMethod,
   type ChapterSource,
+  type CognitiveArchetype,
   type JobResponse,
   type JobStatus,
   type ParseJobSsePayload,

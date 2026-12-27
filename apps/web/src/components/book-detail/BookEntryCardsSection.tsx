@@ -1,6 +1,11 @@
 import { ShieldAlert, ShieldCheck } from 'lucide-react';
-import type { BookSummary, ReadingMode } from '@qiandu/shared';
+import type {
+  BookSummary,
+  CognitiveArchetype,
+  ReadingMode,
+} from '@qiandu/shared';
 import { BookReadingSettings } from './BookReadingSettings.tsx';
+import { CognitiveArchetypeRow } from './CognitiveArchetypeRow.tsx';
 import type { BookDetailState } from './useBookDetailController.ts';
 
 interface BookEntryCardsSectionProps {
@@ -19,7 +24,12 @@ export function BookEntryCardsSection({
 
   return (
     <>
-      <BookDetailFacts book={book} chapterCount={chapterCount} />
+      <BookDetailFacts
+        book={book}
+        chapterCount={chapterCount}
+        offline={state.offline || isOffline}
+        onReadingSettingsChanged={onReadingSettingsChanged}
+      />
       {state.status === 'ready' && !isOffline && (
         <BookReadingSettings
           key={book.id}
@@ -43,16 +53,33 @@ export function BookEntryCardsSection({
 function BookDetailFacts({
   book,
   chapterCount,
+  offline,
+  onReadingSettingsChanged,
 }: {
   readonly book: Pick<
     BookSummary,
-    'readingMode' | 'allowOutboundContent' | 'pageCount'
-  >;
+    'id' | 'readingMode' | 'allowOutboundContent' | 'pageCount'
+  > & {
+    readonly cognitiveArchetype?: CognitiveArchetype;
+    readonly archetypeConfirmed?: boolean;
+  };
   readonly chapterCount: number;
+  readonly offline: boolean;
+  readonly onReadingSettingsChanged: (book: BookSummary) => void;
 }) {
   return (
     <dl className="grid grid-cols-2 gap-3 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-4 text-xs sm:grid-cols-3">
       <ReadingModeCard readingMode={book.readingMode} />
+      {book.readingMode === 'cognitive' && (
+        <CognitiveArchetypeRow
+          key={book.id}
+          bookId={book.id}
+          cognitiveArchetype={book.cognitiveArchetype ?? 'general'}
+          archetypeConfirmed={book.archetypeConfirmed ?? false}
+          offline={offline}
+          onChanged={onReadingSettingsChanged}
+        />
+      )}
       <OutboundAuthorizationCard
         allowOutboundContent={book.allowOutboundContent}
       />

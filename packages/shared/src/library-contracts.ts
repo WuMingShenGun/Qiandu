@@ -6,6 +6,15 @@ export type ReadingMode = (typeof READING_MODES)[number];
 export const PREP_STRATEGIES = ['progressive', 'full_book'] as const;
 export type PrepStrategy = (typeof PREP_STRATEGIES)[number];
 
+export const COGNITIVE_ARCHETYPES = [
+  'system_tech',
+  'argument_history',
+  'methodology',
+  'conceptual_theory',
+  'general',
+] as const;
+export type CognitiveArchetype = (typeof COGNITIVE_ARCHETYPES)[number];
+
 export const REFLECTIVE_SUB_GENRES = [
   'biography',
   'memoir',
@@ -116,6 +125,8 @@ export interface BookSummary {
   readonly originalPdfPath: string;
   readonly readingMode: ReadingMode;
   readonly prepStrategy: PrepStrategy;
+  readonly cognitiveArchetype: CognitiveArchetype;
+  readonly archetypeConfirmed: boolean;
   readonly subGenre: ReflectiveSubGenre;
   readonly allowOutboundContent: boolean;
   readonly readingGoal: string | null;
@@ -211,6 +222,7 @@ export interface UpdateBookMetadataRequest {
   readonly title?: string;
   readonly readingMode?: ReadingMode;
   readonly prepStrategy?: PrepStrategy;
+  readonly cognitiveArchetype?: CognitiveArchetype;
   readonly subGenre?: ReflectiveSubGenre;
   readonly allowOutboundContent?: boolean;
   readonly readingGoal?: string | null;

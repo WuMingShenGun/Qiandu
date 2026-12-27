@@ -5,6 +5,9 @@ export const sourceText = 'Active recall strengthens memory through practice.';
 
 export function prepAnswer(prompt: string, rejectSecond = false) {
   if (prompt.includes('Task chapter-recognize')) return { chapters: [] };
+  if (prompt.includes('Task cognitive-infer-archetype')) {
+    return { cognitiveArchetype: 'general', reason: 'Synthetic test book.' };
+  }
   const physicalPage = Number(prompt.match(/\[Page (\d+)\]/)?.[1]);
   const anchor = { physicalPage, quote: sourceText };
   const fake = { physicalPage, quote: 'A completely fabricated book excerpt.' };
@@ -110,7 +113,7 @@ export function prepAnswer(prompt: string, rejectSecond = false) {
     {
       questionKey: 'check',
       questionType: 'cluster_checkpoint',
-      stem: '怎样改善记忆？',
+      stem: '请从机制与边界说明怎样改善记忆？',
       clusterKey: supplied?.[0]?.clusterKey ?? 'current',
       answerPoints: clusterCoverage.map((objectId) => ({
         objectId,
@@ -126,7 +129,7 @@ export function prepAnswer(prompt: string, rejectSecond = false) {
     questions.push({
       questionKey: 'check2',
       questionType: 'cluster_checkpoint',
-      stem: '怎样改善记忆？',
+      stem: '请从机制与边界说明怎样改善记忆？',
       clusterKey: 'bad',
       answerPoints: cluster.childObjectIds.map((objectId) => ({
         objectId,

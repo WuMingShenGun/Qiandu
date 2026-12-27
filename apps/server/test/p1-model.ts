@@ -212,7 +212,9 @@ export function cognitiveModel() {
                   `check${index}`,
                   'cluster_checkpoint',
                   group.members,
-                  index ? '如何纠正错误？' : '如何巩固记忆？',
+                  index
+                    ? '请从机制与边界说明如何纠正错误？'
+                    : '请从机制与边界说明如何巩固记忆？',
                   index ? last : first,
                   group.clusterKey,
                 ),
