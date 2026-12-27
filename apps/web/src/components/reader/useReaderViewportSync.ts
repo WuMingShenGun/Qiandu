@@ -19,6 +19,7 @@ import {
   readingPositionCache,
 } from '../../lib/reading-position.ts';
 import { resolveReaderEntryPosition } from '../../lib/hash-route.ts';
+import type { useBackJumpOrigin } from './useBackJumpOrigin.ts';
 
 interface PendingScrollRestore {
   readonly physicalPage: number;
@@ -26,6 +27,9 @@ interface PendingScrollRestore {
 }
 
 interface UseReaderViewportSyncOptions {
+  readonly sourceRequested: boolean;
+  readonly viewportChapterId: string | null;
+  readonly inspection: ReturnType<typeof useBackJumpOrigin>;
   readonly reflective: boolean;
   readonly requestedPage?: number | null;
   readonly bookId: string;
@@ -83,6 +87,9 @@ function collectPageLayoutBoxes(container: HTMLElement): PageLayoutBox[] {
 }
 
 export function useReaderViewportSync({
+  inspection: { inspecting, begin, end, remember, hidden },
+  sourceRequested,
+  viewportChapterId,
   reflective,
   requestedPage,
   bookId,
@@ -139,10 +146,17 @@ export function useReaderViewportSync({
   const zoomRef = useRef(zoom);
   const hasBookMetaRef = useRef(hasBookMeta);
   const onPositionRef = useRef(onPosition);
+  const chapterRef = useRef(viewportChapterId);
 
   useLayoutEffect(() => {
     onPositionRef.current = onPosition;
   }, [onPosition]);
+
+  useLayoutEffect(() => {
+    chapterRef.current = viewportChapterId;
+    if (!inspecting && !hidden)
+      remember(currentPage, latestRatioRef.current, viewportChapterId);
+  }, [currentPage, viewportChapterId, remember, inspecting, hidden]);
 
   const reportPosition = useCallback(
     (page: number, ratio: number, scale: number) => {
@@ -157,9 +171,25 @@ export function useReaderViewportSync({
                 container.scrollTop + container.clientHeight,
               )
           : undefined;
+      if (!inspecting && !hidden) {
+        remember(page, ratio, chapterRef.current);
+        positionSaver.schedule(bookId, {
+          physicalPage: page,
+          scrollRatio: ratio,
+          zoom: scale,
+        });
+      }
       onPositionRef.current(page, ratio, scale, measureRanges);
     },
-    [scrollContainerRef, trackRanges],
+    [
+      scrollContainerRef,
+      trackRanges,
+      inspecting,
+      hidden,
+      remember,
+      positionSaver,
+      bookId,
+    ],
   );
 
   useEffect(() => {
@@ -243,11 +273,6 @@ export function useReaderViewportSync({
       return;
     }
     reportPosition(currentPage, latestRatioRef.current, zoom);
-    positionSaver.schedule(bookId, {
-      physicalPage: currentPage,
-      scrollRatio: latestRatioRef.current,
-      zoom,
-    });
   }, [
     bookId,
     viewportSize,
@@ -255,7 +280,6 @@ export function useReaderViewportSync({
     currentPage,
     hasBookMeta,
     reportPosition,
-    positionSaver,
     zoom,
     requestedPage,
     loading,
@@ -313,30 +337,26 @@ export function useReaderViewportSync({
   ]);
 
   const jumpToPhysicalPage = useCallback(
-    (targetPage: number, userInitiated = true) => {
+    (targetPage: number, userInitiated = true, scrollRatio = 0) => {
+      if (userInitiated) end();
       const clamped =
         totalPages > 0
           ? Math.min(totalPages, Math.max(1, targetPage))
           : Math.max(1, targetPage);
       const samePage = clamped === currentPageRef.current;
-      latestRatioRef.current = 0;
+      latestRatioRef.current = scrollRatio;
       currentPageRef.current = clamped;
       setCurrentPage(clamped);
       if (userInitiated && !samePage)
         setNavigationRevision((revision) => revision + 1);
       if (!offlineMode) {
-        pendingRestoreRef.current = { physicalPage: clamped, scrollRatio: 0 };
-        scrollToPagePosition(clamped, 0);
+        pendingRestoreRef.current = { physicalPage: clamped, scrollRatio };
+        scrollToPagePosition(clamped, scrollRatio);
       } else if (scrollContainerRef.current) {
         scrollContainerRef.current.scrollTop = 0;
       }
-      if (hasBookMetaRef.current && samePage) {
-        reportPosition(clamped, 0, zoomRef.current);
-        positionSaver.schedule(bookId, {
-          physicalPage: clamped,
-          scrollRatio: 0,
-          zoom: zoomRef.current,
-        });
+      if (hasBookMetaRef.current && samePage && !inspecting) {
+        reportPosition(clamped, scrollRatio, zoomRef.current);
       }
     },
     [
@@ -346,8 +366,8 @@ export function useReaderViewportSync({
       reportPosition,
       setCurrentPage,
       totalPages,
-      bookId,
-      positionSaver,
+      inspecting,
+      end,
     ],
   );
 
@@ -357,6 +377,8 @@ export function useReaderViewportSync({
       return;
     }
     if (loading || appliedPage.current === requestedPage || !totalPages) return;
+    // A plain page link on entry can also be a chapter selected on the book page.
+    if (sourceRequested) begin();
     const position = resolveReaderEntryPosition(requestedPage, totalPages, {
       physicalPage: currentPageRef.current,
       scrollRatio: latestRatioRef.current,
@@ -364,7 +386,14 @@ export function useReaderViewportSync({
     appliedPage.current = requestedPage;
     if (position.physicalPage === requestedPage)
       jumpToPhysicalPage(position.physicalPage, false);
-  }, [jumpToPhysicalPage, loading, requestedPage, totalPages]);
+  }, [
+    jumpToPhysicalPage,
+    loading,
+    requestedPage,
+    totalPages,
+    sourceRequested,
+    begin,
+  ]);
 
   const changeZoom = useCallback(
     (nextZoom: number) => {
@@ -455,11 +484,6 @@ export function useReaderViewportSync({
               position.scrollRatio,
               zoomRef.current,
             );
-          positionSaver.schedule(bookId, {
-            physicalPage: position.physicalPage,
-            scrollRatio: position.scrollRatio,
-            zoom: zoomRef.current,
-          });
         }
         if (position.physicalPage !== currentPageRef.current) {
           if (userInitiated) setNavigationRevision((revision) => revision + 1);
@@ -525,7 +549,6 @@ export function useReaderViewportSync({
   }, [
     bookId,
     offlineMode,
-    positionSaver,
     reportPosition,
     scrollContainerRef,
     setCurrentPage,

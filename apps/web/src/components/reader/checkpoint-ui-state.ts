@@ -141,6 +141,12 @@ export function checkpointPhase(item: CheckpointItemView) {
     : 'answer';
 }
 
+export function isUnsentCheckpointDraft(item: CheckpointItemView) {
+  return (
+    item.draftAnswerText.trim().length > 0 && checkpointPhase(item) === 'answer'
+  );
+}
+
 export function recoverCheckpoint(
   items: readonly CheckpointItemView[],
   openedEvents: Set<string>,

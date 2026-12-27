@@ -15,7 +15,7 @@ import { CheckpointPanel } from './CheckpointPanel.tsx';
 import { PostReadingPanel } from './PostReadingPanel.tsx';
 import { PreReadingPanel } from './PreReadingPanel.tsx';
 import type { PostController } from './usePostReading.ts';
-import type { useCognitiveSession } from './useCognitiveSession.ts';
+import type { useCompanionLearning } from './useCognitiveSession.ts';
 
 const claim = '主动回忆能巩固记忆。';
 const stem = '如何巩固记忆？';
@@ -310,7 +310,7 @@ function preReadingState(
 function preReadingLearning(
   status: PreReadingStateResponse['preReadingStatus'],
   draft?: { goal?: string; guesses?: Record<string, string> },
-): ReturnType<typeof useCognitiveSession> {
+): ReturnType<typeof useCompanionLearning> {
   return {
     chapter,
     state: preReadingState(status),

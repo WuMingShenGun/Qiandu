@@ -31,6 +31,7 @@ import {
 } from '../shared/model-defaults.ts';
 import {
   checkpointCues,
+  isUnsentCheckpointDraft,
   checkpointDraftsAfter,
   checkpointError,
   type Adjustments,
@@ -207,6 +208,10 @@ export function useChapterCheckpoints({
   const openedEvents = useRef(new Set<string>());
   const [guard] = useState(createGenerationGuard);
   const scopeRef = useRef<Scope | null>(null);
+  const flushDrafts = useCallback(() => {
+    const scope = scopeRef.current;
+    if (scope) for (const entry of scope.pending.values()) entry.save();
+  }, []);
   const activeSubmit = useRef<AbortController | null>(null);
   const manualCancel = useRef(false);
   const threadSwitch = useRef(false);
@@ -360,7 +365,11 @@ export function useChapterCheckpoints({
           busy: null,
           errors: {},
           deferred: [],
-          drafts: {},
+          drafts: Object.fromEntries(
+            list.checkpoints
+              .filter(isUnsentCheckpointDraft)
+              .map((item) => [item.questionId, item.draftAnswerText]),
+          ),
           threadSelection: {},
           focusRequest: null,
           streaming: null,
@@ -374,18 +383,15 @@ export function useChapterCheckpoints({
       }
     }
     void load(chapterId);
-    const flush = () => {
-      for (const entry of scope.pending.values()) entry.save();
-    };
-    window.addEventListener('pagehide', flush);
+    window.addEventListener('pagehide', flushDrafts);
     return () => {
-      window.removeEventListener('pagehide', flush);
-      flush();
+      window.removeEventListener('pagehide', flushDrafts);
+      flushDrafts();
       guard.invalidate();
       controller.abort();
       scopeRef.current = null;
     };
-  }, [bookId, chapterId, canLoadCheckpoints, attempt, guard]);
+  }, [bookId, chapterId, canLoadCheckpoints, attempt, guard, flushDrafts]);
 
   function update(change: (previous: ChapterData) => ChapterData) {
     setLoaded((previous) =>
@@ -1156,6 +1162,7 @@ export function useChapterCheckpoints({
     run,
     edit,
     drafts: data?.drafts,
+    flushDrafts,
     busy: data?.busy,
     streaming: data?.streaming ?? null,
     cancelSubmit,

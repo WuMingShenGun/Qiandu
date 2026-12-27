@@ -14,7 +14,12 @@ import {
   type ReflectiveDialogueContext,
   type SubmitPreReadingRequest,
   type VisiblePageRange,
+  type UpdateReadingProgressRequest,
 } from '@qiandu/shared';
+import { readCompanionFocus } from './reader-sidebar-storage.ts';
+import { isUnsentCheckpointDraft } from './checkpoint-ui-state.ts';
+import { resolveStartupCompanionChapter } from './useCompanionViewportSync.ts';
+import { checkpointClient } from '../../lib/checkpoint-client.ts';
 import { authClient } from '../../lib/auth-client.ts';
 import { cognitiveSessionClient as client } from '../../lib/cognitive-session-client.ts';
 import {
@@ -42,6 +47,38 @@ export interface ZenPdfReaderViewProps {
   ) => void;
 }
 
+// Only a conflicting, newer position can displace an autosaved answer.
+// A checkpoint marked answering may already hold a verdict, so check the text.
+async function hasStartupDraft(
+  progress: ReadingProgressRecord,
+  signal: AbortSignal,
+) {
+  const local = readCompanionFocus(progress.bookId);
+  if (!local) return false;
+  const target = resolveStartupCompanionChapter({
+    local,
+    serverChapterId: progress.currentChapterId,
+    serverUpdatedAt: progress.updatedAt,
+    viewportChapterId: null,
+    hasUnsentDraft: false,
+  });
+  if (target === local.chapterId) return false;
+  const states =
+    progress.chapterStates[local.chapterId]?.checkpointStates ?? {};
+  if (!Object.values(states).includes('answering')) return false;
+  try {
+    const { checkpoints } = await checkpointClient.listChapterCheckpoints(
+      progress.bookId,
+      local.chapterId,
+      signal,
+    );
+    return checkpoints.some(isUnsentCheckpointDraft);
+  } catch {
+    // Preserve the local focus if the draft cannot be verified.
+    return true;
+  }
+}
+
 export function useInitialProgress({
   bookId,
   isOffline,
@@ -49,7 +86,11 @@ export function useInitialProgress({
   onOfflineDetected,
 }: ZenPdfReaderViewProps) {
   const [result, setResult] = useState<
-    | { progress: ReadingProgressRecord; requestedPage: number | null }
+    | {
+        progress: ReadingProgressRecord;
+        requestedPage: number | null;
+        hasUnsentDraft: boolean;
+      }
     | 'offline'
     | 'error'
     | null
@@ -65,10 +106,15 @@ export function useInitialProgress({
     const controller = new AbortController();
     void client
       .getProgress(bookId, controller.signal)
-      .then(({ progress }) => {
+      .then(async ({ progress }) => {
+        const hasUnsentDraft = await hasStartupDraft(
+          progress,
+          controller.signal,
+        );
         if (controller.signal.aborted) return;
         setResult({
           progress,
+          hasUnsentDraft,
           requestedPage: readingPositionStore.takeRequestedPage(bookId),
         });
       })
@@ -96,6 +142,7 @@ export function useInitialProgress({
   return {
     offline,
     progress: restored?.progress ?? null,
+    hasUnsentDraft: restored?.hasUnsentDraft ?? false,
     failed: !offline && result === 'error',
     retry: () => {
       setResult(null);
@@ -129,21 +176,44 @@ interface SessionOptions {
   chapters: readonly BookChapterSummary[];
   currentPage: number;
   online: boolean;
-  cognitive: boolean;
+  inspecting: boolean;
+}
+
+export function shouldWriteProgress({
+  inspecting,
+  field,
+}: {
+  inspecting: boolean;
+  field: keyof UpdateReadingProgressRequest;
+}) {
+  return !inspecting || field === 'zoom';
 }
 
 function useProgressSync(
   bookId: string,
   chapterId: string | null,
   ready: boolean,
+  inspecting: boolean,
+  initialZoom: number | undefined,
 ) {
   const [guard] = useState(createGenerationGuard);
   const flushLatest = useRef<(() => void) | null>(null);
   const lastSubmission = useRef<string | undefined>(undefined);
   const [failed, setFailed] = useState(false);
   const writing = useRef(Promise.resolve());
+  const savedZoom = useRef(initialZoom);
+  const timer = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
-    const flush = () => flushLatest.current?.();
+    if (!inspecting) return;
+    guard.invalidate();
+    window.clearTimeout(timer.current);
+    flushLatest.current = null;
+  }, [guard, inspecting]);
+  useLayoutEffect(() => {
+    const flush = () => {
+      window.clearTimeout(timer.current);
+      flushLatest.current?.();
+    };
     window.addEventListener('pagehide', flush);
     return () => {
       window.removeEventListener('pagehide', flush);
@@ -151,7 +221,6 @@ function useProgressSync(
       guard.invalidate();
     };
   }, [guard]);
-  const timer = useRef<number | undefined>(undefined);
   const schedule = useCallback(
     (
       physicalPage: number,
@@ -167,18 +236,27 @@ function useProgressSync(
         if (!guard.isCurrent(token)) return;
         window.clearTimeout(timer.current);
         if (!measureRanges) flushLatest.current = null;
-        const input = {
-          currentPhysicalPage: physicalPage,
-          currentChapterId: chapterId,
-          scrollRatio,
-          visiblePageRanges: measureRanges?.(),
-          zoom: zoom / 100,
-        };
+        const scale = zoom / 100;
+        const writePosition = shouldWriteProgress({
+          inspecting,
+          field: 'currentPhysicalPage',
+        });
+        if (!writePosition && savedZoom.current === scale) return;
+        const input = writePosition
+          ? {
+              currentPhysicalPage: physicalPage,
+              currentChapterId: chapterId,
+              scrollRatio,
+              visiblePageRanges: measureRanges?.(),
+              zoom: scale,
+            }
+          : { zoom: scale };
         const submission = measureRanges
           ? JSON.stringify([bookId, input])
           : undefined;
         if (submission && lastSubmission.current === submission) return;
         lastSubmission.current = submission;
+        savedZoom.current = scale;
         writing.current = writing.current
           .then(() => client.updateProgress(bookId, input))
           .then(() => {
@@ -187,13 +265,14 @@ function useProgressSync(
           .catch(() => {
             if (lastSubmission.current === submission)
               lastSubmission.current = undefined;
+            if (savedZoom.current === scale) savedZoom.current = undefined;
             if (guard.isCurrent(token)) setFailed(true);
           });
       };
-      flushLatest.current = save;
+      if (!inspecting) flushLatest.current = save;
       timer.current = window.setTimeout(save, 450);
     },
-    [bookId, chapterId, guard, ready],
+    [bookId, chapterId, guard, ready, inspecting],
   );
   return { schedule, failed };
 }
@@ -242,7 +321,7 @@ export function useCognitiveSession({
   chapters,
   currentPage,
   online,
-  cognitive,
+  inspecting,
 }: SessionOptions) {
   const savedChapter =
     progress?.currentPhysicalPage === currentPage &&
@@ -255,7 +334,30 @@ export function useCognitiveSession({
   const chapter = savedChapter || findChapterForPage(currentPage, chapters);
   const chapterId = chapter?.id ?? null;
   const ready = online && progress?.bookId === bookId && chapters.length > 0;
-  const sync = useProgressSync(bookId, chapterId, ready);
+  const sync = useProgressSync(
+    bookId,
+    chapterId,
+    ready,
+    inspecting,
+    progress?.zoom,
+  );
+  return { chapter, sync, ready };
+}
+
+export function useCompanionLearning({
+  bookId,
+  progress,
+  chapters,
+  chapter,
+  sync,
+  enabled,
+  inspecting,
+}: Pick<SessionOptions, 'bookId' | 'progress' | 'chapters' | 'inspecting'> & {
+  chapter: BookChapterSummary | null;
+  sync: ReturnType<typeof useProgressSync>;
+  enabled: boolean;
+}) {
+  const chapterId = chapter?.id ?? null;
   const [guard] = useState(createGenerationGuard);
   const [allowPaste, setAllowPaste] = useState(false);
   const [loaded, setLoaded] = useState<PreReadingStateResponse | null>(null);
@@ -267,7 +369,6 @@ export function useCognitiveSession({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
-  const enabled = ready && cognitive;
   const state =
     enabled && loaded?.bookId === bookId && loaded.chapterId === chapterId
       ? loaded
@@ -362,6 +463,7 @@ export function useCognitiveSession({
     setDismissed(true);
     return run(async (signal) => {
       await ensureSession(signal);
+      if (inspecting) return;
       await client.updateProgress(
         bookId,
         { lastStage: 'pre_reading', currentChapterId: chapterId },
@@ -451,7 +553,9 @@ export function useCognitiveSession({
     });
   }
   const resume =
-    enabled && !dismissed ? resumeBanner(progress, chapters, session) : '';
+    enabled && progress && !dismissed
+      ? resumeBanner(progress, chapters, session)
+      : '';
   return {
     chapter,
     state,

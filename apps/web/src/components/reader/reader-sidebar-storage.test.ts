@@ -7,6 +7,8 @@ import type {
 import {
   formatCompanionView,
   parseCompanionView,
+  readCompanionFocus,
+  writeCompanionFocus,
   readCompanionView,
   readSidebarTab,
   resetSidebarPositionMemoryForTests,
@@ -95,6 +97,66 @@ describe('reader-sidebar-storage', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     resetSidebarPositionMemoryForTests();
+  });
+
+  it.each([
+    '{',
+    '{}',
+    'null',
+    '{"chapterId":"a","subView":"post_reading"}',
+    '{"chapterId":"","updatedAtMs":1,"subView":"pre_reading"}',
+    '{"chapterId":"a","updatedAtMs":1,"subView":"cluster:"}',
+  ])('ignores malformed focus %s', (raw) => {
+    vi.stubGlobal(
+      'localStorage',
+      createMemoryStorage({ 'qiandu:reader-companion-focus:v1:a': raw }),
+    );
+    expect(readCompanionFocus('a')).toBeNull();
+  });
+
+  it.each([
+    undefined,
+    {
+      getItem: () => null,
+      setItem: () => {
+        throw Error('quota');
+      },
+    },
+    {
+      getItem: () => {
+        throw Error('security');
+      },
+      setItem: () => {
+        throw Error('security');
+      },
+    },
+  ])('keeps focus until reset when storage is unavailable (%o)', (storage) => {
+    vi.stubGlobal('localStorage', storage);
+    const focus = { chapterId: 'a', subView: 'post_reading' };
+    writeCompanionFocus('book', focus);
+    expect(readCompanionFocus('book')).toMatchObject(focus);
+    resetSidebarPositionMemoryForTests();
+    expect(readCompanionFocus('book')).toBeNull();
+  });
+
+  it('stores the timestamped book focus separately from chapter views', () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    const focus = { chapterId: 'ch-2', subView: 'cluster:q-1' };
+    writeCompanionView('a', 'ch-1', { kind: 'post_reading' });
+    const before = Date.now();
+    writeCompanionFocus('a', focus);
+    const stored = readCompanionFocus('a');
+    expect(stored).toMatchObject(focus);
+    expect(stored?.updatedAtMs).toBeGreaterThanOrEqual(before);
+    expect(stored?.updatedAtMs).toBeLessThanOrEqual(Date.now());
+    expect(storage.getItem('qiandu:reader-companion-focus:v1:a')).toBe(
+      JSON.stringify(stored),
+    );
+    expect(storage.getItem('qiandu:reader-companion-view:v1:a:ch-1')).toBe(
+      'post_reading',
+    );
+    expect(readCompanionFocus('b')).toBeNull();
   });
 
   it('persists top-level sidebar tab per book and rejects invalid values', () => {
