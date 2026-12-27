@@ -96,11 +96,11 @@ it('gives empty-result examples that pass each prompt validator', () => {
   });
   expect(validateStructure(emptyExample('prep-structure'))).toEqual({
     ok: true,
-    value: { clusters: [], edges: [], questions: [] },
+    value: { clusters: [], edges: [], questions: [], stance: null },
   });
   expect(validateQuestions(emptyExample('prep-questions'))).toEqual({
     ok: true,
-    value: { questions: [], clusters: [], edges: [] },
+    value: { questions: [], stance: null, clusters: [], edges: [] },
   });
 });
 

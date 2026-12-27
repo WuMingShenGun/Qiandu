@@ -1,6 +1,7 @@
 import { MAX_VISIBLE_PAGE_RANGES } from '@qiandu/shared';
 import type {
   CheckpointStatus,
+  PreReadingStanceKey,
   StartLearningSessionRequest,
   SubmitPreReadingRequest,
   UpdateLearningSessionRequest,
@@ -255,14 +256,23 @@ export function parseSubmission(body: Body): SubmitPreReadingRequest {
     'chapterGoal',
     'useBookGoal',
     'requestId',
+    'stance',
     'answers',
     'localDay',
     'tzOffset',
     'sessionId',
   ]);
-  const { action, chapterGoal, useBookGoal, requestId, answers, sessionId } =
-    body;
-  if (action !== 'submit' && action !== 'skip') invalid('action');
+  const {
+    action,
+    chapterGoal,
+    useBookGoal,
+    requestId,
+    stance,
+    answers,
+    sessionId,
+  } = body;
+  if (action !== 'submit' && action !== 'skip' && action !== 'stance')
+    invalid('action');
   if (!validId(requestId)) invalid('requestId');
   if (sessionId !== undefined && !validId(sessionId)) invalid('sessionId');
   validateGoal(chapterGoal);
@@ -278,6 +288,23 @@ export function parseSubmission(body: Body): SubmitPreReadingRequest {
     ...(tzOffset !== undefined && { tzOffset }),
     ...(sessionId !== undefined && { sessionId }),
   };
+  if (stance !== undefined) {
+    if (!object(stance)) invalid('stance');
+    for (const key of Object.keys(stance))
+      if (key !== 'key' && key !== 'reason') invalid('stance');
+    const stanceKey = stance.key;
+    if (stanceKey !== 'A' && stanceKey !== 'B' && stanceKey !== 'C')
+      invalid('stance');
+    if (
+      stance.reason !== undefined &&
+      (typeof stance.reason !== 'string' || stance.reason.length > 500)
+    )
+      invalid('stance');
+    submission.stance = {
+      key: stanceKey as PreReadingStanceKey,
+      ...(stance.reason !== undefined && { reason: stance.reason }),
+    };
+  }
   if (answers !== undefined) {
     if (!Array.isArray(answers)) invalid('answers');
     submission.answers = answers.map((answer: unknown) => {

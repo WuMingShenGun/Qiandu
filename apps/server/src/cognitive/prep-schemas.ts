@@ -79,6 +79,9 @@ class Field {
     for (const choice of choices) if (this.value === choice) return choice;
     throw new InvalidField(this.path, choices.join(' or '));
   }
+  optional<Result>(read: (field: Field) => Result): Result | null {
+    return this.value == null ? null : read(this);
+  }
 }
 
 export type Validator<Result> = (
@@ -169,6 +172,32 @@ function structure(root: Field) {
   };
 }
 
+function stanceField(field: Field) {
+  const questionKey = field.get('questionKey').text();
+  if (!questionKey)
+    throw new InvalidField(field.get('questionKey').path, 'non-empty string');
+  const stem = field.get('stem').text();
+  if (!stem) throw new InvalidField(field.get('stem').path, 'non-empty string');
+  const options = field.get('options').list((option) => {
+    const key = option.get('key').choice('A', 'B', 'C');
+    const label = option.get('label').text();
+    if (!label)
+      throw new InvalidField(option.get('label').path, 'non-empty string');
+    return { key, label };
+  });
+  if (
+    options.length !== 3 ||
+    options[0]!.key !== 'A' ||
+    options[1]!.key !== 'B' ||
+    options[2]!.key !== 'C'
+  )
+    throw new InvalidField(
+      field.get('options').path,
+      'three options with keys A, B, C in order',
+    );
+  return { questionKey, stem, options };
+}
+
 function questions(root: Field) {
   return {
     questions: root.get('questions').list((question) => ({
@@ -192,6 +221,7 @@ function questions(root: Field) {
         .list((id) => id.text()),
       evidenceAnchors: question.get('evidenceAnchors').list(anchor),
     })),
+    stance: root.get('stance').optional(stanceField),
   };
 }
 
@@ -202,6 +232,7 @@ export const validateExtraction = schema(extraction);
 export const validateStructure = schema((root) => ({
   ...structure(root),
   questions: [],
+  stance: null,
 }));
 export const validateQuestions = schema((root) => ({
   ...questions(root),

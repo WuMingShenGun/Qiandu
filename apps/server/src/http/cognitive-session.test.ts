@@ -14,6 +14,7 @@ import {
   type ReadingProgressResponse,
   type PreReadingStateResponse,
 } from '@qiandu/shared';
+import { isReclaimExempt } from '../cognitive/pre-reading-service.ts';
 import { parseProgress } from './cognitive-session-input.ts';
 import { createQianduServer, type QianduServer } from './server.ts';
 
@@ -504,4 +505,218 @@ it('rejects malformed bodies and hides soft-deleted books from direct and nested
     { close: true },
     404,
   );
+});
+
+it('serves pre_reading_map_json, validates stance submissions, keeps stance append-only, and computes reclaimExempt', async () => {
+  // Unprepared chapter ('next') without chapter_prep_states row returns 200 with map: null.
+  const unprepped = await request<PreReadingStateResponse>(
+    buildPreReadingRoute('book', 'next'),
+  );
+  expect(unprepped.map).toBeNull();
+  expect(unprepped.stanceAnswer).toBeNull();
+  expect(unprepped.reclaimExempt).toBe(true);
+
+  const map = {
+    schemaVer: 1,
+    promptVersion: 'prep-questions.v4',
+    generatedAt: '2026-12-26T00:00:00.000Z',
+    questions: [
+      {
+        questionKey: 'pr-1',
+        stem: '为什么费力提取更牢固？',
+        whyItMatters: null,
+        evidenceAnchors: [],
+      },
+      {
+        questionKey: 'pr-2',
+        stem: '什么时候间隔最合适？',
+        whyItMatters: null,
+        evidenceAnchors: [],
+      },
+    ],
+    stance: {
+      questionKey: 'stance-1',
+      stem: '反复重读和主动回想哪个更有效？',
+      options: [
+        { key: 'A', label: '反复重读' },
+        { key: 'B', label: '主动回想' },
+        { key: 'C', label: '暂无直觉' },
+      ],
+    },
+  };
+  db.prepare(
+    `INSERT OR REPLACE INTO chapter_prep_states (chapter_id,book_id,status,pre_reading_map_json,updated_at)
+     VALUES ('chapter','book','ready',?,'2026-12-26T00:00:00.000Z')`,
+  ).run(JSON.stringify(map));
+
+  const initial = await request<PreReadingStateResponse>(chapter);
+  expect(initial.map).toEqual(map);
+  expect(initial.reclaimExempt).toBe(true);
+
+  // Validation errors
+  await request(
+    chapter,
+    'POST',
+    {
+      action: 'stance',
+      requestId: 'bad-key',
+      stance: { key: 'D' },
+    },
+    400,
+  );
+  await request(
+    chapter,
+    'POST',
+    {
+      action: 'stance',
+      requestId: 'too-long',
+      stance: { key: 'A', reason: 'x'.repeat(501) },
+    },
+    400,
+  );
+  await request(
+    chapter,
+    'POST',
+    {
+      action: 'stance',
+      requestId: 'with-answers',
+      stance: { key: 'A' },
+      answers: [{ questionId: 'first', answerText: 'nope' }],
+    },
+    422,
+  );
+
+  // Stance A with reason -> state_write=0, no review_items, reclaimExempt=false
+  const choseA = await request<PreReadingStateResponse>(chapter, 'POST', {
+    action: 'stance',
+    requestId: 'st-1',
+    stance: { key: 'A', reason: '直觉如此' },
+  });
+  expect(choseA.preReadingStatus).toBe('completed');
+  expect(choseA.reclaimExempt).toBe(false);
+  expect(choseA.stanceAnswer).toMatchObject({
+    stanceKey: 'A',
+    reason: '直觉如此',
+  });
+  expect(db.prepare('SELECT count(*) AS n FROM review_items').get()?.n).toBe(0);
+
+  // Same requestId with different stance -> 409
+  await request(
+    chapter,
+    'POST',
+    {
+      action: 'stance',
+      requestId: 'st-1',
+      stance: { key: 'B', reason: '改主意' },
+    },
+    409,
+  );
+
+  // Stance C with no reason -> latest wins, reclaimExempt=true (append-only)
+  const choseC = await request<PreReadingStateResponse>(chapter, 'POST', {
+    action: 'stance',
+    requestId: 'st-2',
+    stance: { key: 'C' },
+  });
+  expect(choseC.stanceAnswer).toMatchObject({ stanceKey: 'C', reason: '' });
+  expect(choseC.reclaimExempt).toBe(true);
+  expect(
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM learning_events WHERE answer_mode='stance_choice' AND state_write=0",
+      )
+      .get()?.n,
+  ).toBe(2);
+
+  // Stance C with reason -> reclaimExempt=false
+  const choseCReason = await request<PreReadingStateResponse>(chapter, 'POST', {
+    action: 'stance',
+    requestId: 'st-3',
+    stance: { key: 'C', reason: '想看证据' },
+  });
+  expect(choseCReason.reclaimExempt).toBe(false);
+
+  // Skip is still allowed after stance_choice (no free_text event yet)
+  const skipped = await request<PreReadingStateResponse>(chapter, 'POST', {
+    action: 'skip',
+    requestId: 'st-skip',
+  });
+  expect(skipped.preReadingStatus).toBe('skipped');
+  expect(skipped.reclaimExempt).toBe(false);
+
+  // Malformed pre_reading_map_json degrades to null without 500
+  db.prepare(
+    `UPDATE chapter_prep_states SET pre_reading_map_json='{broken' WHERE chapter_id='chapter'`,
+  ).run();
+  const broken = await request<PreReadingStateResponse>(chapter);
+  expect(broken.map).toBeNull();
+});
+
+it('evaluates isReclaimExempt across goal, skipped, draft, free_text, and multiple stance events', () => {
+  const ins = db.prepare(
+    `INSERT INTO learning_events (id,book_id,chapter_id,event_type,trigger_reason,object_ids_json,question_snapshot_json,answer_text,answer_mode,state_write,started_at,created_at,local_day,tz_offset)
+     VALUES (?,?,?,'pre_reading','manual','[]','{}',?,?,0,?,?,'2026-12-26',0)`,
+  );
+  // goal / skipped / draft do not require reclaim
+  expect(isReclaimExempt(db, 'book', 'chapter')).toBe(true);
+  ins.run(
+    'e1',
+    'book',
+    'chapter',
+    'goal',
+    'goal',
+    '2026-12-26T00:00:01Z',
+    '2026-12-26T00:00:01Z',
+  );
+  ins.run(
+    'e2',
+    'book',
+    'chapter',
+    '',
+    'skipped',
+    '2026-12-26T00:00:02Z',
+    '2026-12-26T00:00:02Z',
+  );
+  ins.run(
+    'e3',
+    'book',
+    'chapter',
+    'partial',
+    'draft',
+    '2026-12-26T00:00:03Z',
+    '2026-12-26T00:00:03Z',
+  );
+  expect(isReclaimExempt(db, 'book', 'chapter')).toBe(true);
+  // Latest stance wins: A -> C (empty reason) => exempt; then B => not exempt
+  ins.run(
+    'e4',
+    'book',
+    'chapter',
+    JSON.stringify({ stanceKey: 'A', reason: '' }),
+    'stance_choice',
+    '2026-12-26T00:00:04Z',
+    '2026-12-26T00:00:04Z',
+  );
+  expect(isReclaimExempt(db, 'book', 'chapter')).toBe(false);
+  ins.run(
+    'e5',
+    'book',
+    'chapter',
+    JSON.stringify({ stanceKey: 'C', reason: '  ' }),
+    'stance_choice',
+    '2026-12-26T00:00:05Z',
+    '2026-12-26T00:00:05Z',
+  );
+  expect(isReclaimExempt(db, 'book', 'chapter')).toBe(true);
+  // free_text always requires reclaim even after stance C
+  ins.run(
+    'e6',
+    'book',
+    'chapter',
+    'legacy answer',
+    'free_text',
+    '2026-12-26T00:00:06Z',
+    '2026-12-26T00:00:06Z',
+  );
+  expect(isReclaimExempt(db, 'book', 'chapter')).toBe(false);
 });

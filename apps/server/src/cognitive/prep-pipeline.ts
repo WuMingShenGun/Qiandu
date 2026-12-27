@@ -727,7 +727,11 @@ export async function runPipeline(
               validateQuestions,
               { ...context, clusters, existingQuestions },
             );
-            input = { ...structure, questions: questions.questions };
+            input = {
+              ...structure,
+              questions: questions.questions,
+              stance: questions.stance,
+            };
           }
           signal.throwIfAborted();
           if (!structureOnly)
@@ -746,11 +750,11 @@ export async function runPipeline(
             chapterId: chapter.id,
             chapterTitle: chapter.title,
             remainingClusterBudget,
-            review: (questions, retry) =>
+            review: (questions, retry, stance) =>
               invoke(
                 'prep-qc-chapter',
                 validateVerdicts,
-                { questions },
+                { questions, ...(stance ? { stance } : {}) },
                 { retry },
               ),
             repair: (failures) =>

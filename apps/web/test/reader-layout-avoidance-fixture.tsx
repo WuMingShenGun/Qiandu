@@ -260,7 +260,15 @@ async function mountReaderLayoutFixture(): Promise<void> {
       implementationIntention: null,
       draftAnswerText: '',
     },
-    reclaim: { hasPreReadingGuesses: false, guesses: [], draftAnswerText: '' },
+    reclaim: {
+      required: false,
+      autoSkipped: true,
+      stance: null,
+      questions: [],
+      hasPreReadingGuesses: false,
+      guesses: [],
+      draftAnswerText: '',
+    },
     consolidation: {
       verdictCounts: {
         hit: 0,

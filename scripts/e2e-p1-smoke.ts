@@ -213,19 +213,19 @@ await withSmokeServer('browser', async (server, url, resources) => {
   await openCompanion();
   await drawerButton('伴读', '收起阅读侧栏');
   await wait(
-    `has('猜错不计分') && !one('[data-cluster-bracket]') && !one('[data-cluster-edge]')`,
+    `has('只看不答') && !one('[data-cluster-bracket]') && !one('[data-cluster-edge]')`,
   );
   await wait(
-    `!!one('aside[aria-label="阅读侧栏"] textarea[aria-label="预问 1"]')`,
+    `!!one('aside[aria-label="阅读侧栏"] input[aria-label="一句话理由（可选）"]')`,
   );
   const preReadingBaseFontSize = await evaluate<number>(
-    `return parseFloat(getComputedStyle(one('aside[aria-label="阅读侧栏"] textarea[aria-label="预问 1"]')).fontSize)`,
+    `return parseFloat(getComputedStyle(one('aside[aria-label="阅读侧栏"] input[aria-label="一句话理由（可选）"]')).fontSize)`,
   );
   await select(
     'aside[aria-label="阅读侧栏"] [data-sidebar-font-size-action="increase"]',
   );
   await wait(
-    `document.documentElement.dataset.sidebarFontSize === 'lg' && localStorage.getItem('qiandu:sidebar-font-size:v1') === 'lg' && one('aside[aria-label="阅读侧栏"] [data-sidebar-font-size-label]').textContent === '大' && parseFloat(getComputedStyle(one('aside[aria-label="阅读侧栏"] textarea[aria-label="预问 1"]')).fontSize) > ${preReadingBaseFontSize}`,
+    `document.documentElement.dataset.sidebarFontSize === 'lg' && localStorage.getItem('qiandu:sidebar-font-size:v1') === 'lg' && one('aside[aria-label="阅读侧栏"] [data-sidebar-font-size-label]').textContent === '大' && parseFloat(getComputedStyle(one('aside[aria-label="阅读侧栏"] input[aria-label="一句话理由（可选）"]')).fontSize) > ${preReadingBaseFontSize}`,
   );
   await press('笔记', `one('[aria-label="阅读侧栏内容"]')`);
   await wait(
@@ -233,15 +233,16 @@ await withSmokeServer('browser', async (server, url, resources) => {
   );
   await press('伴读', `one('[aria-label="阅读侧栏内容"]')`);
   await wait(
-    `has('猜错不计分') && !has('查看原文依据') && !one('aside[aria-label="阅读侧栏"] figure')`,
+    `has('只看不答') && !has('查看原文依据') && !one('aside[aria-label="阅读侧栏"] figure')`,
   );
   await answer('本章目标', '理解记忆机制');
   await press('保存本章目标');
   const guess = '我猜反复阅读就能记住';
-  await answer('预问 1', guess);
-  await press('提交猜测');
+  await select('aside[aria-label="阅读侧栏"] [role="radio"]');
+  await answer('一句话理由（可选）', guess);
+  await press('记下我的直觉');
   await wait(
-    `has('我的猜测') && !has('查看原文依据') && !one('aside[aria-label="阅读侧栏"] figure')`,
+    `has('我的读前直觉：A') && !has('查看原文依据') && !one('aside[aria-label="阅读侧栏"] figure')`,
   );
   await closeSidebar();
   await select('[aria-label="下一页"]');
@@ -495,7 +496,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
   );
   await press('读前', `one('nav[aria-label="本章伴读阶段"]')`);
   await wait(
-    `has('猜错不计分') && !one('[data-cluster-edge]') && !one('[data-cluster-bracket]')`,
+    `has('只看不答') && !one('[data-cluster-edge]') && !one('[data-cluster-bracket]')`,
   );
   await press('笔记', `one('[aria-label="阅读侧栏内容"]')`);
   await wait(
@@ -681,9 +682,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
   await fill('[placeholder="如果……，我就……"]', intention);
   await press('保存并继续');
   await text(guess);
-  await wait(
-    `has('本章证据') && has('定位原文') && one('aside[aria-label="阅读侧栏"] figure blockquote')?.innerText.includes('Active recall strengthens memory through practice.')`,
-  );
+  await wait(`has('读前直觉 · A') && has('怎样记得更牢？')`);
   await answer('回收读前预问', '把反复阅读改为主动回忆。');
   await press('保存并继续');
   await wait(
