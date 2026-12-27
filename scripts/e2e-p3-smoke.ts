@@ -22,8 +22,8 @@ for (const [width, height] of [
       const upstream = await startLlmUpstreamStub(secret, (prompt) => {
         if (prompt.includes('# Review keyword extraction v1'))
           return { keywords: ['主动', '练习', '反馈'] };
-        const variant = prompt.includes('# Review variant grade v1');
-        if (!variant && !prompt.includes('# Review grade v1'))
+        const variant = prompt.includes('# Review variant grade');
+        if (!variant && !prompt.includes('# Review grade'))
           return model.answer(prompt);
         grades++;
         const input = JSON.parse(
