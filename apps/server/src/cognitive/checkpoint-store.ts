@@ -1,4 +1,5 @@
 import { ACTIVE_CHAPTER_SQL } from './active-chapter-sql.ts';
+import { visibleL1Sql, visibleL2Sql } from './graph-corrections-sql.ts';
 import {
   normalizeAnswerMode,
   type CheckpointHint,
@@ -166,7 +167,7 @@ export function createCheckpointStore(context: SessionContext) {
       FROM questions q JOIN book_chapters ch ON ch.id=q.chapter_id AND ch.book_id=q.book_id AND ${ACTIVE_CHAPTER_SQL}
       LEFT JOIN argument_clusters c ON c.id=q.cluster_id AND c.book_id=q.book_id AND c.chapter_id=q.chapter_id
       WHERE q.book_id=? AND q.chapter_id=? AND q.qc_status='passed' AND q.question_type IN ('cluster_checkpoint','single_checkpoint')
-      AND (q.cluster_id IS NULL OR c.is_orphaned=0) AND (? IS NULL OR q.id=?) ORDER BY q.rowid`,
+      AND (q.cluster_id IS NULL OR (c.is_orphaned=0 AND ${visibleL1Sql('c')})) AND (? IS NULL OR q.id=?) ORDER BY q.rowid`,
       )
       .all(
         bookId,
@@ -180,7 +181,7 @@ export function createCheckpointStore(context: SessionContext) {
       FROM json_each(?) member JOIN knowledge_objects ko ON ko.id=member.value
       JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id AND ${ACTIVE_CHAPTER_SQL}
       LEFT JOIN review_items ri ON ri.knowledge_object_id=ko.id AND ri.book_id=ko.book_id
-      WHERE ko.book_id=? AND ko.is_orphaned=0 ORDER BY member.key`);
+      WHERE ko.book_id=? AND ko.is_orphaned=0 AND ${visibleL2Sql('ko')} ORDER BY member.key`);
     const latest =
       db.prepare(`SELECT * FROM learning_events WHERE book_id=? AND chapter_id=? AND question_id=? AND event_type='checkpoint'
       ORDER BY confirmed_at IS NOT NULL DESC,superseded_by IS NULL DESC,confirmed_at DESC,created_at DESC,rowid DESC LIMIT 1`);

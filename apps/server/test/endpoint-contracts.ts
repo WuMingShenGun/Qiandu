@@ -582,6 +582,24 @@ group('reflective-prep-router.ts', [
 group('cognitive-session-router.ts', [
   ['GET /v1/books/:bookId/graph', 'none', '200 BookGraphResponse', '400 404'],
   [
+    'POST /v1/books/:bookId/graph/corrections',
+    'ApplyGraphCorrectionRequest',
+    '200 ApplyGraphCorrectionResponse',
+    '400 404 409 422',
+  ],
+  [
+    'POST /v1/books/:bookId/graph/corrections/:correctionId/resolve',
+    'ResolveMergeCorrectionRequest',
+    '200 ResolveMergeCorrectionResponse',
+    '400 404 409',
+  ],
+  [
+    'GET /v1/books/:bookId/graph/hidden',
+    'none',
+    '200 HiddenGraphItemsResponse',
+    '400 404',
+  ],
+  [
     'GET /v1/books/:bookId/progress',
     'none',
     '200 ReadingProgressResponse',

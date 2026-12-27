@@ -1,5 +1,6 @@
 import { reviewKeywordSchema } from './checkpoint-schemas.ts';
 import { ACTIVE_CHAPTER_SQL } from './active-chapter-sql.ts';
+import { visibleL1Sql, visibleL2Sql } from './graph-corrections-sql.ts';
 import { createCognitiveAiGate } from './cognitive-ai-gate.ts';
 import { createReviewLedger } from './review-ledger.ts';
 import {
@@ -100,13 +101,14 @@ export function createReviewService(
  FROM knowledge_objects k JOIN books b ON b.id=k.book_id JOIN review_items i ON i.knowledge_object_id=k.id AND i.book_id=k.book_id
  JOIN book_chapters ch ON ch.id=k.chapter_id AND ch.book_id=k.book_id AND ${ACTIVE_CHAPTER_SQL}
  WHERE b.deleted_at IS NULL AND b.reading_mode='cognitive' AND k.is_orphaned=0 AND k.status IN ('judged','scheduled')
+ AND ${visibleL2Sql('k')}
  AND NOT EXISTS(SELECT 1 FROM review_deferrals d WHERE d.object_id=k.id AND d.local_day=?)`,
       )
       .all(localDay) as unknown as Candidate[];
     const byId = new Map(candidates.map((point) => [point.id, point]));
     const clusters: Cluster[] = db
       .prepare(
-        `SELECT ac.id,ac.book_id,ac.importance,ac.child_object_ids_json FROM argument_clusters ac JOIN book_chapters ch ON ch.id=ac.chapter_id AND ch.book_id=ac.book_id AND ${ACTIVE_CHAPTER_SQL} WHERE ac.stale=0 AND ac.is_orphaned=0`,
+        `SELECT ac.id,ac.book_id,ac.importance,ac.child_object_ids_json FROM argument_clusters ac JOIN book_chapters ch ON ch.id=ac.chapter_id AND ch.book_id=ac.book_id AND ${ACTIVE_CHAPTER_SQL} WHERE ac.stale=0 AND ac.is_orphaned=0 AND ${visibleL1Sql('ac')}`,
       )
       .all()
       .map((row) => ({
@@ -220,7 +222,7 @@ export function createReviewService(
  JOIN review_items i ON i.knowledge_object_id=k.id AND i.book_id=k.book_id
  JOIN book_chapters ch ON ch.id=k.chapter_id AND ch.book_id=k.book_id AND ${ACTIVE_CHAPTER_SQL}
  WHERE b.deleted_at IS NULL AND b.reading_mode='cognitive' AND b.allow_outbound_content=1
- AND k.is_orphaned=0 AND k.status IN ('judged','scheduled')`,
+ AND k.is_orphaned=0 AND k.status IN ('judged','scheduled') AND ${visibleL2Sql('k')}`,
       )
       .all() as unknown as Array<{
       objectId: string;
