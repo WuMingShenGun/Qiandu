@@ -73,7 +73,11 @@ async function setup(maxRetries = 0) {
     dataDir: root,
     webDistDir: root,
     gateway: { maxRetries },
-    parseQueueHooks: { onParseFinished: ({ bookId }) => parsed.push(bookId) },
+    parseQueueHooks: {
+      onParseFinished: ({ bookId }) => {
+        parsed.push(bookId);
+      },
+    },
   });
   cleanup.push(() => server.stop());
   let { url } = await server.start();
@@ -2604,6 +2608,10 @@ it('uses the original book language directive and persists English model output'
           '主动回忆有助于巩固记忆。',
           'Active recall strengthens memory.',
         )
+        .replaceAll(
+          '请从机制与边界说明怎样改善记忆？',
+          'How can memory improve?',
+        )
         .replaceAll('怎样改善记忆？', 'How can memory improve?')
         .replaceAll('提取练习', 'Recall practice')
         .replaceAll('主动回忆', 'Active recall')
@@ -3690,7 +3698,7 @@ it('disambiguates duplicate normalized outline entries deterministically on repa
 it('repairs non-textAnswerable questions via HTTP prep, soft-retains borderline rewrites, and drops hard failures', async () => {
   const { model, upload, request, finish, db } = await setup();
   const drawingStem = '请画一张演化流程图并列出五个要素。';
-  const cleanRewrite = '主动回忆如何强化记忆？';
+  const cleanRewrite = '请从机制角度说明主动回忆如何强化记忆？';
   const borderlineRewrite = '请结合练习过程说明主动回忆与记忆巩固的关系。';
   let topic1QcCalls = 0;
   const calls = await model((prompt) => {

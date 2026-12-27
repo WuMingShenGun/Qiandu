@@ -15,6 +15,8 @@ function sampleOnlineBook(id: string, title: string): BookSummary {
     pageCount: 100,
     readingMode: 'cognitive',
     prepStrategy: 'progressive',
+    cognitiveArchetype: 'general',
+    archetypeConfirmed: false,
     subGenre: 'undecided',
     readingGoal: null,
     allowOutboundContent: false,

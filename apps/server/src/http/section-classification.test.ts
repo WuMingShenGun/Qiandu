@@ -421,7 +421,8 @@ it('classifies bookmarked chapters, prepares only own content pages, and runs fa
     .filter(
       (entry) =>
         !entry.prompt.includes('Task section-classify') &&
-        !entry.prompt.includes('Task chapter-recognize'),
+        !entry.prompt.includes('Task chapter-recognize') &&
+        !entry.prompt.includes('Task cognitive-infer-archetype'),
     )
     .map((entry) => entry.prompt);
   for (const title of ['封面', '版权', '目录', '致谢', '索引'])
@@ -640,7 +641,8 @@ it('drops copyright and table-of-contents pages from fallback chunk prep input',
     .filter(
       (entry) =>
         !entry.prompt.includes('Task section-classify') &&
-        !entry.prompt.includes('Task chapter-recognize'),
+        !entry.prompt.includes('Task chapter-recognize') &&
+        !entry.prompt.includes('Task cognitive-infer-archetype'),
     )
     .map((entry) => entry.prompt);
   expect(prepPrompts.length).toBeGreaterThan(0);

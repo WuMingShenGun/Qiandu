@@ -1366,3 +1366,96 @@ it('persists pre_reading_map_json from v4 questions+stance, drops failing stance
   expect(badMap.stance).toBeNull();
   expect(badMap.questions).toHaveLength(1);
 });
+
+it('injects cognitiveArchetype into prep-questions (full, questions_only, repair) and cognitiveArchetype + clusterSizes into prep-qc-chapter alongside stance', async () => {
+  const { db, run } = setupPipeline([sourceText]);
+  db.prepare(
+    `UPDATE books SET cognitive_archetype = 'system_tech' WHERE id = 'book-1'`,
+  ).run();
+  const stance = {
+    questionKey: 'stance-1',
+    stem: 'Before reading, how would you trade off recall effort?',
+    options: [
+      { key: 'A', label: 'Prefer effortless rereading' },
+      { key: 'B', label: 'Prefer active retrieval' },
+      { key: 'C', label: '暂无直觉' },
+    ],
+  };
+  const calls: Call[] = [];
+  let firstQc = true;
+  const gateway = makeGateway((prompt) => {
+    if (prompt.includes('Task prep-questions')) {
+      const answer = prepAnswer(prompt) as {
+        questions: Array<Record<string, unknown>>;
+      };
+      return { ...answer, stance };
+    }
+    if (prompt.includes('Task prep-qc') && firstQc) {
+      firstQc = false;
+      const answer = prepAnswer(prompt) as {
+        verdicts: Array<Record<string, unknown>>;
+      };
+      return {
+        verdicts: answer.verdicts.map((v) =>
+          v.questionKey === 'check'
+            ? {
+                ...v,
+                textAnswerable: false,
+                reason: '缺少作答维度骨架',
+              }
+            : v,
+        ),
+      };
+    }
+    return prepAnswer(prompt);
+  }, calls);
+
+  await run(gateway, 1);
+
+  const parseInput = (prompt: string) =>
+    JSON.parse(
+      prompt.slice(prompt.indexOf('INPUT JSON\n') + 'INPUT JSON\n'.length),
+    ) as Record<string, unknown>;
+
+  const questionCalls = calls.filter((c) =>
+    c.prompt.includes('Task prep-questions'),
+  );
+  // Full call + repair call.
+  expect(questionCalls.length).toBeGreaterThanOrEqual(2);
+  for (const call of questionCalls) {
+    expect(parseInput(call.prompt).cognitiveArchetype).toBe('system_tech');
+  }
+  const repairCall = questionCalls.find((c) =>
+    Boolean(parseInput(c.prompt).repairFailures),
+  );
+  expect(repairCall).toBeDefined();
+  expect(parseInput(repairCall!.prompt).cognitiveArchetype).toBe('system_tech');
+
+  const qcCalls = calls.filter((c) => c.prompt.includes('Task prep-qc'));
+  expect(qcCalls.length).toBeGreaterThanOrEqual(1);
+  const firstQcInput = parseInput(qcCalls[0]!.prompt);
+  expect(firstQcInput.cognitiveArchetype).toBe('system_tech');
+  expect(firstQcInput.stance).toEqual(stance);
+  expect(firstQcInput.clusterSizes).toMatchObject({ current: 3 });
+
+  // Rerun questions_only after archetype changes to 'methodology'.
+  db.prepare(
+    `UPDATE books SET cognitive_archetype = 'methodology' WHERE id = 'book-1'`,
+  ).run();
+  const rerunCalls: Call[] = [];
+  await run(
+    makeGateway((prompt) => prepAnswer(prompt), rerunCalls),
+    1,
+    {
+      jobId: 'job-2',
+      questionsOnly: true,
+    },
+  );
+  const rerunQuestionCall = rerunCalls.find((c) =>
+    c.prompt.includes('Task prep-questions'),
+  );
+  expect(rerunQuestionCall).toBeDefined();
+  expect(parseInput(rerunQuestionCall!.prompt).cognitiveArchetype).toBe(
+    'methodology',
+  );
+});

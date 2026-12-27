@@ -38,6 +38,8 @@ function makeBook(overrides: Partial<BookSummary> = {}): BookSummary {
     originalPdfPath: 'books/book_1/original.pdf',
     readingMode: 'reflective',
     prepStrategy: 'progressive',
+    cognitiveArchetype: 'general',
+    archetypeConfirmed: false,
     subGenre: 'undecided',
     allowOutboundContent: true,
     readingGoal: null,
