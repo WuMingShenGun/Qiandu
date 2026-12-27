@@ -1731,6 +1731,8 @@ it('supplement-regrades with cumulative answer and thread history, then updates 
     { role: 'reader', intent: 'answer', content: '提取会让记忆更牢固。' },
     { role: 'assistant', intent: 'grade_feedback', content: 'Well explained' },
   ]);
+  expect(Array.isArray(promptInput.canonicalTerms)).toBe(true);
+  expect(promptInput.canonicalTerms.length).toBeGreaterThan(0);
   const beforeConfirm = (await list())[0]!;
   const threadBefore = beforeConfirm.threads.find(
     (entry) => entry.id === firstThreadId,
