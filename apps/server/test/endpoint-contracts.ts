@@ -485,6 +485,12 @@ group('library-router.ts', [
     '200 BookPagesResponse',
     '400 404',
   ],
+  [
+    'GET /v1/books/:bookId/page-blocks',
+    'none; query:from,layer,to',
+    '200 GetBookPageBlocksResponse',
+    '400 404',
+  ],
   ['GET /v1/books/:bookId/chapters', 'none', '200 BookChaptersResponse', '404'],
   [
     'POST /v1/books/:bookId/chapters/redetect',

@@ -55,7 +55,13 @@ export type ParseStage = 'upload' | 'parse' | 'chapterize' | 'prep' | 'qc';
 
 export type BookFileFormat = 'pdf' | 'epub';
 
-export type PreferredRenderMode = 'auto' | 'canvas' | 'reflow';
+export const PREFERRED_RENDER_MODES = ['auto', 'canvas', 'reflow'] as const;
+export type PreferredRenderMode = (typeof PREFERRED_RENDER_MODES)[number];
+
+export const PAGE_BLOCKS_LAYER_MODES = ['auto', 'native', 'ocr'] as const;
+export type PageBlocksLayerMode = (typeof PAGE_BLOCKS_LAYER_MODES)[number];
+
+export const MAX_PAGE_BLOCKS_WINDOW_SPAN = 20 as const;
 
 export type AsyncJobType = 'pdf_parse' | 'epub_parse' | 'ocr' | 'prep' | 'qc';
 
@@ -141,6 +147,7 @@ export const LIBRARY_API_ROUTES = {
   booksUpload: '/v1/books/upload',
   booksTrash: '/v1/books/trash',
   booksPurgeExpired: '/v1/books/purge-expired',
+  bookPageBlocks: '/v1/books/:id/page-blocks',
   jobs: '/v1/jobs',
 } as const;
 
@@ -157,6 +164,20 @@ export function buildBookPagesRoute(
   layer: TextLayerType = 'native',
 ): string {
   return `${buildBookRoute(bookId)}/pages?layer=${encodeURIComponent(layer)}`;
+}
+
+export function buildBookPageBlocksRoute(
+  bookId: string,
+  options: {
+    readonly from: number;
+    readonly to: number;
+    readonly layer?: PageBlocksLayerMode;
+  },
+): string {
+  const base = `${buildBookRoute(bookId)}/page-blocks?from=${encodeURIComponent(String(options.from))}&to=${encodeURIComponent(String(options.to))}`;
+  return options.layer !== undefined
+    ? `${base}&layer=${encodeURIComponent(options.layer)}`
+    : base;
 }
 
 export function buildBookChaptersRoute(bookId: string): string {
@@ -314,6 +335,7 @@ export interface UpdateBookMetadataRequest {
   readonly allowOutboundContent?: boolean;
   readonly readingGoal?: string | null;
   readonly pageOffset?: number | null;
+  readonly preferredRenderMode?: PreferredRenderMode;
 }
 
 export interface BookDetailResponse {
@@ -330,6 +352,23 @@ export interface BookPagesResponse {
   readonly bookId: string;
   readonly layerType: TextLayerType;
   readonly pages: readonly BookPageLayer[];
+}
+
+export interface PageBlocksEntry {
+  readonly physicalPage: number;
+  readonly layerType: TextLayerType;
+  readonly hasVisualFigures: boolean;
+  readonly hasStitchedNextPrefix: boolean;
+  readonly skippedHeadEndOffset: number;
+  readonly blocks: readonly SemanticBlock[];
+}
+
+export interface GetBookPageBlocksResponse {
+  readonly bookId: string;
+  readonly totalPages: number;
+  readonly fromPage: number;
+  readonly toPage: number;
+  readonly pages: readonly PageBlocksEntry[];
 }
 
 export interface BookChaptersResponse {

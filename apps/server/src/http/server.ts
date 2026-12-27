@@ -66,6 +66,7 @@ import {
   createBookService,
   type BookService,
 } from '../library/book-service.ts';
+import { rebuildBookPageBlocks } from '../library/pdf-reflow-builder.ts';
 import { createRegionCropService } from '../notes/region-crop-service.ts';
 import type { rasterizePdfPage } from '../ocr/pdf-rasterizer.ts';
 import { createNoteService, type NoteService } from '../notes/note-service.ts';
@@ -1174,6 +1175,18 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         onParseFinished: async (ctx) => {
           try {
             indexFinishedBook(ctx.bookId);
+            try {
+              if (database) {
+                rebuildBookPageBlocks(database.db, ctx.bookId, {
+                  layer: 'native',
+                  updatedAt: clock.toIsoString(),
+                });
+              }
+            } catch (reflowErr) {
+              logger.warn(
+                `重排块构建失败，首次打开重排模式时将按需回填：${reflowErr instanceof Error ? reflowErr.message : String(reflowErr)}`,
+              );
+            }
             if (bookService) {
               try {
                 await bookService.recomputeBookCropMargins(ctx.bookId);
@@ -1196,6 +1209,18 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         onOcrFinished: (ctx) => {
           try {
             indexFinishedBook(ctx.bookId);
+            try {
+              if (database) {
+                rebuildBookPageBlocks(database.db, ctx.bookId, {
+                  layer: ctx.layerType,
+                  updatedAt: clock.toIsoString(),
+                });
+              }
+            } catch (reflowErr) {
+              logger.warn(
+                `OCR 重排块构建失败，首次打开重排模式时将按需回填：${reflowErr instanceof Error ? reflowErr.message : String(reflowErr)}`,
+              );
+            }
             noteService?.relocateBookNotes(ctx.bookId, ctx.layerType);
             prepOrchestrator?.resumeQueued();
           } finally {

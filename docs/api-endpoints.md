@@ -396,6 +396,10 @@ GET /v1/books/:bookId/pages
   Request  none; query:layer
   Success  200 BookPagesResponse
   Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
+GET /v1/books/:bookId/page-blocks
+  Request  none; query:from,layer,to
+  Success  200 GetBookPageBlocksResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
 GET /v1/books/:bookId/chapters
   Request  none
   Success  200 BookChaptersResponse

@@ -15,6 +15,7 @@ import {
   COGNITIVE_ARCHETYPES,
   MAX_PAGE_OFFSET,
   MIN_PAGE_OFFSET,
+  PREFERRED_RENDER_MODES,
   PREP_STRATEGIES,
   READING_MODES,
   REFLECTIVE_SUB_GENRES,
@@ -33,6 +34,8 @@ import {
   type Clock,
   type CognitiveArchetype,
   type ErrorCategory,
+  type GetBookPageBlocksResponse,
+  type PageBlocksLayerMode,
   type ParseJobSummary,
   type PreferredRenderMode,
   type PrepStrategy,
@@ -57,6 +60,7 @@ import type {
   SectionKindSource,
 } from './section-classifier.ts';
 import { computeBookCropMargins } from './pdf-crop-analyzer.ts';
+import { getBookPageBlocksWindow } from './pdf-reflow-builder.ts';
 
 const PDF_MAGIC_BYTES = Buffer.from('%PDF-', 'ascii');
 const ALLOWED_PDF_MIME_TYPES = new Set([
@@ -278,6 +282,13 @@ function isCognitiveArchetype(value: unknown): value is CognitiveArchetype {
   return (
     typeof value === 'string' &&
     (COGNITIVE_ARCHETYPES as readonly string[]).includes(value)
+  );
+}
+
+function isPreferredRenderMode(value: unknown): value is PreferredRenderMode {
+  return (
+    typeof value === 'string' &&
+    (PREFERRED_RENDER_MODES as readonly string[]).includes(value)
   );
 }
 
@@ -1131,6 +1142,19 @@ export function createBookService(options: BookServiceOptions) {
       }
     }
 
+    let nextPreferredRenderMode: PreferredRenderMode =
+      current.preferred_render_mode;
+    if (patch.preferredRenderMode !== undefined) {
+      if (!isPreferredRenderMode(patch.preferredRenderMode)) {
+        throw new LibraryServiceError({
+          statusCode: 400,
+          code: 'VALIDATION_ERROR',
+          message: `Field "preferredRenderMode" must be one of ${PREFERRED_RENDER_MODES.join(', ')}.`,
+        });
+      }
+      nextPreferredRenderMode = patch.preferredRenderMode;
+    }
+
     const updatedAt = clock.toIsoString();
     db.prepare(
       `UPDATE books
@@ -1148,6 +1172,7 @@ export function createBookService(options: BookServiceOptions) {
            allow_outbound_content = ?,
            reading_goal = ?,
            page_offset = ?,
+           preferred_render_mode = ?,
            updated_at = ?
        WHERE id = ?`,
     ).run(
@@ -1163,6 +1188,7 @@ export function createBookService(options: BookServiceOptions) {
       nextAllowOutbound ? 1 : 0,
       nextGoal,
       nextPageOffset,
+      nextPreferredRenderMode,
       updatedAt,
       bookId,
     );
@@ -1357,6 +1383,23 @@ export function createBookService(options: BookServiceOptions) {
     return computed;
   }
 
+  function getBookPageBlocks(
+    bookId: string,
+    query: {
+      readonly from: number;
+      readonly to: number;
+      readonly layer?: PageBlocksLayerMode;
+    },
+  ): GetBookPageBlocksResponse {
+    getActiveBookRow(bookId);
+    return getBookPageBlocksWindow(db, bookId, {
+      from: query.from,
+      to: query.to,
+      layer: query.layer,
+      updatedAt: clock.toIsoString(),
+    });
+  }
+
   return {
     setHooks,
     uploadBook,
@@ -1365,6 +1408,7 @@ export function createBookService(options: BookServiceOptions) {
     getBook,
     getBookDetail,
     getBookPages,
+    getBookPageBlocks,
     getBookChapters,
     getPrepHapters,
     updateBookMetadata,
