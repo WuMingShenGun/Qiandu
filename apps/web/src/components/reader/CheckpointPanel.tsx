@@ -29,8 +29,8 @@ import {
 const nextHint = {
   none: '方向提示',
   direction: '关键词提示',
-  keywords: '半答案（封顶吃力）',
-  half_answer: '全答案（不计状态）',
+  keywords: '看一半提示',
+  half_answer: '直接看答案',
   full_answer: null,
 };
 const link = 'text-[var(--qiandu-accent)] hover:underline disabled:opacity-50';
@@ -130,7 +130,7 @@ export function CheckpointPanel({
   const unavailable = selector.unavailable;
   const hintLabel = nextHint[item.hintLevel];
   const number = items.indexOf(item) + 1;
-  const label = `簇 ${number} · 检查点`;
+  const label = `论点 ${number} · 回顾`;
   const aiDisabled = busy || unavailable;
   const streamingHere =
     streaming?.questionId === questionId &&
@@ -208,12 +208,12 @@ export function CheckpointPanel({
         />
       )}
       {phase === 'unavailable' && (
-        <p>本簇内容已变更或没有可用的知识点，暂时无法作答。</p>
+        <p>本论点内容已变更或没有可用的知识点，暂时无法作答。</p>
       )}
-      {phase === 'skipped' && <p>已跳过 · 未写入掌握状态</p>}
+      {phase === 'skipped' && <p>已跳过 · 这次不计入掌握度</p>}
       {phase === 'rescued' && (
         <>
-          <h4 className="font-semibold text-[var(--qiandu-sage)]">已救援</h4>
+          <h4 className="font-semibold text-[var(--qiandu-sage)]">已看讲解</h4>
           {rescueExplanation && (
             <Hint hint={rescueExplanation} onJump={onJump} />
           )}
@@ -306,7 +306,7 @@ export function CheckpointPanel({
                 ))}
               <CheckpointComposer
                 mode="answer"
-                label="检查点回答"
+                label="回顾回答"
                 value={threadDraft}
                 allowPaste={allowPaste}
                 busy={busy}
@@ -385,7 +385,7 @@ export function CheckpointPanel({
             <Hint key={hint.level} hint={hint} onJump={onJump} />
           ))}
           <AnswerComposer
-            label="检查点回答"
+            label="回顾回答"
             allowPaste={allowPaste}
             disabled={busy}
             value={draftAnswerText}
@@ -434,11 +434,11 @@ export function CheckpointPanel({
       {showClaim && (
         <aside
           data-cluster-claim=""
-          aria-label="本簇核心主张"
+          aria-label="本论点核心主张"
           className="min-w-0 space-y-1 rounded-lg bg-[var(--qiandu-wash)] px-3 py-2"
         >
           <p className="text-xs font-medium text-[var(--qiandu-muted)]">
-            本簇核心主张
+            本论点核心主张
           </p>
           <p className="text-sm text-[var(--qiandu-ink)]">{claim}</p>
         </aside>

@@ -1,0 +1,69 @@
+interface ApiErrorMessageInput {
+  code?: string | null;
+  reason?: string | null;
+  status?: number;
+  rawMessage?: string | null;
+  retryAfterSeconds?: number | null;
+  lockedUntil?: string | null;
+  fallback?: string;
+}
+const messages: Record<string, string> = {
+  INTERNAL_ERROR: '服务暂时出了问题，请稍后重试',
+  NOT_FOUND: '没有找到请求的内容',
+  VALIDATION_ERROR: '提交的信息有误，请检查后重试',
+  UNAUTHORIZED: '请先登录后再继续',
+  FORBIDDEN: '当前账号没有权限执行此操作',
+  RATE_LIMITED: '请求太频繁，请稍后再试',
+  MODEL_UNAVAILABLE: '当前没有可用的 AI 模型',
+  UPSTREAM_ERROR: 'AI 服务暂时不可用，请稍后重试',
+  TASK_FAILED: '任务未能完成，请重试',
+  ANCHOR_RELOCATE_FAILED: '原文出处发生变化，请重新定位',
+  QUALITY_GATE_FAILED: '内容质量检查未通过，请重试',
+  SUBMISSION_CONFLICT: '这项操作正在处理中，请稍后再试',
+  ai_off: '全局 AI 功能已关闭',
+  auth_missing: '请先登录',
+  book_not_authorized: '本书尚未开启原文外发',
+  provider_not_configured: '尚未配置可用的 AI 服务',
+  acp_auth_required: 'AI 服务需要完成登录授权',
+  feature_disabled: '此功能当前未启用',
+  model_unavailable: '当前没有可用的 AI 模型',
+  IDLE_TIMEOUT: '服务响应时间较长，请重试',
+  HARD_TIMEOUT: '任务处理超时，请重试',
+  TIMEOUT: '任务处理超时，请重试',
+  HTTP_400: '请求内容有误',
+  HTTP_401: '登录状态已失效，请重新登录',
+  HTTP_403: '当前账号没有权限执行此操作',
+  HTTP_429: '请求太频繁，请稍后再试',
+  HTTP_5XX: '服务暂时不可用，请稍后重试',
+  INVALID_JSON: '服务返回的数据无法读取',
+  SCHEMA_VALIDATION_FAILED: '服务返回的数据格式有误',
+  ACCOUNT_LOCKED: '账号暂时锁定，请稍后再试',
+  INVALID_CREDENTIALS: '用户名或密码不正确',
+  QUOTA_EXHAUSTED: '今日可用额度已用完',
+  LEASE_EXPIRED: '操作等待时间已过，请重试',
+  QC_REPAIR_FAILED: '内容修复失败，请重试',
+  STRUCTURE_ANCHOR_INVALID: '原文出处无法确认，请重试',
+  PREP_FAILED: '备课失败，可重试',
+  PREP_TIMEOUT: '备课处理超时，可重试',
+  PARSE_FAILED: '文档解析失败，请重试',
+  OCR_FAILED: '文字识别失败，请重试',
+  ACP_QUOTA_EXHAUSTED: 'AI 服务额度已用完',
+  ACP_TOOL_CALL_FORBIDDEN: 'AI 服务拒绝了这项操作',
+  HTTP_TOOL_CALL_FORBIDDEN: 'AI 服务拒绝了这项操作',
+  INVALID_REQUEST: '请求内容有误，请检查后重试',
+  NOT_AUTHORIZED: '当前账号没有权限执行此操作',
+};
+export function formatApiErrorMessage(input: ApiErrorMessageInput): {
+  userMessage: string;
+  rawDetail: string | null;
+} {
+  const key = input.code || input.reason || '';
+  let userMessage = messages[key];
+  if (key === 'RATE_LIMITED' && input.retryAfterSeconds != null)
+    userMessage = '请求太频繁，请等待 ' + input.retryAfterSeconds + ' 秒后再试';
+  if (!userMessage) userMessage = input.fallback ?? '请求失败，请稍后重试';
+  const raw = [input.code, input.reason, input.rawMessage]
+    .filter(Boolean)
+    .join('：');
+  return { userMessage, rawDetail: raw || null };
+}

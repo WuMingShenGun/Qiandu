@@ -24,6 +24,7 @@ import {
 } from '@qiandu/shared';
 import { loadChapterPages } from '../library/chapter-pages.ts';
 import { ModelServiceError } from '../models/errors.ts';
+import { extractCanonicalTerms } from './canonical-terms.ts';
 import { gradeSchema, hintSchema } from './checkpoint-schemas.ts';
 import { createCognitiveAiGate } from './cognitive-ai-gate.ts';
 import type { PreparedCheckpoint } from './checkpoint-store.ts';
@@ -170,21 +171,53 @@ export function learningModel(
     statement,
     anchors,
   }));
+  const objectIdSet = new Set(coverageObjects.map((object) => object.objectId));
+  const clusterClaims: string[] = [];
+  if (objectIdSet.size > 0) {
+    const clusterRows = db
+      .prepare(
+        'SELECT claim, child_object_ids_json AS childObjectIdsJson FROM argument_clusters WHERE book_id = ? AND is_orphaned = 0 ORDER BY cluster_seq, rowid',
+      )
+      .all(bookId) as Array<{ claim: string; childObjectIdsJson: string }>;
+    for (const row of clusterRows) {
+      let childIds: unknown;
+      try {
+        childIds = JSON.parse(row.childObjectIdsJson);
+      } catch {
+        continue;
+      }
+      if (
+        Array.isArray(childIds) &&
+        childIds.some(
+          (id): id is string => typeof id === 'string' && objectIdSet.has(id),
+        )
+      ) {
+        clusterClaims.push(row.claim);
+      }
+    }
+  }
+  const answerPoints =
+    reviewQuestion?.answerPoints ??
+    item?.snapshot.answerPoints ??
+    (mode === 'review'
+      ? coverageObjects.map(({ objectId, statement }) => ({
+          objectId,
+          text: statement,
+        }))
+      : undefined);
+  const canonicalTerms = extractCanonicalTerms({
+    answerPoints: answerPoints?.map((point) => point.text),
+    objectStatements: coverageObjects.map((object) => object.statement),
+    clusterClaims,
+  });
   const hintLevel = item?.view.hintLevel ?? 'none';
   function payloadFor(data: unknown) {
     return {
       questionId: item?.view.questionId,
       stem: reviewQuestion?.stem ?? item?.view.stem,
       coverageObjects,
-      answerPoints:
-        reviewQuestion?.answerPoints ??
-        item?.snapshot.answerPoints ??
-        (mode === 'review'
-          ? coverageObjects.map(({ objectId, statement }) => ({
-              objectId,
-              text: statement,
-            }))
-          : undefined),
+      answerPoints,
+      canonicalTerms,
       qaLanguage: chapter.qaLanguage,
       data,
     };

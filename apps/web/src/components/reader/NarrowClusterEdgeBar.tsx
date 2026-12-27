@@ -26,7 +26,7 @@ export function NarrowClusterEdgeBar({
   if (!segments.length) return null;
   return (
     <nav
-      aria-label="本章论证簇进度"
+      aria-label="本章论点进度"
       className="fixed right-0 top-[12dvh] z-20 h-[76dvh] w-[4px] bg-[var(--qiandu-border)] md:hidden"
     >
       {segments.map((segment) => (
@@ -51,7 +51,7 @@ export function NarrowClusterEdgeBar({
             data-cluster-badge={segment.clusterNumber}
             className="pointer-events-none absolute right-2 top-0 inline-flex -translate-y-1/2 items-center whitespace-nowrap rounded-full border border-[var(--qiandu-accent)] bg-[var(--qiandu-tint)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--qiandu-accent)] shadow-sm"
           >
-            簇 {segment.clusterNumber}
+            论点 {segment.clusterNumber}
           </span>
         </button>
       ))}

@@ -430,6 +430,21 @@ it('recovers full mode, confirms only recall and surfaces explanations, intentio
     db.prepare('SELECT count(*) AS total FROM review_logs').get()?.total,
   ).toBe(4);
   expect(hits.length).toBeGreaterThan(0);
+  for (const heading of [
+    '# Post free recall grade v2',
+    '# Post explain followup v2',
+    '# Post apply scenario v2',
+  ]) {
+    const match = hits.find((prompt) => prompt.includes(heading));
+    expect(match, heading).toBeDefined();
+    const payload = JSON.parse(
+      match!.split('INPUT JSON\n')[1]!.split('\n')[0]!,
+    ) as { canonicalTerms?: string[] };
+    expect(Array.isArray(payload.canonicalTerms), heading).toBe(true);
+    expect(payload.canonicalTerms, heading).toContain('Point one');
+    expect(payload.canonicalTerms, heading).toContain('Point two');
+    expect(payload.canonicalTerms, heading).toContain('Point three');
+  }
 });
 
 it('advances cross-day reps, skips the middle steps in fast mode and handles skipped pre-reading', async () => {

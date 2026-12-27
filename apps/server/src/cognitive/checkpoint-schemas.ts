@@ -1,4 +1,40 @@
+import { extractCanonicalTerms } from './canonical-terms.ts';
 import { anchor, InvalidField, schema } from './prep-schemas.ts';
+
+const MIN_REVIEW_KEYWORDS = 1;
+const MAX_REVIEW_KEYWORDS = 6;
+const MIN_REVIEW_KEYWORD_LENGTH = 2;
+const MAX_REVIEW_KEYWORD_LENGTH = 32;
+const LEAK_COVERAGE_RATIO = 0.8;
+const FALLBACK_REVIEW_KEYWORDS = 3;
+
+function normalizeForLeakCheck(text: string): string {
+  return text.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+}
+
+function isAnswerLeak(term: string, answers: readonly string[]): boolean {
+  const normalizedTerm = normalizeForLeakCheck(term);
+  if (!normalizedTerm) return true;
+  for (const answer of answers) {
+    const normalizedAnswer = normalizeForLeakCheck(answer);
+    if (!normalizedAnswer) continue;
+    if (normalizedTerm === normalizedAnswer) return true;
+    const minLeakLength = Math.ceil(
+      normalizedAnswer.length * LEAK_COVERAGE_RATIO,
+    );
+    if (
+      normalizedTerm.length >= minLeakLength &&
+      normalizedAnswer.includes(normalizedTerm)
+    )
+      return true;
+    if (
+      normalizedAnswer.length >= 2 &&
+      normalizedTerm.includes(normalizedAnswer)
+    )
+      return true;
+  }
+  return false;
+}
 
 export function gradeSchema(ids: readonly string[], recall = false) {
   return schema((root) => {
@@ -41,33 +77,43 @@ export const hintSchema = schema((root) => {
 export function reviewKeywordSchema(answers: string[], context: string[]) {
   return schema((root) => {
     const suggested = root.get('keywords').list((entry) => entry.text());
-    const hints = new Set<string>();
-    const usable = (term: string) =>
-      term.length >= 2 &&
-      term.length <= 24 &&
-      /[\p{L}\p{N}]/u.test(term) &&
-      !answers.includes(term);
-    // Prefer the answer itself. An atomic answer may need clues from its
-    // supporting statement or verified quotation to avoid giving it away.
-    for (const sources of [answers, context]) {
-      for (const term of suggested) {
-        if (usable(term) && sources.some((source) => source.includes(term)))
-          hints.add(term);
-      }
-      if (hints.size >= 2) break;
-      const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
-      for (const source of sources) {
-        for (const { segment, isWordLike } of segmenter.segment(source)) {
-          if (isWordLike && usable(segment)) hints.add(segment);
-        }
-      }
-      if (hints.size >= 2) break;
+    if (
+      suggested.length < MIN_REVIEW_KEYWORDS ||
+      suggested.length > MAX_REVIEW_KEYWORDS
+    )
+      throw new InvalidField('$.keywords', '1 to 6 keyword hints');
+    const seen = new Set<string>();
+    const hints: string[] = [];
+    for (const raw of suggested) {
+      const term = raw.trim();
+      const length = Array.from(term).length;
+      if (
+        length < MIN_REVIEW_KEYWORD_LENGTH ||
+        length > MAX_REVIEW_KEYWORD_LENGTH ||
+        !/[\p{L}\p{N}]/u.test(term)
+      )
+        throw new InvalidField(
+          '$.keywords',
+          'each keyword must be 2 to 32 characters',
+        );
+      if (isAnswerLeak(term, answers)) continue;
+      const key = term.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      hints.push(term);
     }
-    if (hints.size < 2)
+    if (hints.length > 0) return hints;
+    const fallback = extractCanonicalTerms({
+      answerPoints: answers,
+      objectStatements: context,
+    })
+      .filter((term) => !isAnswerLeak(term, answers))
+      .slice(0, FALLBACK_REVIEW_KEYWORDS);
+    if (fallback.length === 0)
       throw new InvalidField(
         '$.keywords',
-        'two distinct grounded keyword hints',
+        'at least one non-leaking keyword hint',
       );
-    return [...hints].slice(0, 4);
+    return fallback;
   });
 }

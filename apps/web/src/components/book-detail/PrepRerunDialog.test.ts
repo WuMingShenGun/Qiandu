@@ -20,7 +20,6 @@ it('exposes stage2_only as the fourth option with independent availability gatin
   expect(stage2Only.displayDescription).toBe(
     '保留已提取的知识点与学习历史，只重新生成论点与回顾题。',
   );
-  expect(stage2Only.displayDescription).not.toContain('簇');
 
   const stage2Disabled = resolvePrepRerunOptions({
     questionsOnlyAvailable: true,

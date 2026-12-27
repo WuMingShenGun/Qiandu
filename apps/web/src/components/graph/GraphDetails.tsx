@@ -138,7 +138,7 @@ export function GraphDetails({
     >
       {onClose ? (
         <div className="graph-details-header">
-          <h2>{cluster ? '论证簇' : '知识对象'}</h2>
+          <h2>{cluster ? '论点' : '知识点'}</h2>
           <button
             type="button"
             className="graph-details-close"
@@ -149,7 +149,7 @@ export function GraphDetails({
           </button>
         </div>
       ) : (
-        <h2>{cluster ? '论证簇' : '知识对象'}</h2>
+        <h2>{cluster ? '论点' : '知识点'}</h2>
       )}
       <h3>{cluster?.claim ?? object?.statement}</h3>
       {cluster && clusterHasVisibleChildren && (
@@ -159,7 +159,7 @@ export function GraphDetails({
           aria-expanded={expanded}
           onClick={() => onExpand(cluster.id)}
         >
-          {expanded ? '收起知识对象' : '展开知识对象'}
+          {expanded ? '收起知识点' : '展开知识点'}
         </button>
       )}
       {object && (
@@ -189,7 +189,7 @@ export function GraphDetails({
               </ul>
             </>
           ) : (
-            <p>孤立知识点（未归入任何论证簇）</p>
+            <p>孤立知识点（未归入任何论点）</p>
           )}
         </>
       )}
@@ -200,8 +200,10 @@ export function GraphDetails({
             : object.masteryScore === null
               ? '未评估'
               : `掌握度 ${object.masteryScore} 分`}
-          {object.waitingForAdmission ? ' · 待入队' : ''}
-          {object.status === 'paused_quota' ? ' · 超额暂停' : ''}
+          {object.waitingForAdmission ? ' · 等待排入复习' : ''}
+          {object.status === 'paused_quota'
+            ? ' · 超出本书复习上限，暂缓排入'
+            : ''}
           {object.dueAt ? ` · 到期 ${object.dueAt.slice(0, 10)}` : ''}
         </p>
       )}
@@ -223,15 +225,15 @@ export function GraphDetails({
       {limits.size ? (
         [...limits].map((text) => <p key={text}>{text}</p>)
       ) : (
-        <p>原文锚点中暂无明确的限定条件</p>
+        <p>原文出处中暂无明确的限定条件</p>
       )}
-      <h4>原文锚点</h4>
+      <h4>原文出处</h4>
       {displayNode.anchors.length ? (
         displayNode.anchors.map((anchor, index) => (
           <CitationBlock key={index} anchor={anchor} onJumpToAnchor={jump} />
         ))
       ) : (
-        <p>暂无原文锚点</p>
+        <p>暂无原文出处</p>
       )}
       {error && <p role="alert">{error}</p>}
       {object && graph.mode === 'cognitive' && (

@@ -79,16 +79,16 @@ it.skipIf(!hasBrowser())(
       const bodyText = () => run<string>('return document.body.innerText;');
 
       await wait(
-        `one('textarea[aria-label="检查点回答"]')?.value === '初始草稿' && all('select[aria-label="判定模型"] option').some((node) => node.value === 'model-1')`,
+        `one('textarea[aria-label="回顾回答"]')?.value === '初始草稿' && all('select[aria-label="判定模型"] option').some((node) => node.value === 'model-1')`,
       );
       await run(`
-        const area = one('textarea[aria-label="检查点回答"]');
+        const area = one('textarea[aria-label="回顾回答"]');
         const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
         setter.call(area, '我的回答');
         area.dispatchEvent(new Event('input', { bubbles: true }));
       `);
       await wait(
-        `one('textarea[aria-label="检查点回答"]')?.value === '我的回答'`,
+        `one('textarea[aria-label="回顾回答"]')?.value === '我的回答'`,
       );
 
       // Live streaming exposes expanded thought, Markdown feedback, status and stop control.
@@ -148,7 +148,7 @@ it.skipIf(!hasBrowser())(
         disabled: boolean;
         pending: unknown;
       }>(`
-        const area = one('textarea[aria-label="检查点回答"]');
+        const area = one('textarea[aria-label="回顾回答"]');
         return {
           answer: area.value,
           disabled: area.disabled,
@@ -176,7 +176,7 @@ it.skipIf(!hasBrowser())(
       );
       expect(
         await run<string>(
-          `return one('textarea[aria-label="检查点回答"]').value;`,
+          `return one('textarea[aria-label="回顾回答"]').value;`,
         ),
       ).toBe('我的回答');
       expect(
@@ -201,11 +201,11 @@ it.skipIf(!hasBrowser())(
         window.harness.submits[2].close();
       `);
       await wait(
-        `!one('[data-checkpoint-streaming]') && document.body.innerText.includes('模型服务暂时不可用，请稍后重试。')`,
+        `!one('[data-checkpoint-streaming]') && document.body.innerText.includes('AI 服务暂时不可用，请稍后重试')`,
       );
       expect(
         await run<string>(
-          `return one('textarea[aria-label="检查点回答"]').value;`,
+          `return one('textarea[aria-label="回顾回答"]').value;`,
         ),
       ).toBe('我的回答');
 

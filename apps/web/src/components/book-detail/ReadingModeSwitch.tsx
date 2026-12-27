@@ -84,7 +84,7 @@ export function ReadingModeSwitch({
             切换为{toReflective ? '阅读体悟' : '认知理解'}？
           </Dialog.Title>
           <Dialog.Description className="leading-relaxed">
-            两套记录都会保留，互不删除。学习记录和 FSRS
+            两套记录都会保留，互不删除。学习记录和 复习安排
             复习进度保留，体悟笔记、体悟卡与对话记录也会保留。
             {toReflective
               ? '将取消认知备课，不会回溯处理旧批注。'

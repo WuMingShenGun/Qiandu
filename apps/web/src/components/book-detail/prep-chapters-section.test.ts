@@ -189,7 +189,7 @@ it('renders prepEnabled checkboxes with aria-labels and labels unchecked chapter
   expect(html).toContain('data-prep-enabled="true"');
   expect(html).toContain('data-prep-enabled="false"');
   expect(html).toContain('未纳入备课');
-  expect(html).not.toContain('论证簇');
+  expect(html).not.toContain('论点');
 
   const disabledHtml = renderToStaticMarkup(
     createElement(PrepChapterListSection, {
