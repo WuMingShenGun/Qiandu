@@ -24,6 +24,7 @@ interface BlockProps {
   block: SemanticBlock;
   layer: TextLayerType;
   resolveAssetUrl?: (key: string) => string | null;
+  activeTtsSentenceId?: string | null;
   onSentenceUp?: (event: PointerEvent<HTMLSpanElement>) => boolean;
   onSentenceDoubleTap?: (
     block: SemanticBlock,
@@ -45,6 +46,7 @@ function renderRun(
     resolveFootnoteText,
     marks = [],
     onSelectNote,
+    activeTtsSentenceId,
   }: BlockProps,
   { text, pieces, sentences = [] }: TextRun,
   itemIndex?: number,
@@ -146,6 +148,10 @@ function renderRun(
       ),
     );
     if (inSentence && end === sentence.renderedEnd) {
+      const isTtsActive =
+        activeTtsSentenceId !== undefined &&
+        activeTtsSentenceId !== null &&
+        sentence.sentenceId === activeTtsSentenceId;
       content.push(
         <span
           key={sentence.sentenceId}
@@ -153,6 +159,12 @@ function renderRun(
           data-physical-page={sentence.physicalPage}
           data-rendered-start={sentence.renderedStart}
           data-rendered-end={sentence.renderedEnd}
+          data-tts-active={isTtsActive ? 'true' : undefined}
+          className={
+            isTtsActive
+              ? 'rounded-sm bg-[var(--qiandu-accent)]/15 ring-1 ring-[var(--qiandu-accent)]/40'
+              : undefined
+          }
           style={{ touchAction: 'manipulation' }}
           onPointerUp={
             onSentenceUp

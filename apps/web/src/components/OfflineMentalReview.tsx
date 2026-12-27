@@ -11,18 +11,28 @@ import { MentalFlashReviewCard } from './MentalFlashReviewCard.tsx';
 
 export function OfflineMentalReview() {
   const [items, setItems] = useState<readonly ReviewOfflineSnapshotItem[]>([]);
+  const [stage, setStage] = useState<'recall' | 'rating'>('recall');
   const [rating, setRating] = useState<ReviewRating['finalRating']>('good');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
-    void offlineCache.getReviewSnapshot().then((saved) => {
-      if (!saved) return;
-      setItems(
-        saved.snapshot.items.filter(
-          (item) => !saved.completedObjectIds.includes(item.objectId),
-        ),
-      );
-    });
+    let active = true;
+    void offlineCache
+      .getReviewSnapshot()
+      .then((saved) => {
+        if (!active || !saved) return;
+        setItems(
+          saved.snapshot.items.filter(
+            (item) => !saved.completedObjectIds.includes(item.objectId),
+          ),
+        );
+      })
+      .catch(() => {
+        if (active) setError('离线复习快照加载失败，请重试。');
+      });
+    return () => {
+      active = false;
+    };
   }, []);
   const item = items[0];
   const current: ReviewQuestion | null = item
@@ -80,6 +90,7 @@ export function OfflineMentalReview() {
       });
       setError('');
       setRating('good');
+      setStage('recall');
       setItems((previous) => previous.slice(1));
     } catch {
       setError('离线进度保存失败，请重试。');
@@ -95,14 +106,16 @@ export function OfflineMentalReview() {
       {current ? (
         <MentalFlashReviewCard
           current={current}
-          stage="rating"
+          stage={stage}
           ratings={[selected]}
           results={[]}
           busy={busy}
           mentalMode
           offlineMode
           onModeChange={() => undefined}
-          onReveal={async () => undefined}
+          onReveal={async () => {
+            setStage('rating');
+          }}
           onChooseRating={(_choice, value) => setRating(value)}
           onShowResults={() => void saveRating()}
           onFinish={() => undefined}

@@ -52,6 +52,26 @@ export function DevicePairingModal({
   const [error, setError] = useState<string | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(60);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [wasOpen, setWasOpen] = useState(open);
+
+  // Reset stale error / token when dialog re-opens (false -> true).
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setError(null);
+      setPairToken(initialPairToken);
+      setRefreshTick(0);
+      setSecondsLeft(60);
+      setLoading(!initialStatus);
+    }
+  }
+
+  const handleSelectTrack = useCallback((nextTrack: PairingTlsMode) => {
+    setTrack(nextTrack);
+    setPairToken(null);
+    setError(null);
+    setRefreshTick((t) => t + 1);
+  }, []);
 
   const selectedOrigin = resolveOriginForTrack(status, track);
   const hasLan =
@@ -63,6 +83,7 @@ export function DevicePairingModal({
     typeof window !== 'undefined' ? window.isSecureContext : false;
 
   const triggerRefresh = useCallback(() => {
+    setError(null);
     setLoading(true);
     setRefreshTick((t) => t + 1);
   }, []);
@@ -124,7 +145,7 @@ export function DevicePairingModal({
   }, [open, selectedOrigin, track, refreshTick, initialPairToken]);
 
   useEffect(() => {
-    if (!open || !pairToken || !selectedOrigin) return;
+    if (!open || !pairToken || !selectedOrigin || error !== null) return;
     const id = window.setInterval(() => {
       const left = Math.max(
         0,
@@ -134,7 +155,7 @@ export function DevicePairingModal({
       if (left <= 3 && !loading) triggerRefresh();
     }, 1000);
     return () => window.clearInterval(id);
-  }, [open, pairToken, selectedOrigin, loading, triggerRefresh]);
+  }, [open, pairToken, selectedOrigin, loading, error, triggerRefresh]);
 
   if (!open) return null;
   const certBase = status?.lanHttpOrigins[0] ?? '';
@@ -180,7 +201,7 @@ export function DevicePairingModal({
             <button
               key={m}
               type="button"
-              onClick={() => setTrack(m)}
+              onClick={() => handleSelectTrack(m)}
               className={`rounded-lg px-3 py-1.5 text-xs font-medium ${track === m ? 'bg-[var(--qiandu-accent)] text-[var(--qiandu-contrast)]' : 'border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] text-[var(--qiandu-muted)]'}`}
             >
               {TRACK_LABELS[m]}
@@ -199,10 +220,21 @@ export function DevicePairingModal({
         {error && (
           <div
             role="alert"
-            className="mb-3 flex items-center gap-2 rounded-xl border border-[var(--qiandu-warn-border)] bg-[var(--qiandu-warn-bg)] p-3 text-xs text-[var(--qiandu-warn-text)]"
+            className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-[var(--qiandu-warn-border)] bg-[var(--qiandu-warn-bg)] p-3 text-xs text-[var(--qiandu-warn-text)]"
           >
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{error}</span>
+            <span className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{error}</span>
+            </span>
+            {selectedOrigin && (
+              <button
+                type="button"
+                onClick={triggerRefresh}
+                className="shrink-0 rounded-md border border-[var(--qiandu-warn-border)] px-2 py-0.5 font-medium hover:bg-black/5"
+              >
+                重试
+              </button>
+            )}
           </div>
         )}
 
@@ -240,7 +272,9 @@ export function DevicePairingModal({
           )}
           <p className="flex items-center gap-1 pt-1 text-[11px] text-[var(--qiandu-muted)]">
             <CheckCircle2 className="h-3.5 w-3.5" />
-            安全上下文：{secureOk ? 'HTTPS 安全' : '非 HTTPS'}
+            {secureOk
+              ? '安全上下文已就绪（HTTPS / 本地回环）'
+              : '安全上下文：非 HTTPS'}
           </p>
         </section>
       </div>

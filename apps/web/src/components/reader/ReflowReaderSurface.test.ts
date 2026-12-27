@@ -154,3 +154,18 @@ it('renders EPUB figure images and footnote popover buttons at exact renderedOff
   expect(html).toContain('<figcaption');
   expect(html).not.toContain('dangerouslySetInnerHTML');
 });
+
+it('highlights the active TTS sentence span when activeTtsSentenceId is provided', () => {
+  const html = renderToStaticMarkup(
+    createElement(ReflowReaderSurface, {
+      pages,
+      activeTtsSentenceId: 'sentence-10',
+    }),
+  );
+  expect(html).toContain('data-sentence-id="sentence-10"');
+  expect(html).toContain('data-tts-active="true"');
+  expect(html).toContain('bg-[var(--qiandu-accent)]/15');
+  expect(html).not.toContain(
+    'data-sentence-id="sentence-11" data-physical-page="11" data-rendered-start="4" data-rendered-end="35" data-tts-active="true"',
+  );
+});

@@ -632,12 +632,13 @@ export function createOfflineSyncService(
     item: OfflineCreateNoteAction,
     scheduleAi: Array<{ noteId: string; bookId: string }>,
   ): OfflineReplayItemResult {
-    // 1. Idempotency check by client_request_id or note id
+    // 1. Idempotency check scoped to book_id by client_request_id or note id
     const existing = db
       .prepare(
-        `SELECT id FROM notes WHERE client_request_id = ? OR id = ? LIMIT 1`,
+        `SELECT id FROM notes WHERE book_id = ? AND (client_request_id = ? OR id = ?) LIMIT 1`,
       )
-      .get(item.requestId, item.noteId) as { readonly id: string } | undefined;
+      .get(item.bookId, item.requestId, item.noteId) as
+      { readonly id: string } | undefined;
     if (existing) {
       return {
         requestId: item.requestId,
@@ -1113,7 +1114,33 @@ export function createOfflineSyncService(
         } catch (err) {
           db.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`);
           db.exec(`RELEASE SAVEPOINT ${savepointName}`);
-          throw err;
+          const fallbackReqId =
+            isPlainRecord(rawItem) && typeof rawItem.requestId === 'string'
+              ? rawItem.requestId
+              : `error-${i}`;
+          if (
+            isPlainRecord(rawItem) &&
+            rawItem.actionType === 'mental_review'
+          ) {
+            const errMessage =
+              err instanceof Error ? err.message : String(err ?? '');
+            const isVersionConflict = /version|conflict|stale/i.test(
+              errMessage,
+            );
+            results.push({
+              requestId: fallbackReqId,
+              actionType: 'mental_review',
+              itemStatus: isVersionConflict
+                ? 'superseded_ack'
+                : 'missing_skipped',
+            });
+          } else {
+            results.push({
+              requestId: fallbackReqId,
+              actionType: 'create_note',
+              itemStatus: 'missing_skipped',
+            });
+          }
         }
       }
     });

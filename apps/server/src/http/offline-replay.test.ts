@@ -1183,4 +1183,95 @@ describe('POST /v1/offline/replay — mental_review anti-regression and mixed 8-
       },
     ]);
   });
+
+  it('isolates a throwing savepoint item so sibling items still commit cleanly', async () => {
+    const { db, clock, seedBook, request } = await setup();
+    const now = clock.toIsoString();
+    const { chapterId } = seedBook({
+      bookId: 'book-sp',
+      title: '事务隔离测试',
+      pageText: '第一句用于隔离验证。',
+    });
+
+    // Install a temporary trigger that raises ABORT on one specific note id.
+    db.exec(`
+      CREATE TRIGGER trig_fail_poison_note
+      BEFORE INSERT ON notes
+      WHEN NEW.id = 'note-poison'
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated constraint failure');
+      END;
+    `);
+
+    const res = await request<OfflineReplayResponse>(
+      OFFLINE_API_ROUTES.replayOfflineQueue,
+      'POST',
+      {
+        items: [
+          {
+            actionType: 'create_note',
+            requestId: 'sp-req-1',
+            noteId: 'note-good-before',
+            bookId: 'book-sp',
+            chapterId,
+            type: 'margin',
+            body: '前置成功笔记',
+            anchor: { kind: 'book' },
+            createdAt: now,
+          },
+          {
+            actionType: 'create_note',
+            requestId: 'sp-req-poison',
+            noteId: 'note-poison',
+            bookId: 'book-sp',
+            chapterId,
+            type: 'margin',
+            body: '触发回滚的坏项',
+            anchor: { kind: 'book' },
+            createdAt: now,
+          },
+          {
+            actionType: 'create_note',
+            requestId: 'sp-req-3',
+            noteId: 'note-good-after',
+            bookId: 'book-sp',
+            chapterId,
+            type: 'margin',
+            body: '后置成功笔记',
+            anchor: { kind: 'book' },
+            createdAt: now,
+          },
+        ],
+      },
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.data.results).toEqual([
+      {
+        requestId: 'sp-req-1',
+        actionType: 'create_note',
+        itemStatus: 'applied',
+        noteId: 'note-good-before',
+      },
+      {
+        requestId: 'sp-req-poison',
+        actionType: 'create_note',
+        itemStatus: 'missing_skipped',
+      },
+      {
+        requestId: 'sp-req-3',
+        actionType: 'create_note',
+        itemStatus: 'applied',
+        noteId: 'note-good-after',
+      },
+    ]);
+
+    const saved = db
+      .prepare('SELECT id FROM notes WHERE book_id = ? ORDER BY id ASC')
+      .all('book-sp') as Array<{ id: string }>;
+    expect(saved.map((row) => row.id)).toEqual([
+      'note-good-after',
+      'note-good-before',
+    ]);
+  });
 });

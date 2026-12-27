@@ -822,4 +822,140 @@ describe('IndexedDB text-first read-only offline cache', () => {
     expect(deleteBlockedThenSucceeded).toBe(true);
     expect(idb.hasDatabase(OFFLINE_CACHE_DB_NAME)).toBe(false);
   });
+
+  it('deletes composite [bookId, physicalPage] page_blocks, stores footnotes once, preserves completedObjectIds, and sorts deterministically', async () => {
+    const idb = createInMemoryIdbFactory();
+    const cache = createOfflineCache(idb, {
+      dbName: 'qiandu_v3_regression',
+      nowIso: () => '2026-12-27T10:00:00.000Z',
+    });
+
+    await cache.cacheOfflinePack({
+      book: {
+        id: 'book-pack',
+        title: '随身包测试',
+        readingMode: 'cognitive',
+        pageCount: 2,
+        allowOutboundContent: false,
+        updatedAt: '2026-12-27T10:00:00.000Z',
+      } as never,
+      chapters: [],
+      pageBlocks: [
+        {
+          physicalPage: 2,
+          layerType: 'native',
+          printedPage: '2',
+          canonicalText: '第二页',
+          hasVisualFigures: false,
+          hasStitchedNextPrefix: false,
+          skippedHeadEndOffset: 0,
+          blocks: [],
+        },
+        {
+          physicalPage: 1,
+          layerType: 'native',
+          printedPage: '1',
+          canonicalText: '第一页',
+          hasVisualFigures: false,
+          hasStitchedNextPrefix: false,
+          skippedHeadEndOffset: 0,
+          blocks: [],
+        },
+      ],
+      footnotes: { 'sp1#fn1': '仅存一份脚注' },
+      notes: [],
+      packedAt: '2026-12-27T10:00:00.000Z',
+    });
+
+    const pages = await cache.getOfflinePackPages('book-pack');
+    expect(pages.map((p) => p.physicalPage)).toEqual([1, 2]);
+    expect(pages[0]?.footnotes).toEqual({ 'sp1#fn1': '仅存一份脚注' });
+    expect(pages[1]?.footnotes).toEqual({});
+
+    await cache.clearOfflinePack('book-pack');
+    expect(await cache.getOfflinePackPages('book-pack')).toEqual([]);
+
+    // Deterministic requestId tie-breaker when queuedAtMs is equal.
+    await cache.enqueueOfflineAction(
+      {
+        actionType: 'create_note',
+        requestId: 'req-b',
+        noteId: 'note-b',
+        bookId: 'book-pack',
+        chapterId: null,
+        type: 'margin',
+        body: 'B',
+        createdAt: '2026-12-27T10:00:00.000Z',
+        anchor: { kind: 'book' },
+      },
+      1000,
+    );
+    await cache.enqueueOfflineAction(
+      {
+        actionType: 'create_note',
+        requestId: 'req-a',
+        noteId: 'note-a',
+        bookId: 'book-pack',
+        chapterId: null,
+        type: 'margin',
+        body: 'A',
+        createdAt: '2026-12-27T10:00:00.000Z',
+        anchor: { kind: 'book' },
+      },
+      1000,
+    );
+    const listed = await cache.listOfflineActions();
+    expect(listed.map((a) => a.requestId)).toEqual(['req-a', 'req-b']);
+
+    // Atomic mental review enqueue + snapshot completedObjectIds preservation on refresh.
+    const snapshot = {
+      items: [
+        {
+          objectId: 'obj-1',
+          bookId: 'book-pack',
+          bookTitle: '随身包测试',
+          chapterId: null,
+          chapterTitle: null,
+          statement: '要点 1',
+          currentStateVersion: 1,
+          currentLastReview: null,
+          fsrsState: {
+            due: '2026-12-27T10:00:00.000Z',
+            stability: 1,
+            difficulty: 5,
+            elapsedDays: 0,
+            scheduledDays: 1,
+            reps: 0,
+            lapses: 0,
+            state: 0 as const,
+            lastReview: null,
+          },
+          questionStem: '问题 1',
+          answerPoints: [{ objectId: 'obj-1', text: '要点 1' }],
+          evidenceAnchors: [],
+        },
+      ],
+      snapshotAt: '2026-12-27T10:00:00.000Z',
+    };
+    await cache.cacheReviewSnapshot(snapshot);
+    await cache.enqueueOfflineMentalReview({
+      actionType: 'mental_review',
+      requestId: 'req-mr-1',
+      objectId: 'obj-1',
+      bookId: 'book-pack',
+      chapterId: null,
+      expectedStateVersion: 1,
+      rating: 'good',
+      offlineReviewedAt: '2026-12-27T10:05:00.000Z',
+      localDay: '2026-12-27',
+      tzOffsetMinutes: 480,
+    });
+    await cache.cacheReviewSnapshot(snapshot);
+    const savedSnap = await cache.getReviewSnapshot();
+    expect(savedSnap?.completedObjectIds).toEqual(['obj-1']);
+
+    await cache.clearAll();
+    expect(await cache.listOfflineActions()).toEqual([]);
+    expect(await cache.getReviewSnapshot()).toBeNull();
+  });
 });

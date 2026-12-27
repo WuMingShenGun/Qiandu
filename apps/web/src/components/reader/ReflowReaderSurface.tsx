@@ -17,6 +17,7 @@ type ReflowReaderProps = Parameters<typeof projectReflowMarks>[0] & {
   zoom?: number;
   resolveAssetUrl?: (logicalKey: string) => string | null;
   resolveFootnoteText?: (logicalKey: string) => string | null;
+  activeTtsSentenceId?: string | null;
   onSentenceDoubleTap?: (
     block: SemanticBlock,
     sentence: PreSplitSentence,
@@ -69,7 +70,7 @@ export function ReflowReaderSurface({
       clear();
       applied.current = undefined;
     };
-  }, [jump]);
+  }, [jump, pages]);
   return (
     <article
       {...(touch ? gestures : {})}

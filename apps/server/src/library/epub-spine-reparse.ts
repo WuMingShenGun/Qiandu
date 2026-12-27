@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   relocateQuoteAnchor,
@@ -33,6 +33,10 @@ export class EpubSpineReparseError extends Error {
 
 const SHIFT_TEMP = 1_000_000;
 const PAGE_BLOCKS_SCHEMA_VER = 1;
+
+function escapeSqlLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
 
 interface ShiftAnchorsJsonOptions {
   readonly targetBookId?: string;
@@ -370,10 +374,10 @@ export function reparseEpubSpine(
     );
   }
 
-  const oldStart = spinePageRows[0]!.physical_page;
-  const oldEnd = spinePageRows[spinePageRows.length - 1]!.physical_page;
-  const oldSpinePageCount = oldEnd - oldStart + 1;
-  const afterPage = oldEnd + 1;
+  let oldStart = spinePageRows[0]!.physical_page;
+  let oldEnd = spinePageRows[spinePageRows.length - 1]!.physical_page;
+  let oldSpinePageCount = oldEnd - oldStart + 1;
+  let afterPage = oldEnd + 1;
 
   // Read EPUB archive and re-parse target spine outside the write lock.
   const epubRelSegments = bookRow.original_pdf_path
@@ -388,222 +392,281 @@ export function reparseEpubSpine(
     ...(targetPageChars !== undefined ? { targetPageChars } : {}),
   });
 
-  const newPages = parsed.pages;
-  const newSpinePageCount = newPages.length;
-  const newEnd = oldStart + newSpinePageCount - 1;
-  const delta = newSpinePageCount - oldSpinePageCount;
+  const initialOldStart = oldStart;
+  let newPages = parsed.pages;
+  let newSpinePageCount = newPages.length;
+  let newEnd = oldStart + newSpinePageCount - 1;
+  let delta = newSpinePageCount - oldSpinePageCount;
+  const existingImagePaths = new Set<string>();
+  for (const img of parsed.images) {
+    const safeId = `img_${createHash('sha256').update(img.logicalKey).digest('hex').slice(0, 16)}`;
+    const resolved = dataDir.resolveRelative(
+      'derived',
+      'epub-assets',
+      bookId,
+      `${safeId}.${img.ext}`,
+    );
+    if (existsSync(resolved.absolutePath)) {
+      existingImagePaths.add(resolved.absolutePath);
+    }
+  }
   const imageRelPaths = persistExtractedEpubImages(
     dataDir,
     bookId,
     parsed.images,
   );
+  const newlyWrittenImagePaths = [...imageRelPaths.values()]
+    .map((rel) => {
+      const segments = rel.split('/');
+      return dataDir.resolveRelative('derived', ...segments.slice(1))
+        .absolutePath;
+    })
+    .filter((abs) => !existingImagePaths.has(abs));
 
   let reanchoredNotesCount = 0;
   let needsReanchorCount = 0;
   let newBookPageCount = bookRow.page_count + delta;
 
-  withImmediateTransaction(db, () => {
-    // Re-read current spine page bounds inside BEGIN IMMEDIATE for concurrency safety.
-    const liveBook = db
-      .prepare(
-        `SELECT page_count FROM books WHERE id = ? AND deleted_at IS NULL`,
-      )
-      .get(bookId) as { page_count: number } | undefined;
-    if (!liveBook) {
-      throw new EpubSpineReparseError(
-        404,
-        'NOT_FOUND',
-        `Book not found: ${bookId}`,
-      );
-    }
-    newBookPageCount = Math.max(1, liveBook.page_count + delta);
-
-    db.exec('PRAGMA defer_foreign_keys = ON;');
-
-    const hasChunks = tableExists(db, 'book_chunks');
-    const hasChunksFts = tableExists(db, 'book_chunks_fts');
-    const hasChunkEmbeddings = tableExists(db, 'chunk_embeddings');
-
-    const shiftChunksPhase = (
-      conditionSql: string,
-      conditionParams: readonly (string | number)[],
-      deltaValue: number,
-      oldPageExpr: string,
-    ) => {
-      if (!hasChunks) {
-        return;
-      }
-      const rows = db
+  try {
+    withImmediateTransaction(db, () => {
+      // Re-read current spine page bounds inside BEGIN IMMEDIATE for concurrency safety.
+      const liveBook = db
         .prepare(
-          `SELECT id, physical_page, printed_page, layer_type, chunk_index
+          `SELECT page_count FROM books WHERE id = ? AND deleted_at IS NULL`,
+        )
+        .get(bookId) as { page_count: number } | undefined;
+      if (!liveBook) {
+        throw new EpubSpineReparseError(
+          404,
+          'NOT_FOUND',
+          `Book not found: ${bookId}`,
+        );
+      }
+      const liveSpineRows = db
+        .prepare(
+          `SELECT physical_page
+           FROM book_pages
+           WHERE book_id = ? AND layer_type = 'native' AND spine_item_id = ?
+           ORDER BY physical_page ASC`,
+        )
+        .all(bookId, spineItemId) as Array<{ physical_page: number }>;
+      if (liveSpineRows.length === 0) {
+        throw new EpubSpineReparseError(
+          404,
+          'NOT_FOUND',
+          `EPUB spine item not found for book: ${spineItemId}`,
+        );
+      }
+      oldStart = liveSpineRows[0]!.physical_page;
+      oldEnd = liveSpineRows[liveSpineRows.length - 1]!.physical_page;
+      oldSpinePageCount = oldEnd - oldStart + 1;
+      afterPage = oldEnd + 1;
+      const startShift = oldStart - initialOldStart;
+      newPages =
+        startShift === 0
+          ? parsed.pages
+          : parsed.pages.map((p) => {
+              const nextPhysical = p.physicalPage + startShift;
+              return {
+                ...p,
+                physicalPage: nextPhysical,
+                printedPage:
+                  p.printedPage === String(p.physicalPage)
+                    ? String(nextPhysical)
+                    : p.printedPage,
+              };
+            });
+      newSpinePageCount = newPages.length;
+      newEnd = oldStart + newSpinePageCount - 1;
+      delta = newSpinePageCount - oldSpinePageCount;
+      newBookPageCount = Math.max(1, liveBook.page_count + delta);
+
+      db.exec('PRAGMA defer_foreign_keys = ON;');
+
+      const hasChunks = tableExists(db, 'book_chunks');
+      const hasChunksFts = tableExists(db, 'book_chunks_fts');
+      const hasChunkEmbeddings = tableExists(db, 'chunk_embeddings');
+
+      const shiftChunksPhase = (
+        conditionSql: string,
+        conditionParams: readonly (string | number)[],
+        deltaValue: number,
+        oldPageExpr: string,
+      ) => {
+        if (!hasChunks) {
+          return;
+        }
+        const rows = db
+          .prepare(
+            `SELECT id, physical_page, printed_page, layer_type, chunk_index
            FROM book_chunks
            WHERE book_id = ? AND ${conditionSql}`,
-        )
-        .all(bookId, ...conditionParams) as Array<{
-        id: string;
-        physical_page: number;
-        printed_page: string;
-        layer_type: string;
-        chunk_index: number;
-      }>;
-      const updateChunk = db.prepare(
-        `UPDATE book_chunks
+          )
+          .all(bookId, ...conditionParams) as Array<{
+          id: string;
+          physical_page: number;
+          printed_page: string;
+          layer_type: string;
+          chunk_index: number;
+        }>;
+        const updateChunk = db.prepare(
+          `UPDATE book_chunks
          SET id = ?, physical_page = ?, printed_page = ?
          WHERE id = ?`,
-      );
-      const updateFts = hasChunksFts
-        ? db.prepare(
-            `UPDATE book_chunks_fts SET chunk_id = ? WHERE book_id = ? AND chunk_id = ?`,
-          )
-        : null;
-      const updateEmb = hasChunkEmbeddings
-        ? db.prepare(
-            `UPDATE chunk_embeddings SET chunk_id = ? WHERE book_id = ? AND chunk_id = ?`,
-          )
-        : null;
+        );
+        const updateFts = hasChunksFts
+          ? db.prepare(
+              `UPDATE book_chunks_fts SET chunk_id = ? WHERE book_id = ? AND chunk_id = ?`,
+            )
+          : null;
+        const updateEmb = hasChunkEmbeddings
+          ? db.prepare(
+              `UPDATE chunk_embeddings SET chunk_id = ? WHERE book_id = ? AND chunk_id = ?`,
+            )
+          : null;
 
-      for (const row of rows) {
-        const nextPage = row.physical_page + deltaValue;
-        const oldLogicalPage =
-          oldPageExpr === 'raw'
-            ? row.physical_page
-            : row.physical_page - SHIFT_TEMP;
-        const expectedOldId = `${bookId}:${row.physical_page}:${row.layer_type}:${row.chunk_index}`;
-        const nextId =
-          row.id === expectedOldId
-            ? `${bookId}:${nextPage}:${row.layer_type}:${row.chunk_index}`
-            : row.id;
-        const nextPrinted =
-          oldPageExpr === 'shifted' &&
-          row.printed_page === String(oldLogicalPage)
-            ? String(nextPage)
-            : row.printed_page;
-        updateChunk.run(nextId, nextPage, nextPrinted, row.id);
-        if (nextId !== row.id) {
-          updateFts?.run(nextId, bookId, row.id);
-          updateEmb?.run(nextId, bookId, row.id);
+        for (const row of rows) {
+          const nextPage = row.physical_page + deltaValue;
+          const oldLogicalPage =
+            oldPageExpr === 'raw'
+              ? row.physical_page
+              : row.physical_page - SHIFT_TEMP;
+          const expectedOldId = `${bookId}:${row.physical_page}:${row.layer_type}:${row.chunk_index}`;
+          const nextId =
+            row.id === expectedOldId
+              ? `${bookId}:${nextPage}:${row.layer_type}:${row.chunk_index}`
+              : row.id;
+          const nextPrinted =
+            oldPageExpr === 'shifted' &&
+            row.printed_page === String(oldLogicalPage)
+              ? String(nextPage)
+              : row.printed_page;
+          updateChunk.run(nextId, nextPage, nextPrinted, row.id);
+          if (nextId !== row.id) {
+            updateFts?.run(nextId, bookId, row.id);
+            updateEmb?.run(nextId, bookId, row.id);
+          }
         }
-      }
-    };
+      };
 
-    // Snapshot existing notes within [oldStart, oldEnd] before any shifts run.
-    const spineNotes = db
-      .prepare(
-        `SELECT id, anchor_kind, physical_page, layer_type,
+      // Snapshot existing notes within [oldStart, oldEnd] before any shifts run.
+      const spineNotes = db
+        .prepare(
+          `SELECT id, anchor_kind, physical_page, layer_type,
                 start_offset, end_offset, quote, context_before, context_after
          FROM notes
          WHERE book_id = ? AND physical_page BETWEEN ? AND ?`,
-      )
-      .all(bookId, oldStart, oldEnd) as unknown as SpineNoteRow[];
+        )
+        .all(bookId, oldStart, oldEnd) as unknown as SpineNoteRow[];
 
-    // Phase 1: shift trailing composite-PK/unique tables above SHIFT_TEMP (+1,000,000)
-    // Shift book_chunks FIRST so invalidate_page_UPDATE triggers on book_pages do not wipe trailing chunks/embeddings.
-    if (delta !== 0) {
-      shiftChunksPhase('physical_page >= ?', [afterPage], SHIFT_TEMP, 'raw');
-      db.prepare(
-        `UPDATE book_page_blocks
+      // Phase 1: shift trailing composite-PK/unique tables above SHIFT_TEMP (+1,000,000)
+      // Shift book_chunks FIRST so invalidate_page_UPDATE triggers on book_pages do not wipe trailing chunks/embeddings.
+      if (delta !== 0) {
+        shiftChunksPhase('physical_page >= ?', [afterPage], SHIFT_TEMP, 'raw');
+        db.prepare(
+          `UPDATE book_page_blocks
          SET physical_page = physical_page + ?
          WHERE book_id = ? AND physical_page >= ?`,
-      ).run(SHIFT_TEMP, bookId, afterPage);
-      if (tableExists(db, 'book_page_word_boxes')) {
-        db.prepare(
-          `UPDATE book_page_word_boxes
+        ).run(SHIFT_TEMP, bookId, afterPage);
+        if (tableExists(db, 'book_page_word_boxes')) {
+          db.prepare(
+            `UPDATE book_page_word_boxes
            SET physical_page = physical_page + ?
            WHERE book_id = ? AND physical_page >= ?`,
-        ).run(SHIFT_TEMP, bookId, afterPage);
-      }
-      db.prepare(
-        `UPDATE book_pages
+          ).run(SHIFT_TEMP, bookId, afterPage);
+        }
+        db.prepare(
+          `UPDATE book_pages
          SET physical_page = physical_page + ?
          WHERE book_id = ? AND physical_page >= ?`,
-      ).run(SHIFT_TEMP, bookId, afterPage);
-    }
+        ).run(SHIFT_TEMP, bookId, afterPage);
+      }
 
-    // Remove old spine chunks/pages/blocks/word-boxes and spine-scoped media assets.
-    if (hasChunks) {
-      if (hasChunksFts) {
-        db.prepare(
-          `DELETE FROM book_chunks_fts
+      // Remove old spine chunks/pages/blocks/word-boxes and spine-scoped media assets.
+      if (hasChunks) {
+        if (hasChunksFts) {
+          db.prepare(
+            `DELETE FROM book_chunks_fts
            WHERE book_id = ? AND chunk_id IN (
              SELECT id FROM book_chunks WHERE book_id = ? AND physical_page BETWEEN ? AND ?
            )`,
-        ).run(bookId, bookId, oldStart, oldEnd);
+          ).run(bookId, bookId, oldStart, oldEnd);
+        }
+        db.prepare(
+          `DELETE FROM book_chunks WHERE book_id = ? AND physical_page BETWEEN ? AND ?`,
+        ).run(bookId, oldStart, oldEnd);
+      }
+      if (tableExists(db, 'book_page_word_boxes')) {
+        db.prepare(
+          `DELETE FROM book_page_word_boxes WHERE book_id = ? AND physical_page BETWEEN ? AND ?`,
+        ).run(bookId, oldStart, oldEnd);
       }
       db.prepare(
-        `DELETE FROM book_chunks WHERE book_id = ? AND physical_page BETWEEN ? AND ?`,
+        `DELETE FROM book_page_blocks WHERE book_id = ? AND physical_page BETWEEN ? AND ?`,
       ).run(bookId, oldStart, oldEnd);
-    }
-    if (tableExists(db, 'book_page_word_boxes')) {
       db.prepare(
-        `DELETE FROM book_page_word_boxes WHERE book_id = ? AND physical_page BETWEEN ? AND ?`,
+        `DELETE FROM book_pages WHERE book_id = ? AND physical_page BETWEEN ? AND ?`,
       ).run(bookId, oldStart, oldEnd);
-    }
-    db.prepare(
-      `DELETE FROM book_page_blocks WHERE book_id = ? AND physical_page BETWEEN ? AND ?`,
-    ).run(bookId, oldStart, oldEnd);
-    db.prepare(
-      `DELETE FROM book_pages WHERE book_id = ? AND physical_page BETWEEN ? AND ?`,
-    ).run(bookId, oldStart, oldEnd);
-    db.prepare(
-      `DELETE FROM book_media_assets
+      db.prepare(
+        `DELETE FROM book_media_assets
        WHERE book_id = ?
          AND (
-           (asset_kind = 'footnote' AND logical_key LIKE ?)
+           (asset_kind = 'footnote' AND logical_key LIKE ? ESCAPE '\\')
            OR (asset_kind = 'image' AND physical_page BETWEEN ? AND ?)
          )`,
-    ).run(bookId, `${spineItemId}#%`, oldStart, oldEnd);
+      ).run(bookId, `${escapeSqlLikePattern(spineItemId)}#%`, oldStart, oldEnd);
 
-    // Shift trailing media assets BEFORE inserting new spine assets to avoid double-shifting.
-    if (delta !== 0) {
-      db.prepare(
-        `UPDATE book_media_assets
+      // Shift trailing media assets BEFORE inserting new spine assets to avoid double-shifting.
+      if (delta !== 0) {
+        db.prepare(
+          `UPDATE book_media_assets
          SET physical_page = physical_page + ?
          WHERE book_id = ? AND physical_page >= ?`,
-      ).run(delta, bookId, afterPage);
-    }
+        ).run(delta, bookId, afterPage);
+      }
 
-    // Insert replacement virtual pages, blocks, and spine media assets.
-    const insertPage = db.prepare(
-      `INSERT INTO book_pages (
+      // Insert replacement virtual pages, blocks, and spine media assets.
+      const insertPage = db.prepare(
+        `INSERT INTO book_pages (
          book_id, physical_page, layer_type, printed_page,
          canonical_text, paragraphs_json, has_native_text, char_count,
          width, height, has_visual_figures, spine_item_id, extracted_at
        )
        VALUES (?, ?, 'native', ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)`,
-    );
-    const insertBlock = db.prepare(
-      `INSERT INTO book_page_blocks (
+      );
+      const insertBlock = db.prepare(
+        `INSERT INTO book_page_blocks (
          book_id, physical_page, layer_type,
          has_stitched_next_prefix, skipped_head_end_offset,
          blocks_json, schema_ver, updated_at
        )
        VALUES (?, ?, 'native', 0, 0, ?, ?, ?)`,
-    );
-
-    for (const page of newPages) {
-      insertPage.run(
-        bookId,
-        page.physicalPage,
-        page.printedPage,
-        page.canonicalText,
-        JSON.stringify(page.paragraphs),
-        page.canonicalText.trim().length > 0 ? 1 : 0,
-        page.canonicalText.length,
-        page.hasVisualFigures ? 1 : 0,
-        page.spineItemId,
-        nowIso,
       );
-      insertBlock.run(
-        bookId,
-        page.physicalPage,
-        JSON.stringify(page.blocks),
-        PAGE_BLOCKS_SCHEMA_VER,
-        nowIso,
-      );
-    }
 
-    const upsertAsset = db.prepare(
-      `INSERT INTO book_media_assets (
+      for (const page of newPages) {
+        insertPage.run(
+          bookId,
+          page.physicalPage,
+          page.printedPage,
+          page.canonicalText,
+          JSON.stringify(page.paragraphs),
+          page.canonicalText.trim().length > 0 ? 1 : 0,
+          page.canonicalText.length,
+          page.hasVisualFigures ? 1 : 0,
+          page.spineItemId,
+          nowIso,
+        );
+        insertBlock.run(
+          bookId,
+          page.physicalPage,
+          JSON.stringify(page.blocks),
+          PAGE_BLOCKS_SCHEMA_VER,
+          nowIso,
+        );
+      }
+
+      const upsertAsset = db.prepare(
+        `INSERT INTO book_media_assets (
          id, book_id, asset_kind, logical_key, physical_page,
          mime_type, derived_rel_path, alt_or_caption, footnote_text,
          width, height, created_at
@@ -617,65 +680,66 @@ export function reparseEpubSpine(
          footnote_text = excluded.footnote_text,
          width = excluded.width,
          height = excluded.height`,
-    );
+      );
 
-    for (const img of parsed.images) {
-      upsertAsset.run(
-        `asset_${randomBytes(8).toString('hex')}`,
-        bookId,
-        'image',
-        img.logicalKey,
-        img.physicalPage,
-        img.mimeType,
-        imageRelPaths.get(img.logicalKey) ?? null,
-        img.altOrCaption,
-        null,
-        img.width,
-        img.height,
-        nowIso,
-      );
-    }
-    for (const fn of parsed.footnotes) {
-      upsertAsset.run(
-        `asset_${randomBytes(8).toString('hex')}`,
-        bookId,
-        'footnote',
-        fn.logicalKey,
-        fn.physicalPage,
-        null,
-        null,
-        null,
-        fn.footnoteText,
-        null,
-        null,
-        nowIso,
-      );
-    }
+      const imagePageShift = oldStart - initialOldStart;
+      for (const img of parsed.images) {
+        upsertAsset.run(
+          `asset_${randomBytes(8).toString('hex')}`,
+          bookId,
+          'image',
+          img.logicalKey,
+          img.physicalPage + imagePageShift,
+          img.mimeType,
+          imageRelPaths.get(img.logicalKey) ?? null,
+          img.altOrCaption,
+          null,
+          img.width,
+          img.height,
+          nowIso,
+        );
+      }
+      for (const fn of parsed.footnotes) {
+        upsertAsset.run(
+          `asset_${randomBytes(8).toString('hex')}`,
+          bookId,
+          'footnote',
+          fn.logicalKey,
+          fn.physicalPage + imagePageShift,
+          null,
+          null,
+          null,
+          fn.footnoteText,
+          null,
+          null,
+          nowIso,
+        );
+      }
 
-    // Phase 2: shift trailing composite-PK/unique tables back down by (-SHIFT_TEMP + delta).
-    // Again shift book_chunks BEFORE book_pages to avoid triggering invalidate_page_UPDATE on trailing chunks.
-    if (delta !== 0) {
-      const shiftBack = -SHIFT_TEMP + delta;
-      shiftChunksPhase(
-        'physical_page >= ?',
-        [SHIFT_TEMP],
-        shiftBack,
-        'shifted',
-      );
-      db.prepare(
-        `UPDATE book_page_blocks
+      // Phase 2: shift trailing composite-PK/unique tables back down by (-SHIFT_TEMP + delta).
+      // Again shift book_chunks BEFORE book_pages to avoid triggering invalidate_page_UPDATE on trailing chunks.
+      if (delta !== 0) {
+        const shiftBack = -SHIFT_TEMP + delta;
+        shiftChunksPhase(
+          'physical_page >= ?',
+          [SHIFT_TEMP],
+          shiftBack,
+          'shifted',
+        );
+        db.prepare(
+          `UPDATE book_page_blocks
          SET physical_page = physical_page + ?
          WHERE book_id = ? AND physical_page >= ?`,
-      ).run(shiftBack, bookId, SHIFT_TEMP);
-      if (tableExists(db, 'book_page_word_boxes')) {
-        db.prepare(
-          `UPDATE book_page_word_boxes
+        ).run(shiftBack, bookId, SHIFT_TEMP);
+        if (tableExists(db, 'book_page_word_boxes')) {
+          db.prepare(
+            `UPDATE book_page_word_boxes
            SET physical_page = physical_page + ?
            WHERE book_id = ? AND physical_page >= ?`,
-        ).run(shiftBack, bookId, SHIFT_TEMP);
-      }
-      db.prepare(
-        `UPDATE book_pages
+          ).run(shiftBack, bookId, SHIFT_TEMP);
+        }
+        db.prepare(
+          `UPDATE book_pages
          SET printed_page = CASE
                WHEN printed_page = CAST(physical_page - ? AS TEXT)
                  THEN CAST(physical_page + ? AS TEXT)
@@ -683,11 +747,11 @@ export function reparseEpubSpine(
              END,
              physical_page = physical_page + ?
          WHERE book_id = ? AND physical_page >= ?`,
-      ).run(SHIFT_TEMP, shiftBack, shiftBack, bookId, SHIFT_TEMP);
+        ).run(SHIFT_TEMP, shiftBack, shiftBack, bookId, SHIFT_TEMP);
 
-      // Shift trailing scalar page columns (>= afterPage).
-      db.prepare(
-        `UPDATE notes
+        // Shift trailing scalar page columns (>= afterPage).
+        db.prepare(
+          `UPDATE notes
          SET printed_page = CASE
                WHEN printed_page = CAST(physical_page AS TEXT)
                  THEN CAST(physical_page + ? AS TEXT)
@@ -696,10 +760,10 @@ export function reparseEpubSpine(
              physical_page = physical_page + ?,
              updated_at = ?
          WHERE book_id = ? AND physical_page >= ?`,
-      ).run(delta, delta, nowIso, bookId, afterPage);
+        ).run(delta, delta, nowIso, bookId, afterPage);
 
-      db.prepare(
-        `UPDATE book_chapters
+        db.prepare(
+          `UPDATE book_chapters
          SET start_physical_page = CASE
                WHEN start_physical_page >= ? THEN MAX(1, start_physical_page + ?)
                ELSE start_physical_page
@@ -738,27 +802,27 @@ export function reparseEpubSpine(
                ELSE prep_end_physical_page
              END
          WHERE book_id = ?`,
-      ).run(
-        afterPage,
-        delta,
-        oldEnd,
-        delta,
-        afterPage,
-        delta,
-        oldEnd,
-        delta,
-        afterPage,
-        delta,
-        oldEnd,
-        afterPage,
-        delta,
-        delta,
-        bookId,
-      );
+        ).run(
+          afterPage,
+          delta,
+          oldEnd,
+          delta,
+          afterPage,
+          delta,
+          oldEnd,
+          delta,
+          afterPage,
+          delta,
+          oldEnd,
+          afterPage,
+          delta,
+          delta,
+          bookId,
+        );
 
-      if (tableExists(db, 'reading_units')) {
-        db.prepare(
-          `UPDATE reading_units
+        if (tableExists(db, 'reading_units')) {
+          db.prepare(
+            `UPDATE reading_units
            SET start_physical_page = CASE
                  WHEN start_physical_page >= ? THEN MAX(1, start_physical_page + ?)
                  ELSE start_physical_page
@@ -768,12 +832,12 @@ export function reparseEpubSpine(
                  ELSE end_physical_page
                END
            WHERE book_id = ?`,
-        ).run(afterPage, delta, oldEnd, delta, bookId);
-      }
+          ).run(afterPage, delta, oldEnd, delta, bookId);
+        }
 
-      if (tableExists(db, 'reading_progress')) {
-        db.prepare(
-          `UPDATE reading_progress
+        if (tableExists(db, 'reading_progress')) {
+          db.prepare(
+            `UPDATE reading_progress
            SET current_physical_page = MIN(
                  ?,
                  MAX(1, CASE
@@ -783,241 +847,254 @@ export function reparseEpubSpine(
                ),
                updated_at = ?
            WHERE book_id = ?`,
-        ).run(newBookPageCount, afterPage, delta, nowIso, bookId);
+          ).run(newBookPageCount, afterPage, delta, nowIso, bookId);
+        }
+
+        db.prepare(
+          `UPDATE books SET page_count = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`,
+        ).run(newBookPageCount, nowIso, bookId);
+
+        // Shift embedded JSON anchor / JumpCard columns across all active tables.
+        shiftJsonColumn(db, {
+          table: 'reading_units',
+          idCol: 'id',
+          jsonCol: 'start_anchor_json',
+          whereSql: 'book_id = ?',
+          params: [bookId],
+          afterPage,
+          delta,
+        });
+        shiftJsonColumn(db, {
+          table: 'reading_units',
+          idCol: 'id',
+          jsonCol: 'end_anchor_json',
+          whereSql: 'book_id = ?',
+          params: [bookId],
+          afterPage,
+          delta,
+        });
+        shiftJsonColumn(db, {
+          table: 'knowledge_objects',
+          idCol: 'id',
+          jsonCol: 'anchors_json',
+          whereSql: 'book_id = ?',
+          params: [bookId],
+          afterPage,
+          delta,
+        });
+        shiftJsonColumn(db, {
+          table: 'knowledge_edges',
+          idCol: 'id',
+          jsonCol: 'evidence_anchor_json',
+          whereSql: 'book_id = ?',
+          params: [bookId],
+          afterPage,
+          delta,
+        });
+        shiftJsonColumn(db, {
+          table: 'argument_clusters',
+          idCol: 'id',
+          jsonCol: 'anchors_json',
+          whereSql: 'book_id = ?',
+          params: [bookId],
+          afterPage,
+          delta,
+        });
+        shiftJsonColumn(db, {
+          table: 'questions',
+          idCol: 'id',
+          jsonCol: 'evidence_anchors_json',
+          whereSql: 'book_id = ?',
+          params: [bookId],
+          afterPage,
+          delta,
+        });
+        shiftJsonColumn(db, {
+          table: 'chapter_prep_states',
+          idCol: 'chapter_id',
+          jsonCol: 'pre_reading_map_json',
+          whereSql: 'book_id = ? AND pre_reading_map_json IS NOT NULL',
+          params: [bookId],
+          afterPage,
+          delta,
+        });
+        shiftJsonColumn(db, {
+          table: 'checkpoint_messages',
+          idCol: 'id',
+          jsonCol: 'evidence_anchors_json',
+          whereSql: 'book_id = ?',
+          params: [bookId],
+          afterPage,
+          delta,
+        });
+        shiftJsonColumn(db, {
+          table: 'quiz_items',
+          idCol: 'id',
+          jsonCol: 'evidence_anchors_json',
+          whereSql: 'book_id = ?',
+          params: [bookId],
+          afterPage,
+          delta,
+        });
+        shiftJsonColumn(db, {
+          table: 'quiz_items',
+          idCol: 'id',
+          jsonCol: 'jump_cards_json',
+          whereSql: 'book_id = ?',
+          params: [bookId],
+          afterPage,
+          delta,
+        });
+        shiftJsonColumn(db, {
+          table: 'chat_messages',
+          idCol: 'id',
+          jsonCol: 'jump_cards_json',
+          whereSql:
+            'thread_id IN (SELECT id FROM chat_threads WHERE book_id = ?)',
+          params: [bookId],
+          afterPage,
+          delta,
+        });
+        shiftJsonColumn(db, {
+          table: 'chat_messages',
+          idCol: 'id',
+          jsonCol: 'citations_json',
+          whereSql:
+            'thread_id IN (SELECT id FROM chat_threads WHERE book_id = ?)',
+          params: [bookId],
+          afterPage,
+          delta,
+        });
+        // Library-scoped threads (book_id IS NULL): only shift items matching this bookId.
+        shiftJsonColumn(db, {
+          table: 'chat_messages',
+          idCol: 'id',
+          jsonCol: 'jump_cards_json',
+          whereSql:
+            'thread_id IN (SELECT id FROM chat_threads WHERE book_id IS NULL)',
+          params: [],
+          afterPage,
+          delta,
+          targetBookId: bookId,
+        });
+        shiftJsonColumn(db, {
+          table: 'chat_messages',
+          idCol: 'id',
+          jsonCol: 'citations_json',
+          whereSql:
+            'thread_id IN (SELECT id FROM chat_threads WHERE book_id IS NULL)',
+          params: [],
+          afterPage,
+          delta,
+          targetBookId: bookId,
+        });
       }
 
-      db.prepare(
-        `UPDATE books SET page_count = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`,
-      ).run(newBookPageCount, nowIso, bookId);
-
-      // Shift embedded JSON anchor / JumpCard columns across all active tables.
-      shiftJsonColumn(db, {
-        table: 'reading_units',
-        idCol: 'id',
-        jsonCol: 'start_anchor_json',
-        whereSql: 'book_id = ?',
-        params: [bookId],
-        afterPage,
-        delta,
-      });
-      shiftJsonColumn(db, {
-        table: 'reading_units',
-        idCol: 'id',
-        jsonCol: 'end_anchor_json',
-        whereSql: 'book_id = ?',
-        params: [bookId],
-        afterPage,
-        delta,
-      });
-      shiftJsonColumn(db, {
-        table: 'knowledge_objects',
-        idCol: 'id',
-        jsonCol: 'anchors_json',
-        whereSql: 'book_id = ?',
-        params: [bookId],
-        afterPage,
-        delta,
-      });
-      shiftJsonColumn(db, {
-        table: 'knowledge_edges',
-        idCol: 'id',
-        jsonCol: 'evidence_anchor_json',
-        whereSql: 'book_id = ?',
-        params: [bookId],
-        afterPage,
-        delta,
-      });
-      shiftJsonColumn(db, {
-        table: 'argument_clusters',
-        idCol: 'id',
-        jsonCol: 'anchors_json',
-        whereSql: 'book_id = ?',
-        params: [bookId],
-        afterPage,
-        delta,
-      });
-      shiftJsonColumn(db, {
-        table: 'questions',
-        idCol: 'id',
-        jsonCol: 'evidence_anchors_json',
-        whereSql: 'book_id = ?',
-        params: [bookId],
-        afterPage,
-        delta,
-      });
-      shiftJsonColumn(db, {
-        table: 'chapter_prep_states',
-        idCol: 'chapter_id',
-        jsonCol: 'pre_reading_map_json',
-        whereSql: 'book_id = ? AND pre_reading_map_json IS NOT NULL',
-        params: [bookId],
-        afterPage,
-        delta,
-      });
-      shiftJsonColumn(db, {
-        table: 'checkpoint_messages',
-        idCol: 'id',
-        jsonCol: 'evidence_anchors_json',
-        whereSql: 'book_id = ?',
-        params: [bookId],
-        afterPage,
-        delta,
-      });
-      shiftJsonColumn(db, {
-        table: 'quiz_items',
-        idCol: 'id',
-        jsonCol: 'evidence_anchors_json',
-        whereSql: 'book_id = ?',
-        params: [bookId],
-        afterPage,
-        delta,
-      });
-      shiftJsonColumn(db, {
-        table: 'quiz_items',
-        idCol: 'id',
-        jsonCol: 'jump_cards_json',
-        whereSql: 'book_id = ?',
-        params: [bookId],
-        afterPage,
-        delta,
-      });
-      shiftJsonColumn(db, {
-        table: 'chat_messages',
-        idCol: 'id',
-        jsonCol: 'jump_cards_json',
-        whereSql:
-          'thread_id IN (SELECT id FROM chat_threads WHERE book_id = ?)',
-        params: [bookId],
-        afterPage,
-        delta,
-      });
-      shiftJsonColumn(db, {
-        table: 'chat_messages',
-        idCol: 'id',
-        jsonCol: 'citations_json',
-        whereSql:
-          'thread_id IN (SELECT id FROM chat_threads WHERE book_id = ?)',
-        params: [bookId],
-        afterPage,
-        delta,
-      });
-      // Library-scoped threads (book_id IS NULL): only shift items matching this bookId.
-      shiftJsonColumn(db, {
-        table: 'chat_messages',
-        idCol: 'id',
-        jsonCol: 'jump_cards_json',
-        whereSql:
-          'thread_id IN (SELECT id FROM chat_threads WHERE book_id IS NULL)',
-        params: [],
-        afterPage,
-        delta,
-        targetBookId: bookId,
-      });
-      shiftJsonColumn(db, {
-        table: 'chat_messages',
-        idCol: 'id',
-        jsonCol: 'citations_json',
-        whereSql:
-          'thread_id IN (SELECT id FROM chat_threads WHERE book_id IS NULL)',
-        params: [],
-        afterPage,
-        delta,
-        targetBookId: bookId,
-      });
-    }
-
-    // Re-anchor spine-internal notes using shared 4-stage anchor-engine.
-    const updateAnchoredNote = db.prepare(
-      `UPDATE notes
+      // Re-anchor spine-internal notes using shared 4-stage anchor-engine.
+      const updateAnchoredNote = db.prepare(
+        `UPDATE notes
        SET physical_page = ?, printed_page = ?, start_offset = ?, end_offset = ?,
            anchor_status = 'anchored', updated_at = ?
        WHERE id = ?`,
-    );
-    const updateNeedsReanchorNote = db.prepare(
-      `UPDATE notes
+      );
+      const updateNeedsReanchorNote = db.prepare(
+        `UPDATE notes
        SET physical_page = ?, printed_page = ?, anchor_status = 'needs_reanchor',
            updated_at = ?
        WHERE id = ?`,
-    );
+      );
 
-    for (const note of spineNotes) {
-      if (note.anchor_kind === 'quote') {
-        const result = reanchorSpineNote(note, newPages, oldStart, newEnd);
-        if (result.status === 'anchored') {
-          updateAnchoredNote.run(
-            result.physicalPage,
-            String(result.physicalPage),
-            result.startOffset,
-            result.endOffset,
-            nowIso,
-            note.id,
-          );
-          reanchoredNotesCount += 1;
-        } else {
-          updateNeedsReanchorNote.run(
-            result.physicalPage,
-            String(result.physicalPage),
-            nowIso,
-            note.id,
-          );
-          needsReanchorCount += 1;
-        }
-      } else if (note.physical_page !== null && note.physical_page > newEnd) {
-        db.prepare(
-          `UPDATE notes
+      for (const note of spineNotes) {
+        if (note.anchor_kind === 'quote') {
+          const result = reanchorSpineNote(note, newPages, oldStart, newEnd);
+          if (result.status === 'anchored') {
+            updateAnchoredNote.run(
+              result.physicalPage,
+              String(result.physicalPage),
+              result.startOffset,
+              result.endOffset,
+              nowIso,
+              note.id,
+            );
+            reanchoredNotesCount += 1;
+          } else {
+            updateNeedsReanchorNote.run(
+              result.physicalPage,
+              String(result.physicalPage),
+              nowIso,
+              note.id,
+            );
+            needsReanchorCount += 1;
+          }
+        } else if (note.physical_page !== null && note.physical_page > newEnd) {
+          db.prepare(
+            `UPDATE notes
            SET physical_page = ?, printed_page = ?, updated_at = ?
            WHERE id = ?`,
-        ).run(newEnd, String(newEnd), nowIso, note.id);
+          ).run(newEnd, String(newEnd), nowIso, note.id);
+        }
       }
-    }
 
-    // Rebuild chunks + FTS entries for the reparsed spine pages.
-    if (hasChunks) {
-      const insertChunk = db.prepare(
-        `INSERT INTO book_chunks (
+      // Rebuild chunks + FTS entries for the reparsed spine pages.
+      if (hasChunks) {
+        const insertChunk = db.prepare(
+          `INSERT INTO book_chunks (
            id, book_id, chapter_id, physical_page, printed_page, layer_type,
            chunk_index, start_offset, end_offset, text, content_hash, created_at
          )
          VALUES (?, ?, ?, ?, ?, 'native', ?, ?, ?, ?, ?, ?)`,
-      );
-      const insertChunkFts = hasChunksFts
-        ? db.prepare(
-            `INSERT INTO book_chunks_fts (chunk_id, book_id, tokens) VALUES (?, ?, ?)`,
-          )
-        : null;
-      const findChapter = db.prepare(
-        `SELECT id FROM book_chapters
+        );
+        const insertChunkFts = hasChunksFts
+          ? db.prepare(
+              `INSERT INTO book_chunks_fts (chunk_id, book_id, tokens) VALUES (?, ?, ?)`,
+            )
+          : null;
+        const findChapter = db.prepare(
+          `SELECT id FROM book_chapters
          WHERE book_id = ? AND ? BETWEEN start_physical_page AND end_physical_page
          ORDER BY level DESC, chapter_index DESC LIMIT 1`,
-      );
+        );
 
-      for (const page of newPages) {
-        if (page.canonicalText.trim().length === 0) {
-          continue;
-        }
-        const chapterRow = findChapter.get(bookId, page.physicalPage) as
-          { id: string } | undefined;
-        const chunks = splitPageForChunks(page.canonicalText, page.paragraphs);
-        chunks.forEach((chunk, index) => {
-          const chunkId = `${bookId}:${page.physicalPage}:native:${index}`;
-          insertChunk.run(
-            chunkId,
-            bookId,
-            chapterRow?.id ?? null,
-            page.physicalPage,
-            page.printedPage,
-            index,
-            chunk.startOffset,
-            chunk.endOffset,
-            chunk.text,
-            createHash('sha256').update(chunk.text).digest('hex'),
-            nowIso,
+        for (const page of newPages) {
+          if (page.canonicalText.trim().length === 0) {
+            continue;
+          }
+          const chapterRow = findChapter.get(bookId, page.physicalPage) as
+            { id: string } | undefined;
+          const chunks = splitPageForChunks(
+            page.canonicalText,
+            page.paragraphs,
           );
-          insertChunkFts?.run(chunkId, bookId, tokenizeForFts(chunk.text));
-        });
+          chunks.forEach((chunk, index) => {
+            const chunkId = `${bookId}:${page.physicalPage}:native:${index}`;
+            insertChunk.run(
+              chunkId,
+              bookId,
+              chapterRow?.id ?? null,
+              page.physicalPage,
+              page.printedPage,
+              index,
+              chunk.startOffset,
+              chunk.endOffset,
+              chunk.text,
+              createHash('sha256').update(chunk.text).digest('hex'),
+              nowIso,
+            );
+            insertChunkFts?.run(chunkId, bookId, tokenizeForFts(chunk.text));
+          });
+        }
+      }
+    });
+  } catch (err) {
+    for (const absPath of newlyWrittenImagePaths) {
+      try {
+        unlinkSync(absPath);
+      } catch {
+        // Ignore cleanup failure for already-removed temp/new image files.
       }
     }
-  });
+    throw err;
+  }
 
   return {
     bookId,

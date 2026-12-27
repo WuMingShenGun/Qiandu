@@ -356,4 +356,34 @@ describe('createLocalTlsCa', () => {
       ),
     ).toThrow(/https:/);
   });
+
+  it('returns empty LAN origins when bound strictly to loopback without externalHttpsOrigin and invokes onLeafKeyRotated', async () => {
+    const dataDir = makeTempDataDir();
+    const rotatedKeys: string[] = [];
+    const ca = createLocalTlsCa({
+      dataDir,
+      listLanIpv4Addresses: () => ['198.51.100.10'],
+      onLeafKeyRotated: (pem) => rotatedKeys.push(pem),
+    });
+
+    const loopbackStatus = await ca.getStatus({
+      port: 3721,
+      externalHttpsOrigin: null,
+      host: '127.0.0.1',
+    });
+    expect(loopbackStatus.localCaHttpsOrigins).toEqual([]);
+    expect(loopbackStatus.lanHttpOrigins).toEqual([]);
+    expect(rotatedKeys.length).toBe(1);
+    expect(rotatedKeys[0]).toContain('BEGIN PRIVATE KEY');
+
+    const lanStatus = await ca.getStatus({
+      port: 3721,
+      externalHttpsOrigin: null,
+      host: '0.0.0.0',
+    });
+    expect(lanStatus.localCaHttpsOrigins).toEqual([
+      'https://198.51.100.10:3721',
+    ]);
+    expect(lanStatus.lanHttpOrigins).toEqual(['http://198.51.100.10:3721']);
+  });
 });

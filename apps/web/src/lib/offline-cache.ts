@@ -11,6 +11,7 @@ import type {
 import { createOfflineCacheSession } from './offline-cache-session.ts';
 import type {
   BookOfflinePackResponse,
+  OfflineMentalReviewAction,
   OfflinePackPageBlock,
   ReviewOfflineSnapshotResponse,
   OfflineReplayAction,
@@ -431,25 +432,37 @@ export function createOfflineCache(
     mode: 'read_only' as const,
 
     async cacheOfflinePack(pack: BookOfflinePackResponse): Promise<void> {
-      const db = await openDb();
-      if (!db) return;
-      const tx = db.transaction('page_blocks', 'readwrite');
-      const done = transactionDone(tx);
-      const blocks = tx.objectStore('page_blocks');
-      const packedAt = pack.packedAt;
-      const approximateBytes = new TextEncoder().encode(
-        JSON.stringify(pack),
-      ).byteLength;
-      for (const page of pack.pageBlocks) {
-        blocks.put({
-          bookId: pack.book.id,
-          ...page,
-          footnotes: pack.footnotes,
-          packedAt,
-          approximateBytes,
-        });
+      const epoch = sessionBoundary.capture();
+      const db = await openDb(epoch);
+      if (!db || !sessionBoundary.isCurrent(epoch)) return;
+      try {
+        const tx = db.transaction('page_blocks', 'readwrite');
+        const done = transactionDone(tx);
+        const blocks = tx.objectStore('page_blocks');
+        const packedAt = pack.packedAt;
+        const approximateBytes = new TextEncoder().encode(
+          JSON.stringify(pack),
+        ).byteLength;
+        // Sort ascending by physicalPage and store footnotes once on the first page row.
+        const sortedPages = [...pack.pageBlocks].sort(
+          (a, b) => a.physicalPage - b.physicalPage,
+        );
+        for (let i = 0; i < sortedPages.length; i += 1) {
+          const page = sortedPages[i]!;
+          blocks.put({
+            bookId: pack.book.id,
+            ...page,
+            ...(i === 0 ? { footnotes: pack.footnotes } : {}),
+            packedAt,
+            approximateBytes,
+          });
+        }
+        await done;
+      } catch (error) {
+        if (!sessionBoundary.isCurrent(epoch)) return;
+        throw error;
       }
-      await done;
+      if (!sessionBoundary.isCurrent(epoch)) return;
       await this.cacheNotes(pack.book.id, pack.notes);
     },
 
@@ -460,129 +473,244 @@ export function createOfflineCache(
         approximateBytes: number;
       })[]
     > {
-      const db = await openDb();
-      if (!db) return [];
+      const epoch = sessionBoundary.capture();
+      const db = await openDb(epoch);
+      if (!db || !sessionBoundary.isCurrent(epoch)) return [];
       const tx = db.transaction('page_blocks', 'readonly');
       const all = await requestToPromise(
         tx.objectStore('page_blocks').getAll(),
       );
-      return (
+      if (!sessionBoundary.isCurrent(epoch)) return [];
+      const rows = (
         all as Array<
           { bookId: string } & OfflinePackPageBlock & {
-              footnotes: Readonly<Record<string, string>>;
+              footnotes?: Readonly<Record<string, string>>;
               packedAt: string;
               approximateBytes: number;
             }
         >
-      ).filter((row) => row.bookId === bookId);
+      )
+        .filter((row) => row.bookId === bookId)
+        .sort((a, b) => a.physicalPage - b.physicalPage);
+      const bookFootnotes =
+        rows.find((row) => row.footnotes !== undefined)?.footnotes ?? {};
+      return rows.map((row, index) => ({
+        ...row,
+        footnotes: index === 0 ? bookFootnotes : (row.footnotes ?? {}),
+      }));
     },
 
     async clearOfflinePack(bookId: string): Promise<void> {
-      const db = await openDb();
-      if (!db) return;
-      const tx = db.transaction('page_blocks', 'readwrite');
-      const done = transactionDone(tx);
-      const store = tx.objectStore('page_blocks');
-      const rows = (await requestToPromise(store.getAll())) as Array<{
-        bookId: string;
-        physicalPage: number;
-      }>;
-      for (const row of rows)
-        if (row.bookId === bookId) store.delete([bookId, row.physicalPage]);
-      await done;
+      const epoch = sessionBoundary.capture();
+      const db = await openDb(epoch);
+      if (!db || !sessionBoundary.isCurrent(epoch)) return;
+      try {
+        const tx = db.transaction('page_blocks', 'readwrite');
+        const done = transactionDone(tx);
+        const store = tx.objectStore('page_blocks');
+        const rows = (await requestToPromise(store.getAll())) as Array<{
+          bookId: string;
+          physicalPage: number;
+        }>;
+        for (const row of rows)
+          if (row.bookId === bookId) store.delete([bookId, row.physicalPage]);
+        await done;
+      } catch (error) {
+        if (!sessionBoundary.isCurrent(epoch)) return;
+        throw error;
+      }
     },
 
     async cacheReviewSnapshot(
       snapshot: ReviewOfflineSnapshotResponse,
     ): Promise<void> {
-      const db = await openDb();
-      if (!db) return;
-      const tx = db.transaction('review_snapshot', 'readwrite');
-      const done = transactionDone(tx);
-      tx.objectStore('review_snapshot').put({
-        bookId: '__all__',
-        snapshot,
-        completedObjectIds: [],
-      });
-      await done;
+      const epoch = sessionBoundary.capture();
+      const db = await openDb(epoch);
+      if (!db || !sessionBoundary.isCurrent(epoch)) return;
+      try {
+        const tx = db.transaction(
+          ['review_snapshot', 'offline_action_queue'],
+          'readwrite',
+        );
+        const done = transactionDone(tx);
+        const snapStore = tx.objectStore('review_snapshot');
+        const queueStore = tx.objectStore('offline_action_queue');
+        const [existing, queued] = await Promise.all([
+          requestToPromise(snapStore.get('__all__')) as Promise<
+            | {
+                snapshot: ReviewOfflineSnapshotResponse;
+                completedObjectIds: readonly string[];
+              }
+            | undefined
+          >,
+          requestToPromise(queueStore.getAll()) as Promise<
+            OfflineReplayAction[]
+          >,
+        ]);
+        if (!sessionBoundary.isCurrent(epoch)) return;
+        const snapshotIds = new Set(
+          snapshot.items.map((item) => item.objectId),
+        );
+        const preserved = new Set<string>();
+        for (const id of existing?.completedObjectIds ?? []) {
+          if (snapshotIds.has(id)) preserved.add(id);
+        }
+        for (const action of queued) {
+          if (
+            action.actionType === 'mental_review' &&
+            snapshotIds.has(action.objectId)
+          ) {
+            preserved.add(action.objectId);
+          }
+        }
+        snapStore.put({
+          bookId: '__all__',
+          snapshot,
+          completedObjectIds: [...preserved],
+        });
+        await done;
+      } catch (error) {
+        if (!sessionBoundary.isCurrent(epoch)) return;
+        throw error;
+      }
     },
 
     async getReviewSnapshot(): Promise<{
       snapshot: ReviewOfflineSnapshotResponse;
       completedObjectIds: readonly string[];
     } | null> {
-      const db = await openDb();
-      if (!db) return null;
+      const epoch = sessionBoundary.capture();
+      const db = await openDb(epoch);
+      if (!db || !sessionBoundary.isCurrent(epoch)) return null;
       const tx = db.transaction('review_snapshot', 'readonly');
-      return (
-        ((await requestToPromise(
-          tx.objectStore('review_snapshot').get('__all__'),
-        )) as
-          | {
-              snapshot: ReviewOfflineSnapshotResponse;
-              completedObjectIds: readonly string[];
-            }
-          | undefined) ?? null
-      );
+      const result = (await requestToPromise(
+        tx.objectStore('review_snapshot').get('__all__'),
+      )) as
+        | {
+            snapshot: ReviewOfflineSnapshotResponse;
+            completedObjectIds: readonly string[];
+          }
+        | undefined;
+      if (!sessionBoundary.isCurrent(epoch)) return null;
+      return result ?? null;
     },
 
     async enqueueOfflineAction(
       action: OfflineReplayAction,
       queuedAtMs = Date.now(),
     ): Promise<void> {
-      const db = await openDb();
-      if (!db) return;
-      const tx = db.transaction('offline_action_queue', 'readwrite');
-      const done = transactionDone(tx);
-      tx.objectStore('offline_action_queue').put({ ...action, queuedAtMs });
-      await done;
+      const epoch = sessionBoundary.capture();
+      const db = await openDb(epoch);
+      if (!db || !sessionBoundary.isCurrent(epoch)) return;
+      try {
+        const tx = db.transaction('offline_action_queue', 'readwrite');
+        const done = transactionDone(tx);
+        tx.objectStore('offline_action_queue').put({ ...action, queuedAtMs });
+        await done;
+      } catch (error) {
+        if (!sessionBoundary.isCurrent(epoch)) return;
+        throw error;
+      }
+    },
+
+    async enqueueOfflineMentalReview(
+      action: OfflineMentalReviewAction,
+      queuedAtMs = Date.now(),
+    ): Promise<void> {
+      const epoch = sessionBoundary.capture();
+      const db = await openDb(epoch);
+      if (!db || !sessionBoundary.isCurrent(epoch)) return;
+      try {
+        const tx = db.transaction(
+          ['offline_action_queue', 'review_snapshot'],
+          'readwrite',
+        );
+        const done = transactionDone(tx);
+        tx.objectStore('offline_action_queue').put({ ...action, queuedAtMs });
+        const snapStore = tx.objectStore('review_snapshot');
+        const current = (await requestToPromise(snapStore.get('__all__'))) as
+          | {
+              bookId: string;
+              snapshot: ReviewOfflineSnapshotResponse;
+              completedObjectIds: readonly string[];
+            }
+          | undefined;
+        if (current) {
+          snapStore.put({
+            ...current,
+            completedObjectIds: [
+              ...new Set([...current.completedObjectIds, action.objectId]),
+            ],
+          });
+        }
+        await done;
+      } catch (error) {
+        if (!sessionBoundary.isCurrent(epoch)) return;
+        throw error;
+      }
     },
 
     async listOfflineActions(): Promise<
       readonly (OfflineReplayAction & { queuedAtMs: number })[]
     > {
-      const db = await openDb();
-      if (!db) return [];
+      const epoch = sessionBoundary.capture();
+      const db = await openDb(epoch);
+      if (!db || !sessionBoundary.isCurrent(epoch)) return [];
       const tx = db.transaction('offline_action_queue', 'readonly');
       const all = await requestToPromise(
         tx.objectStore('offline_action_queue').getAll(),
       );
+      if (!sessionBoundary.isCurrent(epoch)) return [];
       return (all as Array<OfflineReplayAction & { queuedAtMs: number }>).sort(
-        (a, b) => a.queuedAtMs - b.queuedAtMs,
+        (a, b) =>
+          a.queuedAtMs - b.queuedAtMs || a.requestId.localeCompare(b.requestId),
       );
     },
 
     async deleteOfflineActions(requestIds: readonly string[]): Promise<void> {
-      const db = await openDb();
-      if (!db || requestIds.length === 0) return;
-      const tx = db.transaction('offline_action_queue', 'readwrite');
-      const done = transactionDone(tx);
-      const store = tx.objectStore('offline_action_queue');
-      for (const id of requestIds) store.delete(id);
-      await done;
+      const epoch = sessionBoundary.capture();
+      const db = await openDb(epoch);
+      if (!db || !sessionBoundary.isCurrent(epoch) || requestIds.length === 0)
+        return;
+      try {
+        const tx = db.transaction('offline_action_queue', 'readwrite');
+        const done = transactionDone(tx);
+        const store = tx.objectStore('offline_action_queue');
+        for (const id of requestIds) store.delete(id);
+        await done;
+      } catch (error) {
+        if (!sessionBoundary.isCurrent(epoch)) return;
+        throw error;
+      }
     },
 
     async completeOfflineReview(objectId: string): Promise<void> {
-      const db = await openDb();
-      if (!db) return;
-      const tx = db.transaction('review_snapshot', 'readwrite');
-      const done = transactionDone(tx);
-      const store = tx.objectStore('review_snapshot');
-      const current = (await requestToPromise(store.get('__all__'))) as
-        | {
-            bookId: string;
-            snapshot: ReviewOfflineSnapshotResponse;
-            completedObjectIds: readonly string[];
-          }
-        | undefined;
-      if (current)
-        store.put({
-          ...current,
-          completedObjectIds: [
-            ...new Set([...current.completedObjectIds, objectId]),
-          ],
-        });
-      await done;
+      const epoch = sessionBoundary.capture();
+      const db = await openDb(epoch);
+      if (!db || !sessionBoundary.isCurrent(epoch)) return;
+      try {
+        const tx = db.transaction('review_snapshot', 'readwrite');
+        const done = transactionDone(tx);
+        const store = tx.objectStore('review_snapshot');
+        const current = (await requestToPromise(store.get('__all__'))) as
+          | {
+              bookId: string;
+              snapshot: ReviewOfflineSnapshotResponse;
+              completedObjectIds: readonly string[];
+            }
+          | undefined;
+        if (current)
+          store.put({
+            ...current,
+            completedObjectIds: [
+              ...new Set([...current.completedObjectIds, objectId]),
+            ],
+          });
+        await done;
+      } catch (error) {
+        if (!sessionBoundary.isCurrent(epoch)) return;
+        throw error;
+      }
     },
 
     async cacheBook(book: CachedBookMetadata): Promise<void> {
@@ -892,9 +1020,9 @@ export function createOfflineCache(
               try {
                 const tx = db.transaction(OFFLINE_CACHE_STORES, 'readwrite');
                 const done = transactionDone(tx);
-                tx.objectStore('books').clear();
-                tx.objectStore('pages').clear();
-                tx.objectStore('notes').clear();
+                for (const storeName of OFFLINE_CACHE_STORES) {
+                  tx.objectStore(storeName).clear();
+                }
                 await done;
               } finally {
                 db.close();
