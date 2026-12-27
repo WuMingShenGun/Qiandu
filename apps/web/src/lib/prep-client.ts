@@ -5,11 +5,13 @@ import {
   buildBookStructureRoute,
   buildBookQaLanguageRoute,
   buildChapterPrepRerunRoute,
+  buildChapterPrepEnabledRoute,
   buildChapterSectionKindRoute,
   type BookLearningRecordsResponse,
   type BookPrepResponse,
   type BookQaLanguage,
   type BookQaLanguageResponse,
+  type ChapterPrepEnabledResponse,
   type ChapterSectionKindResponse,
   type PrepRerunStrategy,
   type SectionKind,
@@ -79,6 +81,20 @@ export function createPrepClient(options?: LibraryClientOptions) {
         {
           method: 'PATCH',
           body: { sectionKind },
+          signal,
+        },
+      ),
+    updateChapterPrepEnabled: (
+      bookId: string,
+      chapterId: string,
+      prepEnabled: boolean,
+      signal?: AbortSignal,
+    ) =>
+      requestJson<ChapterPrepEnabledResponse>(
+        buildChapterPrepEnabledRoute(bookId, chapterId),
+        {
+          method: 'PATCH',
+          body: { prepEnabled },
           signal,
         },
       ),

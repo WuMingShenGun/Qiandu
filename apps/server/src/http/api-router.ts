@@ -651,6 +651,11 @@ export function createApiRouter(deps: ApiRouterDeps) {
         searchParams,
         sessions,
         respond,
+        {
+          onProgressUpserted: (bookId, chapterId) => {
+            deps.getPrepOrchestrator?.()?.onChapterEntered(bookId, chapterId);
+          },
+        },
       ))
     )
       return;

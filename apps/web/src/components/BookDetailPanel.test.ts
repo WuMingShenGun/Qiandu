@@ -29,6 +29,7 @@ const book: BookSummary = {
   fileSizeBytes: 1024,
   originalPdfPath: 'example.pdf',
   readingMode: 'cognitive',
+  prepStrategy: 'progressive',
   subGenre: 'undecided',
   allowOutboundContent: true,
   readingGoal: '回顾第一章',
@@ -56,6 +57,7 @@ const chapter: BookChapterSummary = {
   kindSource: 'rule',
   kindConfidence: 1,
   kindDisagreement: false,
+  prepEnabled: true,
   prepStartPhysicalPage: null,
   prepEndPhysicalPage: null,
 };
@@ -81,6 +83,7 @@ function readyDetail(readingMode: BookSummary['readingMode']) {
     },
     handlePrepareChapter: noop,
     onReadingSettingsChanged: noop,
+    onChaptersUpdated: noop,
   } as const;
 }
 
@@ -90,11 +93,12 @@ it('shows cognitive preparation after the reading goal in cognitive mode', () =>
   expect(html).not.toContain('点击章节直达对应页码');
 });
 
-it('shows the structure and chapter links in reflective mode', () => {
+it('shows the structure and chapter links in reflective mode without prep strategy controls', () => {
   const html = renderDetail(readyDetail('reflective'));
   expect(html).toMatch(/全书结构.*目录与章节.*第一章.*p\.1–5/);
   expect(html).toContain('重新识别章节');
   expect(html).not.toContain('认知备课');
+  expect(html).not.toContain('备课策略');
 });
 
 const offlineDetail = {

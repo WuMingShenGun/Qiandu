@@ -7,7 +7,7 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
-import type { BookSummary, ReadingMode } from '@qiandu/shared';
+import type { BookSummary, PrepStrategy, ReadingMode } from '@qiandu/shared';
 import type { ImportWizardStep } from '../../lib/library-client.ts';
 
 interface ImportSetupStepsProps {
@@ -15,6 +15,7 @@ interface ImportSetupStepsProps {
   readonly selectedFile: File | null;
   readonly title: string;
   readonly readingMode: ReadingMode;
+  readonly prepStrategy?: PrepStrategy;
   readonly allowOutboundContent: boolean;
   readonly busy: boolean;
   readonly dedupNotice: string | null;
@@ -22,6 +23,7 @@ interface ImportSetupStepsProps {
   readonly onFileChange: (file: File | null) => void;
   readonly onTitleChange: (title: string) => void;
   readonly onReadingModeChange: (mode: ReadingMode) => void;
+  readonly onPrepStrategyChange?: (strategy: PrepStrategy) => void;
   readonly onAllowOutboundChange: (allow: boolean) => void;
   readonly onStepChange: (step: ImportWizardStep) => void;
   readonly onConfirmUpload: () => void;
@@ -34,6 +36,7 @@ export function ImportSetupSteps({
   selectedFile,
   title,
   readingMode,
+  prepStrategy = 'progressive',
   allowOutboundContent,
   busy,
   dedupNotice,
@@ -41,6 +44,7 @@ export function ImportSetupSteps({
   onFileChange,
   onTitleChange,
   onReadingModeChange,
+  onPrepStrategyChange,
   onAllowOutboundChange,
   onStepChange,
   onConfirmUpload,
@@ -180,6 +184,34 @@ export function ImportSetupSteps({
             </p>
           </button>
         </div>
+
+        {readingMode === 'cognitive' && (
+          <fieldset className="space-y-2 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-3 text-xs">
+            <legend className="px-1 font-medium text-[var(--qiandu-ink)]">
+              认知备课策略
+            </legend>
+            <div className="flex flex-wrap gap-3">
+              <label className="flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="radio"
+                  name="prepStrategy"
+                  checked={prepStrategy === 'progressive'}
+                  onChange={() => onPrepStrategyChange?.('progressive')}
+                />
+                <span>渐进备课（推荐，先备前 2 章）</span>
+              </label>
+              <label className="flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="radio"
+                  name="prepStrategy"
+                  checked={prepStrategy === 'full_book'}
+                  onChange={() => onPrepStrategyChange?.('full_book')}
+                />
+                <span>全书一次性备课</span>
+              </label>
+            </div>
+          </fieldset>
+        )}
 
         <div className="flex items-center justify-between">
           <button

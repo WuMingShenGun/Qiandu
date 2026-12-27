@@ -3,6 +3,9 @@ import type { OcrWordBox } from './ocr-contracts.ts';
 export const READING_MODES = ['cognitive', 'reflective'] as const;
 export type ReadingMode = (typeof READING_MODES)[number];
 
+export const PREP_STRATEGIES = ['progressive', 'full_book'] as const;
+export type PrepStrategy = (typeof PREP_STRATEGIES)[number];
+
 export const REFLECTIVE_SUB_GENRES = [
   'biography',
   'memoir',
@@ -112,6 +115,7 @@ export interface BookSummary {
   readonly fileSizeBytes: number;
   readonly originalPdfPath: string;
   readonly readingMode: ReadingMode;
+  readonly prepStrategy: PrepStrategy;
   readonly subGenre: ReflectiveSubGenre;
   readonly allowOutboundContent: boolean;
   readonly readingGoal: string | null;
@@ -166,6 +170,7 @@ export interface BookChapterSummary {
   readonly kindSource: SectionKindSource;
   readonly kindConfidence: number;
   readonly kindDisagreement: boolean;
+  readonly prepEnabled: boolean;
   readonly prepStartPhysicalPage: number | null;
   readonly prepEndPhysicalPage: number | null;
 }
@@ -205,6 +210,7 @@ export interface UploadBookResponse {
 export interface UpdateBookMetadataRequest {
   readonly title?: string;
   readonly readingMode?: ReadingMode;
+  readonly prepStrategy?: PrepStrategy;
   readonly subGenre?: ReflectiveSubGenre;
   readonly allowOutboundContent?: boolean;
   readonly readingGoal?: string | null;

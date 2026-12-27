@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   LIBRARY_API_ROUTES,
+  PREP_STRATEGIES,
   READING_MODES,
   REFLECTIVE_SUB_GENRES,
   TEXT_LAYER_TYPES,
@@ -8,6 +9,7 @@ import {
   type BookPagesResponse,
   type BooksListResponse,
   type ClearTrashRequest,
+  type PrepStrategy,
   type ReadingMode,
   type ReflectiveSubGenre,
   type TextLayerType,
@@ -196,6 +198,20 @@ function parseUpdateBookMetadataBody(
           })();
 
   const readingMode = parseOptionalReadingMode(body.readingMode, false);
+  const prepStrategy =
+    body.prepStrategy === undefined
+      ? undefined
+      : typeof body.prepStrategy === 'string' &&
+          (PREP_STRATEGIES as readonly string[]).includes(body.prepStrategy)
+        ? (body.prepStrategy as PrepStrategy)
+        : (() => {
+            throw new LibraryServiceError({
+              statusCode: 400,
+              code: 'VALIDATION_ERROR',
+              message:
+                'Field "prepStrategy" must be "progressive" or "full_book".',
+            });
+          })();
   const subGenre = parseOptionalSubGenre(body.subGenre, false);
 
   const allowOutboundContent =
@@ -227,6 +243,7 @@ function parseUpdateBookMetadataBody(
   return {
     ...(title !== undefined ? { title } : {}),
     ...(readingMode !== undefined ? { readingMode } : {}),
+    ...(prepStrategy !== undefined ? { prepStrategy } : {}),
     ...(subGenre !== undefined ? { subGenre } : {}),
     ...(allowOutboundContent !== undefined ? { allowOutboundContent } : {}),
     ...(readingGoal !== undefined ? { readingGoal } : {}),
@@ -329,6 +346,22 @@ async function parsePdfUploadRequest(
       readTextField('readingMode'),
       true,
     );
+    const rawPrepStrategy = readTextField('prepStrategy');
+    const prepStrategy =
+      rawPrepStrategy === null || rawPrepStrategy.trim() === ''
+        ? undefined
+        : (PREP_STRATEGIES as readonly string[]).includes(
+              rawPrepStrategy.trim(),
+            )
+          ? (rawPrepStrategy.trim() as PrepStrategy)
+          : (() => {
+              throw new LibraryServiceError({
+                statusCode: 400,
+                code: 'VALIDATION_ERROR',
+                message:
+                  'Field "prepStrategy" must be "progressive" or "full_book".',
+              });
+            })();
     const subGenre = parseOptionalSubGenre(readTextField('subGenre'), true);
     const allowOutboundContent = parseOptionalBooleanField(
       readTextField('allowOutboundContent'),
@@ -342,6 +375,7 @@ async function parsePdfUploadRequest(
       mimeType: fileEntry.type || null,
       title,
       readingMode,
+      prepStrategy,
       subGenre,
       allowOutboundContent,
       readingGoal,
@@ -372,6 +406,18 @@ async function parsePdfUploadRequest(
         searchParams.get('readingMode'),
         true,
       ),
+      prepStrategy: (() => {
+        const raw = searchParams.get('prepStrategy');
+        if (raw === null || raw.trim() === '') return undefined;
+        const trimmed = raw.trim();
+        if ((PREP_STRATEGIES as readonly string[]).includes(trimmed))
+          return trimmed as PrepStrategy;
+        throw new LibraryServiceError({
+          statusCode: 400,
+          code: 'VALIDATION_ERROR',
+          message: 'Field "prepStrategy" must be "progressive" or "full_book".',
+        });
+      })(),
       subGenre: parseOptionalSubGenre(searchParams.get('subGenre'), true),
       allowOutboundContent: parseOptionalBooleanField(
         searchParams.get('allowOutboundContent'),

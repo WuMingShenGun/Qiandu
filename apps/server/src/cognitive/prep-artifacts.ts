@@ -12,6 +12,7 @@ import {
 } from '@qiandu/shared';
 import type { ChapterPage } from '../library/chapter-pages.ts';
 import { compareAnchorEnd, compareAnchorStart } from './anchor-order.ts';
+import { ACTIVE_CHAPTER_SQL } from './active-chapter-sql.ts';
 import { createAnchorResolver } from './prep-anchor-resolver.ts';
 import { QC_REPAIR_FAILED, STRUCTURE_ANCHOR_INVALID } from '@qiandu/shared';
 import { MIN_OBJECT_IMPORTANCE } from './prep-quality-gate.ts';
@@ -350,7 +351,7 @@ export function readStructureStates(db: DatabaseSync, bookId: string) {
       AND p.physical_page BETWEEN ch.prep_start_physical_page AND ch.prep_end_physical_page
       AND (p.has_native_text=1 OR p.layer_type='ocr') AND trim(p.canonical_text, char(9,10,13,32))!='') AS readable
     FROM book_chapters ch LEFT JOIN chapter_prep_states s ON ch.id=s.chapter_id
-    WHERE ch.book_id=? AND ch.section_kind='content'
+    WHERE ch.book_id=? AND ${ACTIVE_CHAPTER_SQL}
       AND ch.prep_start_physical_page IS NOT NULL AND ch.prep_end_physical_page IS NOT NULL`,
     )
     .iterate(bookId)) {

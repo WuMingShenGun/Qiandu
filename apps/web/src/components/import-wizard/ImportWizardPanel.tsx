@@ -4,6 +4,7 @@ import type {
   BookChapterSummary,
   BookSummary,
   ParseJobSummary,
+  PrepStrategy,
   ReadingMode,
   SectionKind,
 } from '@qiandu/shared';
@@ -38,6 +39,7 @@ export function ImportWizardPanel({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [title, setTitle] = useState('');
   const [readingMode, setReadingMode] = useState<ReadingMode>('cognitive');
+  const [prepStrategy, setPrepStrategy] = useState<PrepStrategy>('progressive');
   const [allowOutboundContent, setAllowOutboundContent] = useState(true);
   const [step, setStep] = useState<ImportWizardStep>('select_file');
 
@@ -226,6 +228,7 @@ export function ImportWizardPanel({
         filename: selectedFile.name,
         title: title.trim() || undefined,
         readingMode,
+        ...(readingMode === 'cognitive' ? { prepStrategy } : {}),
         allowOutboundContent,
       });
 
@@ -388,6 +391,7 @@ export function ImportWizardPanel({
     setSelectedFile(null);
     setTitle('');
     setReadingMode('cognitive');
+    setPrepStrategy('progressive');
     setAllowOutboundContent(true);
     setStep('select_file');
     setBook(null);
@@ -429,6 +433,7 @@ export function ImportWizardPanel({
             selectedFile={selectedFile}
             title={title}
             readingMode={readingMode}
+            prepStrategy={prepStrategy}
             allowOutboundContent={allowOutboundContent}
             busy={busy}
             dedupNotice={dedupNotice}
@@ -436,6 +441,7 @@ export function ImportWizardPanel({
             onFileChange={handleFileChange}
             onTitleChange={setTitle}
             onReadingModeChange={setReadingMode}
+            onPrepStrategyChange={setPrepStrategy}
             onAllowOutboundChange={setAllowOutboundContent}
             onStepChange={setStep}
             onConfirmUpload={() => void handleConfirmOutboundAndUpload()}

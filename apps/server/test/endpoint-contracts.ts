@@ -541,6 +541,12 @@ group('cognitive-prep-router.ts', [
     '400 404',
   ],
   [
+    'PATCH /v1/books/:bookId/chapters/:chapterId/prep-enabled',
+    'UpdateChapterPrepEnabledRequest',
+    '200 ChapterPrepEnabledResponse',
+    '400 404 409',
+  ],
+  [
     'GET /v1/books/:bookId/learning-records',
     'none',
     '200 BookLearningRecordsResponse',

@@ -280,6 +280,7 @@ const chapter: BookChapterSummary = {
   kindSource: 'rule',
   kindConfidence: 0.5,
   kindDisagreement: false,
+  prepEnabled: true,
   prepStartPhysicalPage: 1,
   prepEndPhysicalPage: 5,
 };

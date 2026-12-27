@@ -21,6 +21,7 @@ export const COGNITIVE_PREP_API_ROUTES = {
   rerunBookPrep: '/v1/books/:bookId/prep/rerun',
   rerunChapterPrep: '/v1/books/:bookId/chapters/:chapterId/prep/rerun',
   chapterSectionKind: '/v1/books/:bookId/chapters/:chapterId/section-kind',
+  chapterPrepEnabled: '/v1/books/:bookId/chapters/:chapterId/prep-enabled',
   bookQaLanguage: '/v1/books/:bookId/qa-language',
   bookLearningRecords: '/v1/books/:bookId/learning-records',
 } as const;
@@ -38,6 +39,11 @@ export const buildChapterSectionKindRoute = (
   chapterId: string,
 ) =>
   `${buildBookRoute(bookId)}/chapters/${encodeURIComponent(chapterId)}/section-kind`;
+export const buildChapterPrepEnabledRoute = (
+  bookId: string,
+  chapterId: string,
+) =>
+  `${buildBookRoute(bookId)}/chapters/${encodeURIComponent(chapterId)}/prep-enabled`;
 export const buildBookQaLanguageRoute = (bookId: string) =>
   `${buildBookRoute(bookId)}/qa-language`;
 export const buildBookLearningRecordsRoute = (bookId: string) =>
@@ -54,6 +60,25 @@ export interface UpdateChapterSectionKindRequest {
 export interface ChapterSectionKindResponse {
   chapter: BookChapterSummary;
   job: ParseJobSummary | null;
+}
+
+export interface UpdateChapterPrepEnabledRequest {
+  readonly prepEnabled: boolean;
+}
+
+export interface BookQuotaSnapshot {
+  readonly denominator: number;
+  readonly perBookRatio: number;
+  readonly bookQuota: number;
+  readonly activeCount: number;
+  readonly pausedCount: number;
+  readonly candidateCount: number;
+}
+
+export interface ChapterPrepEnabledResponse {
+  readonly chapter: BookChapterSummary;
+  readonly job: ParseJobSummary | null;
+  readonly quota: BookQuotaSnapshot;
 }
 
 export interface UpdateBookQaLanguageRequest {
@@ -83,6 +108,7 @@ export interface ChapterPrepDetails {
   kindSource: SectionKindSource;
   kindConfidence: number;
   kindDisagreement: boolean;
+  prepEnabled: boolean;
   prepStartPhysicalPage: number | null;
   prepEndPhysicalPage: number | null;
 }

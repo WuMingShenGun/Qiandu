@@ -183,6 +183,14 @@ export function useBookDetailController(bookId: string, isOffline: boolean) {
     }
   };
 
+  const onChaptersUpdated = (chapters: readonly BookChapterSummary[]) => {
+    setState((previous) =>
+      previous.status === 'ready' && previous.book.id === bookId
+        ? { ...previous, chapters }
+        : previous,
+    );
+  };
+
   return {
     status: 'loaded',
     state,
@@ -190,5 +198,6 @@ export function useBookDetailController(bookId: string, isOffline: boolean) {
     redetect,
     handlePrepareChapter,
     onReadingSettingsChanged,
+    onChaptersUpdated,
   } as const;
 }

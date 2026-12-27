@@ -671,11 +671,11 @@ describe('POST /v1/books/:bookId/chapters/reclassify', () => {
     expect(afterCh2.kindSource).toBe('user');
   });
 
-  it('syncs v19 book_chapters.prep_enabled when present and skips when absent', async () => {
+  it('syncs v19 book_chapters.prep_enabled and rebalances quota inside the reclassify transaction', async () => {
     const ctx = await setupWithStubGateway();
     const bookId = await ctx.uploadReadableBook(false);
 
-    // On Schema v19+, prep_enabled is present by default and synced for non-user chapters.
+    // On Schema v19+, prep_enabled is present unconditionally and synced for non-user chapters.
     const colsBefore = ctx.db
       .prepare('PRAGMA table_info(book_chapters)')
       .all() as Array<{ name: string }>;
@@ -703,6 +703,30 @@ describe('POST /v1/books/:bookId/chapters/reclassify', () => {
         `UPDATE book_chapters SET section_kind = 'back_matter', kind_source = 'rule', prep_enabled = 0 WHERE id = ?`,
       )
       .run(chapters[3]!.id);
+
+    // Seed prepared state and paused_quota L2 objects on ch3 (which will flip back to content).
+    const now = '2026-12-27T01:00:00.000Z';
+    ctx.db
+      .prepare(
+        `INSERT INTO chapter_prep_states (chapter_id, book_id, status, updated_at) VALUES (?, ?, 'ready', ?)`,
+      )
+      .run(chapters[3]!.id, bookId, now);
+    ctx.db
+      .prepare(
+        `INSERT INTO knowledge_objects (id, book_id, chapter_id, chapter_seq, object_type, statement, anchors_json, status, importance, is_orphaned, state_version, created_at, updated_at)
+         VALUES ('ko-reclass-1', ?, ?, 0, 'claim', 'S1', '[]', 'paused_quota', 5, 0, 1, ?, ?),
+                ('ko-reclass-2', ?, ?, 1, 'claim', 'S2', '[]', 'paused_quota', 4, 0, 1, ?, ?)`,
+      )
+      .run(
+        bookId,
+        chapters[3]!.id,
+        now,
+        now,
+        bookId,
+        chapters[3]!.id,
+        now,
+        now,
+      );
 
     const v19Res = await fetch(
       `${ctx.url}${buildBookChaptersReclassifyRoute(bookId)}`,
@@ -754,20 +778,19 @@ describe('POST /v1/books/:bookId/chapters/reclassify', () => {
       },
     ]);
 
-    // Simulate a pre-v19 schema where prep_enabled does not exist yet.
-    ctx.db.exec('ALTER TABLE book_chapters DROP COLUMN prep_enabled');
-    const colsAfterDrop = ctx.db
-      .prepare('PRAGMA table_info(book_chapters)')
-      .all() as Array<{ name: string }>;
-    expect(colsAfterDrop.some((c) => c.name === 'prep_enabled')).toBe(false);
-
-    const v18Res = await fetch(
-      `${ctx.url}${buildBookChaptersReclassifyRoute(bookId)}`,
-      { method: 'POST' },
-    );
-    expect(v18Res.status).toBe(200);
-    expect(
-      ((await v18Res.json()) as ReclassifyChaptersResponse).aiReviewStatus,
-    ).toBe('skipped');
+    // rebalanceBookQuota refreshed active_l2_denominator to 2 and released ceil(2*0.75)=2 paused_quota -> candidate.
+    const bookRow = ctx.db
+      .prepare('SELECT active_l2_denominator FROM books WHERE id = ?')
+      .get(bookId) as { active_l2_denominator: number };
+    expect(bookRow.active_l2_denominator).toBe(2);
+    const released = ctx.db
+      .prepare(
+        `SELECT id, status FROM knowledge_objects WHERE book_id = ? ORDER BY id ASC`,
+      )
+      .all(bookId) as Array<{ id: string; status: string }>;
+    expect(released).toEqual([
+      { id: 'ko-reclass-1', status: 'candidate' },
+      { id: 'ko-reclass-2', status: 'candidate' },
+    ]);
   });
 });

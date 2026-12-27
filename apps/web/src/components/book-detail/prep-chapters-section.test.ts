@@ -26,6 +26,7 @@ function chapter(
     kindSource: 'ai',
     kindConfidence: 0.9,
     kindDisagreement: false,
+    prepEnabled: (rest.sectionKind ?? 'content') === 'content',
     prepStartPhysicalPage: 1,
     prepEndPhysicalPage: 1,
     ...rest,
@@ -80,7 +81,8 @@ it('offers chapter rerun controls when prep details are available', () => {
   const prep: BookPrepResponse = {
     bookId: 'book',
     prepStatus: 'completed',
-    prepDenominatorLocked: true,
+    prepStrategy: 'progressive',
+    prepDenominatorLocked: false,
     activeL2Denominator: 1,
     sourceLanguage: 'en',
     qaLanguage: 'zh',
@@ -94,6 +96,7 @@ it('offers chapter rerun controls when prep details are available', () => {
         kindSource: 'ai',
         kindConfidence: 0.9,
         kindDisagreement: false,
+        prepEnabled: true,
         prepStartPhysicalPage: 1,
         prepEndPhysicalPage: 1,
         preparedAt: '2026-12-17T00:00:00.000Z',
@@ -160,4 +163,50 @@ it('shows classifications for content chapters, labels parents without own pages
   expect(notPrepared).toContain('手动修改');
   expect(html).not.toMatch(/<select[^>]* disabled=/);
   expect(render(true).match(/<select[^>]* disabled=/g) ?? []).toHaveLength(5);
+});
+
+it('renders prepEnabled checkboxes with aria-labels and labels unchecked chapters as 未纳入备课', () => {
+  const mixed = chapters.map((ch) =>
+    ch.id === 'second' ? { ...ch, prepEnabled: false } : ch,
+  );
+  const html = renderToStaticMarkup(
+    createElement(PrepChapterListSection, {
+      bookId: 'book',
+      chapters: mixed,
+      prep: null,
+      kindOverrides: new Map(),
+      blocked: null,
+      disabled: false,
+      pending: false,
+      onChapterSectionKindChange: () => undefined,
+      onChapterPrepEnabledChange: () => undefined,
+      onRerun: () => undefined,
+      onJump: () => undefined,
+    }),
+  );
+  expect(html).toContain('aria-label="纳入备课：第一章"');
+  expect(html).toContain('aria-label="纳入备课：第二章"');
+  expect(html).toContain('data-prep-enabled="true"');
+  expect(html).toContain('data-prep-enabled="false"');
+  expect(html).toContain('未纳入备课');
+  expect(html).not.toContain('论证簇');
+
+  const disabledHtml = renderToStaticMarkup(
+    createElement(PrepChapterListSection, {
+      bookId: 'book',
+      chapters: mixed,
+      prep: null,
+      kindOverrides: new Map(),
+      blocked: null,
+      disabled: false,
+      pending: true,
+      onChapterSectionKindChange: () => undefined,
+      onChapterPrepEnabledChange: () => undefined,
+      onRerun: () => undefined,
+      onJump: () => undefined,
+    }),
+  );
+  expect(
+    disabledHtml.match(/<input[^>]*type="checkbox"[^>]*disabled=""/g) ?? [],
+  ).toHaveLength(3);
 });

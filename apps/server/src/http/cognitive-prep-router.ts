@@ -6,6 +6,7 @@ import {
   SECTION_KINDS,
   type SectionKind,
   type TriggerBookPrepResponse,
+  type UpdateChapterPrepEnabledRequest,
   type UpdateChapterSectionKindRequest,
 } from '@qiandu/shared';
 import type { PrepOrchestrator } from '../cognitive/prep-orchestrator.ts';
@@ -56,6 +57,8 @@ export async function handlePrepRequest(
     routeShape === COGNITIVE_PREP_API_ROUTES.rerunChapterPrep;
   const chapterSectionKind =
     routeShape === COGNITIVE_PREP_API_ROUTES.chapterSectionKind;
+  const chapterPrepEnabled =
+    routeShape === COGNITIVE_PREP_API_ROUTES.chapterPrepEnabled;
   const structure = routeShape === COGNITIVE_PREP_API_ROUTES.bookStructure;
   if (structure && searchParams.size) invalid('结构备课不接受查询参数。');
   if (!(
@@ -65,12 +68,13 @@ export async function handlePrepRequest(
     routeShape === COGNITIVE_PREP_API_ROUTES.bookQaLanguage ||
     routeShape === COGNITIVE_PREP_API_ROUTES.rerunBookPrep ||
     chapterRerun ||
-    chapterSectionKind
+    chapterSectionKind ||
+    chapterPrepEnabled
   ))
     return false;
   const bookId = parseId(segments[0] ?? '', 'book ID');
   const chapterId =
-    chapterRerun || chapterSectionKind
+    chapterRerun || chapterSectionKind || chapterPrepEnabled
       ? parseId(segments[2] ?? '', 'chapter ID')
       : null;
   const hasBody =
@@ -121,6 +125,17 @@ export async function handlePrepRequest(
       res,
       200,
       prep.updateChapterSectionKind(bookId, chapterId!, patch.sectionKind),
+    );
+  } else if (method === 'PATCH' && chapterPrepEnabled) {
+    const body = hasBody ? await readJsonBody(req) : {};
+    const { prepEnabled } = body;
+    if (typeof prepEnabled !== 'boolean' || Object.keys(body).length !== 1)
+      invalid('Expected prepEnabled: boolean.');
+    const patch: UpdateChapterPrepEnabledRequest = { prepEnabled };
+    respond.sendJson(
+      res,
+      200,
+      prep.updateChapterPrepEnabled(bookId, chapterId!, patch.prepEnabled),
     );
   } else if (
     method === 'POST' &&

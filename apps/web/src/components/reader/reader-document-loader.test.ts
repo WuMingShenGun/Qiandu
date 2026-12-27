@@ -19,6 +19,7 @@ function sampleDetail(): BookDetailResponse {
       originalPdfPath: 'books/book_1.pdf',
       pageCount: 200,
       readingMode: 'cognitive',
+      prepStrategy: 'progressive',
       subGenre: 'undecided',
       readingGoal: null,
       allowOutboundContent: false,

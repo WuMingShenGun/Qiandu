@@ -294,7 +294,7 @@ function renderSummary(db: DatabaseSync, bookId: string): string {
   lines.push('# 备课状态摘要', '');
   lines.push(`- 书籍：${normalizeText(book.title)}（${book.id}）`);
   lines.push(
-    `- 备课状态：${book.prep_status ?? '—'}（分母：${book.active_l2_denominator ?? '—'}，锁定：${book.prep_denominator_locked ?? '—'}）`,
+    `- 备课状态：${book.prep_status ?? '—'}（分母：${book.active_l2_denominator ?? '—'}，锁定：（v19 起已停用））`,
   );
   lines.push(
     `- 总计：活跃 L2 ${totalActiveL2}（孤儿 ${orphanedL2}）/ 论点 ${totalClusters}（stale ${totalStaleClusters}）/ 题目 ${totalQuestions}`,

@@ -32,6 +32,7 @@ function chapter(
     kindSource: 'ai',
     kindConfidence: 0.9,
     kindDisagreement: false,
+    prepEnabled: (rest.sectionKind ?? 'content') === 'content',
     prepStartPhysicalPage: 1,
     prepEndPhysicalPage: 1,
     ...rest,

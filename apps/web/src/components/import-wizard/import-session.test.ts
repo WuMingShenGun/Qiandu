@@ -37,6 +37,7 @@ function makeBook(overrides: Partial<BookSummary> = {}): BookSummary {
     fileSizeBytes: 2048,
     originalPdfPath: 'books/book_1/original.pdf',
     readingMode: 'reflective',
+    prepStrategy: 'progressive',
     subGenre: 'undecided',
     allowOutboundContent: true,
     readingGoal: null,

@@ -10,6 +10,10 @@ import {
   type QuoteAnchor,
 } from '@qiandu/shared';
 import { compareClustersByBookOrder } from './anchor-order.ts';
+import {
+  ACTIVE_CHAPTER_SQL,
+  INACTIVE_CHAPTER_SQL,
+} from './active-chapter-sql.ts';
 import { chapterSources } from './checkpoint-model.ts';
 import { createCognitiveSettingsService } from './cognitive-settings.ts';
 import { masteryAt } from './fsrs-write-service.ts';
@@ -96,7 +100,7 @@ export function readPost(
   const objects = db
     .prepare(
       `SELECT ko.id,ko.object_type,ko.statement,ko.status,ko.importance,ko.is_orphaned,ko.anchors_json,ri.last_verdict,ri.last_rating,ri.due_at,ri.fsrs_state_json
-    FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id AND ch.section_kind='content'
+    FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id AND ${ACTIVE_CHAPTER_SQL}
     LEFT JOIN review_items ri ON ri.knowledge_object_id=ko.id AND ri.book_id=ko.book_id
     WHERE ko.book_id=? AND ko.chapter_id=? ORDER BY ko.chapter_seq,ko.rowid`,
     )
@@ -133,14 +137,14 @@ export function readPost(
     db
       .prepare(
         `SELECT ko.id FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id
-         WHERE ko.book_id=? AND ch.section_kind!='content'`,
+         WHERE ko.book_id=? AND ${INACTIVE_CHAPTER_SQL}`,
       )
       .all(bookId)
       .map((row) => String(row.id)),
   );
   const clusters = db
     .prepare(
-      `SELECT ac.id,ac.cluster_seq,ac.claim,ac.importance,ac.stale,ac.child_object_ids_json,ac.anchors_json FROM argument_clusters ac JOIN book_chapters ch ON ch.id=ac.chapter_id AND ch.book_id=ac.book_id AND ch.section_kind='content' WHERE ac.book_id=? AND ac.chapter_id=? AND ac.is_orphaned=0 ORDER BY ac.cluster_seq,ac.rowid`,
+      `SELECT ac.id,ac.cluster_seq,ac.claim,ac.importance,ac.stale,ac.child_object_ids_json,ac.anchors_json FROM argument_clusters ac JOIN book_chapters ch ON ch.id=ac.chapter_id AND ch.book_id=ac.book_id AND ${ACTIVE_CHAPTER_SQL} WHERE ac.book_id=? AND ac.chapter_id=? AND ac.is_orphaned=0 ORDER BY ac.cluster_seq,ac.rowid`,
     )
     .all(bookId, chapterId)
     .map((row) => {
@@ -152,7 +156,7 @@ export function readPost(
            LEFT JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id
            JOIN review_items ri ON ri.knowledge_object_id=ko.id AND ri.book_id=ko.book_id
            WHERE ko.book_id=? AND ko.id IN (SELECT value FROM json_each(?))
-             AND (ch.id IS NULL OR ch.section_kind='content')
+             AND (ch.id IS NULL OR (${ACTIVE_CHAPTER_SQL}))
              AND ko.status!='disabled' AND ko.is_orphaned=0 AND ri.last_verdict IS NOT NULL`,
         )
         .get(bookId, JSON.stringify(visibleIds));
@@ -243,7 +247,7 @@ export function readPost(
     consolidation,
     prepared: !!db
       .prepare(
-        "SELECT 1 FROM chapter_prep_states s JOIN book_chapters ch ON ch.id=s.chapter_id AND ch.book_id=s.book_id AND ch.section_kind='content' WHERE s.book_id=? AND s.chapter_id=? AND s.status IN ('ready','partial_available')",
+        `SELECT 1 FROM chapter_prep_states s JOIN book_chapters ch ON ch.id=s.chapter_id AND ch.book_id=s.book_id AND ${ACTIVE_CHAPTER_SQL} WHERE s.book_id=? AND s.chapter_id=? AND s.status IN ('ready','partial_available')`,
       )
       .get(bookId, chapterId),
     freeRecall: {

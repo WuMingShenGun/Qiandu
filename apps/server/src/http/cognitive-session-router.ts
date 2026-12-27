@@ -50,6 +50,12 @@ export async function handleCognitiveSessionRequest(
   search: URLSearchParams,
   context: SessionContext,
   respond: ApiResponseHelpers,
+  hooks?: {
+    readonly onProgressUpserted?: (
+      bookId: string,
+      chapterId: string | null,
+    ) => void;
+  },
 ) {
   const graph = matchRoute(pathname, GRAPH_API_ROUTES.bookGraph);
   const progress = matchRoute(pathname, COGNITIVE_SESSION_API_ROUTES.progress);
@@ -71,14 +77,18 @@ export async function handleCognitiveSessionRequest(
     send(readBookGraph(context, graph[0]!));
   } else if (progress) {
     const service = createReadingProgressService(context);
-    const record = read
-      ? service.getProgress(progress[0]!)
-      : method === 'PUT'
-        ? service.upsertProgress(
-            progress[0]!,
-            parseProgress(await readJsonBody(req)),
-          )
-        : unsupported();
+    let record: ReadingProgressResponse['progress'];
+    if (read) record = service.getProgress(progress[0]!);
+    else if (method === 'PUT') {
+      record = service.upsertProgress(
+        progress[0]!,
+        parseProgress(await readJsonBody(req)),
+      );
+      hooks?.onProgressUpserted?.(
+        progress[0]!,
+        record?.currentChapterId ?? null,
+      );
+    } else unsupported();
     send({ progress: record } satisfies ReadingProgressResponse);
   } else if (chapter) {
     const service = createPreReadingService(context);

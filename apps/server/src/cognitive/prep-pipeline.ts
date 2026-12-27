@@ -18,6 +18,7 @@ import {
 import type { ModelGatewayService } from '../models/gateway-service.ts';
 import { ModelServiceError } from '../models/errors.ts';
 import { withImmediateTransaction } from '../db/database.ts';
+import { ACTIVE_CHAPTER_SQL } from './active-chapter-sql.ts';
 import { loadChapterPages } from '../library/chapter-pages.ts';
 import {
   filterFallbackPages,
@@ -482,7 +483,7 @@ export async function runPipeline(
     Number(
       db
         .prepare(
-          `SELECT count(*) AS n FROM book_chapters WHERE book_id=? AND section_kind='content'`,
+          `SELECT count(*) AS n FROM book_chapters ch WHERE ch.book_id=? AND ${ACTIVE_CHAPTER_SQL}`,
         )
         .get(bookId)?.n ?? 0,
     ),

@@ -26,6 +26,7 @@ interface PrepChapterListSectionProps {
   readonly chapters: readonly BookChapterSummary[];
   readonly prep: BookPrepResponse | null;
   readonly kindOverrides: ReadonlyMap<string, BookChapterSummary>;
+  readonly prepEnabledOverrides?: ReadonlyMap<string, boolean>;
   readonly blocked: string | null;
   readonly disabled: boolean;
   readonly pending: boolean;
@@ -40,6 +41,10 @@ interface PrepChapterListSectionProps {
     chapterId: string,
     sectionKind: SectionKind,
   ) => void;
+  readonly onChapterPrepEnabledChange?: (
+    chapterId: string,
+    prepEnabled: boolean,
+  ) => void;
   readonly onRerun: (
     chapterId: string | null,
     strategy: PrepRerunStrategy,
@@ -52,6 +57,7 @@ export function PrepChapterListSection({
   chapters,
   prep,
   kindOverrides,
+  prepEnabledOverrides,
   blocked,
   disabled,
   pending,
@@ -63,6 +69,7 @@ export function PrepChapterListSection({
   redetectError = null,
   onRedetectChapters,
   onChapterSectionKindChange,
+  onChapterPrepEnabledChange,
   onRerun,
   onJump,
 }: PrepChapterListSectionProps) {
@@ -104,12 +111,15 @@ export function PrepChapterListSection({
         <ol className="space-y-2" aria-label="正文章节">
           {content.map((chapter) => {
             const info = byChapter.get(chapter.id);
+            const prepEnabled =
+              prepEnabledOverrides?.get(chapter.id) ?? chapter.prepEnabled;
             const preparable = isPreparableChapter(chapter);
             const ownPageLabel = chapterOwnPageLabel(chapter, displayChapters);
             return (
               <li
                 key={chapter.id}
                 data-chapter-id={chapter.id}
+                data-prep-enabled={prepEnabled ? 'true' : 'false'}
                 className="space-y-2 rounded-lg bg-[var(--qiandu-surface)] px-3 py-2 text-[var(--qiandu-muted)]"
               >
                 <div className="flex flex-wrap items-center gap-3">
@@ -126,6 +136,22 @@ export function PrepChapterListSection({
                       {ownPageLabel}
                     </span>
                   )}
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--qiandu-ink)]">
+                    <input
+                      type="checkbox"
+                      aria-label={`纳入备课：${chapter.title}`}
+                      checked={prepEnabled}
+                      disabled={pending}
+                      onChange={(event) =>
+                        onChapterPrepEnabledChange?.(
+                          chapter.id,
+                          event.currentTarget.checked,
+                        )
+                      }
+                      className="h-3.5 w-3.5 accent-[var(--qiandu-accent)] disabled:opacity-50"
+                    />
+                    <span>纳入备课</span>
+                  </label>
                   <SectionKindSelect
                     chapterId={chapter.id}
                     chapterTitle={chapter.title}
@@ -136,7 +162,12 @@ export function PrepChapterListSection({
                   <span className="text-[11px] text-[var(--qiandu-muted)]">
                     {SECTION_KIND_SOURCE_LABELS[chapter.kindSource]}
                   </span>
-                  {preparable && info && (
+                  {!prepEnabled && (
+                    <span className="rounded-full border border-[var(--qiandu-border)] px-2 py-1 text-[11px] text-[var(--qiandu-muted)]">
+                      未纳入备课
+                    </span>
+                  )}
+                  {preparable && prepEnabled && info && (
                     <>
                       <span className="rounded-full bg-[var(--qiandu-wash)] px-2 py-1 text-[var(--qiandu-ink)]">
                         {chapterBadge(info.chapterPrepState)}
@@ -146,7 +177,7 @@ export function PrepChapterListSection({
                       </span>
                     </>
                   )}
-                  {preparable && !blocked && (
+                  {preparable && prepEnabled && !blocked && (
                     <PrepRerunDialog
                       chapter={chapter}
                       disabled={disabled}
@@ -160,7 +191,8 @@ export function PrepChapterListSection({
                     />
                   )}
                 </div>
-                {info?.chapterPrepState.status === 'failed' &&
+                {prepEnabled &&
+                  info?.chapterPrepState.status === 'failed' &&
                   info.chapterPrepState.errorCode && (
                     <p className="text-[var(--qiandu-warn-text)]">
                       {info.chapterPrepState.errorCode === 'TIMEOUT'
@@ -168,10 +200,10 @@ export function PrepChapterListSection({
                         : '备课失败（' + info.chapterPrepState.errorCode + '）'}
                     </p>
                   )}
-                {info && info.staleClusterCount > 0 && (
-                  <p>{info.staleClusterCount} 个论证簇引用已变更，暂停出题。</p>
+                {prepEnabled && info && info.staleClusterCount > 0 && (
+                  <p>{info.staleClusterCount} 个论点引用已变更，暂停出题。</p>
                 )}
-                {info && info.orphanedObjectCount > 0 && (
+                {prepEnabled && info && info.orphanedObjectCount > 0 && (
                   <details>
                     <summary className="cursor-pointer">
                       原书重备未匹配 · 已保留 {info.orphanedObjectCount}{' '}

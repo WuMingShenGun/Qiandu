@@ -205,8 +205,8 @@ beforeEach(async () => {
   });
   url = (await server.start()).url;
   db = server.getDatabase()!.db;
-  db.exec(`INSERT INTO books (id,file_hash,title,original_filename,file_size_bytes,original_pdf_path,allow_outbound_content,created_at,updated_at)
-    VALUES ('book','hash','Recall','book.pdf',1,'books/book.pdf',1,'now','now');
+  db.exec(`INSERT INTO books (id,file_hash,title,original_filename,file_size_bytes,original_pdf_path,allow_outbound_content,active_l2_denominator,created_at,updated_at)
+    VALUES ('book','hash','Recall','book.pdf',1,'books/book.pdf',1,4,'now','now');
     INSERT INTO book_chapters(id,book_id,chapter_index,title,start_physical_page,end_physical_page,start_printed_page,end_printed_page,source,confidence,created_at)
     VALUES ('chapter','book',0,'One',1,2,'1','2','outline',1,'now');
     INSERT INTO book_pages(book_id,physical_page,layer_type,printed_page,canonical_text,paragraphs_json,has_native_text,extracted_at)
@@ -726,15 +726,15 @@ it('preserves progressive hints when a reader requests direct rescue', async () 
   expect((await list())[0]).toEqual(rescued);
 });
 
-it('uses only the hard cap until lock and preserves existing activations', async () => {
+it('enforces dynamic denominator regardless of legacy lock flag and preserves existing activations', async () => {
   db.exec('UPDATE books SET active_l2_denominator=1,prep_denominator_locked=0');
   const first = await judge('group');
   expect(first.results.map((point) => point.finalStatus)).toEqual([
     'judged',
-    'judged',
-    'judged',
+    'paused_quota',
+    'paused_quota',
   ]);
-  db.exec('UPDATE books SET active_l2_denominator=4,prep_denominator_locked=1');
+  db.exec('UPDATE books SET active_l2_denominator=1,prep_denominator_locked=1');
   const pending = await submit('single');
   const path = buildCheckpointPreviewAdjustRoute('book', 'single');
   expect(await request(path, { eventId: pending.eventId })).toMatchObject({
@@ -757,7 +757,8 @@ it('uses only the hard cap until lock and preserves existing activations', async
 });
 
 it('applies the 500 hard cap in fixed coverage order and excludes orphans', async () => {
-  db.exec(`WITH RECURSIVE seq(number) AS (VALUES(1) UNION ALL SELECT number+1 FROM seq WHERE number<500)
+  db.exec(`UPDATE books SET active_l2_denominator=1000;
+    WITH RECURSIVE seq(number) AS (VALUES(1) UNION ALL SELECT number+1 FROM seq WHERE number<500)
     INSERT INTO knowledge_objects(id,book_id,chapter_id,object_type,statement,anchors_json,created_at,updated_at,status,is_orphaned)
     SELECT 'old'||number,'book','chapter','concept','old','[]','now','now','judged',number=500 FROM seq;
     UPDATE knowledge_objects SET is_orphaned=1 WHERE id='three'`);
