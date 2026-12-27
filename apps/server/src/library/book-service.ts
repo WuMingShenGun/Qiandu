@@ -21,13 +21,17 @@ import {
   REFLECTIVE_SUB_GENRES,
   SOFT_DELETE_RETENTION_MS,
   TEXT_LAYER_TYPES,
+  buildBookMediaAssetFileRoute,
   parseBookCropMarginsJson,
   type ApiErrorCode,
   type BookChapterSummary,
   type BookCropMargins,
   type BookDetailResponse,
   type BookFileFormat,
+  type BookFootnoteAssetSummary,
+  type BookImageAssetSummary,
   type BookImportStatus,
+  type BookMediaAssetsResponse,
   type BookPageLayer,
   type BookSummary,
   type ChapterSource,
@@ -61,11 +65,21 @@ import type {
 } from './section-classifier.ts';
 import { computeBookCropMargins } from './pdf-crop-analyzer.ts';
 import { getBookPageBlocksWindow } from './pdf-reflow-builder.ts';
+import {
+  EpubArchiveError,
+  assertValidEpubArchive,
+  isZipMagicHeader,
+  openSafeZipBuffer,
+} from './safe-zip-reader.ts';
 
 const PDF_MAGIC_BYTES = Buffer.from('%PDF-', 'ascii');
 const ALLOWED_PDF_MIME_TYPES = new Set([
   'application/pdf',
   'application/x-pdf',
+  'application/octet-stream',
+]);
+const ALLOWED_EPUB_MIME_TYPES = new Set([
+  'application/epub+zip',
   'application/octet-stream',
 ]);
 
@@ -326,8 +340,80 @@ function sanitizeFilename(rawName: string): string {
 }
 
 function deriveDefaultTitle(filename: string): string {
-  const withoutExt = filename.replace(/\.pdf$/i, '').trim();
+  const withoutExt = filename.replace(/\.(?:pdf|epub)$/i, '').trim();
   return withoutExt.length > 0 ? withoutExt : '未命名书籍';
+}
+
+function detectUploadFormat(input: UploadBookInput): BookFileFormat {
+  const filename = sanitizeFilename(input.filename);
+  const ext = extname(filename).toLowerCase();
+  const normalizedMime = input.mimeType?.split(';')[0]?.trim().toLowerCase();
+
+  if (ext === '.epub') {
+    return 'epub';
+  }
+  if (ext === '.pdf') {
+    return 'pdf';
+  }
+  if (ext !== '') {
+    throw new LibraryServiceError({
+      statusCode: 400,
+      code: 'VALIDATION_ERROR',
+      message: `Unsupported file extension "${ext}". Qiandu only accepts PDF and EPUB files.`,
+    });
+  }
+  if (normalizedMime === 'application/epub+zip') {
+    return 'epub';
+  }
+  if (
+    (!normalizedMime || normalizedMime === 'application/octet-stream') &&
+    isZipMagicHeader(input.bytes)
+  ) {
+    return 'epub';
+  }
+  return 'pdf';
+}
+
+function validateEpubUpload(input: UploadBookInput): void {
+  const normalizedMime = input.mimeType?.split(';')[0]?.trim().toLowerCase();
+  if (
+    normalizedMime &&
+    normalizedMime.length > 0 &&
+    !ALLOWED_EPUB_MIME_TYPES.has(normalizedMime)
+  ) {
+    throw new LibraryServiceError({
+      statusCode: 400,
+      code: 'VALIDATION_ERROR',
+      message: `Unsupported MIME type "${normalizedMime}". Expected application/epub+zip for EPUB files.`,
+    });
+  }
+
+  if (!isZipMagicHeader(input.bytes)) {
+    throw new LibraryServiceError({
+      statusCode: 400,
+      code: 'VALIDATION_ERROR',
+      message:
+        'Invalid EPUB header: uploaded file does not start with PK\\x03\\x04 magic bytes.',
+    });
+  }
+
+  try {
+    const reader = openSafeZipBuffer(input.bytes);
+    assertValidEpubArchive(reader);
+  } catch (err) {
+    if (err instanceof EpubArchiveError) {
+      throw new LibraryServiceError({
+        statusCode: err.statusCode,
+        code: 'VALIDATION_ERROR',
+        message: err.message,
+      });
+    }
+    throw new LibraryServiceError({
+      statusCode: 400,
+      code: 'VALIDATION_ERROR',
+      message: 'Invalid or corrupted EPUB archive.',
+    });
+  }
 }
 
 function validatePdfUpload(input: UploadBookInput): void {
@@ -337,7 +423,7 @@ function validatePdfUpload(input: UploadBookInput): void {
     throw new LibraryServiceError({
       statusCode: 400,
       code: 'VALIDATION_ERROR',
-      message: `Unsupported file extension "${ext}". Qiandu only accepts PDF files.`,
+      message: `Unsupported file extension "${ext}". Qiandu only accepts PDF and EPUB files.`,
     });
   }
 
@@ -350,7 +436,7 @@ function validatePdfUpload(input: UploadBookInput): void {
     throw new LibraryServiceError({
       statusCode: 400,
       code: 'VALIDATION_ERROR',
-      message: `Unsupported MIME type "${normalizedMime}". Qiandu only accepts PDF files.`,
+      message: `Unsupported MIME type "${normalizedMime}". Qiandu only accepts PDF and EPUB files.`,
     });
   }
 
@@ -546,6 +632,11 @@ export function createBookService(options: BookServiceOptions) {
       'crops',
       bookId,
     ).absolutePath;
+    const epubAssetsZoneDir = dataDir.resolveRelative(
+      'derived',
+      'epub-assets',
+      bookId,
+    ).absolutePath;
 
     if (existsSync(bookZoneDir)) {
       throw new Error(
@@ -560,6 +651,11 @@ export function createBookService(options: BookServiceOptions) {
     if (existsSync(cropsZoneDir)) {
       throw new Error(
         `Zero-residue assertion failed: directory still exists at derived/crops/${bookId}.`,
+      );
+    }
+    if (existsSync(epubAssetsZoneDir)) {
+      throw new Error(
+        `Zero-residue assertion failed: directory still exists at derived/epub-assets/${bookId}.`,
       );
     }
   }
@@ -589,6 +685,20 @@ export function createBookService(options: BookServiceOptions) {
         code: 'INTERNAL_ERROR',
         message:
           'Failed to remove book crops. Database record retained for retry.',
+      });
+
+    const epubAssets = dataDir.resolveRelative(
+      'derived',
+      'epub-assets',
+      bookId,
+    ).absolutePath;
+    removeDirectory(epubAssets);
+    if (existsSync(epubAssets))
+      throw new LibraryServiceError({
+        statusCode: 500,
+        code: 'INTERNAL_ERROR',
+        message:
+          'Failed to remove EPUB media assets. Database record retained for retry.',
       });
 
     if (existsSync(bookZoneDir)) {
@@ -740,7 +850,12 @@ export function createBookService(options: BookServiceOptions) {
     readonly created: boolean;
     readonly result: UploadBookResponse;
   } {
-    validatePdfUpload(input);
+    const fileFormat = detectUploadFormat(input);
+    if (fileFormat === 'epub') {
+      validateEpubUpload(input);
+    } else {
+      validatePdfUpload(input);
+    }
 
     const filename = sanitizeFilename(input.filename);
     const readingMode = input.readingMode ?? 'cognitive';
@@ -825,16 +940,20 @@ export function createBookService(options: BookServiceOptions) {
         ? input.title.trim()
         : deriveDefaultTitle(filename);
 
+    const originalFilenameOnDisk =
+      fileFormat === 'epub' ? 'original.epub' : 'original.pdf';
+    const preferredRenderMode: PreferredRenderMode =
+      fileFormat === 'epub' ? 'reflow' : 'auto';
     const bookDir = dataDir.resolveRelative('books', bookId);
-    const originalPdf = dataDir.resolveRelative(
+    const originalFile = dataDir.resolveRelative(
       'books',
       bookId,
-      'original.pdf',
+      originalFilenameOnDisk,
     );
     mkdirSync(bookDir.absolutePath, { recursive: true });
-    writeFileSync(originalPdf.absolutePath, input.bytes);
+    writeFileSync(originalFile.absolutePath, input.bytes);
     if (process.platform !== 'win32') {
-      chmodSync(originalPdf.absolutePath, 0o444);
+      chmodSync(originalFile.absolutePath, 0o444);
     }
 
     const nowIso = clock.toIsoString();
@@ -842,17 +961,20 @@ export function createBookService(options: BookServiceOptions) {
       db.prepare(
         `INSERT INTO books (
            id, file_hash, title, original_filename, file_size_bytes,
-           original_pdf_path, reading_mode, prep_strategy, sub_genre, allow_outbound_content,
+           original_pdf_path, file_format, preferred_render_mode,
+           reading_mode, prep_strategy, sub_genre, allow_outbound_content,
            reading_goal, page_count, import_status, created_at, updated_at
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'uploading', ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'uploading', ?, ?)`,
       ).run(
         bookId,
         fileHash,
         title,
         filename,
         input.bytes.byteLength,
-        originalPdf.relativePath,
+        originalFile.relativePath,
+        fileFormat,
+        preferredRenderMode,
         readingMode,
         prepStrategy,
         subGenre,
@@ -878,7 +1000,10 @@ export function createBookService(options: BookServiceOptions) {
       result: {
         deduplicated: false,
         restoredFromTrash: false,
-        message: '已接收 PDF 并加入后台解析队列',
+        message:
+          fileFormat === 'epub'
+            ? '已接收 EPUB 并加入后台解析队列'
+            : '已接收 PDF 并加入后台解析队列',
         book: mapBookRow(registered),
         job,
       },
@@ -1364,6 +1489,13 @@ export function createBookService(options: BookServiceOptions) {
     bookId: string,
   ): Promise<BookCropMargins> {
     const row = getActiveBookRow(bookId);
+    if (row.file_format === 'epub') {
+      throw new LibraryServiceError({
+        statusCode: 400,
+        code: 'VALIDATION_ERROR',
+        message: 'Crop margin computation is only supported for PDF books.',
+      });
+    }
     const pdfBytes = readActiveBookPdfBytes(bookId);
     const computed = await computeBookCropMargins({
       db,
@@ -1400,6 +1532,147 @@ export function createBookService(options: BookServiceOptions) {
     });
   }
 
+  function getBookMediaAssets(
+    bookId: string,
+    query?: { readonly from?: number; readonly to?: number },
+  ): BookMediaAssetsResponse {
+    getActiveBookRow(bookId);
+    const params: Array<string | number> = [bookId];
+    let rangeClause = '';
+    if (query?.from !== undefined) {
+      rangeClause += ' AND physical_page >= ?';
+      params.push(query.from);
+    }
+    if (query?.to !== undefined) {
+      rangeClause += ' AND physical_page <= ?';
+      params.push(query.to);
+    }
+
+    const rows = db
+      .prepare(
+        `SELECT id, asset_kind, logical_key, physical_page, mime_type,
+                derived_rel_path, alt_or_caption, footnote_text, width, height
+         FROM book_media_assets
+         WHERE book_id = ?${rangeClause}
+         ORDER BY physical_page ASC, id ASC`,
+      )
+      .all(...params) as unknown as Array<{
+      readonly id: string;
+      readonly asset_kind: 'image' | 'footnote';
+      readonly logical_key: string;
+      readonly physical_page: number;
+      readonly mime_type: string | null;
+      readonly derived_rel_path: string | null;
+      readonly alt_or_caption: string | null;
+      readonly footnote_text: string | null;
+      readonly width: number | null;
+      readonly height: number | null;
+    }>;
+
+    const images: BookImageAssetSummary[] = [];
+    const footnotes: BookFootnoteAssetSummary[] = [];
+
+    for (const row of rows) {
+      if (row.asset_kind === 'image') {
+        images.push({
+          id: row.id,
+          assetKind: 'image',
+          logicalKey: row.logical_key,
+          physicalPage: row.physical_page,
+          mimeType: row.mime_type ?? 'application/octet-stream',
+          width: row.width,
+          height: row.height,
+          altOrCaption: row.alt_or_caption,
+          fileUrl: buildBookMediaAssetFileRoute(bookId, row.id),
+        });
+      } else {
+        footnotes.push({
+          id: row.id,
+          assetKind: 'footnote',
+          logicalKey: row.logical_key,
+          physicalPage: row.physical_page,
+          footnoteText: row.footnote_text ?? '',
+        });
+      }
+    }
+
+    return { bookId, images, footnotes };
+  }
+
+  function resolveBookMediaAssetFile(
+    bookId: string,
+    assetId: string,
+  ): { readonly absolutePath: string; readonly mimeType: string } {
+    getActiveBookRow(bookId);
+    const row = db
+      .prepare(
+        `SELECT asset_kind, mime_type, derived_rel_path
+         FROM book_media_assets
+         WHERE book_id = ? AND id = ?`,
+      )
+      .get(bookId, assetId) as
+      | {
+          readonly asset_kind: 'image' | 'footnote';
+          readonly mime_type: string | null;
+          readonly derived_rel_path: string | null;
+        }
+      | undefined;
+
+    if (!row || row.asset_kind !== 'image' || !row.derived_rel_path) {
+      throw new LibraryServiceError({
+        statusCode: 404,
+        code: 'NOT_FOUND',
+        message: `Media asset not found: ${assetId}`,
+      });
+    }
+
+    const expectedPrefix = `derived/epub-assets/${bookId}/`;
+    if (!row.derived_rel_path.startsWith(expectedPrefix)) {
+      throw new LibraryServiceError({
+        statusCode: 404,
+        code: 'NOT_FOUND',
+        message: 'Media asset path is invalid.',
+      });
+    }
+
+    const fileSegments = row.derived_rel_path
+      .slice('derived/'.length)
+      .split('/');
+    let resolved: ResolvedDataPath;
+    try {
+      resolved = dataDir.resolveRelative('derived', ...fileSegments);
+    } catch {
+      throw new LibraryServiceError({
+        statusCode: 404,
+        code: 'NOT_FOUND',
+        message: 'Media asset path is invalid.',
+      });
+    }
+
+    let stats: ReturnType<typeof lstatSync>;
+    try {
+      stats = lstatSync(resolved.absolutePath);
+    } catch {
+      throw new LibraryServiceError({
+        statusCode: 404,
+        code: 'NOT_FOUND',
+        message: `Media asset file missing: ${assetId}`,
+      });
+    }
+    if (stats.isSymbolicLink() || !stats.isFile()) {
+      throw new LibraryServiceError({
+        statusCode: 404,
+        code: 'NOT_FOUND',
+        message: 'Media asset file is not accessible.',
+      });
+    }
+
+    return {
+      absolutePath: resolved.absolutePath,
+      mimeType: row.mime_type ?? 'application/octet-stream',
+    };
+  }
+
   return {
     setHooks,
     uploadBook,
@@ -1409,6 +1682,8 @@ export function createBookService(options: BookServiceOptions) {
     getBookDetail,
     getBookPages,
     getBookPageBlocks,
+    getBookMediaAssets,
+    resolveBookMediaAssetFile,
     getBookChapters,
     getPrepHapters,
     updateBookMetadata,

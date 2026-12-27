@@ -1,3 +1,4 @@
+import { createReadStream, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   COGNITIVE_ARCHETYPES,
@@ -479,10 +480,11 @@ async function parsePdfUploadRequest(
     };
   }
 
-  if (mediaType === 'application/pdf') {
+  if (mediaType === 'application/pdf' || mediaType === 'application/epub+zip') {
     const rawBuffer = await readBoundedBody(req, maxUploadBytes);
     const rawHeaderFilename = getHeaderString(req, 'x-filename');
-    let filename = 'document.pdf';
+    let filename =
+      mediaType === 'application/epub+zip' ? 'document.epub' : 'document.pdf';
     if (rawHeaderFilename) {
       try {
         filename = decodeURIComponent(rawHeaderFilename);
@@ -497,7 +499,7 @@ async function parsePdfUploadRequest(
         rawBuffer.byteLength,
       ),
       filename,
-      mimeType: 'application/pdf',
+      mimeType: mediaType,
       title: searchParams.get('title') ?? undefined,
       readingMode: parseOptionalReadingMode(
         searchParams.get('readingMode'),
@@ -527,7 +529,7 @@ async function parsePdfUploadRequest(
   throw new LibraryServiceError({
     statusCode: 400,
     code: 'VALIDATION_ERROR',
-    message: `Unsupported Content-Type "${mediaType || 'missing'}". Upload a PDF using multipart/form-data or application/pdf.`,
+    message: `Unsupported Content-Type "${mediaType || 'missing'}". Upload a PDF or EPUB using multipart/form-data, application/pdf, or application/epub+zip.`,
   });
 }
 
@@ -850,6 +852,31 @@ export function createLibraryRouter(deps: LibraryRouterDeps) {
           return true;
         }
 
+        if (action === 'media-assets') {
+          if (method !== 'GET' && method !== 'HEAD') {
+            sendMethodNotAllowed(res, method, pathname, headOnly);
+            return true;
+          }
+          const rawFrom = searchParams.get('from');
+          const rawTo = searchParams.get('to');
+          const from =
+            rawFrom !== null
+              ? parsePositivePageParam(rawFrom, 'from')
+              : undefined;
+          const to =
+            rawTo !== null ? parsePositivePageParam(rawTo, 'to') : undefined;
+          if (from !== undefined && to !== undefined && from > to) {
+            throw new LibraryServiceError({
+              statusCode: 400,
+              code: 'VALIDATION_ERROR',
+              message: 'Query param "from" must be less than or equal to "to".',
+            });
+          }
+          const payload = books.getBookMediaAssets(bookId, { from, to });
+          respond.sendJson(res, 200, payload, { headOnly });
+          return true;
+        }
+
         if (action === 'chapters') {
           if (method !== 'GET' && method !== 'HEAD') {
             sendMethodNotAllowed(res, method, pathname, headOnly);
@@ -868,7 +895,42 @@ export function createLibraryRouter(deps: LibraryRouterDeps) {
       const routeShape =
         segments.length === 3
           ? `/v1/books/:bookId/${segments[1]}/${segments[2]}`
-          : '';
+          : segments.length === 4 &&
+              segments[1] === 'media-assets' &&
+              segments[3] === 'file'
+            ? '/v1/books/:bookId/media-assets/:assetId/file'
+            : '';
+      if (routeShape === '/v1/books/:bookId/media-assets/:assetId/file') {
+        if (method !== 'GET' && method !== 'HEAD') {
+          sendMethodNotAllowed(res, method, pathname, headOnly);
+          return true;
+        }
+        const assetId = decodePathSegment(segments[2] ?? '', 'asset ID');
+        const asset = books.resolveBookMediaAssetFile(bookId, assetId);
+        const fileStat = statSync(asset.absolutePath);
+        res.writeHead(200, {
+          'content-type': asset.mimeType,
+          'content-length': String(fileStat.size),
+          'content-security-policy': "default-src 'none'",
+          'x-content-type-options': 'nosniff',
+          'cache-control': 'private, max-age=3600',
+        });
+        if (headOnly) {
+          res.end();
+          return true;
+        }
+        await new Promise<void>((resolveStream, rejectStream) => {
+          const stream = createReadStream(asset.absolutePath);
+          stream.once('error', rejectStream);
+          res.once('close', () => {
+            stream.destroy();
+            resolveStream();
+          });
+          stream.once('end', resolveStream);
+          stream.pipe(res);
+        });
+        return true;
+      }
       if (routeShape === '/v1/books/:bookId/chapters/redetect') {
         if (method !== 'POST') {
           sendMethodNotAllowed(res, method, pathname, headOnly);

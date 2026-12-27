@@ -2186,14 +2186,20 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     const jobId = `job_${randomBytes(8).toString('hex')}`;
     const nowIso = clock.toIsoString();
 
+    const bookFormatRow = db
+      .prepare('SELECT file_format FROM books WHERE id = ?')
+      .get(bookId) as { readonly file_format?: string } | undefined;
+    const jobType: 'pdf_parse' | 'epub_parse' =
+      bookFormatRow?.file_format === 'epub' ? 'epub_parse' : 'pdf_parse';
+
     function insertJob() {
       db.prepare(
         `INSERT INTO async_jobs (
            id, job_type, book_id, status, stage, progress_percent,
            processed_pages, total_pages, attempt, created_at, updated_at
          )
-         VALUES (?, 'pdf_parse', ?, 'queued', 'upload', 5, 0, 0, 1, ?, ?)`,
-      ).run(jobId, bookId, nowIso, nowIso);
+         VALUES (?, ?, ?, 'queued', 'upload', 5, 0, 0, 1, ?, ?)`,
+      ).run(jobId, jobType, bookId, nowIso, nowIso);
 
       db.prepare(
         `INSERT INTO parse_checkpoints (

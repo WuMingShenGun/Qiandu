@@ -400,6 +400,14 @@ GET /v1/books/:bookId/page-blocks
   Request  none; query:from,layer,to
   Success  200 GetBookPageBlocksResponse
   Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
+GET /v1/books/:bookId/media-assets
+  Request  none; query:from,to
+  Success  200 BookMediaAssetsResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
+GET /v1/books/:bookId/media-assets/:assetId/file
+  Request  none
+  Success  200 binary
+  Errors   401 UNAUTHORIZED, 404 NOT_FOUND
 GET /v1/books/:bookId/chapters
   Request  none
   Success  200 BookChaptersResponse
