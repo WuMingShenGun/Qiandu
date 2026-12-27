@@ -19,6 +19,7 @@ export class TtsReaderController {
   private paused = false;
   private playing = false;
   private rate = 1;
+  private speakGeneration = 0;
   get state(): TtsState {
     return {
       playing: this.playing,
@@ -43,7 +44,15 @@ export class TtsReaderController {
     sentences: readonly PreSplitSentence[],
     texts: ReadonlyMap<string, string>,
   ) {
-    if (id === this.chapter) return;
+    if (id === this.chapter) {
+      if (this.sentences.length === 0 && sentences.length > 0) {
+        this.sentences = sentences;
+        this.texts = texts;
+        this.index = 0;
+        this.emit();
+      }
+      return;
+    }
     this.stop();
     this.chapter = id;
     this.sentences = sentences;
@@ -65,20 +74,28 @@ export class TtsReaderController {
   private speak() {
     const sentence = this.sentences[this.index];
     if (!sentence) {
+      this.speakGeneration += 1;
       this.playing = false;
+      this.paused = false;
       this.emit();
       return;
     }
+    const generation = ++this.speakGeneration;
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(
       this.texts.get(sentence.sentenceId) ?? '',
     );
     utterance.rate = this.rate;
     utterance.onend = () => {
-      if (this.playing) {
-        this.index++;
-        this.speak();
-      }
+      if (generation !== this.speakGeneration || !this.playing) return;
+      this.index += 1;
+      this.speak();
+    };
+    utterance.onerror = () => {
+      if (generation !== this.speakGeneration) return;
+      this.playing = false;
+      this.paused = false;
+      this.emit();
     };
     window.speechSynthesis.speak(utterance);
     this.emit();
@@ -90,9 +107,11 @@ export class TtsReaderController {
     this.emit();
   }
   stop() {
+    this.speakGeneration += 1;
     if (this.supported) window.speechSynthesis.cancel();
     this.playing = false;
     this.paused = false;
+    this.emit();
   }
   setRate(rate: number) {
     this.rate = Math.min(2, Math.max(0.8, rate));
@@ -100,6 +119,7 @@ export class TtsReaderController {
     if (this.playing && !this.paused) this.speak();
   }
   move(offset: number) {
+    if (!this.sentences.length) return;
     this.index = Math.min(
       Math.max(0, this.index + offset),
       this.sentences.length - 1,

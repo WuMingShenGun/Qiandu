@@ -106,11 +106,25 @@ export function ReaderReflowPane({ controller }: Props) {
       ),
     [pages],
   );
+  const [ttsState, setTtsState] = useState(tts.state);
+  useEffect(() => tts.subscribe(setTtsState), [tts]);
+  const activeChapterId = controller.session.chapter?.id ?? null;
+  const pageRangeKey =
+    pages.length > 0
+      ? `${pages[0]!.physicalPage}-${pages[pages.length - 1]!.physicalPage}`
+      : 'empty';
+  const ttsChapterKey = `${bookId}:${activeChapterId ?? pageRangeKey}`;
   useEffect(() => {
-    tts.setChapter(bookId, sentences, texts);
-  }, [bookId, sentences, texts, tts]);
+    if (!sentences.length) return;
+    tts.setChapter(ttsChapterKey, sentences, texts);
+  }, [ttsChapterKey, sentences, texts, tts]);
   return (
     <div data-reflow-pane="true">
+      <div className="sticky top-14 z-10 flex justify-center px-4 pt-2 pointer-events-none">
+        <div className="pointer-events-auto bg-[var(--qiandu-surface)]/95 rounded-full shadow-sm backdrop-blur">
+          <TtsControlPill controller={tts} />
+        </div>
+      </div>
       {failed ? (
         <button className="mx-auto mt-20 block" onClick={retry}>
           重排加载失败，点击重试
@@ -148,8 +162,8 @@ export function ReaderReflowPane({ controller }: Props) {
         onSelectNote={annotations.handleSelectNoteFromPage}
         resolveAssetUrl={readerDocument.resolveAssetUrl}
         resolveFootnoteText={resolveFootnoteText}
+        activeTtsSentenceId={ttsState.playing ? ttsState.activeId : null}
       />
-      <TtsControlPill controller={tts} />
     </div>
   );
 }

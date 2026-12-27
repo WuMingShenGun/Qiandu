@@ -2,42 +2,28 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
-  canPackOfflineBundle,
   OfflinePackControl,
+  canPackOfflineBundle,
 } from './OfflinePackControl.tsx';
 
-describe('canPackOfflineBundle', () => {
-  it('honestly disables portable packs on insecure LAN HTTP', () => {
-    expect(canPackOfflineBundle(false, 'lan-host')).toMatchObject({
-      allowed: false,
-    });
-    const previous = globalThis.window;
-    Object.defineProperty(globalThis, 'window', {
-      configurable: true,
-      value: { isSecureContext: false, location: { hostname: 'lan-host' } },
-    });
-    try {
-      const markup = renderToStaticMarkup(
-        createElement(OfflinePackControl, { bookId: 'book-1' }),
-      );
-      expect(markup).toContain('disabled');
-      expect(markup).toContain('1 分钟配置');
-      expect(markup).toContain('查看开启 HTTPS 指南');
-    } finally {
-      if (previous === undefined)
-        delete (globalThis as { window?: unknown }).window;
-      else
-        Object.defineProperty(globalThis, 'window', {
-          configurable: true,
-          value: previous,
-        });
-    }
-  });
-
-  it('allows secure contexts', () => {
+describe('OfflinePackControl', () => {
+  it('gates portable pack creation on window.isSecureContext', () => {
     expect(canPackOfflineBundle(true, 'localhost')).toEqual({
       allowed: true,
       reason: null,
     });
+    const insecure = canPackOfflineBundle(false, '198.51.100.12');
+    expect(insecure.allowed).toBe(false);
+    expect(insecure.reason).toContain('198.51.100.12');
+    expect(insecure.reason).toContain('开启本地 HTTPS');
+  });
+
+  it('renders insecure HTTP guidance and HTTPS guide trigger when window is unavailable/insecure', () => {
+    const html = renderToStaticMarkup(
+      createElement(OfflinePackControl, { bookId: 'book-1' }),
+    );
+    expect(html).toContain('离线随身包');
+    expect(html).toContain('查看开启 HTTPS 指南');
+    expect(html).toContain('disabled=""');
   });
 });

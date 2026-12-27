@@ -168,6 +168,7 @@ function assertValidPassword(password: unknown): asserts password is string {
 export function createAuthService(options: AuthServiceOptions) {
   const { db, clock, authMode } = options;
   const sessionTtlMs = options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
+  const PAIRING_RATE_LIMIT_MAX_TRACKED_IPS = 1024;
   const pairingFailuresByIp = new Map<string, number[]>();
 
   function getPairingRateLimitKey(ip: string | null | undefined): string {
@@ -218,7 +219,22 @@ export function createAuthService(options: AuthServiceOptions) {
     const key = getPairingRateLimitKey(ip);
     const failures = prunePairingFailures(key, nowMs);
     failures.push(nowMs);
+    // Refresh insertion order for LRU-like eviction when map exceeds cap.
+    pairingFailuresByIp.delete(key);
     pairingFailuresByIp.set(key, failures);
+    if (pairingFailuresByIp.size > PAIRING_RATE_LIMIT_MAX_TRACKED_IPS) {
+      const cutoff = nowMs - PAIRING_RATE_LIMIT_WINDOW_MS;
+      for (const [trackedKey, timestamps] of pairingFailuresByIp.entries()) {
+        if (timestamps.every((ts) => ts <= cutoff)) {
+          pairingFailuresByIp.delete(trackedKey);
+        }
+      }
+      while (pairingFailuresByIp.size > PAIRING_RATE_LIMIT_MAX_TRACKED_IPS) {
+        const oldestKey = pairingFailuresByIp.keys().next().value;
+        if (oldestKey === undefined) break;
+        pairingFailuresByIp.delete(oldestKey);
+      }
+    }
   }
 
   function getOwnerRow(): OwnerRow | undefined {
@@ -807,10 +823,10 @@ export function createAuthService(options: AuthServiceOptions) {
     });
   }
 
-  function createPairingToken(input: {
+  function validatePairingTokenInput(input: {
     readonly targetOrigin: unknown;
     readonly tlsMode: unknown;
-  }): CreatePairTokenResponse {
+  }): { readonly normalizedOrigin: string; readonly tlsMode: PairingTlsMode } {
     if (
       typeof input.tlsMode !== 'string' ||
       !(PAIRING_TLS_MODES as readonly string[]).includes(input.tlsMode)
@@ -876,7 +892,14 @@ export function createAuthService(options: AuthServiceOptions) {
       });
     }
 
-    const normalizedOrigin = parsedOrigin.origin;
+    return { normalizedOrigin: parsedOrigin.origin, tlsMode };
+  }
+
+  function createPairingToken(input: {
+    readonly targetOrigin: unknown;
+    readonly tlsMode: unknown;
+  }): CreatePairTokenResponse {
+    const { normalizedOrigin, tlsMode } = validatePairingTokenInput(input);
     const nowMs = clock.nowMs();
     const nowIso = new Date(nowMs).toISOString();
     const expiresAtMs = nowMs + PAIRING_TOKEN_TTL_MS;
@@ -979,6 +1002,7 @@ export function createAuthService(options: AuthServiceOptions) {
     changePassword,
     createPasswordResetToken,
     resetPasswordWithToken,
+    validatePairingTokenInput,
     createPairingToken,
     consumePairingToken,
   };

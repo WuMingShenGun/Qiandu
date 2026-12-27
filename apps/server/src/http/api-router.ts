@@ -411,7 +411,7 @@ export function createApiRouter(deps: ApiRouterDeps) {
         deviceLabel:
           typeof body.deviceLabel === 'string' ? body.deviceLabel : undefined,
         userAgent: getHeaderString(req, 'user-agent'),
-        ip: extractClientIp(req),
+        ip: req.socket.remoteAddress ?? null,
       });
       const payload: AuthActionResponse = {
         ok: true,
@@ -516,6 +516,10 @@ export function createApiRouter(deps: ApiRouterDeps) {
         return;
       }
       const body = await readJsonBody(req);
+      auth.validatePairingTokenInput({
+        targetOrigin: body.targetOrigin,
+        tlsMode: body.tlsMode,
+      });
       const activeLocalTlsCa = deps.getLocalTlsCa?.();
       if (activeLocalTlsCa) {
         await activeLocalTlsCa.ensureFreshLeafCertificate();

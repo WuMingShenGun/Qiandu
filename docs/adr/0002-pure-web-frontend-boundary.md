@@ -71,3 +71,29 @@ Wave 1 (D74 / Q9B) moves desktop update progress, ready-to-restart, and error re
 - `apps/web` remains strictly pure Web: zero Node built-in, Electron, or native database imports, and zero `isElectron` branches or `window.electron` references; the status line renders nothing when `phase === 'idle'`.
 - `packages/shared` remains strictly pure TypeScript contracts and types with zero Node or Electron dependencies.
 - Every static architecture check in `scripts/check-architecture.ts` remains 100% in force and unrelaxed across `apps/web`, `packages/shared`, and `apps/server`.
+
+## Amendment 4 (2026-12-27): Optional System Tray Residency and Bounded Offline Replay Queue
+
+Wave 4 (D86) introduces two narrow capabilities that supersede the earlier "omitted system tray residency" note in Amendment 1 and the "strictly read-only" offline sentence in the original Consequences section while keeping the single pure Web frontend and authoritative personal server boundary intact:
+
+### 1. Optional Desktop System Tray Residency (`apps/desktop` only)
+
+- `apps/desktop/src/` is permitted to provide optional system tray residency (show/hide main window, quit completely, and toggle close-to-tray behavior) persisted strictly in `<dataDir>/desktop-settings.json`.
+- Tray lifecycle, native icon handling, and close-to-tray preferences never enter server business tables, HTTP/SSE contracts, or Web UI components.
+- Zero `electron` imports, `isElectron` checks, or `window.electron` references are permitted in `apps/web`, `packages/shared`, or `apps/server`.
+
+### 2. Browser IndexedDB v3 Offline Portable Pack and Dual-Action Replay Queue
+
+- `apps/web` is permitted to maintain an IndexedDB v3 offline portable pack (`page_blocks`, `review_snapshot`, and `offline_action_queue`) alongside the existing `books`, `pages`, and `notes` stores.
+- Offline writes are **strictly bounded** to two idempotent, server-reconciled actions replayed via `POST /v1/offline/replay` when connectivity returns:
+  - `create_note` (highlights/annotations; anchors re-verified server-side via the 4-stage anchor engine, falling back to `needs_reanchor` without losing note text).
+  - `mental_review` (self-check FSRS ratings with optimistic `expectedStateVersion` anti-regression; stale or conflicting reviews are acknowledged with `superseded_ack` and `state_write = 0`).
+- Zero offline AI execution, zero client-side FSRS scheduling mutation of server truth, and zero Electron forks are permitted; the personal server remains the sole authoritative write model and reconciler.
+- Logout (`clearAll()`) wipes all 6 IndexedDB stores and invalidates `sessionBoundary` epochs across all offline cache methods.
+
+### Unchanged Boundaries (100% Unrelaxed)
+
+- `apps/web` remains strictly pure Web: zero Node built-in, Electron, or native database imports, and zero `isElectron` branches or `window.electron` references.
+- `packages/shared` remains strictly pure TypeScript contracts and types with zero Node or Electron dependencies.
+- `apps/server` retains zero Electron dependencies and zero `isElectron` checks; it remains pure Node and runs identically standalone.
+- Every static architecture check in `scripts/check-architecture.ts` remains 100% in force and unrelaxed across `apps/web`, `packages/shared`, and `apps/server`.

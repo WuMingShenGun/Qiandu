@@ -208,4 +208,26 @@ describe('safe-zip-reader', () => {
       /maximum.*decompressed|size/i,
     );
   });
+
+  it('rejects duplicate normalized ZIP entry paths and does not double-count repeated reads', () => {
+    const duplicateZip = makeValidMinimalEpubZip([
+      { path: 'OEBPS/chapter.xhtml', content: '<p>first</p>' },
+      { path: 'OEBPS\\chapter.xhtml', content: '<p>second</p>' },
+    ]);
+    expect(() => openSafeZipBuffer(duplicateZip)).toThrow(EpubArchiveError);
+    expect(() => openSafeZipBuffer(duplicateZip)).toThrow(/duplicate/i);
+
+    const singleZip = makeValidMinimalEpubZip([
+      { path: 'OEBPS/chapter.xhtml', content: 'A'.repeat(100) },
+    ]);
+    const reader = openSafeZipBuffer(singleZip, {
+      maxTotalDecompressedBytes: 120,
+      maxEntryDecompressedBytes: 120,
+    });
+    const first = reader.readEntry('OEBPS/chapter.xhtml');
+    const second = reader.readEntry('OEBPS/chapter.xhtml');
+    expect(first.length).toBe(100);
+    expect(second.length).toBe(100);
+    expect(reader.totalDecompressedBytes).toBe(100);
+  });
 });

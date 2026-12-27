@@ -177,7 +177,8 @@ function isDangerousUrl(url: string | undefined): boolean {
     compact.startsWith('javascript:') ||
     compact.startsWith('vbscript:') ||
     compact.startsWith('data:text/html') ||
-    compact.startsWith('data:application/xhtml')
+    compact.startsWith('data:application/xhtml') ||
+    compact.startsWith('data:image/svg+xml')
   );
 }
 

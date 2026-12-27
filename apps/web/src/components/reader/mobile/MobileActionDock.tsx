@@ -103,6 +103,7 @@ export function extendSentenceSelection() {
 
 interface Props {
   busy?: boolean;
+  isOffline?: boolean;
   queryReason?: string | null;
   onHighlight: () => void;
   onAnnotate: () => void;
@@ -112,6 +113,7 @@ interface Props {
 }
 export function MobileActionDock({
   busy,
+  isOffline = false,
   queryReason,
   onHighlight,
   onAnnotate,
@@ -119,25 +121,38 @@ export function MobileActionDock({
   onExtend,
   onCopy,
 }: Props) {
-  const actions = [
-    ['highlight', '划线', Highlighter, onHighlight],
-    ['annotate', '记批注', NotebookPen, onAnnotate],
-    ['query', '问 AI', MessageCircle, onQuery],
-    ['extend', '扩选下一句', TextSelect, onExtend],
-    ['copy', '复制', Copy, onCopy],
-  ] as const;
+  const actions = isOffline
+    ? ([
+        ['highlight', '划线', Highlighter, onHighlight],
+        ['annotate', '记批注', NotebookPen, onAnnotate],
+        ['extend', '扩选下一句', TextSelect, onExtend],
+        ['copy', '复制', Copy, onCopy],
+      ] as const)
+    : ([
+        ['highlight', '划线', Highlighter, onHighlight],
+        ['annotate', '记批注', NotebookPen, onAnnotate],
+        ['query', '问 AI', MessageCircle, onQuery],
+        ['extend', '扩选下一句', TextSelect, onExtend],
+        ['copy', '复制', Copy, onCopy],
+      ] as const);
   return (
     <div
       data-mobile-action-dock="true"
       data-reader-toolbar="true"
-      data-toolbar-mode="online"
+      data-toolbar-mode={isOffline ? 'offline' : 'online'}
       role="toolbar"
       aria-label="选区操作工具栏"
       onMouseDown={(event) => event.preventDefault()}
       className="fixed inset-x-0 bottom-0 z-50 mx-auto max-w-lg rounded-t-2xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-2 font-sans text-xs text-[var(--qiandu-ink)] shadow-lg"
       style={{ paddingBottom: 'calc(8px + env(safe-area-inset-bottom))' }}
     >
-      <div className="grid grid-cols-[1fr_1fr_1fr_1.4fr_1fr]">
+      <div
+        className={
+          isOffline
+            ? 'grid grid-cols-[1fr_1fr_1.4fr_1fr]'
+            : 'grid grid-cols-[1fr_1fr_1fr_1.4fr_1fr]'
+        }
+      >
         {actions.map(([id, label, Icon, handler]) => (
           <button
             type="button"

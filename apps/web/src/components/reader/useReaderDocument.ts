@@ -20,6 +20,7 @@ import {
   type CachedReadOnlyNote,
   type OfflinePageLookupResult,
 } from '../../lib/offline-cache.ts';
+import { OFFLINE_NOTES_SYNCED_EVENT } from '../../lib/offline-replay-sync.ts';
 import {
   openAuthenticatedPdfDocument,
   type PDFDocumentProxy,
@@ -295,6 +296,19 @@ export function useReaderDocument({
     ocrLayerByPhysical,
     offlineMode,
   ]);
+
+  useEffect(() => {
+    const onOfflineSynced = (event: Event) => {
+      const detail = (event as CustomEvent<{ bookIds?: readonly string[] }>)
+        .detail;
+      if (!detail?.bookIds || detail.bookIds.includes(bookId)) {
+        refreshNotes();
+      }
+    };
+    window.addEventListener(OFFLINE_NOTES_SYNCED_EVENT, onOfflineSynced);
+    return () =>
+      window.removeEventListener(OFFLINE_NOTES_SYNCED_EVENT, onOfflineSynced);
+  }, [bookId, refreshNotes]);
 
   // Look up current page from IndexedDB when in offline read-only mode.
   useEffect(() => {

@@ -45,3 +45,21 @@ it('keeps the message scroller independent of the fixed drawer size', () => {
     for (const label of ['收起', '半屏', '全屏']) expect(html).toContain(label);
   }
 });
+
+it('does not override hidden with display:contents when collapsed on mobile', () => {
+  const html = renderToStaticMarkup(
+    createElement(
+      MobileThreeSnapDrawer,
+      {
+        open: true,
+        viewport: {
+          viewportHeight: 844,
+          visualViewportHeight: 844,
+          keyboardOpen: false,
+        },
+      },
+      createElement('div', null, '抽屉内容'),
+    ),
+  );
+  expect(html).toContain('class="contents"');
+});

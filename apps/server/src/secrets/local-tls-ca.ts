@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import {
   X509Certificate,
   createHash,
+  createPrivateKey,
   randomBytes,
   webcrypto,
 } from 'node:crypto';
@@ -19,6 +20,7 @@ import { isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import * as x509 from '@peculiar/x509';
 import type { SystemTlsStatusResponse } from '@qiandu/shared';
+import { isLoopbackHost } from '../http/host-safety.ts';
 import type { DataDirLayout } from '../storage/data-dir.ts';
 
 type X509Crypto = ReturnType<typeof x509.cryptoProvider.get>;
@@ -75,6 +77,7 @@ export interface LocalTlsCaOptions {
   readonly listLanIpv4Addresses?: () => readonly string[];
   readonly listExtraDnsNames?: () => readonly string[];
   readonly now?: () => number;
+  readonly onLeafKeyRotated?: (leafKeyPem: string) => void;
 }
 
 export interface LocalTlsCa {
@@ -82,6 +85,7 @@ export interface LocalTlsCa {
   getStatus(options: {
     readonly port: number;
     readonly externalHttpsOrigin: string | null;
+    readonly host?: string;
   }): Promise<SystemTlsStatusResponse>;
   getRootCaPem(): Promise<string>;
   getMobileconfigXml(): Promise<string>;
@@ -341,6 +345,7 @@ export function createLocalTlsCa(options: LocalTlsCaOptions): LocalTlsCa {
     options.listLanIpv4Addresses ?? defaultListLanIpv4Addresses;
   const listExtraDns = options.listExtraDnsNames ?? (() => []);
   const now = options.now ?? (() => Date.now());
+  const onLeafKeyRotated = options.onLeafKeyRotated;
 
   const tlsDir = dataDir.resolveRelative('secrets', TLS_DIR_NAME).absolutePath;
   const rootCertPath = dataDir.resolveRelative(
@@ -374,10 +379,27 @@ export function createLocalTlsCa(options: LocalTlsCaOptions): LocalTlsCa {
   }> {
     ensurePrivateDir(tlsDir);
 
-    if (isFileReadable(rootCertPath) && isFileReadable(rootKeyPath)) {
+    const certExists = isFileReadable(rootCertPath);
+    const keyExists = isFileReadable(rootKeyPath);
+    if (certExists || keyExists) {
+      let rootCaPem: string;
+      let rootCaKeyPem: string;
       try {
-        const rootCaPem = readFileSync(rootCertPath, 'utf8');
-        const rootCaKeyPem = readFileSync(rootKeyPath, 'utf8');
+        rootCaPem = readFileSync(rootCertPath, 'utf8');
+        rootCaKeyPem = readFileSync(rootKeyPath, 'utf8');
+      } catch (err) {
+        const code =
+          err && typeof err === 'object' && 'code' in err
+            ? (err as { code?: unknown }).code
+            : undefined;
+        if (code !== 'ENOENT') {
+          throw err;
+        }
+        // Only regenerate when one of the files is missing (ENOENT).
+        rootCaPem = '';
+        rootCaKeyPem = '';
+      }
+      if (rootCaPem.length > 0 && rootCaKeyPem.length > 0) {
         const rootCaCert = new X509Certificate(rootCaPem);
         if (!rootCaCert.ca) {
           throw new Error('Existing root-ca.pem is not a CA certificate.');
@@ -390,8 +412,6 @@ export function createLocalTlsCa(options: LocalTlsCaOptions): LocalTlsCa {
           ['sign'],
         );
         return { rootCaPem, rootCaKey, rootCaCert };
-      } catch {
-        // Fall through to regenerate only when persisted root CA files are unreadable/corrupted.
       }
     }
 
@@ -518,6 +538,7 @@ export function createLocalTlsCa(options: LocalTlsCaOptions): LocalTlsCa {
       key: leafKeyPem,
       cert: `${leafCertPem}\n${params.rootCaPem}`,
     });
+    onLeafKeyRotated?.(leafKeyPem);
 
     return {
       rootCaPem: params.rootCaPem,
@@ -542,12 +563,18 @@ export function createLocalTlsCa(options: LocalTlsCaOptions): LocalTlsCa {
         const leafCertPem = readFileSync(leafCertPath, 'utf8');
         const leafKeyPem = readFileSync(leafKeyPath, 'utf8');
         const leafCert = new X509Certificate(leafCertPem);
+        const leafPrivateKey = createPrivateKey(leafKeyPem);
+        const keyMatchesCert = leafCert.checkPrivateKey(leafPrivateKey);
         const issuedByRoot =
           !leafCert.ca &&
+          keyMatchesCert &&
           leafCert.checkIssued(rootCaCert) &&
           leafCert.verify(rootCaCert.publicKey);
+        const validFromMs = Date.parse(leafCert.validFrom);
         const validToMs = Date.parse(leafCert.validTo);
+        const isNotYetValid = !Number.isFinite(validFromMs) || validFromMs > nowMs;
         const hasEnoughLife =
+          !isNotYetValid &&
           Number.isFinite(validToMs) &&
           validToMs - nowMs >= LEAF_RENEW_THRESHOLD_MS;
         const parsedSans = parseCertificateSans(leafCert);
@@ -599,9 +626,13 @@ export function createLocalTlsCa(options: LocalTlsCaOptions): LocalTlsCa {
 
   return {
     ensureFreshLeafCertificate,
-    async getStatus({ port, externalHttpsOrigin }) {
+    async getStatus({ port, externalHttpsOrigin, host }) {
       const state = await ensureFreshLeafCertificate();
-      const lanIps = normalizeLanIpv4List(listLanIpv4());
+      const loopbackOnly =
+        host !== undefined &&
+        isLoopbackHost(host) &&
+        externalHttpsOrigin === null;
+      const lanIps = loopbackOnly ? [] : normalizeLanIpv4List(listLanIpv4());
       return {
         externalHttpsOrigin,
         localCaHttpsOrigins: lanIps.map((ip) => `https://${ip}:${port}`),

@@ -8,6 +8,7 @@ import {
 } from 'react';
 import { TtsReaderController } from './TtsReaderController.ts';
 import { DEFAULT_READER_ZOOM } from '../../lib/reading-position.ts';
+import { offlineCache } from '../../lib/offline-cache.ts';
 import {
   useCognitiveSession,
   useInitialProgress,
@@ -27,6 +28,20 @@ import { usePdfRegionTool } from './usePdfRegionTool.ts';
 import { useBackJumpOrigin } from './useBackJumpOrigin.ts';
 import { useReaderCompanion } from './useReaderCompanion.ts';
 import { resolveSidebarTab } from './checkpoint-ui-state.ts';
+
+export function shouldUseReflowMode(options: {
+  readonly offlineMode: boolean;
+  readonly hasOfflinePack: boolean;
+  readonly preferredRenderMode?: string | null;
+  readonly fileFormat?: string | null;
+}): boolean {
+  if (options.offlineMode) {
+    return options.hasOfflinePack;
+  }
+  return (
+    options.preferredRenderMode === 'reflow' || options.fileFormat === 'epub'
+  );
+}
 
 export type ReaderWorkbenchControllerProps = ZenPdfReaderViewProps & {
   initial: ReturnType<typeof useInitialProgress>;
@@ -85,10 +100,37 @@ export function useReaderWorkbenchController({
     setNotes,
     loading,
   } = readerDocument;
-  const reflow =
-    !offlineMode &&
-    (bookMeta?.preferredRenderMode === 'reflow' ||
-      bookMeta?.fileFormat === 'epub');
+  const [offlinePackBookId, setOfflinePackBookId] = useState<string | null>(
+    null,
+  );
+  useEffect(() => {
+    if (!offlineMode) {
+      return;
+    }
+    let cancelled = false;
+    void offlineCache
+      .getOfflinePackPages(bookId)
+      .then((pages) => {
+        if (!cancelled) {
+          setOfflinePackBookId(pages.length > 0 ? bookId : null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setOfflinePackBookId(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bookId, offlineMode]);
+  const hasOfflinePack = offlineMode && offlinePackBookId === bookId;
+  const reflow = shouldUseReflowMode({
+    offlineMode,
+    hasOfflinePack,
+    preferredRenderMode: bookMeta?.preferredRenderMode,
+    fileFormat: bookMeta?.fileFormat,
+  });
   const tts = useMemo(() => new TtsReaderController(), []);
   useEffect(() => () => tts.dispose(), [tts]);
   const panels = useReaderPanels(offlineMode, refreshNotes, bookId);

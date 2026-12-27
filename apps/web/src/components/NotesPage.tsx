@@ -13,6 +13,7 @@ import {
 import { notesClient } from '../lib/notes-client.ts';
 import { libraryClient } from '../lib/library-client.ts';
 import { offlineCache } from '../lib/offline-cache.ts';
+import { OFFLINE_NOTES_SYNCED_EVENT } from '../lib/offline-replay-sync.ts';
 import {
   noteLoginSignal,
   setNoteWritesBlocked,
@@ -95,6 +96,19 @@ function NotesList({
       setRequest((current) => ({ query: current.query, cacheSession }));
     },
   );
+  useEffect(() => {
+    const onOfflineSynced = (event: Event) => {
+      const detail = (event as CustomEvent<{ bookIds?: readonly string[] }>)
+        .detail;
+      if (!bookId || !detail?.bookIds || detail.bookIds.includes(bookId)) {
+        setRequest((current) => ({ query: current.query }));
+      }
+    };
+    window.addEventListener(OFFLINE_NOTES_SYNCED_EVENT, onOfflineSynced);
+    return () =>
+      window.removeEventListener(OFFLINE_NOTES_SYNCED_EVENT, onOfflineSynced);
+  }, [bookId]);
+
   useEffect(() => {
     if (readOnly) return;
     const controller = new AbortController();

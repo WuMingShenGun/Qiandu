@@ -90,6 +90,7 @@ export async function handleProtectedSystemTlsRequest(
   getTlsStatusContext: () => {
     readonly port: number;
     readonly externalHttpsOrigin: string | null;
+    readonly host?: string;
   },
   respond: ApiResponseHelpers,
   methodNotAllowed: () => void,

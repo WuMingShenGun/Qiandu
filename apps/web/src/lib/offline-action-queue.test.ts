@@ -256,6 +256,120 @@ describe('offline action queue loopback replay', () => {
     );
     expect(emptyReplay.status).toBe(200);
   });
+
+  it('retains queued actions intact on 401/429/500 responses and strips queuedAtMs from request payload', async () => {
+    const httpModuleName = 'node:' + 'http';
+    const http = await import(/* @vite-ignore */ httpModuleName);
+    let nextStatus = 401;
+    const receivedBodies: Array<{ items: Array<Record<string, unknown>> }> = [];
+    const server = http.createServer(
+      (
+        req: {
+          on(event: 'data', cb: (chunk: Uint8Array) => void): void;
+          on(event: 'end', cb: () => void): void;
+        },
+        res: {
+          statusCode: number;
+          setHeader(name: string, value: string): void;
+          end(body: string): void;
+        },
+      ) => {
+        const chunks: Uint8Array[] = [];
+        req.on('data', (chunk) => chunks.push(chunk));
+        req.on('end', () => {
+          const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+          const merged = new Uint8Array(total);
+          let offset = 0;
+          for (const chunk of chunks) {
+            merged.set(chunk, offset);
+            offset += chunk.byteLength;
+          }
+          receivedBodies.push(JSON.parse(new TextDecoder().decode(merged)));
+          res.statusCode = nextStatus;
+          res.setHeader('content-type', 'application/json');
+          res.end(
+            nextStatus === 200
+              ? JSON.stringify({
+                  results: [
+                    {
+                      requestId: 'req-keep',
+                      actionType: 'create_note',
+                      itemStatus: 'applied',
+                      noteId: 'note-keep',
+                    },
+                  ],
+                })
+              : JSON.stringify({ error: { message: 'temporary failure' } }),
+          );
+        });
+      },
+    );
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    stubs.push({
+      close: () =>
+        new Promise<void>((resolve) => server.close(() => resolve())),
+    });
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const cache = createOfflineCache(createInMemoryIdbFactory(), {
+      dbName: 'offline-queue-4xx-retention',
+    });
+    await cache.enqueueOfflineAction(
+      {
+        actionType: 'create_note',
+        requestId: 'req-keep',
+        noteId: 'note-keep',
+        bookId: 'book-1',
+        chapterId: null,
+        type: 'margin',
+        body: '必须保留的离线批注',
+        createdAt: '2026-12-27T10:00:00.000Z',
+        anchor: { kind: 'book' },
+      },
+      123456,
+    );
+
+    for (const status of [401, 429, 500]) {
+      nextStatus = status;
+      await syncOfflineReplayQueue(undefined, undefined, {
+        cache,
+        baseUrl,
+        isOnline: () => true,
+      });
+      const stillQueued = await cache.listOfflineActions();
+      expect(stillQueued).toHaveLength(1);
+      expect(stillQueued[0]?.requestId).toBe('req-keep');
+    }
+
+    // Verify internal queuedAtMs was stripped from every outbound HTTP body.
+    for (const body of receivedBodies) {
+      expect(body.items).toHaveLength(1);
+      expect('queuedAtMs' in body.items[0]!).toBe(false);
+    }
+
+    // Now return 200 and verify both coalesced refreshBookNotes callbacks fire.
+    nextStatus = 200;
+    const refreshedA: string[] = [];
+    const refreshedB: string[] = [];
+    await Promise.all([
+      syncOfflineReplayQueue(undefined, (id) => refreshedA.push(id), {
+        cache,
+        baseUrl,
+        isOnline: () => true,
+      }),
+      syncOfflineReplayQueue(undefined, (id) => refreshedB.push(id), {
+        cache,
+        baseUrl,
+        isOnline: () => true,
+      }),
+    ]);
+    expect(refreshedA).toEqual(['book-1']);
+    expect(refreshedB).toEqual(['book-1']);
+    expect(await cache.listOfflineActions()).toHaveLength(0);
+  });
 });
 
 function makeAnchor(text: string, quote: string, page: number) {

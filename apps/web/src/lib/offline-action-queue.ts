@@ -33,7 +33,6 @@ export async function enqueueOfflineMentalReview(
     ...action,
     requestId: requestId(),
   };
-  await cache.enqueueOfflineAction(queued);
-  await cache.completeOfflineReview(action.objectId);
+  await cache.enqueueOfflineMentalReview(queued);
   return queued;
 }

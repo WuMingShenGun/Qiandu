@@ -187,7 +187,10 @@ export function MobileThreeSnapDrawer({
           ))}
         </div>
       )}
-      <div hidden={mobile && current === 'collapsed'} className="contents">
+      <div
+        hidden={mobile && current === 'collapsed'}
+        className={mobile && current === 'collapsed' ? 'hidden' : 'contents'}
+      >
         {children}
       </div>
     </aside>

@@ -466,13 +466,14 @@ export function useReaderNotesController({
   }, [clearBrowserSelection, rebindingNoteId]);
 
   const createSelectionNotes = useCallback(
-    async (openForAnnotation: boolean) => {
+    async (openForAnnotation: boolean, offlineBody = '') => {
       if (!activeSelection || busyAction) {
         return;
       }
       const reqBookId = bookId;
       if (offlineMode) {
         const createdAt = new Date().toISOString();
+        const noteBody = openForAnnotation ? offlineBody.trim() : '';
         const localNotes = await Promise.all(
           activeSelection.anchors.map(async (anchor) => {
             const localAnchor = {
@@ -491,7 +492,7 @@ export function useReaderNotesController({
               bookId: reqBookId,
               chapterId: null,
               type: openForAnnotation ? 'margin' : 'highlight',
-              body: '',
+              body: noteBody,
               createdAt,
               anchor: localAnchor,
             });
@@ -499,7 +500,7 @@ export function useReaderNotesController({
               id: action.noteId,
               bookId: reqBookId,
               type: 'margin' as const,
-              body: '',
+              body: noteBody,
               category: null,
               anchor: localAnchor,
               regionBox: null,
@@ -595,9 +596,12 @@ export function useReaderNotesController({
     void createSelectionNotes(false);
   }, [createSelectionNotes]);
 
-  const handleAnnotate = useCallback(() => {
-    void createSelectionNotes(true);
-  }, [createSelectionNotes]);
+  const handleAnnotate = useCallback(
+    (offlineBody?: string) => {
+      void createSelectionNotes(true, offlineBody ?? '');
+    },
+    [createSelectionNotes],
+  );
 
   const handleCopy = useCallback(() => {
     if (!activeSelection) return;

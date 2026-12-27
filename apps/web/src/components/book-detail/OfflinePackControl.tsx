@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   BookOfflinePackResponse,
   ReviewOfflineSnapshotResponse,
@@ -36,54 +36,116 @@ export function OfflinePackControl({ bookId }: { readonly bookId: string }) {
   const [busy, setBusy] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [message, setMessage] = useState('');
+  const mountedRef = useRef(true);
+  const packAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      packAbortRef.current?.abort();
+    };
+  }, []);
   const refresh = useCallback(async () => {
-    const [pages, queue] = await Promise.all([
-      offlineCache.getOfflinePackPages(bookId),
-      offlineCache.listOfflineActions(),
-    ]);
-    const firstPage = pages.at(0);
-    setMeta(
-      firstPage
-        ? {
-            packedAt: firstPage.packedAt,
-            approximateBytes: firstPage.approximateBytes,
-          }
-        : null,
-    );
-    setPending(queue.length);
+    try {
+      const [pages, queue] = await Promise.all([
+        offlineCache.getOfflinePackPages(bookId),
+        offlineCache.listOfflineActions(),
+      ]);
+      if (!mountedRef.current) return;
+      const firstPage = pages.at(0);
+      setMeta(
+        firstPage
+          ? {
+              packedAt: firstPage.packedAt,
+              approximateBytes: firstPage.approximateBytes,
+            }
+          : null,
+      );
+      setPending(queue.length);
+    } catch {
+      if (mountedRef.current) setMessage('读取离线缓存状态失败');
+    }
   }, [bookId]);
   useEffect(() => {
-    void Promise.resolve().then(refresh);
-  }, [refresh]);
+    let active = true;
+    void Promise.all([
+      offlineCache.getOfflinePackPages(bookId),
+      offlineCache.listOfflineActions(),
+    ])
+      .then(([pages, queue]) => {
+        if (!active || !mountedRef.current) return;
+        const firstPage = pages.at(0);
+        setMeta(
+          firstPage
+            ? {
+                packedAt: firstPage.packedAt,
+                approximateBytes: firstPage.approximateBytes,
+              }
+            : null,
+        );
+        setPending(queue.length);
+      })
+      .catch(() => {
+        if (active && mountedRef.current) setMessage('读取离线缓存状态失败');
+      });
+    return () => {
+      active = false;
+    };
+  }, [bookId]);
   async function pack() {
     if (!capability.allowed || busy) return;
+    packAbortRef.current?.abort();
+    const controller = new AbortController();
+    packAbortRef.current = controller;
     setBusy(true);
     setMessage('正在打包离线内容…');
     try {
       const responses = await Promise.all([
-        fetch('/v1/books/' + encodeURIComponent(bookId) + '/offline-pack'),
-        fetch('/v1/review/offline-snapshot'),
+        fetch('/v1/books/' + encodeURIComponent(bookId) + '/offline-pack', {
+          signal: controller.signal,
+        }),
+        fetch('/v1/review/offline-snapshot', { signal: controller.signal }),
       ]);
       if (responses.some((response) => !response.ok))
         throw new Error('离线内容暂时无法打包');
       const [pack, review] = (await Promise.all(
         responses.map((response) => response.json()),
       )) as [BookOfflinePackResponse, ReviewOfflineSnapshotResponse];
+      if (controller.signal.aborted || !mountedRef.current) return;
       await Promise.all([
         offlineCache.cacheOfflinePack(pack),
         offlineCache.cacheReviewSnapshot(review),
       ]);
+      if (!mountedRef.current || controller.signal.aborted) return;
       setMessage('离线随身包已更新');
       await refresh();
     } catch (error) {
+      if (controller.signal.aborted || !mountedRef.current) return;
       setMessage(error instanceof Error ? error.message : '离线打包失败');
     } finally {
-      setBusy(false);
+      if (packAbortRef.current === controller) packAbortRef.current = null;
+      if (mountedRef.current) setBusy(false);
+    }
+  }
+  async function clearPack() {
+    try {
+      await offlineCache.clearOfflinePack(bookId);
+      if (!mountedRef.current) return;
+      setMessage('已移除离线缓存');
+      await refresh();
+    } catch {
+      if (mountedRef.current) setMessage('移除离线缓存失败，请重试');
     }
   }
   async function sync() {
-    await syncOfflineReplayQueue(setMessage);
-    await refresh();
+    try {
+      await syncOfflineReplayQueue((text) => {
+        if (mountedRef.current) setMessage(text);
+      });
+      if (mountedRef.current) await refresh();
+    } catch {
+      if (mountedRef.current) setMessage('离线记录同步失败，请稍后重试');
+    }
   }
   const packedTime = meta
     ? new Intl.DateTimeFormat('zh-CN', {
@@ -118,9 +180,7 @@ export function OfflinePackControl({ bookId }: { readonly bookId: string }) {
           {meta && (
             <button
               type="button"
-              onClick={() =>
-                void offlineCache.clearOfflinePack(bookId).then(refresh)
-              }
+              onClick={() => void clearPack()}
               className="rounded-lg border px-3 py-2 text-xs"
             >
               移除离线缓存

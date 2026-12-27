@@ -272,6 +272,11 @@ export function openSafeZipBuffer(
       );
     }
 
+    if (entryMap.has(normalizedPath)) {
+      throw new EpubArchiveError(
+        `Duplicate EPUB ZIP entry path rejected: "${rawName}".`,
+      );
+    }
     const entry: SafeZipEntry = {
       path: normalizedPath,
       isDirectory: normalizedPath.endsWith('/'),
@@ -281,13 +286,12 @@ export function openSafeZipBuffer(
       localHeaderOffset,
     };
     entries.push(entry);
-    if (!entryMap.has(normalizedPath)) {
-      entryMap.set(normalizedPath, entry);
-    }
+    entryMap.set(normalizedPath, entry);
     offset = entryEnd;
   }
 
   let totalDecompressed = 0;
+  const readEntryPaths = new Set<string>();
 
   function readEntry(entryPath: string): Buffer {
     const normalizedPath = normalizeSlashPath(entryPath);
@@ -304,13 +308,14 @@ export function openSafeZipBuffer(
       );
     }
 
+    const alreadyCounted = readEntryPaths.has(normalizedPath);
     const remainingTotal = maxTotalBytes - totalDecompressed;
     if (remainingTotal < 0 || entry.uncompressedSize > maxEntryBytes) {
       throw new EpubArchiveError(
         `EPUB entry "${normalizedPath}" exceeds maximum decompressed size limit.`,
       );
     }
-    if (entry.uncompressedSize > remainingTotal) {
+    if (!alreadyCounted && entry.uncompressedSize > remainingTotal) {
       throw new EpubArchiveError(
         `EPUB archive exceeds maximum decompressed size limit (${maxTotalBytes} bytes).`,
       );
@@ -337,7 +342,9 @@ export function openSafeZipBuffer(
     }
 
     const compressed = buffer.subarray(dataStart, dataEnd);
-    const hardCap = Math.min(maxEntryBytes, remainingTotal);
+    const hardCap = alreadyCounted
+      ? maxEntryBytes
+      : Math.min(maxEntryBytes, remainingTotal);
 
     let content: Buffer;
     if (entry.method === 0) {
@@ -376,11 +383,14 @@ export function openSafeZipBuffer(
       );
     }
 
-    totalDecompressed += content.byteLength;
-    if (totalDecompressed > maxTotalBytes) {
-      throw new EpubArchiveError(
-        `EPUB archive exceeds maximum decompressed size limit (${maxTotalBytes} bytes).`,
-      );
+    if (!alreadyCounted) {
+      totalDecompressed += content.byteLength;
+      readEntryPaths.add(normalizedPath);
+      if (totalDecompressed > maxTotalBytes) {
+        throw new EpubArchiveError(
+          `EPUB archive exceeds maximum decompressed size limit (${maxTotalBytes} bytes).`,
+        );
+      }
     }
 
     return content;

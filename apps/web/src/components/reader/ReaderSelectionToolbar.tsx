@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useResponsiveLayout } from '../../lib/use-responsive-layout.ts';
 import { MobileActionDock } from './mobile/MobileActionDock.tsx';
 import {
@@ -25,7 +26,7 @@ interface ReaderSelectionToolbarProps {
   readonly isRebinding: boolean;
   readonly busy?: boolean;
   readonly onHighlight: () => void;
-  readonly onAnnotate: () => void;
+  readonly onAnnotate: (offlineBody?: string) => void;
   readonly onExtend?: () => void;
   readonly onCopy: () => void;
   readonly onConfirmRebind: () => void;
@@ -52,10 +53,17 @@ export function ReaderSelectionToolbar({
 }: ReaderSelectionToolbarProps) {
   const { isMobileLayout, isCoarseTouch } = useResponsiveLayout();
   const { show } = useDialogueDrawer();
+  const [offlineDraft, setOfflineDraft] = useState<string | null>(null);
+  const [trackedSelection, setTrackedSelection] = useState(selection);
+  if (trackedSelection !== selection) {
+    setTrackedSelection(selection);
+    if (offlineDraft !== null) setOfflineDraft(null);
+  }
   if (!selection) {
     return null;
   }
 
+  const hasOfflineAnchors = selection.anchors.length > 0;
   const rebindCrossPage = isRebinding && selection.anchors.length > 1;
   const content = selection.copyText.trim();
   const first = selection.anchors[0];
@@ -79,13 +87,71 @@ export function ReaderSelectionToolbar({
     });
     window.getSelection()?.removeAllRanges();
   };
-  if ((isMobileLayout || isCoarseTouch) && !isRebinding && !isOffline)
+
+  const handleAnnotateClick = () => {
+    if (isOffline && hasOfflineAnchors) {
+      setOfflineDraft('');
+      return;
+    }
+    onAnnotate();
+  };
+
+  const submitOfflineDraft = () => {
+    const text = (offlineDraft ?? '').trim();
+    setOfflineDraft(null);
+    onAnnotate(text);
+  };
+
+  if (isOffline && offlineDraft !== null) {
+    return (
+      <div
+        role="dialog"
+        aria-label="离线批注"
+        data-reader-toolbar="true"
+        data-toolbar-mode="offline"
+        className="fixed inset-x-0 bottom-0 z-50 mx-auto max-w-lg rounded-t-2xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-3 font-sans text-xs text-[var(--qiandu-ink)] shadow-lg"
+      >
+        <textarea
+          aria-label="离线批注内容"
+          placeholder="输入批注内容，联网后自动同步…"
+          rows={3}
+          value={offlineDraft}
+          onChange={(event) => setOfflineDraft(event.currentTarget.value)}
+          className="w-full resize-none rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-2 text-sm text-[var(--qiandu-ink)]"
+        />
+        <div className="mt-2 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setOfflineDraft(null)}
+            className="rounded-lg border border-[var(--qiandu-border)] px-3 py-1.5"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={submitOfflineDraft}
+            className="rounded-lg bg-[var(--qiandu-accent)] px-3 py-1.5 font-medium text-[var(--qiandu-contrast)] disabled:opacity-50"
+          >
+            保存离线批注
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (
+    (isMobileLayout || isCoarseTouch) &&
+    !isRebinding &&
+    (!isOffline || hasOfflineAnchors)
+  )
     return (
       <MobileActionDock
         busy={busy}
+        isOffline={isOffline}
         queryReason={reason}
         onHighlight={onHighlight}
-        onAnnotate={onAnnotate}
+        onAnnotate={handleAnnotateClick}
         onQuery={query}
         onCopy={onCopy}
         onExtend={onExtend}
@@ -147,15 +213,47 @@ export function ReaderSelectionToolbar({
           </>
         )
       ) : isOffline ? (
-        <button
-          type="button"
-          data-toolbar-action="copy"
-          onClick={onCopy}
-          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium transition hover:bg-[var(--qiandu-wash)]"
-        >
-          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>复制</span>
-        </button>
+        <>
+          {hasOfflineAnchors && (
+            <>
+              <button
+                type="button"
+                disabled={busy}
+                data-toolbar-action="highlight"
+                onClick={onHighlight}
+                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium transition hover:bg-[var(--qiandu-wash)] disabled:opacity-50"
+              >
+                <Highlighter
+                  className="h-3.5 w-3.5 text-[var(--qiandu-accent)]"
+                  aria-hidden="true"
+                />
+                <span>划线</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                data-toolbar-action="annotate"
+                onClick={handleAnnotateClick}
+                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium transition hover:bg-[var(--qiandu-wash)] disabled:opacity-50"
+              >
+                <MessageSquareText
+                  className="h-3.5 w-3.5 text-[var(--qiandu-accent)]"
+                  aria-hidden="true"
+                />
+                <span>批注</span>
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            data-toolbar-action="copy"
+            onClick={onCopy}
+            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium transition hover:bg-[var(--qiandu-wash)]"
+          >
+            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>复制</span>
+          </button>
+        </>
       ) : (
         <>
           <button
@@ -176,7 +274,7 @@ export function ReaderSelectionToolbar({
             type="button"
             disabled={busy}
             data-toolbar-action="annotate"
-            onClick={onAnnotate}
+            onClick={() => onAnnotate()}
             className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium transition hover:bg-[var(--qiandu-wash)] disabled:opacity-50"
           >
             <MessageSquareText

@@ -63,6 +63,7 @@ import {
   openDatabase,
   type DatabaseMigration,
   type QianduDatabase,
+  withImmediateTransaction,
 } from '../db/database.ts';
 import {
   createParseJobQueue,
@@ -815,6 +816,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     getTlsStatusContext: () => ({
       port: boundAddress?.port ?? options.port,
       externalHttpsOrigin: options.externalHttpsUrl ?? null,
+      host: options.host,
     }),
     maxUploadBytes: options.maxUploadBytes,
     handleModelsRoute,
@@ -975,6 +977,10 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
       localTlsCa = createLocalTlsCa({
         dataDir,
         ...options.localTlsCa,
+        onLeafKeyRotated: (leafKeyPem) => {
+          redactor.register(leafKeyPem);
+          options.localTlsCa?.onLeafKeyRotated?.(leafKeyPem);
+        },
       });
       const initialTlsState = await localTlsCa.ensureFreshLeafCertificate();
       redactor.register(initialTlsState.leafKeyPem);
@@ -1381,61 +1387,70 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
           }
 
           const finishedAt = clock.toIsoString();
-          const active = db
-            .prepare('SELECT id FROM books WHERE id = ? AND deleted_at IS NULL')
-            .get(bookId);
-          if (!active) {
+          const committed = withImmediateTransaction(db, () => {
+            const active = db
+              .prepare(
+                'SELECT id FROM books WHERE id = ? AND deleted_at IS NULL',
+              )
+              .get(bookId);
+            if (!active) {
+              return false;
+            }
+
+            db.prepare(
+              `UPDATE books
+               SET import_status = 'readable',
+                   page_count = ?,
+                   updated_at = ?
+               WHERE id = ? AND deleted_at IS NULL`,
+            ).run(parsed.pageCount, finishedAt, bookId);
+
+            db.prepare(
+              `INSERT INTO parse_checkpoints (
+                 job_id, book_id, stage, item_key, status, payload_json, updated_at
+               )
+               VALUES (?, ?, 'chapterize', 'chapters', 'completed', ?, ?)
+               ON CONFLICT(book_id, stage, item_key) DO UPDATE SET
+                 job_id = excluded.job_id,
+                 status = excluded.status,
+                 payload_json = excluded.payload_json,
+                 updated_at = excluded.updated_at`,
+            ).run(
+              jobId,
+              bookId,
+              JSON.stringify({
+                chapterCount: parsed.chapters.length,
+                imageCount: parsed.imageCount,
+                footnoteCount: parsed.footnoteCount,
+              }),
+              finishedAt,
+            );
+
+            db.prepare(
+              `UPDATE async_jobs
+               SET status = 'succeeded',
+                   stage = 'chapterize',
+                   processed_pages = ?,
+                   total_pages = ?,
+                   progress_percent = 100,
+                   error_code = NULL,
+                   error_message = NULL,
+                   finished_at = ?,
+                   updated_at = ?
+               WHERE id = ?`,
+            ).run(
+              parsed.pageCount,
+              parsed.pageCount,
+              finishedAt,
+              finishedAt,
+              jobId,
+            );
+            return true;
+          });
+
+          if (!committed) {
             return;
           }
-
-          db.prepare(
-            `UPDATE books
-             SET import_status = 'readable',
-                 page_count = ?,
-                 updated_at = ?
-             WHERE id = ? AND deleted_at IS NULL`,
-          ).run(parsed.pageCount, finishedAt, bookId);
-
-          db.prepare(
-            `INSERT INTO parse_checkpoints (
-               job_id, book_id, stage, item_key, status, payload_json, updated_at
-             )
-             VALUES (?, ?, 'chapterize', 'chapters', 'completed', ?, ?)
-             ON CONFLICT(book_id, stage, item_key) DO UPDATE SET
-               job_id = excluded.job_id,
-               status = excluded.status,
-               payload_json = excluded.payload_json,
-               updated_at = excluded.updated_at`,
-          ).run(
-            jobId,
-            bookId,
-            JSON.stringify({
-              chapterCount: parsed.chapters.length,
-              imageCount: parsed.imageCount,
-              footnoteCount: parsed.footnoteCount,
-            }),
-            finishedAt,
-          );
-
-          db.prepare(
-            `UPDATE async_jobs
-             SET status = 'succeeded',
-                 stage = 'chapterize',
-                 processed_pages = ?,
-                 total_pages = ?,
-                 progress_percent = 100,
-                 error_code = NULL,
-                 error_message = NULL,
-                 finished_at = ?,
-                 updated_at = ?
-             WHERE id = ?`,
-          ).run(
-            parsed.pageCount,
-            parsed.pageCount,
-            finishedAt,
-            finishedAt,
-            jobId,
-          );
 
           try {
             await composedParseQueueHooks.onParseFinished?.({ bookId });
@@ -1565,13 +1580,22 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
 
       const listener = createNetServer((socket) => {
         muxSockets.add(socket);
+        const firstByteTimer = setTimeout(() => {
+          if (!socket.destroyed) {
+            socket.destroy();
+          }
+        }, 10_000);
+        firstByteTimer.unref?.();
         socket.once('close', () => {
+          clearTimeout(firstByteTimer);
           muxSockets.delete(socket);
         });
         socket.on('error', () => {
+          clearTimeout(firstByteTimer);
           socket.destroy();
         });
         socket.once('data', (chunk) => {
+          clearTimeout(firstByteTimer);
           socket.pause();
           socket.unshift(chunk);
           if (chunk[0] === 0x16) {
@@ -1580,7 +1604,9 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
             plainServer.emit('connection', socket);
           }
           process.nextTick(() => {
-            socket.resume();
+            if (!socket.destroyed) {
+              socket.resume();
+            }
           });
         });
       });
