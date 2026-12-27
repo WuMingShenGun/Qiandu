@@ -36,6 +36,8 @@ function makeBook(overrides: Partial<BookSummary> = {}): BookSummary {
     originalFilename: 'meditations.pdf',
     fileSizeBytes: 2048,
     originalPdfPath: 'books/book_1/original.pdf',
+    fileFormat: 'pdf',
+    preferredRenderMode: 'auto',
     readingMode: 'reflective',
     prepStrategy: 'progressive',
     cognitiveArchetype: 'general',

@@ -12,6 +12,8 @@ function sampleOnlineBook(id: string, title: string): BookSummary {
     originalFilename: `${id}.pdf`,
     fileSizeBytes: 1024,
     originalPdfPath: `books/${id}.pdf`,
+    fileFormat: 'pdf',
+    preferredRenderMode: 'auto',
     pageCount: 100,
     pageOffset: null,
     cropMargins: null,

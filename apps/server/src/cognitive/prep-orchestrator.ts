@@ -548,7 +548,7 @@ export function createPrepOrchestrator(
     if (
       db
         .prepare(
-          `SELECT 1 FROM async_jobs WHERE book_id=? AND job_type IN ('pdf_parse','ocr') AND status IN ('queued','running','retrying')`,
+          `SELECT 1 FROM async_jobs WHERE book_id=? AND job_type IN ('pdf_parse','epub_parse','ocr') AND status IN ('queued','running','retrying')`,
         )
         .get(bookId)
     )

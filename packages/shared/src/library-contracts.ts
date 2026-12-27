@@ -1,3 +1,4 @@
+import type { NormalizedRegionBox } from './note-contracts.ts';
 import type { OcrWordBox } from './ocr-contracts.ts';
 import type { BookCropMargins } from './pdf-crop-domain.ts';
 
@@ -52,7 +53,84 @@ export type JobStatus =
 
 export type ParseStage = 'upload' | 'parse' | 'chapterize' | 'prep' | 'qc';
 
-export type AsyncJobType = 'pdf_parse' | 'ocr' | 'prep' | 'qc';
+export type BookFileFormat = 'pdf' | 'epub';
+
+export type PreferredRenderMode = 'auto' | 'canvas' | 'reflow';
+
+export type AsyncJobType = 'pdf_parse' | 'epub_parse' | 'ocr' | 'prep' | 'qc';
+
+export function isBookParseJobType(jobType: AsyncJobType): boolean {
+  return jobType === 'pdf_parse' || jobType === 'epub_parse';
+}
+
+export interface SpanPiece {
+  readonly renderedStart: number;
+  readonly renderedEnd: number;
+  readonly physicalPage: number;
+  readonly rawStartOffset: number;
+  readonly rawEndOffset: number;
+}
+
+export interface PreSplitSentence {
+  readonly sentenceId: string;
+  readonly renderedStart: number;
+  readonly renderedEnd: number;
+  readonly physicalPage: number;
+}
+
+export type SemanticBlock =
+  | {
+      kind: 'heading';
+      blockId: string;
+      level: 1 | 2 | 3 | 4;
+      text: string;
+      pieces: readonly SpanPiece[];
+      sentences: readonly PreSplitSentence[];
+    }
+  | {
+      kind: 'paragraph' | 'blockquote';
+      blockId: string;
+      text: string;
+      pieces: readonly SpanPiece[];
+      sentences: readonly PreSplitSentence[];
+      footnoteRefs?: readonly {
+        logicalKey: string;
+        renderedOffset: number;
+        label: string;
+      }[];
+    }
+  | {
+      kind: 'code';
+      blockId: string;
+      language: string | null;
+      text: string;
+      pieces: readonly SpanPiece[];
+    }
+  | {
+      kind: 'list';
+      blockId: string;
+      ordered: boolean;
+      items: readonly {
+        text: string;
+        pieces: readonly SpanPiece[];
+        sentences: readonly PreSplitSentence[];
+      }[];
+    }
+  | {
+      kind: 'figure';
+      blockId: string;
+      assetLogicalKey: string | null;
+      physicalPage: number;
+      regionBox: NormalizedRegionBox | null;
+      caption: string | null;
+    }
+  | {
+      kind: 'table';
+      blockId: string;
+      rows: readonly (readonly string[])[];
+      pieces: readonly SpanPiece[];
+    }
+  | { kind: 'divider'; blockId: string };
 
 const SOFT_DELETE_RETENTION_DAYS = 7 as const;
 export const SOFT_DELETE_RETENTION_MS =
@@ -128,6 +206,8 @@ export interface BookSummary {
   readonly originalFilename: string;
   readonly fileSizeBytes: number;
   readonly originalPdfPath: string;
+  readonly fileFormat: BookFileFormat;
+  readonly preferredRenderMode: PreferredRenderMode;
   readonly readingMode: ReadingMode;
   readonly prepStrategy: PrepStrategy;
   readonly cognitiveArchetype: CognitiveArchetype;

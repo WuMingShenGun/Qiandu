@@ -8,9 +8,15 @@ import {
   assertAnswerMode,
   createManualClock,
   createInitialFsrsCardState,
+  isBookParseJobType,
   normalizeAnswerMode,
   scheduleFsrsReview,
   SOFT_DELETE_RETENTION_MS,
+  type BookFileFormat,
+  type PreSplitSentence,
+  type PreferredRenderMode,
+  type SemanticBlock,
+  type SpanPiece,
 } from '@qiandu/shared';
 import { initializeDataDir } from '../storage/data-dir.ts';
 import { createBookService } from '../library/book-service.ts';
@@ -1276,7 +1282,7 @@ describe('versioned sqlite database', () => {
 
     const handle = openDatabase({ dataDir, clock });
     try {
-      expect(handle.schemaVersion).toBe(21);
+      expect(handle.schemaVersion).toBe(22);
       expect(handle.dbRelativePath).toBe('db/qiandu.sqlite');
       expect(handle.snapshotPaths).toEqual([]);
 
@@ -1392,11 +1398,16 @@ describe('versioned sqlite database', () => {
           name: 'region_notes_quiz_workshop_and_book_syntheses',
           applied_at: '2026-12-14T08:00:00.000Z',
         },
+        {
+          version: 22,
+          name: 'epub_reflow_page_blocks_and_device_pairing',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
       ]);
 
       const tables = handle.db
         .prepare(
-          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('owner_credential', 'auth_sessions', 'password_reset_tokens', 'runtime_settings', 'model_providers', 'model_catalog', 'model_usage_logs', 'gateway_idempotency', 'books', 'book_pages', 'book_chapters', 'async_jobs', 'parse_checkpoints', 'ocr_settings', 'book_page_word_boxes', 'ocr_job_targets', 'acp_provider_accounts', 'acp_provider_configs', 'tier_model_defaults', 'chapter_prep_states', 'reading_units', 'reading_progress', 'learning_sessions', 'learning_events', 'knowledge_objects', 'knowledge_edges', 'argument_clusters', 'questions', 'review_items', 'review_logs', 'note_ai_drafts', 'book_chunks', 'embedding_settings', 'embedding_index_state', 'chunk_embeddings', 'note_embeddings', 'web_search_providers', 'chat_threads', 'chat_messages', 'checkpoint_threads', 'checkpoint_messages', 'review_freeze_logs', 'graph_corrections', 'book_syntheses', 'quiz_sessions', 'quiz_items') ORDER BY name ASC",
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('owner_credential', 'auth_sessions', 'auth_pairing_tokens', 'password_reset_tokens', 'runtime_settings', 'model_providers', 'model_catalog', 'model_usage_logs', 'gateway_idempotency', 'books', 'book_pages', 'book_page_blocks', 'book_media_assets', 'book_chapters', 'async_jobs', 'parse_checkpoints', 'ocr_settings', 'book_page_word_boxes', 'ocr_job_targets', 'acp_provider_accounts', 'acp_provider_configs', 'tier_model_defaults', 'chapter_prep_states', 'reading_units', 'reading_progress', 'learning_sessions', 'learning_events', 'knowledge_objects', 'knowledge_edges', 'argument_clusters', 'questions', 'review_items', 'review_logs', 'note_ai_drafts', 'book_chunks', 'embedding_settings', 'embedding_index_state', 'chunk_embeddings', 'note_embeddings', 'web_search_providers', 'chat_threads', 'chat_messages', 'checkpoint_threads', 'checkpoint_messages', 'review_freeze_logs', 'graph_corrections', 'book_syntheses', 'quiz_sessions', 'quiz_items') ORDER BY name ASC",
         )
         .all() as Array<{ name: string }>;
 
@@ -1405,9 +1416,12 @@ describe('versioned sqlite database', () => {
         'acp_provider_configs',
         'argument_clusters',
         'async_jobs',
+        'auth_pairing_tokens',
         'auth_sessions',
         'book_chapters',
         'book_chunks',
+        'book_media_assets',
+        'book_page_blocks',
         'book_page_word_boxes',
         'book_pages',
         'book_syntheses',
@@ -2333,11 +2347,11 @@ describe('versioned sqlite database', () => {
 
     const upgraded = openDatabase({ dataDir, clock });
     try {
-      expect(LATEST_SCHEMA_VERSION).toBe(21);
-      expect(upgraded.schemaVersion).toBe(21);
+      expect(LATEST_SCHEMA_VERSION).toBe(22);
+      expect(upgraded.schemaVersion).toBe(22);
       expect(upgraded.snapshotPaths).toHaveLength(1);
       expect(upgraded.db.prepare('PRAGMA user_version').get()).toEqual({
-        user_version: 21,
+        user_version: 22,
       });
       expect(upgraded.db.prepare('PRAGMA foreign_keys').get()).toEqual({
         foreign_keys: 1,
@@ -3131,6 +3145,417 @@ describe('versioned sqlite database', () => {
       },
     }).close();
     expect(noopEvents).toEqual([]);
+  });
+
+  it('migrates v21 to v22 via self-managed transaction preserving async_jobs rowids, indexes, triggers, and FK children', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-27T09:00:00.000Z');
+    const v21Migrations = DEFAULT_MIGRATIONS.filter((m) => m.version <= 21);
+
+    const previous = openDatabase({
+      dataDir,
+      clock,
+      migrations: v21Migrations,
+    });
+    try {
+      previous.db
+        .prepare(
+          `INSERT INTO books (id, file_hash, title, original_filename, file_size_bytes, original_pdf_path, reading_mode, allow_outbound_content, page_count, import_status, created_at, updated_at)
+           VALUES ('b1', 'h1', 'Book 1', 'b1.pdf', 100, 'books/b1.pdf', 'cognitive', 1, 20, 'readable', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+      previous.db
+        .prepare(
+          `INSERT INTO book_pages (book_id, physical_page, layer_type, printed_page, canonical_text, paragraphs_json, has_native_text, char_count, extracted_at)
+           VALUES ('b1', 1, 'native', '1', 'Page 1 text', '[]', 1, 11, '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+
+      // Insert 5 jobs, then physically delete 2 and 4 to leave rowid gap [1, 3, 5].
+      const insertJob = previous.db.prepare(
+        `INSERT INTO async_jobs (id, job_type, book_id, status, stage, progress_percent, processed_pages, total_pages, attempt, created_at, updated_at)
+         VALUES (?, ?, 'b1', 'succeeded', 'parse', 100, 10, 10, 1, '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z')`,
+      );
+      insertJob.run('j1', 'pdf_parse');
+      insertJob.run('j2', 'ocr');
+      insertJob.run('j3', 'prep');
+      insertJob.run('j4', 'qc');
+      insertJob.run('j5', 'pdf_parse');
+
+      previous.db
+        .prepare(
+          `INSERT INTO parse_checkpoints (job_id, book_id, stage, item_key, status, updated_at)
+           VALUES ('j1', 'b1', 'parse', 'page:1', 'completed', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+      previous.db
+        .prepare(
+          `INSERT INTO ocr_job_targets (job_id, book_id, target_pages_json, created_at)
+           VALUES ('j5', 'b1', '[1]', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+
+      // Create a custom persistent trigger on async_jobs to verify drop & restore.
+      previous.db.exec(`
+        CREATE TABLE job_audit (job_id TEXT NOT NULL) STRICT;
+        CREATE TRIGGER trg_async_jobs_audit AFTER INSERT ON async_jobs
+        BEGIN
+          INSERT INTO job_audit (job_id) VALUES (NEW.id);
+        END;
+      `);
+
+      previous.db.exec("DELETE FROM async_jobs WHERE id IN ('j2', 'j4')");
+      const beforeRows = previous.db
+        .prepare(
+          'SELECT rowid, id, job_type FROM async_jobs ORDER BY rowid ASC',
+        )
+        .all();
+      expect(beforeRows).toEqual([
+        { rowid: 1, id: 'j1', job_type: 'pdf_parse' },
+        { rowid: 3, id: 'j3', job_type: 'prep' },
+        { rowid: 5, id: 'j5', job_type: 'pdf_parse' },
+      ]);
+    } finally {
+      previous.close();
+    }
+
+    const upgraded = openDatabase({ dataDir, clock });
+    try {
+      expect(LATEST_SCHEMA_VERSION).toBe(22);
+      expect(upgraded.schemaVersion).toBe(22);
+      expect(upgraded.db.prepare('PRAGMA user_version').get()).toEqual({
+        user_version: 22,
+      });
+      expect(upgraded.db.prepare('PRAGMA foreign_keys').get()).toEqual({
+        foreign_keys: 1,
+      });
+      expect(upgraded.db.isTransaction).toBe(false);
+
+      // Rowids must be preserved strictly as [1, 3, 5].
+      const afterRows = upgraded.db
+        .prepare(
+          'SELECT rowid, id, job_type FROM async_jobs ORDER BY rowid ASC',
+        )
+        .all();
+      expect(afterRows).toEqual([
+        { rowid: 1, id: 'j1', job_type: 'pdf_parse' },
+        { rowid: 3, id: 'j3', job_type: 'prep' },
+        { rowid: 5, id: 'j5', job_type: 'pdf_parse' },
+      ]);
+
+      // All async_jobs indexes must be restored.
+      const jobIndexes = upgraded.db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'async_jobs' AND name LIKE 'idx_async_jobs_%' ORDER BY name ASC",
+        )
+        .all() as Array<{ name: string }>;
+      expect(jobIndexes.map((r) => r.name)).toEqual([
+        'idx_async_jobs_book_created',
+        'idx_async_jobs_status',
+      ]);
+
+      // Child FK rows survive intact.
+      expect(
+        upgraded.db.prepare('SELECT job_id FROM parse_checkpoints').all(),
+      ).toEqual([{ job_id: 'j1' }]);
+      expect(
+        upgraded.db.prepare('SELECT job_id FROM ocr_job_targets').all(),
+      ).toEqual([{ job_id: 'j5' }]);
+
+      // 'epub_parse' accepted (and custom trigger fires), 'mobi_parse' rejected.
+      upgraded.db
+        .prepare(
+          `INSERT INTO async_jobs (id, job_type, book_id, status, stage, created_at, updated_at)
+           VALUES ('j-epub', 'epub_parse', 'b1', 'queued', 'upload', '2026-12-27T09:00:00Z', '2026-12-27T09:00:00Z')`,
+        )
+        .run();
+      expect(upgraded.db.prepare('SELECT job_id FROM job_audit').all()).toEqual(
+        [{ job_id: 'j-epub' }],
+      );
+      expect(() =>
+        upgraded.db
+          .prepare(
+            `INSERT INTO async_jobs (id, job_type, book_id, status, stage, created_at, updated_at)
+             VALUES ('j-bad', 'mobi_parse', 'b1', 'queued', 'upload', '2026-12-27T09:00:00Z', '2026-12-27T09:00:00Z')`,
+          )
+          .run(),
+      ).toThrow(/CHECK/);
+
+      // Existing books and book_pages receive v22 defaults.
+      expect(
+        upgraded.db
+          .prepare(
+            "SELECT file_format, preferred_render_mode FROM books WHERE id = 'b1'",
+          )
+          .get(),
+      ).toEqual({
+        file_format: 'pdf',
+        preferred_render_mode: 'auto',
+      });
+      expect(
+        upgraded.db
+          .prepare(
+            "SELECT has_visual_figures, spine_item_id FROM book_pages WHERE book_id = 'b1' AND physical_page = 1 AND layer_type = 'native'",
+          )
+          .get(),
+      ).toEqual({
+        has_visual_figures: 0,
+        spine_item_id: null,
+      });
+    } finally {
+      upgraded.close();
+    }
+  });
+
+  it('enforces v22 books, book_pages, book_page_blocks, book_media_assets, and auth_pairing_tokens constraints', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-27T09:00:00.000Z');
+    const handle = openDatabase({ dataDir, clock });
+    try {
+      handle.db
+        .prepare(
+          `INSERT INTO books (id, file_hash, title, original_filename, file_size_bytes, original_pdf_path, file_format, preferred_render_mode, created_at, updated_at)
+           VALUES ('b-epub', 'h-epub', 'EPUB Book', 'book.epub', 100, 'books/b-epub/original.epub', 'epub', 'reflow', '2026-12-27T09:00:00Z', '2026-12-27T09:00:00Z')`,
+        )
+        .run();
+
+      expect(() =>
+        handle.db.exec(
+          `UPDATE books SET file_format = 'mobi' WHERE id = 'b-epub'`,
+        ),
+      ).toThrow(/CHECK/);
+      expect(() =>
+        handle.db.exec(
+          `UPDATE books SET preferred_render_mode = 'scroll' WHERE id = 'b-epub'`,
+        ),
+      ).toThrow(/CHECK/);
+
+      handle.db
+        .prepare(
+          `INSERT INTO book_pages (book_id, physical_page, layer_type, printed_page, canonical_text, paragraphs_json, has_native_text, char_count, has_visual_figures, spine_item_id, extracted_at)
+           VALUES ('b-epub', 1, 'native', '1', 'hi', '[]', 1, 2, 1, 'chapter_01', '2026-12-27T09:00:00Z')`,
+        )
+        .run();
+      expect(() =>
+        handle.db.exec(
+          `UPDATE book_pages SET has_visual_figures = 2 WHERE book_id = 'b-epub'`,
+        ),
+      ).toThrow(/CHECK/);
+
+      // book_page_blocks composite PK & CHECK constraints
+      const insertBlock = handle.db.prepare(
+        `INSERT INTO book_page_blocks (book_id, physical_page, layer_type, has_stitched_next_prefix, skipped_head_end_offset, blocks_json, schema_ver, updated_at)
+         VALUES ('b-epub', ?, ?, ?, 0, '[]', 1, '2026-12-27T09:00:00Z')`,
+      );
+      insertBlock.run(1, 'native', 1);
+      insertBlock.run(1, 'ocr', 0);
+      expect(() => insertBlock.run(1, 'native', 0)).toThrow(
+        /UNIQUE|PRIMARY KEY/,
+      );
+      expect(() => insertBlock.run(1, 'vision', 0)).toThrow(/CHECK/);
+      expect(() => insertBlock.run(2, 'native', 2)).toThrow(/CHECK/);
+
+      // book_media_assets UNIQUE (book_id, asset_kind, logical_key) & CHECK
+      const insertAsset = handle.db.prepare(
+        `INSERT INTO book_media_assets (id, book_id, asset_kind, logical_key, physical_page, created_at)
+         VALUES (?, 'b-epub', ?, ?, 1, '2026-12-27T09:00:00Z')`,
+      );
+      insertAsset.run('ma1', 'image', 'fig_1');
+      insertAsset.run('ma2', 'footnote', 'fig_1');
+      expect(() => insertAsset.run('ma3', 'image', 'fig_1')).toThrow(/UNIQUE/);
+      expect(() => insertAsset.run('ma4', 'video', 'vid_1')).toThrow(/CHECK/);
+
+      // auth_pairing_tokens UNIQUE token_hash & tls_mode CHECK
+      const insertToken = handle.db.prepare(
+        `INSERT INTO auth_pairing_tokens (id, token_hash, target_origin, tls_mode, created_at, expires_at_ms)
+         VALUES (?, ?, 'https://reader.example.invalid:3721', ?, '2026-12-27T09:00:00Z', 1800000000000)`,
+      );
+      insertToken.run('pt1', 'hash-1', 'external_https');
+      insertToken.run('pt2', 'hash-2', 'local_ca_https');
+      insertToken.run('pt3', 'hash-3', 'lan_http_online_only');
+      expect(() => insertToken.run('pt4', 'hash-1', 'external_https')).toThrow(
+        /UNIQUE/,
+      );
+      expect(() => insertToken.run('pt5', 'hash-5', 'plain_http')).toThrow(
+        /CHECK/,
+      );
+
+      // ON DELETE CASCADE from books removes book_page_blocks and book_media_assets.
+      handle.db.exec("DELETE FROM books WHERE id = 'b-epub'");
+      expect(
+        handle.db.prepare('SELECT COUNT(*) AS n FROM book_page_blocks').get(),
+      ).toEqual({ n: 0 });
+      expect(
+        handle.db.prepare('SELECT COUNT(*) AS n FROM book_media_assets').get(),
+      ).toEqual({ n: 0 });
+    } finally {
+      handle.close();
+    }
+  });
+
+  it('aborts v22 on active outer transaction or FK violation and restores PRAGMA foreign_keys = 1', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-27T09:00:00.000Z');
+    const v21Migrations = DEFAULT_MIGRATIONS.filter((m) => m.version <= 21);
+    const v22Migration = DEFAULT_MIGRATIONS.find((m) => m.version === 22)!;
+
+    const handle = openDatabase({
+      dataDir,
+      clock,
+      migrations: v21Migrations,
+    });
+    try {
+      handle.db
+        .prepare(
+          `INSERT INTO books (id, file_hash, title, original_filename, file_size_bytes, original_pdf_path, reading_mode, allow_outbound_content, page_count, import_status, created_at, updated_at)
+           VALUES ('b1', 'h1', 'Book 1', 'b1.pdf', 100, 'books/b1.pdf', 'cognitive', 1, 20, 'readable', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+      handle.db
+        .prepare(
+          `INSERT INTO async_jobs (id, job_type, book_id, status, stage, created_at, updated_at)
+           VALUES ('j-keep', 'pdf_parse', 'b1', 'succeeded', 'parse', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+
+      // Active outer transaction must abort loudly.
+      handle.db.exec('BEGIN IMMEDIATE;');
+      expect(() => v22Migration.up(handle.db, clock.toIsoString())).toThrow(
+        /CRITICAL_MIGRATION_ABORT/,
+      );
+      handle.db.exec('ROLLBACK;');
+
+      // Inject FK violation so PRAGMA foreign_key_check triggers rollback.
+      handle.db.exec('PRAGMA foreign_keys = OFF;');
+      handle.db
+        .prepare(
+          `INSERT INTO async_jobs (id, job_type, book_id, status, stage, created_at, updated_at)
+           VALUES ('j-bad-fk', 'pdf_parse', 'missing-book', 'queued', 'upload', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+      handle.db.exec('PRAGMA foreign_keys = ON;');
+
+      expect(() => v22Migration.up(handle.db, clock.toIsoString())).toThrow(
+        /Foreign key check failed/,
+      );
+      expect(handle.db.isTransaction).toBe(false);
+      expect(handle.db.prepare('PRAGMA foreign_keys').get()).toEqual({
+        foreign_keys: 1,
+      });
+      expect(handle.db.prepare('PRAGMA user_version').get()).toEqual({
+        user_version: 21,
+      });
+      expect(
+        handle.db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'book_page_blocks'",
+          )
+          .get(),
+      ).toBeUndefined();
+      expect(
+        handle.db
+          .prepare("SELECT id FROM async_jobs WHERE id = 'j-keep'")
+          .get(),
+      ).toEqual({ id: 'j-keep' });
+    } finally {
+      handle.close();
+    }
+  });
+
+  it('purges book_page_blocks and book_media_assets with verified zero residue and maps v22 BookSummary defaults', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-27T09:00:00.000Z');
+    const handle = openDatabase({ dataDir, clock });
+    try {
+      const bookService = createBookService({
+        db: handle.db,
+        dataDir,
+        clock,
+      });
+      const { result: created } = bookService.uploadBook({
+        bytes: Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n'),
+        filename: 'v22-purge.pdf',
+      });
+      const bookId = created.book.id;
+      const expectedFormat: BookFileFormat = 'pdf';
+      const expectedMode: PreferredRenderMode = 'auto';
+      expect(created.book.fileFormat).toBe(expectedFormat);
+      expect(created.book.preferredRenderMode).toBe(expectedMode);
+
+      const piece: SpanPiece = {
+        renderedStart: 0,
+        renderedEnd: 5,
+        physicalPage: 1,
+        rawStartOffset: 0,
+        rawEndOffset: 5,
+      };
+      const sentence: PreSplitSentence = {
+        sentenceId: 's1',
+        renderedStart: 0,
+        renderedEnd: 5,
+        physicalPage: 1,
+      };
+      const blocks: readonly SemanticBlock[] = [
+        {
+          kind: 'paragraph',
+          blockId: 'blk1',
+          text: 'hello',
+          pieces: [piece],
+          sentences: [sentence],
+        },
+        {
+          kind: 'figure',
+          blockId: 'blk2',
+          assetLogicalKey: 'img-1',
+          physicalPage: 1,
+          regionBox: { x: 0.1, y: 0.2, w: 0.5, h: 0.3 },
+          caption: 'Figure 1',
+        },
+        { kind: 'divider', blockId: 'blk3' },
+      ];
+
+      handle.db
+        .prepare(
+          `INSERT INTO book_page_blocks (book_id, physical_page, layer_type, has_stitched_next_prefix, skipped_head_end_offset, blocks_json, schema_ver, updated_at)
+           VALUES (?, 1, 'native', 0, 0, ?, 1, '2026-12-27T09:00:00Z')`,
+        )
+        .run(bookId, JSON.stringify(blocks));
+      handle.db
+        .prepare(
+          `INSERT INTO book_media_assets (id, book_id, asset_kind, logical_key, physical_page, mime_type, derived_rel_path, created_at)
+           VALUES ('ma-purge-1', ?, 'image', 'img-1', 1, 'image/png', 'derived/x/img-1.png', '2026-12-27T09:00:00Z')`,
+        )
+        .run(bookId);
+
+      expect(isBookParseJobType('pdf_parse')).toBe(true);
+      expect(isBookParseJobType('epub_parse')).toBe(true);
+      expect(isBookParseJobType('ocr')).toBe(false);
+      expect(isBookParseJobType('prep')).toBe(false);
+      expect(isBookParseJobType('qc')).toBe(false);
+
+      bookService.softDeleteBook(bookId);
+      clock.advanceBy(SOFT_DELETE_RETENTION_MS);
+
+      const purgeResult = bookService.purgeExpiredBooks();
+      expect(purgeResult.purgedBookIds).toEqual([bookId]);
+      expect(purgeResult.verifiedZeroResidue).toBe(true);
+      expect(
+        handle.db
+          .prepare(
+            'SELECT COUNT(*) AS n FROM book_page_blocks WHERE book_id = ?',
+          )
+          .get(bookId),
+      ).toEqual({ n: 0 });
+      expect(
+        handle.db
+          .prepare(
+            'SELECT COUNT(*) AS n FROM book_media_assets WHERE book_id = ?',
+          )
+          .get(bookId),
+      ).toEqual({ n: 0 });
+    } finally {
+      handle.close();
+    }
   });
 });
 

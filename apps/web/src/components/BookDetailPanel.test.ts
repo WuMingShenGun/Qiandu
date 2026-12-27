@@ -28,6 +28,8 @@ const book: BookSummary = {
   originalFilename: 'example.pdf',
   fileSizeBytes: 1024,
   originalPdfPath: 'example.pdf',
+  fileFormat: 'pdf',
+  preferredRenderMode: 'auto',
   readingMode: 'cognitive',
   prepStrategy: 'progressive',
   cognitiveArchetype: 'system_tech',
