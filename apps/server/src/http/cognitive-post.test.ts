@@ -389,6 +389,46 @@ it('recovers full mode, confirms only recall and surfaces explanations, intentio
     implementationIntentions: [{ intentionText: implementationIntention }],
     explanations: [{ summary: 'Clearer now', weakStatements: ['Point two'] }],
   });
+  const applyRow = db
+    .prepare(
+      "SELECT takeaway_json FROM learning_events WHERE event_type = 'post_apply'",
+    )
+    .get() as { takeaway_json: string | null };
+  expect(JSON.parse(applyRow.takeaway_json!)).toEqual({
+    schemaVer: 1,
+    kind: 'if_then',
+    title: '行动意图',
+    body: implementationIntention,
+    source: {
+      chapterId: 'chapter',
+      objectIds: ['one', 'two', 'three'],
+      noteId: null,
+      anchorPage: null,
+    },
+  });
+  expect(await request('/v1/books/book/takeaways')).toMatchObject({
+    bookId: 'book',
+    countsByKind: {
+      if_then: 1,
+      belief_reversal: 0,
+      synthesis: 0,
+      insight: 0,
+    },
+    items: [
+      {
+        kind: 'if_then',
+        title: '行动意图',
+        body: implementationIntention,
+        chapterTitle: 'Retrieval',
+        source: {
+          chapterId: 'chapter',
+          objectIds: ['one', 'two', 'three'],
+          noteId: null,
+          anchorPage: null,
+        },
+      },
+    ],
+  });
   expect(applied.reclaim.guesses).toMatchObject([
     { answerText: 'My guess', evidenceAnchors: [anchor] },
   ]);
@@ -456,14 +496,17 @@ it('advances cross-day reps, skips the middle steps in fast mode and handles ski
   await request(confirmPath, { eventId, requestId: 'confirm' });
   expect(reps()).toBe(2);
   expect(await state()).toMatchObject({
-    currentStep: 'reclaim',
-    statuses: { apply: 'skipped', explain: 'skipped' },
-    reclaim: { hasPreReadingGuesses: false },
+    currentStep: 'consolidation',
+    statuses: { apply: 'skipped', explain: 'skipped', reclaim: 'skipped' },
+    reclaim: {
+      required: false,
+      autoSkipped: true,
+      hasPreReadingGuesses: false,
+    },
+    consolidation: { completedMode: 'fast' },
   });
   await step('explain', 'start', {}, 409);
-  expect((await step('reclaim', 'skip')).consolidation.completedMode).toBe(
-    'fast',
-  );
+  await step('reclaim', 'skip', {}, 409);
   expect(hits.length).toBeGreaterThan(0);
 });
 
@@ -478,8 +521,8 @@ it('skips recall without writes, closes after one round and uses the book goal',
   expect((await step('apply', 'start')).apply.scenario).toContain(
     'Teach a class',
   );
-  await step('apply', 'skip');
-  await step('reclaim', 'skip');
+  expect((await step('apply', 'skip')).currentStep).toBe('consolidation');
+  await step('reclaim', 'submit', { answerText: 'Should be exempt' }, 409);
   expect(
     db.prepare('SELECT count(*) AS total FROM review_items').get()?.total,
   ).toBe(0);
@@ -527,6 +570,13 @@ it('does not extract an intention from an apply answer with no explicit intentio
   expect(await request('/v1/books/book/learning-records')).toMatchObject({
     implementationIntentions: [],
   });
+  expect(
+    db
+      .prepare(
+        "SELECT takeaway_json FROM learning_events WHERE event_type = 'post_apply'",
+      )
+      .get(),
+  ).toEqual({ takeaway_json: null });
 });
 
 it('restores pending recall after a restart and applies the locked quota and point exclusions', async () => {
@@ -594,7 +644,7 @@ it('gates all model use and hides deleted books', async () => {
   await mode('fast');
   db.exec('UPDATE books SET allow_outbound_content=0');
   await submit(403);
-  expect((await step('free_recall', 'skip')).currentStep).toBe('reclaim');
+  expect((await step('free_recall', 'skip')).currentStep).toBe('consolidation');
   db.exec("UPDATE books SET deleted_at='now'");
   await request(statePath, undefined, 404);
   expect(hits).toHaveLength(0);
@@ -760,5 +810,79 @@ it('reclaims only answered guesses and preserves guesses even after a prior skip
         evidenceAnchors: [anchor],
       },
     ],
+  });
+});
+
+it('keeps reclaim open for stance A, surfaces map questions+stance, and writes belief_reversal takeaway_json', async () => {
+  const map = {
+    schemaVer: 1,
+    promptVersion: 'prep-questions.v4',
+    generatedAt: '2026-12-26T00:00:00.000Z',
+    questions: [
+      {
+        questionKey: 'pr-1',
+        stem: '为什么费力的回想反而记得牢？',
+        whyItMatters: null,
+        evidenceAnchors: [],
+      },
+    ],
+    stance: {
+      questionKey: 'stance-1',
+      stem: '重读还是自测更有效？',
+      options: [
+        { key: 'A', label: '重读' },
+        { key: 'B', label: '自测' },
+        { key: 'C', label: '暂无直觉' },
+      ],
+    },
+  };
+  db.prepare(
+    `INSERT OR REPLACE INTO chapter_prep_states (chapter_id,book_id,status,pre_reading_map_json,updated_at)
+     VALUES ('chapter','book','ready',?,'2026-12-26T00:00:00.000Z')`,
+  ).run(JSON.stringify(map));
+  await request('/v1/books/book/chapters/chapter/pre-reading', {
+    action: 'stance',
+    requestId: 'stance-req-1',
+    stance: { key: 'A', reason: '平时都这么学' },
+  });
+  await mode('fast');
+  await step('free_recall', 'skip');
+  const openReclaim = await state();
+  expect(openReclaim.currentStep).toBe('reclaim');
+  expect(openReclaim.reclaim).toMatchObject({
+    required: true,
+    autoSkipped: false,
+    stance: {
+      stem: '重读还是自测更有效？',
+      stanceKey: 'A',
+      reason: '平时都这么学',
+    },
+    questions: [
+      {
+        questionKey: 'pr-1',
+        stem: '为什么费力的回想反而记得牢？',
+      },
+    ],
+  });
+  const done = await step('reclaim', 'submit', {
+    answerText: '原来主动回想比反复重读更有效。',
+  });
+  expect(done.currentStep).toBe('consolidation');
+  const row = db
+    .prepare(
+      "SELECT takeaway_json FROM learning_events WHERE event_type='post_reclaim'",
+    )
+    .get() as { takeaway_json: string };
+  expect(JSON.parse(row.takeaway_json)).toEqual({
+    schemaVer: 1,
+    kind: 'belief_reversal',
+    title: '读前直觉 → 读后结论',
+    body: '原来主动回想比反复重读更有效。',
+    source: {
+      chapterId: 'chapter',
+      objectIds: [],
+      noteId: null,
+      anchorPage: null,
+    },
   });
 });

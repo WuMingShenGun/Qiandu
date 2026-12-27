@@ -11,6 +11,7 @@ import {
   type SubmitFreeRecallRequest,
 } from '@qiandu/shared';
 import { withImmediateTransaction } from '../db/database.ts';
+import { serializeTakeawayJson } from './book-takeaways-service.ts';
 import {
   createJudgmentService,
   decisions,
@@ -105,7 +106,10 @@ export function createPostReadingService(
       evidenceAnchors,
       ...(step === 'explain' && { explain, stem: explain.prompt }),
       ...(step === 'apply' && { apply, stem: apply.scenario }),
-      ...(step === 'reclaim' && { guesses: reclaim.guesses }),
+      ...(step === 'reclaim' && {
+        guesses: reclaim.guesses,
+        stance: reclaim.stance,
+      }),
     };
     const answer = {
       free_recall: freeRecall.draftAnswerText,
@@ -120,11 +124,46 @@ export function createPostReadingService(
       }),
       reclaim: reclaim.draftAnswerText,
     }[step];
+    const trimmedIntention =
+      step === 'apply' && kind === 'completed'
+        ? (apply.implementationIntention?.trim() ?? '')
+        : '';
+    const trimmedReclaim =
+      step === 'reclaim' && kind === 'completed'
+        ? reclaim.draftAnswerText.trim()
+        : '';
+    const takeawayJson = trimmedIntention
+      ? serializeTakeawayJson({
+          schemaVer: 1,
+          kind: 'if_then',
+          title: '行动意图',
+          body: trimmedIntention,
+          source: {
+            chapterId,
+            objectIds: ids,
+            noteId: null,
+            anchorPage: null,
+          },
+        })
+      : trimmedReclaim
+        ? serializeTakeawayJson({
+            schemaVer: 1,
+            kind: 'belief_reversal',
+            title: '读前直觉 → 读后结论',
+            body: trimmedReclaim,
+            source: {
+              chapterId,
+              objectIds: [],
+              noteId: null,
+              anchorPage: null,
+            },
+          })
+        : null;
     db.prepare(
-      `INSERT INTO learning_events (id,book_id,chapter_id,session_id,event_type,trigger_reason,object_ids_json,question_snapshot_json,answer_text,answer_mode,pending_draft_json,model_suggested_rating,confirmed_at,started_at,submitted_at,elapsed_ms,created_at,local_day,tz_offset)
-      VALUES (?,?,?,?,?,'manual',?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+      `INSERT INTO learning_events (id,book_id,chapter_id,session_id,event_type,trigger_reason,object_ids_json,question_snapshot_json,answer_text,answer_mode,pending_draft_json,model_suggested_rating,confirmed_at,started_at,submitted_at,elapsed_ms,created_at,local_day,tz_offset,takeaway_json)
+      VALUES (?,?,?,?,?,'manual',?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
       session_id=excluded.session_id,object_ids_json=excluded.object_ids_json,question_snapshot_json=excluded.question_snapshot_json,answer_text=excluded.answer_text,answer_mode=excluded.answer_mode,
-      pending_draft_json=excluded.pending_draft_json,model_suggested_rating=excluded.model_suggested_rating,confirmed_at=excluded.confirmed_at,submitted_at=excluded.submitted_at,elapsed_ms=excluded.elapsed_ms,local_day=excluded.local_day,tz_offset=excluded.tz_offset WHERE learning_events.confirmed_at IS NULL`,
+      pending_draft_json=excluded.pending_draft_json,model_suggested_rating=excluded.model_suggested_rating,confirmed_at=excluded.confirmed_at,submitted_at=excluded.submitted_at,elapsed_ms=excluded.elapsed_ms,local_day=excluded.local_day,tz_offset=excluded.tz_offset,takeaway_json=excluded.takeaway_json WHERE learning_events.confirmed_at IS NULL`,
     ).run(
       event?.id ?? randomUUID(),
       bookId,
@@ -146,6 +185,7 @@ export function createPostReadingService(
       start,
       localDay,
       tzOffset,
+      takeawayJson,
     );
     return advance();
   }
@@ -323,8 +363,7 @@ export function createPostReadingService(
         kind = 'completed';
       }
     } else if (input.action === 'submit') {
-      if (!reclaim.hasPreReadingGuesses)
-        sessionError(409, 'No guesses to reclaim.');
+      if (reclaim.autoSkipped) sessionError(409, '本章读前未作答，无需回收。');
       reclaim.draftAnswerText = input.answerText;
       kind = 'completed';
     }

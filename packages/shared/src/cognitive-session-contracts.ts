@@ -12,6 +12,7 @@ export const COGNITIVE_SESSION_API_ROUTES = {
   active: '/v1/books/:bookId/sessions/active',
   session: '/v1/sessions/:sessionId',
   preReading: '/v1/books/:bookId/chapters/:chapterId/pre-reading',
+  bookTakeaways: '/v1/books/:bookId/takeaways',
 } as const;
 
 export const buildReadingProgressRoute = (bookId: string) =>
@@ -38,6 +39,47 @@ export const buildPreReadingRoute = (bookId: string, chapterId: string) =>
   COGNITIVE_SESSION_API_ROUTES.preReading
     .replace(':bookId', encodeURIComponent(bookId))
     .replace(':chapterId', encodeURIComponent(chapterId));
+export const buildBookTakeawaysRoute = (bookId: string) =>
+  COGNITIVE_SESSION_API_ROUTES.bookTakeaways.replace(
+    ':bookId',
+    encodeURIComponent(bookId),
+  );
+
+export const TAKEAWAY_KINDS = [
+  'if_then',
+  'belief_reversal',
+  'synthesis',
+  'insight',
+] as const;
+export type TakeawayKind = (typeof TAKEAWAY_KINDS)[number];
+
+export interface TakeawayPayload {
+  readonly schemaVer: 1;
+  readonly kind: TakeawayKind;
+  readonly title: string;
+  readonly body: string;
+  readonly source: {
+    readonly chapterId: string | null;
+    readonly objectIds: readonly string[];
+    readonly noteId: string | null;
+    readonly anchorPage: number | null;
+  };
+}
+
+export interface BookTakeawayItem extends TakeawayPayload {
+  readonly id: string;
+  readonly chapterTitle: string | null;
+  readonly createdAt: string;
+}
+
+/**
+ * Aggregated book takeaways ordered by `createdAt DESC` (tie-broken by `id DESC`).
+ */
+export interface BookTakeawaysResponse {
+  readonly bookId: string;
+  readonly items: readonly BookTakeawayItem[];
+  readonly countsByKind: Readonly<Record<TakeawayKind, number>>;
+}
 
 interface ChapterProgressState {
   chapterGoal: string | null;
@@ -96,6 +138,30 @@ export type UpdateLearningSessionRequest = Partial<
   Omit<StartLearningSessionRequest, 'mode'>
 > & { close?: boolean };
 
+export type PreReadingStanceKey = 'A' | 'B' | 'C';
+export interface PreReadingMapQuestionView {
+  questionKey: string;
+  stem: string;
+  whyItMatters: string | null;
+  evidenceAnchors: readonly QuoteAnchor[];
+}
+export interface PreReadingStanceView {
+  questionKey: string;
+  stem: string;
+  options: readonly { key: PreReadingStanceKey; label: string }[];
+}
+export interface PreReadingMapView {
+  schemaVer: 1;
+  promptVersion: string;
+  generatedAt: string;
+  questions: readonly PreReadingMapQuestionView[];
+  stance: PreReadingStanceView | null;
+}
+export interface PreReadingStanceAnswer {
+  stanceKey: PreReadingStanceKey;
+  reason: string;
+  answeredAt: string;
+}
 interface PreReadingQuestionView {
   questionId: string;
   stem: string;
@@ -110,12 +176,26 @@ export interface PreReadingStateResponse {
   chapterGoal: string | null;
   preReadingStatus: ChapterProgressState['preReadingStatus'];
   questions: readonly PreReadingQuestionView[];
+  /** 本章 pre_reading_map_json 解析结果；未备课或无卡片时为 null。 */
+  map: PreReadingMapView | null;
+  /** 本章最近一条 answer_mode='stance_choice' 的读前事件。 */
+  stanceAnswer: PreReadingStanceAnswer | null;
+  /** 本章读后是否自动免去 reclaim（由服务端唯一判定）。 */
+  reclaimExempt: boolean;
 }
+/**
+ * 语义约定：
+ * - `action: 'stance'` = 只提交立场快选；必须带 `stance`，不得带 `answers`。
+ * - `action: 'skip'` = 「开始阅读 / 跳过读前」，写 `answer_mode='skipped'`，无立场或仅 C 无理由时读后免 `reclaim`。
+ * - `action: 'submit'` + `answers` = 旧式逐题作答（仅用于兼容，不再是 UI 主路径）。
+ * - `action: 'submit'` 不带 `answers` = 只存本章目标（goalOnly）。
+ */
 export interface SubmitPreReadingRequest {
   sessionId?: string;
   chapterGoal?: string | null;
   useBookGoal?: boolean;
-  action: 'submit' | 'skip';
+  action: 'submit' | 'skip' | 'stance';
+  stance?: { key: PreReadingStanceKey; reason?: string };
   answers?: readonly { questionId: string; answerText: string }[];
   requestId: string;
   localDay?: string;

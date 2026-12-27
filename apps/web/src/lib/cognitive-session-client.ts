@@ -1,10 +1,12 @@
 import {
   buildActiveSessionRoute,
+  buildBookTakeawaysRoute,
   buildLearningSessionRoute,
   buildLearningSessionsRoute,
   buildPreReadingRoute,
   buildReadingProgressRoute,
   type ApiErrorBody,
+  type BookTakeawaysResponse,
   type LearningSessionResponse,
   type PreReadingStateResponse,
   type ReadingProgressResponse,
@@ -101,4 +103,6 @@ export const cognitiveSessionClient = {
       'POST',
       input,
     ),
+  getBookTakeaways: (bookId: string, signal?: AbortSignal) =>
+    request<BookTakeawaysResponse>(buildBookTakeawaysRoute(bookId), signal),
 };

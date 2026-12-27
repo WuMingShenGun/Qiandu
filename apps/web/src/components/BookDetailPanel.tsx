@@ -3,6 +3,7 @@ import { buildBookReadHashUrl } from '../lib/hash-route.ts';
 import { BookChaptersAndPrepSection } from './book-detail/BookChaptersAndPrepSection.tsx';
 import { BookDetailHeaderSection } from './book-detail/BookDetailHeaderSection.tsx';
 import { BookEntryCardsSection } from './book-detail/BookEntryCardsSection.tsx';
+import { BookTakeawaysSection } from './book-detail/BookTakeawaysSection.tsx';
 import { useBookDetailController } from './book-detail/useBookDetailController.ts';
 
 interface BookDetailPanelProps {
@@ -85,6 +86,12 @@ export function BookDetailView({
         handlePrepareChapter={handlePrepareChapter}
         onChaptersUpdated={onChaptersUpdated}
         onBookUpdated={onReadingSettingsChanged}
+      />
+      <BookTakeawaysSection
+        bookId={bookId}
+        chapters={state.status === 'ready' ? state.chapters : []}
+        isOffline={isOffline || state.status === 'offline'}
+        onPrepareChapter={handlePrepareChapter}
       />
     </div>
   );

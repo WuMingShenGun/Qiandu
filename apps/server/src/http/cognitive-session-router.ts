@@ -5,6 +5,7 @@ import {
   type LearningSessionResponse,
   type ReadingProgressResponse,
 } from '@qiandu/shared';
+import { readBookTakeaways } from '../cognitive/book-takeaways-service.ts';
 import {
   applyGraphCorrection,
   readHiddenGraphItems,
@@ -67,6 +68,10 @@ export async function handleCognitiveSessionRequest(
   },
 ) {
   const graph = matchRoute(pathname, GRAPH_API_ROUTES.bookGraph);
+  const takeaways = matchRoute(
+    pathname,
+    COGNITIVE_SESSION_API_ROUTES.bookTakeaways,
+  );
   const graphCorrections = matchRoute(
     pathname,
     GRAPH_API_ROUTES.applyCorrection,
@@ -80,6 +85,7 @@ export async function handleCognitiveSessionRequest(
   const chapter = matchRoute(pathname, COGNITIVE_SESSION_API_ROUTES.preReading);
   if (
     !graph &&
+    !takeaways &&
     !graphCorrections &&
     !graphResolve &&
     !graphHidden &&
@@ -100,6 +106,9 @@ export async function handleCognitiveSessionRequest(
   if (graph) {
     if (!read) unsupported();
     send(readBookGraph(context, graph[0]!));
+  } else if (takeaways) {
+    if (!read) unsupported();
+    send(readBookTakeaways(context.db, takeaways[0]!));
   } else if (graphHidden) {
     if (!read) unsupported();
     send(readHiddenGraphItems(context.db, graphHidden[0]!));

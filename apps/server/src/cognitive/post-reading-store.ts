@@ -20,7 +20,10 @@ import { visibleL1Sql, visibleL2Sql } from './graph-corrections-sql.ts';
 import { chapterSources } from './checkpoint-model.ts';
 import { createCognitiveSettingsService } from './cognitive-settings.ts';
 import { masteryAt } from './fsrs-write-service.ts';
-import { createPreReadingService } from './pre-reading-service.ts';
+import {
+  createPreReadingService,
+  isReclaimExempt,
+} from './pre-reading-service.ts';
 import type { PrepRuntime } from './prep-pipeline.ts';
 import { activeBook, sessionError } from './reading-progress-service.ts';
 
@@ -72,10 +75,12 @@ export function readPost(
     apply: 'not_started',
     reclaim: 'not_started',
   };
+  const exempt = isReclaimExempt(db, bookId, chapterId);
   for (const step of postReadingSteps.full) {
     const event = events.get(step);
     if (mode === 'fast' && (step === 'apply' || step === 'explain'))
       statuses[step] = 'skipped';
+    else if (step === 'reclaim' && exempt && !event) statuses[step] = 'skipped';
     else if (event)
       statuses[step] =
         normalizeAnswerMode(event.answer_mode) === 'skipped'
@@ -269,6 +274,17 @@ export function readPost(
     },
     apply,
     reclaim: {
+      required: !exempt,
+      autoSkipped: exempt,
+      stance: pre.stanceAnswer
+        ? {
+            stem: pre.map?.stance?.stem ?? '',
+            options: pre.map?.stance?.options ?? [],
+            stanceKey: pre.stanceAnswer.stanceKey,
+            reason: pre.stanceAnswer.reason,
+          }
+        : null,
+      questions: guesses.length ? guesses : (pre.map?.questions ?? []),
       hasPreReadingGuesses: !!guesses.length,
       guesses,
       draftAnswerText: events.get('reclaim')?.answer_text ?? '',
@@ -288,6 +304,9 @@ export function readPost(
     ),
     goal,
     guesses,
+    pre.stanceAnswer,
+    exempt,
+    pre.map?.questions ?? [],
   ]);
   return { state, events, revision };
 }

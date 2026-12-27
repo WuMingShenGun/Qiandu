@@ -175,6 +175,12 @@ export const PROMPT_REGISTRY = [
 
 export type PromptId = (typeof PROMPT_REGISTRY)[number]['promptId'];
 
+export function promptVersionOf(promptId: PromptId): string {
+  const entry = PROMPT_REGISTRY.find((prompt) => prompt.promptId === promptId);
+  if (!entry) throw new Error(`Unknown prompt ${promptId}`);
+  return `${entry.promptId}.${entry.promptVersion}`;
+}
+
 function resolvePromptsDir(
   appRoot: string,
   promptsDirOverride?: string,

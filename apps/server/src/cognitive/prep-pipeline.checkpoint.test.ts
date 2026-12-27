@@ -479,18 +479,14 @@ it.each([
   ['Chinese', '本章考察了哪些遗传证据，又提出了怎样的能力假说？'],
   ['English', 'In this chapter, what evidence does the author propose?'],
 ])(
-  'rejects %s meta-narrative pre-reading stems and repairs them before QC',
+  'drops %s meta-narrative pre-reading stems without repair and keeps chapter ready',
   async (_language, metaStem) => {
     const { db, run } = setupPipeline([sourceText]);
     const calls: Call[] = [];
     const gateway = makeGateway((prompt) => {
       if (prompt.includes('Task prep-questions')) {
         const answer = prepAnswer(prompt);
-        if (
-          'questions' in answer &&
-          answer.questions &&
-          !prompt.includes('repairFailures')
-        ) {
+        if ('questions' in answer && answer.questions) {
           const warmup = answer.questions.find(
             (question) => question.questionType === 'pre_reading',
           );
@@ -504,14 +500,12 @@ it.each([
     const questionCalls = calls.filter((call) =>
       call.prompt.includes('Task prep-questions'),
     );
-    expect(questionCalls).toHaveLength(2);
-    expect(questionCalls[1]!.prompt).toContain('repairFailures');
-    expect(questionCalls[1]!.prompt).toContain('meta-narrative');
+    expect(questionCalls).toHaveLength(1);
     expect(
       db
         .prepare("SELECT stem FROM questions WHERE question_type='pre_reading'")
         .all(),
-    ).toEqual([{ stem: '怎样改善记忆？' }]);
+    ).toEqual([]);
     expect(
       db
         .prepare('SELECT status FROM chapter_prep_states WHERE chapter_id=?')
@@ -520,7 +514,7 @@ it.each([
   },
 );
 
-it('drops a pre-reading question that still uses meta-narrative framing after repair', async () => {
+it('drops a pre-reading question that uses meta-narrative framing without repair or partial status', async () => {
   const { db, run } = setupPipeline([sourceText]);
   const calls: Call[] = [];
   const metaStem = '本节作者提出了怎样的假说？';
@@ -537,7 +531,7 @@ it('drops a pre-reading question that still uses meta-narrative framing after re
   await run(gateway, 1);
   expect(
     calls.filter((call) => call.prompt.includes('Task prep-questions')),
-  ).toHaveLength(2);
+  ).toHaveLength(1);
   expect(
     db
       .prepare(
@@ -552,10 +546,10 @@ it('drops a pre-reading question that still uses meta-narrative framing after re
     db
       .prepare('SELECT status FROM chapter_prep_states WHERE chapter_id=?')
       .get('chapter-1'),
-  ).toEqual({ status: 'partial_available' });
+  ).toEqual({ status: 'ready' });
 });
 
-it('repairs a pre-reading question rejected by semantic QC as not guessable before reading', async () => {
+it('drops a pre-reading question rejected by semantic QC without repair and keeps chapter ready', async () => {
   const { db, run } = setupPipeline([sourceText]);
   const calls: Call[] = [];
   let qcCalls = 0;
@@ -563,7 +557,7 @@ it('repairs a pre-reading question rejected by semantic QC as not guessable befo
     if (prompt.includes('Task prep-qc')) {
       qcCalls++;
       const answer = prepAnswer(prompt);
-      if (qcCalls === 1 && 'verdicts' in answer && answer.verdicts) {
+      if ('verdicts' in answer && answer.verdicts) {
         const verdict = answer.verdicts.find(
           (item) => item.questionKey === 'warmup',
         );
@@ -593,17 +587,15 @@ it('repairs a pre-reading question rejected by semantic QC as not guessable befo
     return prepAnswer(prompt);
   }, calls);
   await run(gateway, 1);
-  expect(qcCalls).toBe(2);
-  const repairCall = calls.find((call) =>
-    call.prompt.includes('repairFailures'),
-  );
-  expect(repairCall?.prompt).toContain('Requires reading the chapter first.');
-  expect(repairCall?.prompt).toContain('guessableBeforeReading=false');
+  expect(qcCalls).toBe(1);
+  expect(
+    calls.find((call) => call.prompt.includes('repairFailures')),
+  ).toBeUndefined();
   expect(
     db
       .prepare("SELECT stem FROM questions WHERE question_type='pre_reading'")
       .all(),
-  ).toEqual([{ stem: '怎样改善记忆？' }]);
+  ).toEqual([]);
   expect(
     db
       .prepare('SELECT status FROM chapter_prep_states WHERE chapter_id=?')
@@ -611,7 +603,7 @@ it('repairs a pre-reading question rejected by semantic QC as not guessable befo
   ).toEqual({ status: 'ready' });
 });
 
-it('drops a pre-reading question whose semantic QC still fails after repair', async () => {
+it('drops a pre-reading question whose semantic QC fails and leaves non-pre-reading questions intact', async () => {
   const { db, run } = setupPipeline([sourceText]);
   const calls: Call[] = [];
   let qcCalls = 0;
@@ -630,7 +622,7 @@ it('drops a pre-reading question whose semantic QC still fails after repair', as
     return prepAnswer(prompt);
   }, calls);
   await run(gateway, 1);
-  expect(qcCalls).toBe(2);
+  expect(qcCalls).toBe(1);
   expect(
     db
       .prepare(
@@ -643,7 +635,7 @@ it('drops a pre-reading question whose semantic QC still fails after repair', as
     db
       .prepare('SELECT status FROM chapter_prep_states WHERE chapter_id=?')
       .get('chapter-1'),
-  ).toEqual({ status: 'partial_available' });
+  ).toEqual({ status: 'ready' });
 });
 
 it('repairs a cluster checkpoint rejected by semantic QC as not textAnswerable and adopts the rewrite when retry passes', async () => {
@@ -1243,4 +1235,134 @@ it('sorts stage 2 argument clusters strictly by earliest anchor (then end anchor
       importance: 5,
     },
   ]);
+});
+
+it('persists pre_reading_map_json from v4 questions+stance, drops failing stance, and preserves old map on questions_only rerun', async () => {
+  const { db, run } = setupPipeline([sourceText]);
+  const stance = {
+    questionKey: 'stance-1',
+    stem: '反复重读和自我测试哪个更能留住记忆？',
+    options: [
+      { key: 'A', label: '反复重读' },
+      { key: 'B', label: '自我测试' },
+      { key: 'C', label: '暂无直觉' },
+    ],
+  };
+  const calls: Call[] = [];
+  const gateway = makeGateway((prompt) => {
+    if (prompt.includes('Task prep-questions')) {
+      const answer = prepAnswer(prompt) as Record<string, unknown>;
+      const qs = (answer.questions as Array<Record<string, unknown>>) ?? [];
+      const base = qs.find((q) => q.questionType === 'pre_reading')!;
+      return {
+        questions: [
+          ...qs.filter((q) => q.questionType !== 'pre_reading'),
+          { ...base, questionKey: 'pr-1', stem: '为什么回忆比反复看更费力？' },
+          { ...base, questionKey: 'pr-2', stem: '多久回顾一次最合适？' },
+        ],
+        stance,
+      };
+    }
+    if (prompt.includes('Task prep-qc')) {
+      const answer = prepAnswer(prompt) as {
+        verdicts: Array<Record<string, unknown>>;
+      };
+      expect(prompt).toContain('stance-1');
+      return {
+        verdicts: [
+          ...answer.verdicts,
+          {
+            questionKey: 'stance-1',
+            answerableFromBook: true,
+            noAnswerLeakage: true,
+            guessableBeforeReading: true,
+            textAnswerable: true,
+            reason: null,
+          },
+        ],
+      };
+    }
+    return prepAnswer(prompt);
+  }, calls);
+  await run(gateway, 1);
+  const row = db
+    .prepare(
+      'SELECT status, pre_reading_map_json FROM chapter_prep_states WHERE chapter_id=?',
+    )
+    .get('chapter-1') as { status: string; pre_reading_map_json: string };
+  expect(row.status).toBe('ready');
+  const map = JSON.parse(row.pre_reading_map_json);
+  expect(map.schemaVer).toBe(1);
+  expect(map.promptVersion).toBe('prep-questions.v4');
+  expect(map.questions).toHaveLength(2);
+  expect(map.stance).toEqual(stance);
+  expect(
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM questions WHERE question_type='pre_reading'",
+      )
+      .get()?.n,
+  ).toBe(2);
+
+  // Rerun questions_only with no pre_reading questions and no stance: old map must be preserved.
+  const rerunGateway = makeGateway((prompt) => {
+    if (prompt.includes('Task prep-questions')) {
+      const answer = prepAnswer(prompt) as {
+        questions: Array<Record<string, unknown>>;
+      };
+      return {
+        questions: answer.questions.filter(
+          (q) => q.questionType !== 'pre_reading',
+        ),
+        stance: null,
+      };
+    }
+    return prepAnswer(prompt);
+  }, []);
+  await run(rerunGateway, 2, { questionsOnly: true });
+  const afterRerun = db
+    .prepare(
+      'SELECT status, pre_reading_map_json FROM chapter_prep_states WHERE chapter_id=?',
+    )
+    .get('chapter-1') as { status: string; pre_reading_map_json: string };
+  expect(afterRerun.status).toBe('ready');
+  expect(JSON.parse(afterRerun.pre_reading_map_json)).toEqual(map);
+
+  // Separate chapter/db: failing stance QC sets stance=null without affecting status.
+  const second = setupPipeline([sourceText]);
+  const badStanceGateway = makeGateway((prompt) => {
+    if (prompt.includes('Task prep-questions')) {
+      const answer = prepAnswer(prompt) as Record<string, unknown>;
+      return { ...answer, stance };
+    }
+    if (prompt.includes('Task prep-qc')) {
+      const answer = prepAnswer(prompt) as {
+        verdicts: Array<Record<string, unknown>>;
+      };
+      return {
+        verdicts: [
+          ...answer.verdicts,
+          {
+            questionKey: 'stance-1',
+            answerableFromBook: true,
+            noAnswerLeakage: false,
+            guessableBeforeReading: true,
+            textAnswerable: true,
+            reason: 'leaks answer',
+          },
+        ],
+      };
+    }
+    return prepAnswer(prompt);
+  }, []);
+  await second.run(badStanceGateway, 1);
+  const badRow = second.db
+    .prepare(
+      'SELECT status, pre_reading_map_json FROM chapter_prep_states WHERE chapter_id=?',
+    )
+    .get('chapter-1') as { status: string; pre_reading_map_json: string };
+  expect(badRow.status).toBe('ready');
+  const badMap = JSON.parse(badRow.pre_reading_map_json);
+  expect(badMap.stance).toBeNull();
+  expect(badMap.questions).toHaveLength(1);
 });

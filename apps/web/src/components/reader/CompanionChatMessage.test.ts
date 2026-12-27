@@ -306,6 +306,10 @@ describe('companion chat message hierarchy', () => {
         draftAnswerText: '',
       },
       reclaim: {
+        required: false,
+        autoSkipped: true,
+        stance: null,
+        questions: [],
         hasPreReadingGuesses: false,
         guesses: [],
         draftAnswerText: '',

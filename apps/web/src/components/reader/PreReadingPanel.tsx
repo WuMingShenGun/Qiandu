@@ -1,6 +1,5 @@
-import { useState } from 'react';
-import { AnswerComposer } from '../shared/AnswerComposer.tsx';
-import { SafeMarkdown } from '../shared/SafeMarkdown.tsx';
+import { TermHint } from '../shared/TermHint.tsx';
+import { PreReadingMapCard } from './PreReadingMapCard.tsx';
 import type { useCompanionLearning } from './useCognitiveSession.ts';
 
 type Learning = ReturnType<typeof useCompanionLearning>;
@@ -17,10 +16,12 @@ export function ReaderLearningCue({
   open: () => void;
 }) {
   const { state, resume, busy, error, sync } = learning;
+  const questionCount =
+    state?.map?.questions.length ?? state?.questions.length ?? 0;
   const ready =
     showPreReading &&
     state?.preReadingStatus === 'not_started' &&
-    state.questions.length > 0;
+    (state.map !== null || state.questions.length > 0);
   if (!ready && !resume && !error && !sync.failed) return null;
   return (
     <div className="fixed left-1/2 top-16 z-20 flex max-w-[94vw] -translate-x-1/2 flex-wrap items-center justify-center gap-3 rounded-2xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-4 py-2 text-xs shadow-sm">
@@ -44,7 +45,7 @@ export function ReaderLearningCue({
           )}
           {ready && (
             <>
-              <span>本章读前就绪（{state.questions.length} 道预问）</span>
+              <span>本章读前就绪（{questionCount} 条设问）</span>
               <button
                 type="button"
                 disabled={busy}
@@ -73,38 +74,21 @@ export function ReaderLearningCue({
 }
 
 export function PreReadingPanel({ learning }: { learning: Learning }) {
-  const { state, session, chapter, busy, allowPaste, error } = learning;
+  const { state, session, chapter, busy, error } = learning;
   const goal = learning.draft?.goal ?? state?.chapterGoal ?? '';
-  const guesses = learning.draft?.guesses ?? {};
-  const [missingId, setMissingId] = useState<string | null>(null);
   if (!state || !chapter) return null;
-  const { questions, preReadingStatus } = state;
+  const { preReadingStatus } = state;
   const chapterGoal = goal.trim() || null;
-  const hasSubmitted = questions.some(
-    (question) => question.existingAnswer !== undefined,
-  );
   const skip = () => learning.submit({ action: 'skip', chapterGoal });
-  async function submitQuestion(questionId: string) {
-    const answerText = guesses[questionId] ?? '';
-    if (!answerText.trim()) {
-      setMissingId(questionId);
-      return;
-    }
-    setMissingId(null);
-    await learning.submit({
-      action: 'submit',
-      answers: [{ questionId, answerText }],
-      chapterGoal,
-    });
-  }
   return (
     <section
       aria-label="本章读前"
       className="space-y-4 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-4 leading-relaxed"
     >
       <div className="flex items-center justify-between gap-2">
-        <h3 className="truncate font-serif text-base font-semibold">
-          读前 · {chapter.title}
+        <h3 className="flex min-w-0 items-center gap-1 truncate font-serif text-base font-semibold">
+          <span className="truncate">读前 · {chapter.title}</span>
+          <TermHint term="pre-reading" />
         </h3>
         {session && (
           <button
@@ -151,72 +135,25 @@ export function PreReadingPanel({ learning }: { learning: Learning }) {
           </button>
         </div>
       </div>
-      {questions.length > 0 && (
-        <p className="text-xs text-[var(--qiandu-sage)]">
-          猜错不计分，读后将对照原文回收
+      {preReadingStatus === 'skipped' && (
+        <p className="text-xs text-[var(--qiandu-muted)]">
+          已跳过读前，仍可随时记录直觉。
         </p>
       )}
-      {preReadingStatus === 'skipped' && <p>已跳过读前，仍可补答。</p>}
-      {questions.map((question, index) => {
-        const submitted = question.existingAnswer !== undefined;
-        return (
-          <div
-            key={question.questionId}
-            className="space-y-2 border-t border-[var(--qiandu-border)] pt-3"
-          >
-            <SafeMarkdown>{question.stem}</SafeMarkdown>
-            {submitted ? (
-              <p className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">
-                我的猜测 · {question.existingAnswer}
-              </p>
-            ) : (
-              <>
-                <AnswerComposer
-                  label={`预问 ${index + 1}`}
-                  value={guesses[question.questionId] ?? ''}
-                  onChange={(value) => {
-                    if (missingId === question.questionId) setMissingId(null);
-                    learning.editDraft({
-                      guesses: { [question.questionId]: value },
-                    });
-                  }}
-                  onSubmit={() => submitQuestion(question.questionId)}
-                  disabled={busy}
-                  allowPaste={allowPaste}
-                  footer={
-                    <div className="flex justify-end">
-                      <button
-                        type="submit"
-                        className="rounded-lg bg-[var(--qiandu-accent)] px-4 py-2 text-[var(--qiandu-contrast)] disabled:opacity-50"
-                        disabled={busy}
-                      >
-                        提交猜测
-                      </button>
-                    </div>
-                  }
-                />
-                {missingId === question.questionId && (
-                  <p role="status">请先写下这道预问的想法。</p>
-                )}
-              </>
-            )}
-          </div>
-        );
-      })}
-      {questions.length > 0 &&
-        !hasSubmitted &&
-        preReadingStatus === 'not_started' && (
-          <div className="flex justify-start border-t border-[var(--qiandu-border)] pt-3">
-            <button
-              type="button"
-              className={link}
-              disabled={busy}
-              onClick={() => void skip()}
-            >
-              跳过
-            </button>
-          </div>
-        )}
+      <PreReadingMapCard
+        map={state.map}
+        stanceAnswer={state.stanceAnswer}
+        reclaimExempt={state.reclaimExempt}
+        busy={busy}
+        onStance={(key, reason) =>
+          void learning.submit({
+            action: 'stance',
+            stance: { key, reason },
+            chapterGoal,
+          })
+        }
+        onSkip={() => void skip()}
+      />
       {error && (
         <p role="status">
           {error}{' '}

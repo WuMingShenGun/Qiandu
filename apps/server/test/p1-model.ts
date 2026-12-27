@@ -71,6 +71,7 @@ export function cognitiveModel() {
       prior: { objects: Point[] };
       coverageObjects: Point[];
       questions: { questionKey: string }[];
+      stance?: { questionKey: string };
       repairFailures?: { questionKey: string }[];
       clusters?: { clusterKey: string; childObjectIds: string[] }[];
       data: { round: number };
@@ -124,14 +125,30 @@ export function cognitiveModel() {
     }
     if (task === 'prep-qc')
       return {
-        verdicts: input.questions.map(({ questionKey }) => ({
-          questionKey,
-          answerableFromBook: true,
-          noAnswerLeakage: !(options.rejectSecond && questionKey === 'check1'),
-          guessableBeforeReading: true,
-          textAnswerable: true,
-          reason: 'Stem reveals the solution',
-        })),
+        verdicts: [
+          ...input.questions.map(({ questionKey }) => ({
+            questionKey,
+            answerableFromBook: true,
+            noAnswerLeakage: !(
+              options.rejectSecond && questionKey === 'check1'
+            ),
+            guessableBeforeReading: true,
+            textAnswerable: true,
+            reason: 'Stem reveals the solution',
+          })),
+          ...(input.stance
+            ? [
+                {
+                  questionKey: input.stance.questionKey,
+                  answerableFromBook: true,
+                  noAnswerLeakage: true,
+                  guessableBeforeReading: true,
+                  textAnswerable: true,
+                  reason: null,
+                },
+              ]
+            : []),
+        ],
       };
     if (task === 'prep-structure') {
       const ids = input.objects.map((object) => object.objectId);
@@ -214,6 +231,15 @@ export function cognitiveModel() {
         question('fake', 'pre_reading', [ids[0]!], '虚构题？', fake),
       ];
       const failures = input.repairFailures;
+      const stance = {
+        questionKey: 'stance-1',
+        stem: '反复阅读和主动回忆哪个更能记住？',
+        options: [
+          { key: 'A', label: '反复阅读' },
+          { key: 'B', label: '主动回忆' },
+          { key: 'C', label: '暂无直觉' },
+        ],
+      };
       return {
         questions: failures
           ? questions.filter((item) =>
@@ -222,6 +248,7 @@ export function cognitiveModel() {
               ),
             )
           : questions,
+        stance: failures ? null : stance,
       };
     }
     if (task === 'post-explain-followup')

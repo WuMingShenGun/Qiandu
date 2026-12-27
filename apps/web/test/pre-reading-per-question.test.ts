@@ -52,7 +52,7 @@ window.__clickSubmitForLabel = (label) => {
 `;
 
 it.skipIf(!browserAvailable())(
-  'submits pre-reading questions independently, preserves sibling drafts, hides cue/skip, and reclaims skipped-then-backfilled guesses',
+  'renders zero-typing PreReadingMapCard, submits stance with optional reason, hides cue on submit/skip, and updates reclaim exemption',
   async () => {
     const dataDir = mkdtempSync(`${tmpdir()}/qiandu-pre-reading-e2e-`);
     const server = createQianduServer({
@@ -97,19 +97,6 @@ it.skipIf(!browserAvailable())(
       });
       mkdirSync(resolve(dataDir, 'books'), { recursive: true });
       writeFileSync(resolve(dataDir, 'books/pre.pdf'), pdf);
-      const anchor = JSON.stringify([
-        {
-          kind: 'quote',
-          physicalPage: 1,
-          printedPage: '1',
-          layerType: 'native',
-          quote: sourceText,
-          startOffset: 0,
-          endOffset: sourceText.length,
-          contextBefore: '',
-          contextAfter: '',
-        },
-      ]);
 
       for (const [bookId, chapterId, title] of [
         ['book_pre_main', 'ch_pre_main', '读前逐题测试书'],
@@ -127,18 +114,37 @@ it.skipIf(!browserAvailable())(
           `INSERT INTO book_chapters (id,book_id,chapter_index,title,level,start_physical_page,end_physical_page,start_printed_page,end_printed_page,source,confidence,created_at)
            VALUES (?,?,0,'第一章',1,1,1,'1','1','outline',1,?)`,
         ).run(chapterId, bookId, now);
+        const mapJson = JSON.stringify({
+          schemaVer: 1,
+          promptVersion: 'prep-questions.v4',
+          generatedAt: now,
+          questions: [
+            {
+              questionKey: 'q1',
+              stem: '为什么主动提取比重复阅读有效？',
+              whyItMatters: '建立提取效应直觉。',
+              evidenceAnchors: [],
+            },
+            {
+              questionKey: 'q2',
+              stem: '间隔练习会带来什么变化？',
+              whyItMatters: null,
+              evidenceAnchors: [],
+            },
+          ],
+          stance: {
+            questionKey: 'stance-1',
+            stem: '重复阅读与主动回想哪个更有效？',
+            options: [
+              { key: 'A', label: '重复阅读' },
+              { key: 'B', label: '主动回想' },
+              { key: 'C', label: '暂无直觉' },
+            ],
+          },
+        });
         db.prepare(
-          `INSERT INTO chapter_prep_states (chapter_id,book_id,status,updated_at) VALUES (?,?,'ready',?)`,
-        ).run(chapterId, bookId, now);
-        for (const [suffix, stem] of [
-          ['q1', '为什么主动提取比重复阅读有效？'],
-          ['q2', '间隔练习会带来什么变化？'],
-        ] as const) {
-          db.prepare(
-            `INSERT INTO questions (id,book_id,chapter_id,question_type,stem,answer_points_json,coverage_object_ids_json,evidence_anchors_json,qc_status,created_at)
-             VALUES (?,?,?,'pre_reading',?,'[{"objectId":"obj","text":"key"}]','["obj"]',?,'passed',?)`,
-          ).run(`${chapterId}_${suffix}`, bookId, chapterId, stem, anchor, now);
-        }
+          `INSERT INTO chapter_prep_states (chapter_id,book_id,status,pre_reading_map_json,updated_at) VALUES (?,?,'ready',?,?)`,
+        ).run(chapterId, bookId, mapJson, now);
       }
 
       const providerRes = await fetch(`${url}/v1/providers`, {
@@ -172,76 +178,58 @@ it.skipIf(!browserAvailable())(
       browser = await CdpBrowser.launch({ width: 1280, height: 800 });
       await browser.onNewDocument(helpers);
 
-      // Flow 1: independent single-question submit, draft preservation, goal piggyback, cue & skip hide, reload.
+      // Flow 1: zero-typing inquiry chain + stance choice with optional reason, goal piggyback, reload persistence.
       await browser.navigate(`${root}#/books/book_pre_main/read`);
       await browser.waitFor(
         'pre-reading ready cue',
-        `document.body.innerText.includes('本章读前就绪（2 道预问）')`,
+        `document.body.innerText.includes('本章读前就绪（2 条设问）')`,
       );
       await browser.evaluate(`window.__clickText('', '开始')`);
       await browser.waitFor(
-        'two independent pre-reading submit buttons',
+        'zero-typing pre-reading map card visible',
         `(() => {
           const panel = document.querySelector('section[aria-label="本章读前"]');
           if (!panel) return false;
-          const submits = Array.from(panel.querySelectorAll('button[type="submit"]')).filter((b) => b.innerText.trim() === '提交猜测');
-          const q1 = panel.querySelector('textarea[aria-label="预问 1"]');
-          return submits.length === 2 && submits.every((b) => !b.disabled) && !!q1 && !q1.disabled;
+          const radios = panel.querySelectorAll('[role="radio"]');
+          const reasonInput = panel.querySelector('input[aria-label="一句话理由（可选）"]');
+          return radios.length === 3
+            && !radios[0].disabled
+            && !panel.querySelector('textarea')
+            && !!reasonInput
+            && !reasonInput.disabled;
         })()`,
       );
-      expect(
-        await browser.evaluate(
-          `Array.from(document.querySelectorAll('section[aria-label="本章读前"] button')).some((b) => b.innerText.trim() === '跳过')`,
-        ),
-      ).toBe(true);
-
       await browser.evaluate(`
         window.__setInput('input[aria-label="本章目标"]', '掌握提取效应');
-        window.__setInput('textarea[aria-label="预问 1"]', '第一题直觉');
-        window.__setInput('textarea[aria-label="预问 2"]', '第二题保留草稿');
+        document.querySelector('section[aria-label="本章读前"] [role="radio"]').click();
+        window.__setInput('input[aria-label="一句话理由（可选）"]', '一直都这么学');
       `);
       await browser.waitFor(
-        'inputs updated before submit',
-        `document.querySelector('textarea[aria-label="预问 1"]')?.value === '第一题直觉' && document.querySelector('textarea[aria-label="预问 2"]')?.value === '第二题保留草稿'`,
+        'stance selected and reason updated before submit',
+        `(() => {
+          const panel = document.querySelector('section[aria-label="本章读前"]');
+          const radio = panel?.querySelector('[role="radio"]');
+          const reason = panel?.querySelector('input[aria-label="一句话理由（可选）"]');
+          const submit = Array.from(panel?.querySelectorAll('button') ?? []).find((b) => b.innerText.trim() === '记下我的直觉');
+          return radio?.getAttribute('aria-checked') === 'true'
+            && reason?.value === '一直都这么学'
+            && !!submit && !submit.disabled;
+        })()`,
       );
-      await browser.evaluate(`window.__clickSubmitForLabel('预问 1')`);
-
+      await browser.evaluate(
+        `window.__clickText('section[aria-label="本章读前"]', '记下我的直觉')`,
+      );
       await browser.waitFor(
-        'first question locked and cue hidden',
+        'stance saved and cue hidden',
         `(() => {
           const panel = document.querySelector('section[aria-label="本章读前"]');
           return !!panel
-            && panel.innerText.includes('我的猜测 · 第一题直觉')
-            && !panel.querySelector('textarea[aria-label="预问 1"]')
+            && panel.innerText.includes('我的读前直觉：A · 一直都这么学')
             && !document.body.innerText.includes('本章读前就绪');
         })()`,
       );
-      const afterPartial = await browser.evaluate<{
-        q2Value: string | null;
-        submitCount: number;
-        hasSkip: boolean;
-        saveGoalDisabled: boolean;
-      }>(`(() => {
-        const panel = document.querySelector('section[aria-label="本章读前"]');
-        const q2 = panel.querySelector('textarea[aria-label="预问 2"]');
-        const submits = Array.from(panel.querySelectorAll('button[type="submit"]')).filter((b) => b.innerText.trim() === '提交猜测');
-        const buttons = Array.from(panel.querySelectorAll('button'));
-        const saveGoal = buttons.find((b) => b.innerText.trim() === '保存本章目标');
-        return {
-          q2Value: q2 ? q2.value : null,
-          submitCount: submits.length,
-          hasSkip: buttons.some((b) => b.innerText.trim() === '跳过'),
-          saveGoalDisabled: !!saveGoal && saveGoal.disabled,
-        };
-      })()`);
-      expect(afterPartial).toEqual({
-        q2Value: '第二题保留草稿',
-        submitCount: 1,
-        hasSkip: false,
-        saveGoalDisabled: true,
-      });
 
-      // Reload verifies persisted partial completion and absence of the ready cue.
+      // Reload verifies persisted stance and goal.
       await browser.reload();
       await browser.waitFor(
         'reader loaded after reload',
@@ -249,49 +237,66 @@ it.skipIf(!browserAvailable())(
       );
       await browser.evaluate(`window.__clickText('', '伴读')`);
       await browser.waitFor(
-        'reloaded partial state in pre-reading panel',
+        'reloaded stance in pre-reading panel',
         `(() => {
           const panel = document.querySelector('section[aria-label="本章读前"]');
-          return !!panel && panel.innerText.includes('我的猜测 · 第一题直觉');
+          return !!panel
+            && panel.innerText.includes('我的读前直觉：A · 一直都这么学')
+            && document.querySelector('input[aria-label="本章目标"]').value === '掌握提取效应';
         })()`,
       );
-      expect(
-        await browser.evaluate(
-          `!document.body.innerText.includes('本章读前就绪') && !!document.querySelector('textarea[aria-label="预问 2"]') && document.querySelector('input[aria-label="本章目标"]').value === '掌握提取效应'`,
-        ),
-      ).toBe(true);
 
-      // Flow 2: skip first, then backfill one question and verify post-reading reclaim.
+      // Flow 2: skip exempts reclaim; later stance C with reason re-enables reclaim.
       await browser.evaluate(`location.hash = '#/books/book_pre_skip/read'`);
       await browser.waitFor(
         'skip book ready cue',
-        `document.body.innerText.includes('本章读前就绪（2 道预问）')`,
+        `document.body.innerText.includes('本章读前就绪（2 条设问）')`,
       );
       await browser.evaluate(`window.__clickText('', '跳过')`);
       await browser.waitFor(
         'cue dismissed after skip',
         `!document.body.innerText.includes('本章读前就绪')`,
       );
+      const skippedPostRes = await fetch(
+        url + buildPostReadingRoute('book_pre_skip', 'ch_pre_skip'),
+      );
+      expect(skippedPostRes.status).toBe(200);
+      const skippedPost =
+        (await skippedPostRes.json()) as PostReadingStateResponse;
+      expect(skippedPost.reclaim).toMatchObject({
+        required: false,
+        autoSkipped: true,
+      });
+
       await browser.evaluate(`window.__clickText('', '伴读')`);
       await browser.waitFor(
         'skipped panel visible',
         `(() => {
           const panel = document.querySelector('section[aria-label="本章读前"]');
-          const q1 = panel?.querySelector('textarea[aria-label="预问 1"]');
-          return !!panel && panel.innerText.includes('已跳过读前，仍可补答。') && !!q1 && !q1.disabled;
+          const radios = panel?.querySelectorAll('[role="radio"]');
+          return !!panel && panel.innerText.includes('已跳过读前，仍可随时记录直觉。') && radios?.length === 3 && !radios[2].disabled;
         })()`,
       );
       await browser.evaluate(`
-        window.__setInput('textarea[aria-label="预问 1"]', '跳过后补答内容');
+        const radios = document.querySelectorAll('section[aria-label="本章读前"] [role="radio"]');
+        radios[2].click();
+        window.__setInput('input[aria-label="一句话理由（可选）"]', '想先看证据');
       `);
       await browser.waitFor(
-        'backfill input updated',
-        `document.querySelector('textarea[aria-label="预问 1"]')?.value === '跳过后补答内容'`,
+        'stance C selected and reason set',
+        `(() => {
+          const panel = document.querySelector('section[aria-label="本章读前"]');
+          const radios = panel?.querySelectorAll('[role="radio"]');
+          const reason = panel?.querySelector('input[aria-label="一句话理由（可选）"]');
+          return radios?.[2]?.getAttribute('aria-checked') === 'true' && reason?.value === '想先看证据';
+        })()`,
       );
-      await browser.evaluate(`window.__clickSubmitForLabel('预问 1')`);
+      await browser.evaluate(
+        `window.__clickText('section[aria-label="本章读前"]', '记下我的直觉')`,
+      );
       await browser.waitFor(
-        'backfilled guess locked',
-        `document.querySelector('section[aria-label="本章读前"]')?.innerText.includes('我的猜测 · 跳过后补答内容')`,
+        'stance C with reason saved',
+        `document.querySelector('section[aria-label="本章读前"]')?.innerText.includes('我的读前直觉：C · 想先看证据')`,
       );
       const postRes = await fetch(
         url + buildPostReadingRoute('book_pre_skip', 'ch_pre_skip'),
@@ -299,13 +304,12 @@ it.skipIf(!browserAvailable())(
       expect(postRes.status).toBe(200);
       const post = (await postRes.json()) as PostReadingStateResponse;
       expect(post.reclaim).toMatchObject({
-        hasPreReadingGuesses: true,
-        guesses: [
-          {
-            questionId: 'ch_pre_skip_q1',
-            answerText: '跳过后补答内容',
-          },
-        ],
+        required: true,
+        autoSkipped: false,
+        stance: {
+          stanceKey: 'C',
+          reason: '想先看证据',
+        },
       });
     } finally {
       await browser?.close();
