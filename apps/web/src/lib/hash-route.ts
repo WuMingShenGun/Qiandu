@@ -92,6 +92,11 @@ export function parseBookGraphRouteId(route: string): string | null {
   return parseBookRouteId(route.slice(0, -'/graph'.length));
 }
 
+export function parseBookQuizRouteId(route: string): string | null {
+  if (!route.startsWith('/books/') || !route.endsWith('/quiz')) return null;
+  return parseBookRouteId(route.slice(0, -'/quiz'.length));
+}
+
 export function parseBookReadPage(
   rawHash: string,
   bookId: string,

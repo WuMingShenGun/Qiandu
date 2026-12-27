@@ -111,6 +111,14 @@ function BookDetailLinks({ state, readUrl }: BookDetailHeaderSectionProps) {
           offline={state.offline}
         />
       )}
+      {state.status === 'ready' && book.readingMode === 'cognitive' && (
+        <a
+          href={`#/books/${encodeURIComponent(book.id)}/quiz`}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-3.5 py-2 font-medium text-[var(--qiandu-ink)] transition hover:bg-[var(--qiandu-wash)]"
+        >
+          深度测验工坊
+        </a>
+      )}
       <a
         href="#/"
         className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-3.5 py-2 font-medium text-[var(--qiandu-muted)] transition hover:bg-[var(--qiandu-wash)] hover:text-[var(--qiandu-ink)]"

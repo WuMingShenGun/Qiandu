@@ -13,6 +13,7 @@ import { BookDetailPanel } from './components/BookDetailPanel.tsx';
 import { GraphPage } from './components/GraphPage.tsx';
 import { NotesPage } from './components/NotesPage.tsx';
 import { ReviewRoute } from './components/ReviewRoute.tsx';
+import { QuizWorkshopView } from './components/quiz/QuizWorkshopView.tsx';
 import { BookshelfView } from './components/bookshelf/BookshelfView.tsx';
 import { AppTopBar } from './components/editorial/AppTopBar.tsx';
 import { DialogueDrawerProvider } from './components/dialogue/DialogueDrawerProvider.tsx';
@@ -37,6 +38,7 @@ import {
   parseBookReadPage,
   parseBookRouteId,
   parseBookGraphRouteId,
+  parseBookQuizRouteId,
   parseBookNotesRouteId,
   parseBookReadNoteId,
   parseBookReadRange,
@@ -180,6 +182,7 @@ export function App() {
   const readBookId = parseBookReadRouteId(route);
   const detailBookId = parseBookRouteId(route);
   const graphBookId = parseBookGraphRouteId(route);
+  const quizBookId = parseBookQuizRouteId(route);
   const notesBookId = parseBookNotesRouteId(route);
   const showNotes = route === '/notes' || notesBookId !== null;
   const showAccessSettings = route === '/settings/access';
@@ -190,6 +193,7 @@ export function App() {
   const showBookRead = readBookId !== null;
   const showBookDetail = detailBookId !== null;
   const showGraph = graphBookId !== null;
+  const showQuiz = quizBookId !== null;
   const showReview = route === '/review';
   const showBookshelf =
     !showAccessSettings &&
@@ -200,6 +204,7 @@ export function App() {
     !showNotes &&
     !showBookDetail &&
     !showGraph &&
+    !showQuiz &&
     !showReview &&
     !showBookRead;
 
@@ -336,6 +341,7 @@ export function App() {
             <GraphPage bookId={graphBookId} isOffline={isOffline} />
           )}
 
+          {showQuiz && <QuizWorkshopView bookId={quizBookId} />}
           {showNotes && (
             <NotesPage
               key={route}
