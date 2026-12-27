@@ -88,13 +88,14 @@ export function QuizWorkshopView({ bookId }: { bookId: string }) {
                 onClick={() => setCurrent(index)}
                 className="rounded border px-3 py-1"
               >
-                {entry.itemIndex}
+                {entry.itemIndex + 1}
                 {entry.answeredAt ? ' ✓' : ' ·'}
               </button>
             ))}
           </nav>
           {item.answeredAt ? (
             <QuizVerdictCard
+              key={item.id}
               item={item}
               onFollowup={(message) => void followup(message)}
               onSync={() => void sync()}
@@ -102,6 +103,7 @@ export function QuizWorkshopView({ bookId }: { bookId: string }) {
             />
           ) : (
             <QuizActiveCard
+              key={item.id}
               item={item}
               busy={busy}
               thought={thought}
@@ -115,6 +117,7 @@ export function QuizWorkshopView({ bookId }: { bookId: string }) {
         <QuizConfigForm
           chapters={chapters}
           allowAiReadNotes={allowNotes}
+          loading={loading}
           disabled={loading || !aiAvailable}
           onCreate={(request) => void create(request)}
         />

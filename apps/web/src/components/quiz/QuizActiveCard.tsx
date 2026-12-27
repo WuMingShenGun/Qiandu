@@ -31,7 +31,7 @@ export function QuizActiveCard({
     <article className="space-y-4 rounded-2xl border border-[var(--qiandu-border)] p-5">
       <header className="flex justify-between">
         <span>{names[item.lens]}</span>
-        <span>第 {item.itemIndex} 题</span>
+        <span>第 {item.itemIndex + 1} 题</span>
       </header>
       <h2 className="font-serif text-lg font-semibold">{item.stem.title}</h2>
       <SafeMarkdown>{item.stem.prompt}</SafeMarkdown>
