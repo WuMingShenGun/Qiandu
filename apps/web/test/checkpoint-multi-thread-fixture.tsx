@@ -901,7 +901,7 @@ function Fixture() {
   if (!item) {
     return (
       <output data-checkpoints-ready="false">
-        {checkpoints.loading ? '加载中' : checkpoints.failure || '暂无检查点'}
+        {checkpoints.loading ? '加载中' : checkpoints.failure || '暂无回顾'}
       </output>
     );
   }

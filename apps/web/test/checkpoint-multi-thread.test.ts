@@ -110,16 +110,16 @@ it.skipIf(!hasBrowser())(
     } = await startFixture();
     try {
       await wait(
-        `!!one('section[aria-label="簇 1 · 检查点"]') && !!one('[data-checkpoint-threads]') && all('button').some((node) => node.innerText.trim() === '+ 新开对话')`,
+        `!!one('section[aria-label="论点 1 · 回顾"]') && !!one('[data-checkpoint-threads]') && all('button').some((node) => node.innerText.trim() === '+ 新开对话')`,
       );
       await clickButton('+ 新开对话');
       await wait(
-        `all('[data-checkpoint-thread]').length === 1 && one('[data-checkpoint-thread] button[aria-pressed="true"]')?.innerText.trim() === '对话 1' && !!one('textarea[aria-label="检查点回答"]') && all('button').some((node) => node.innerText.trim() === '提交回答')`,
+        `all('[data-checkpoint-thread]').length === 1 && one('[data-checkpoint-thread] button[aria-pressed="true"]')?.innerText.trim() === '对话 1' && !!one('textarea[aria-label="回顾回答"]') && all('button').some((node) => node.innerText.trim() === '提交回答')`,
       );
       const thread1Id = await run<string>(
         `return one('[data-checkpoint-thread]').dataset.checkpointThread;`,
       );
-      await fill('检查点回答', '主动提取能巩固记忆。');
+      await fill('回顾回答', '主动提取能巩固记忆。');
       await clickButton('提交回答');
       await wait(`window.multiThreadHarness.submits.length === 1`);
       const firstSubmit = await run<Record<string, unknown>>(
@@ -138,7 +138,7 @@ it.skipIf(!hasBrowser())(
       );
       await run(`window.multiThreadHarness.submits[0].complete();`);
       await wait(
-        `!one('[data-checkpoint-streaming]') && !!one('[aria-label="待确认判定"]') && all('[data-checkpoint-message]').length === 2 && one('[data-checkpoint-message] [data-thought-block] button')?.getAttribute('aria-expanded') === 'false' && !!one('textarea[aria-label="发送回复"]') && !one('textarea[aria-label="检查点回答"]') && all('[aria-label="待确认判定"] [data-point]').length === 2 && all('button').some((node) => node.innerText.trim() === '发送回复') && all('button').some((node) => node.innerText.trim() === '补充并重判') && !all('button').some((node) => node.innerText.trim() === '继续追问') && one('[data-checkpoint-reply-hint]')?.innerText.trim() === '直接回复不改动上方判定'`,
+        `!one('[data-checkpoint-streaming]') && !!one('[aria-label="待确认判定"]') && all('[data-checkpoint-message]').length === 2 && one('[data-checkpoint-message] [data-thought-block] button')?.getAttribute('aria-expanded') === 'false' && !!one('textarea[aria-label="发送回复"]') && !one('textarea[aria-label="回顾回答"]') && all('[aria-label="待确认判定"] [data-point]').length === 2 && all('button').some((node) => node.innerText.trim() === '发送回复') && all('button').some((node) => node.innerText.trim() === '补充并重判') && !all('button').some((node) => node.innerText.trim() === '继续追问') && one('[data-checkpoint-reply-hint]')?.innerText.trim() === '直接回复不改动上方判定'`,
       );
       const firstPendingText = await bodyText();
       expect(firstPendingText).toContain('我的回答');
@@ -275,7 +275,7 @@ it.skipIf(!hasBrowser())(
 
       await clickButton('就这样');
       await wait(
-        `window.multiThreadHarness.confirmRequests.length === 1 && document.body.innerText.includes('已作答 · 判定已确认') && !one('[aria-label="待确认判定"]') && !one('textarea[aria-label="检查点回答"]') && (() => { const tab = all('[data-checkpoint-thread]').find((node) => node.querySelector('button')?.innerText.trim() === '对话 1'); return !!tab.querySelector('[data-thread-confirmed]') && !tab.querySelector('button[aria-label^="删除"]'); })()`,
+        `window.multiThreadHarness.confirmRequests.length === 1 && document.body.innerText.includes('已作答 · 判定已确认') && !one('[aria-label="待确认判定"]') && !one('textarea[aria-label="回顾回答"]') && (() => { const tab = all('[data-checkpoint-thread]').find((node) => node.querySelector('button')?.innerText.trim() === '对话 1'); return !!tab.querySelector('[data-thread-confirmed]') && !tab.querySelector('button[aria-label^="删除"]'); })()`,
       );
       const firstConfirm = await run<Record<string, unknown>>(
         `return window.multiThreadHarness.confirmRequests[0];`,
@@ -328,9 +328,9 @@ it.skipIf(!hasBrowser())(
 
       await clickButton('+ 新开对话');
       await wait(
-        `all('[data-checkpoint-thread]').length === 2 && one('[data-checkpoint-thread] button[aria-pressed="true"]')?.innerText.trim() === '对话 2' && !!one('textarea[aria-label="检查点回答"]') && all('button').some((node) => node.innerText.trim() === '提交回答')`,
+        `all('[data-checkpoint-thread]').length === 2 && one('[data-checkpoint-thread] button[aria-pressed="true"]')?.innerText.trim() === '对话 2' && !!one('textarea[aria-label="回顾回答"]') && all('button').some((node) => node.innerText.trim() === '提交回答')`,
       );
-      await fill('检查点回答', '新的练习回答。');
+      await fill('回顾回答', '新的练习回答。');
       await clickButton('提交回答');
       await wait(`window.multiThreadHarness.submits.length === 2`);
       await run(`
@@ -389,7 +389,7 @@ it.skipIf(!hasBrowser())(
 
       await browser.reload();
       await wait(
-        `!!one('section[aria-label="簇 1 · 检查点"]') && all('[data-checkpoint-thread]').length === 2 && one('[data-checkpoint-thread] button[aria-pressed="true"]')?.innerText.trim() === '对话 2' && !!one('[data-checkpoint-practice-notice]') && !!one('[aria-label="已确认的判定"]') && !!one('[aria-label="待确认判定"]') && all('[data-checkpoint-message]').length === 4 && one('[data-checkpoint-message] [data-thought-block] button')?.getAttribute('aria-expanded') === 'false'`,
+        `!!one('section[aria-label="论点 1 · 回顾"]') && all('[data-checkpoint-thread]').length === 2 && one('[data-checkpoint-thread] button[aria-pressed="true"]')?.innerText.trim() === '对话 2' && !!one('[data-checkpoint-practice-notice]') && !!one('[aria-label="已确认的判定"]') && !!one('[aria-label="待确认判定"]') && all('[data-checkpoint-message]').length === 4 && one('[data-checkpoint-message] [data-thought-block] button')?.getAttribute('aria-expanded') === 'false'`,
       );
       expect(await bodyText()).not.toContain(
         '逐点核对回答与原文，再整理判定。',
@@ -415,9 +415,9 @@ it.skipIf(!hasBrowser())(
 
       await clickButton('+ 新开对话');
       await wait(
-        `all('[data-checkpoint-thread]').length === 3 && one('[data-checkpoint-thread] button[aria-pressed="true"]')?.innerText.trim() === '对话 3' && !!one('textarea[aria-label="检查点回答"]')`,
+        `all('[data-checkpoint-thread]').length === 3 && one('[data-checkpoint-thread] button[aria-pressed="true"]')?.innerText.trim() === '对话 3' && !!one('textarea[aria-label="回顾回答"]')`,
       );
-      await fill('检查点回答', '切换中止保留');
+      await fill('回顾回答', '切换中止保留');
       await clickButton('提交回答');
       await wait(`window.multiThreadHarness.submits.length === 1`);
       await run(
@@ -443,7 +443,7 @@ it.skipIf(!hasBrowser())(
       // The unsent draft stays with the thread it was typed in.
       await selectThread('对话 3');
       await wait(
-        `one('[data-checkpoint-thread] button[aria-pressed="true"]')?.innerText.trim() === '对话 3' && one('textarea[aria-label="检查点回答"]')?.value === '切换中止保留'`,
+        `one('[data-checkpoint-thread] button[aria-pressed="true"]')?.innerText.trim() === '对话 3' && one('textarea[aria-label="回顾回答"]')?.value === '切换中止保留'`,
       );
       browser.assertZeroErrors('checkpoint multi-thread');
     } finally {
@@ -480,14 +480,14 @@ it.skipIf(!hasBrowser())(
       `);
     try {
       await wait(
-        `!!one('section[aria-label="簇 1 · 检查点"]') && all('button').some((node) => node.innerText.trim() === '+ 新开对话')`,
+        `!!one('section[aria-label="论点 1 · 回顾"]') && all('button').some((node) => node.innerText.trim() === '+ 新开对话')`,
       );
       await clickButton('+ 新开对话');
-      await wait(`!!one('textarea[aria-label="检查点回答"]')`);
+      await wait(`!!one('textarea[aria-label="回顾回答"]')`);
       const thread1Id = await run<string>(
         `return one('[data-checkpoint-thread]').dataset.checkpointThread;`,
       );
-      await fill('检查点回答', '主动提取能巩固记忆。');
+      await fill('回顾回答', '主动提取能巩固记忆。');
       await clickButton('提交回答');
       await wait(`window.multiThreadHarness.submits.length === 1`);
       await run(`window.multiThreadHarness.submits[0].complete();`);
@@ -586,9 +586,9 @@ it.skipIf(!hasBrowser())(
       // A controlled retry shows only the second attempt.
       await clickButton('+ 新开对话');
       await wait(
-        `all('[data-checkpoint-thread]').length === 2 && !!one('textarea[aria-label="检查点回答"]')`,
+        `all('[data-checkpoint-thread]').length === 2 && !!one('textarea[aria-label="回顾回答"]')`,
       );
-      await fill('检查点回答', '再用自己的话讲一遍。');
+      await fill('回顾回答', '再用自己的话讲一遍。');
       await clickButton('提交回答');
       await wait(`window.multiThreadHarness.submits.length === 1`);
       await run(`

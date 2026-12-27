@@ -188,7 +188,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
     if (brackets.length !== 1 || !badge) return false;
     const rect = badge.getBoundingClientRect();
     const workbench = one('.qiandu-zen-workbench').getBoundingClientRect();
-    return badge.textContent.trim() === '簇 1' && brackets[0].title === '论点 1 范围 · 点击查看本部分伴读' && brackets[0].getAttribute('aria-label') === '查看论点 1 对应部分伴读' && brackets[0].dataset.clusterNumber === '1' && rect.width > 0 && rect.height > 0 && rect.left >= workbench.left - 0.5 && rect.right <= workbench.right + 0.5 && rect.right <= innerWidth;
+    return badge.textContent.trim() === '论点 1' && brackets[0].title === '论点 1 范围 · 点击查看本部分伴读' && brackets[0].getAttribute('aria-label') === '查看论点 1 对应部分伴读' && brackets[0].dataset.clusterNumber === '1' && rect.width > 0 && rect.height > 0 && rect.left >= workbench.left - 0.5 && rect.right <= workbench.right + 0.5 && rect.right <= innerWidth;
   })()`);
   await select('[aria-label="自由对话"]');
   await wait(
@@ -249,18 +249,18 @@ await withSmokeServer('browser', async (server, url, resources) => {
   await wait(`(() => {
     const brackets = all('[data-cluster-bracket]');
     const badges = all('[data-cluster-badge]');
-    return brackets.length > 0 && brackets.every((el) => el.dataset.clusterNumber === '1') && badges.length > 0 && badges.every((el) => el.textContent.trim() === '簇 1') && !one('article[data-physical-page="3"] [data-cluster-bracket]') && one('article[data-physical-page="2"]').querySelectorAll('[data-cluster-bracket]').length === 1;
+    return brackets.length > 0 && brackets.every((el) => el.dataset.clusterNumber === '1') && badges.length > 0 && badges.every((el) => el.textContent.trim() === '论点 1') && !one('article[data-physical-page="3"] [data-cluster-bracket]') && one('article[data-physical-page="2"]').querySelectorAll('[data-cluster-bracket]').length === 1;
   })()`);
   await select('article[data-physical-page="2"] [data-cluster-bracket]');
   await text('如何巩固记忆？');
   await wait(`(() => {
     const brackets = all('[data-cluster-bracket]');
     const badges = all('[data-cluster-badge]');
-    return !!one('aside[aria-label="阅读侧栏"]') && !!one('form[title*="物理页 2 /"]') && !one('[data-reader-jump-highlight]') && brackets.length > 0 && brackets.every((el) => el.dataset.clusterNumber === '1') && badges.length > 0 && badges.every((el) => el.textContent.trim() === '簇 1') && all('[data-cluster-edge]').length === 1 && one('[aria-label="本章论证簇进度"] [data-cluster-badge]').textContent.trim() === '簇 1';
+    return !!one('aside[aria-label="阅读侧栏"]') && !!one('form[title*="物理页 2 /"]') && !one('[data-reader-jump-highlight]') && brackets.length > 0 && brackets.every((el) => el.dataset.clusterNumber === '1') && badges.length > 0 && badges.every((el) => el.textContent.trim() === '论点 1') && all('[data-cluster-edge]').length === 1 && one('[aria-label="本章论点进度"] [data-cluster-badge]').textContent.trim() === '论点 1';
   })()`);
   await closeSidebar();
   await wait(`!!one('form[title*="物理页 2 /"]')`);
-  await text('本簇检查点就绪');
+  await text('本论点回顾就绪');
   assert(
     await evaluate<boolean>(
       `return !one('[role=dialog][data-state="open"]') && !one('aside[aria-label="阅读侧栏"][data-state="open"]')`,
@@ -291,7 +291,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
     const style = getComputedStyle(root);
     const rect = stem.getBoundingClientRect();
     const bounds = aside.getBoundingClientRect();
-    return !!one('section[aria-label="簇 1 · 检查点"]') && has('跳转至对应部分起点') && /覆盖 \\d+ 个知识点/.test(document.body.innerText) && has('如何巩固记忆？') && !has('主动回忆能巩固记忆。') && !has('本簇核心主张') && !one('[data-cluster-claim]') && Number(style.fontWeight) >= 600 && parseFloat(style.fontSize) >= 15.5 && rect.left >= bounds.left - 0.5 && rect.right <= bounds.right + 0.5 && aside.scrollWidth <= aside.clientWidth + 1;
+    return !!one('section[aria-label="论点 1 · 回顾"]') && has('跳转至对应部分起点') && /覆盖 \\d+ 个知识点/.test(document.body.innerText) && has('如何巩固记忆？') && !has('主动回忆能巩固记忆。') && !has('本论点核心主张') && !one('[data-cluster-claim]') && Number(style.fontWeight) >= 600 && parseFloat(style.fontSize) >= 15.5 && rect.left >= bounds.left - 0.5 && rect.right <= bounds.right + 0.5 && aside.scrollWidth <= aside.clientWidth + 1;
   })()`);
   const desktopLgStemFontSize = await evaluate<number>(
     `return parseFloat(getComputedStyle(one('[data-checkpoint-stem] > div')).fontSize)`,
@@ -323,10 +323,10 @@ await withSmokeServer('browser', async (server, url, resources) => {
   const overrideStart = stub.getChatRequests().length;
   await press('方向提示');
   await text('想想提取练习');
-  await answer('检查点回答', '用练习主动回忆');
+  await answer('回顾回答', '用练习主动回忆');
   await press('提交回答');
   await wait(
-    `has('逐点调整') && has('本簇核心主张') && has('主动回忆能巩固记忆。') && !!one('[data-cluster-claim]')`,
+    `has('逐点调整') && has('本论点核心主张') && has('主动回忆能巩固记忆。') && !!one('[data-cluster-claim]')`,
   );
   const overrideRequests = stub.getChatRequests().slice(overrideStart);
   assert(overrideRequests.length > 0);
@@ -336,7 +336,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
   }
   await browser.reload();
   await wait(
-    `has('逐点调整') && all('[data-point]').length===3 && has('定位原文') && has('本簇核心主张') && has('主动回忆能巩固记忆。') && !!one('[data-cluster-claim]') && all('[aria-pressed=true]').some(el=>el.innerText.includes('伴读'))`,
+    `has('逐点调整') && all('[data-point]').length===3 && has('定位原文') && has('本论点核心主张') && has('主动回忆能巩固记忆。') && !!one('[data-cluster-claim]') && all('[aria-pressed=true]').some(el=>el.innerText.includes('伴读'))`,
   );
   await wait(
     `document.documentElement.dataset.sidebarFontSize === 'xl' && localStorage.getItem('qiandu:sidebar-font-size:v1') === 'xl' && one('aside[aria-label="阅读侧栏"] [data-sidebar-font-size-label]')?.textContent === '特大' && one('aside[aria-label="阅读侧栏"] [data-sidebar-font-size-action="increase"]')?.disabled === true && Math.abs(parseFloat(getComputedStyle(one('[data-checkpoint-stem] > div')).fontSize) - ${desktopXlStemFontSize}) < 0.2`,
@@ -350,11 +350,9 @@ await withSmokeServer('browser', async (server, url, resources) => {
   assert.deepEqual(await order(), judged);
   await press('就这样');
   await wait(
-    `has('已作答 · 判定已确认') && has('本簇核心主张') && has('主动回忆能巩固记忆。') && !!one('[data-cluster-claim]')`,
+    `has('已作答 · 判定已确认') && has('本论点核心主张') && has('主动回忆能巩固记忆。') && !!one('[data-cluster-claim]')`,
   );
-  assert(
-    !(await evaluate<boolean>(`return !!one('[aria-label="检查点回答"]')`)),
-  );
+  assert(!(await evaluate<boolean>(`return !!one('[aria-label="回顾回答"]')`)));
   assert.equal(
     db
       .prepare(
@@ -369,11 +367,11 @@ await withSmokeServer('browser', async (server, url, resources) => {
   await browser.setViewport(720, 900);
   await drawerButton('伴读');
   await wait(
-    `one('[aria-label="本章论证簇进度"]').getBoundingClientRect().width===4 && all('[data-cluster-edge]').length===1 && one('[data-cluster-edge]').dataset.clusterNumber==='1' && one('[aria-label="本章论证簇进度"] [data-cluster-badge]').textContent.trim()==='簇 1' && (() => { const rect = one('[aria-label="本章论证簇进度"] [data-cluster-badge]').getBoundingClientRect(); return rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= innerWidth + 0.5; })() && !!one('[aria-label="查看论点 1 对应部分伴读"]') && one('[aria-label="查看论点 1 对应部分伴读"]').title === '论点 1 范围 · 点击查看本部分伴读' && !one('[aria-label="查看论点 2 对应部分伴读"]')`,
+    `one('[aria-label="本章论点进度"]').getBoundingClientRect().width===4 && all('[data-cluster-edge]').length===1 && one('[data-cluster-edge]').dataset.clusterNumber==='1' && one('[aria-label="本章论点进度"] [data-cluster-badge]').textContent.trim()==='论点 1' && (() => { const rect = one('[aria-label="本章论点进度"] [data-cluster-badge]').getBoundingClientRect(); return rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= innerWidth + 0.5; })() && !!one('[aria-label="查看论点 1 对应部分伴读"]') && one('[aria-label="查看论点 1 对应部分伴读"]').title === '论点 1 范围 · 点击查看本部分伴读' && !one('[aria-label="查看论点 2 对应部分伴读"]')`,
   );
   await select('[aria-label="下一页"]');
   await wait(
-    `!!one('form[title*="物理页 3 /"]') && all('[data-cluster-edge]').length===1 && one('[data-cluster-edge]').dataset.clusterNumber==='2' && one('[aria-label="本章论证簇进度"] [data-cluster-badge]').textContent.trim()==='簇 2' && !!one('[aria-label="查看论点 2 对应部分伴读"]') && one('[aria-label="查看论点 2 对应部分伴读"]').title === '论点 2 范围 · 点击查看本部分伴读' && !one('[aria-label="查看论点 1 对应部分伴读"]')`,
+    `!!one('form[title*="物理页 3 /"]') && all('[data-cluster-edge]').length===1 && one('[data-cluster-edge]').dataset.clusterNumber==='2' && one('[aria-label="本章论点进度"] [data-cluster-badge]').textContent.trim()==='论点 2' && !!one('[aria-label="查看论点 2 对应部分伴读"]') && one('[aria-label="查看论点 2 对应部分伴读"]').title === '论点 2 范围 · 点击查看本部分伴读' && !one('[aria-label="查看论点 1 对应部分伴读"]')`,
   );
   await select('[aria-label="查看论点 2 对应部分伴读"]');
   await text('如何纠正错误？');
@@ -381,7 +379,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
     `one('[data-reader-sidebar-layout="bottom-drawer"]').style.height==='45dvh'`,
   );
   await wait(
-    `has('如何纠正错误？') && !!one('section[aria-label="簇 2 · 检查点"]') && has('跳转至对应部分起点') && !one('[data-reader-jump-highlight]') && !has('提取后反馈帮助纠错。') && !has('本簇核心主张') && !one('[data-cluster-claim]')`,
+    `has('如何纠正错误？') && !!one('section[aria-label="论点 2 · 回顾"]') && has('跳转至对应部分起点') && !one('[data-reader-jump-highlight]') && !has('提取后反馈帮助纠错。') && !has('本论点核心主张') && !one('[data-cluster-claim]')`,
   );
   await wait(`(() => {
     const stem = one('[data-checkpoint-stem]');
@@ -422,7 +420,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
   await wait(`one('aside[role=dialog]').style.height==='96dvh'`);
   await press('直接给我讲清楚');
   await wait(
-    `has('已救援') && has('反馈能够纠正') && has('本簇核心主张') && has('提取后反馈帮助纠错。') && !!one('[data-cluster-claim]') && one('aside[aria-label="阅读侧栏"]').scrollWidth <= one('aside[aria-label="阅读侧栏"]').clientWidth + 1 && !button('提交回答')`,
+    `has('已看讲解') && has('反馈能够纠正') && has('本论点核心主张') && has('提取后反馈帮助纠错。') && !!one('[data-cluster-claim]') && one('aside[aria-label="阅读侧栏"]').scrollWidth <= one('aside[aria-label="阅读侧栏"]').clientWidth + 1 && !button('提交回答')`,
   );
   const reviews = () =>
     db
@@ -437,14 +435,14 @@ await withSmokeServer('browser', async (server, url, resources) => {
     judged.toSorted(),
   );
   await wait(
-    `all('[data-cluster-edge]').length===1 && one('[data-cluster-edge]').dataset.clusterNumber==='2' && one('[aria-label="本章论证簇进度"] [data-cluster-badge]').textContent.trim()==='簇 2'`,
+    `all('[data-cluster-edge]').length===1 && one('[data-cluster-edge]').dataset.clusterNumber==='2' && one('[aria-label="本章论点进度"] [data-cluster-badge]').textContent.trim()==='论点 2'`,
   );
   await select('[data-cluster-tab="1"]');
   await wait(
-    `!!one('form[title*="物理页 3 /"]') && !one('[data-reader-jump-highlight]') && !!one('aside[data-reader-sidebar-layout="bottom-drawer"]') && !!one('[data-cluster-tab="1"][aria-pressed="true"]') && !!one('section[aria-label="簇 1 · 检查点"]')`,
+    `!!one('form[title*="物理页 3 /"]') && !one('[data-reader-jump-highlight]') && !!one('aside[data-reader-sidebar-layout="bottom-drawer"]') && !!one('[data-cluster-tab="1"][aria-pressed="true"]') && !!one('section[aria-label="论点 1 · 回顾"]')`,
   );
   await wait(
-    `all('[data-cluster-edge]').length===1 && one('[data-cluster-edge]').dataset.clusterNumber==='1' && one('[aria-label="本章论证簇进度"] [data-cluster-badge]').textContent.trim()==='簇 1'`,
+    `all('[data-cluster-edge]').length===1 && one('[data-cluster-edge]').dataset.clusterNumber==='1' && one('[aria-label="本章论点进度"] [data-cluster-badge]').textContent.trim()==='论点 1'`,
   );
   await select('[aria-label="上一页"]');
   await wait(
@@ -470,7 +468,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
   await evaluate(`return new Promise((resolve) => setTimeout(resolve, 250))`);
   assert.equal(
     await evaluate<boolean>(
-      `return !!one('form[title*="物理页 2 /"]') && !one('[data-reader-jump-highlight]') && !!one('[data-cluster-tab="2"][aria-pressed="true"]') && !!one('section[aria-label="簇 2 · 检查点"]')`,
+      `return !!one('form[title*="物理页 2 /"]') && !one('[data-reader-jump-highlight]') && !!one('[data-cluster-tab="2"][aria-pressed="true"]') && !!one('section[aria-label="论点 2 · 回顾"]')`,
     ),
     true,
   );
@@ -480,12 +478,12 @@ await withSmokeServer('browser', async (server, url, resources) => {
   );
   assert.equal(
     await evaluate<boolean>(
-      `return one('section[aria-label="簇 2 · 检查点"] [data-checkpoint-start-jump]')?.textContent.includes('跳转至对应部分起点') === true`,
+      `return one('section[aria-label="论点 2 · 回顾"] [data-checkpoint-start-jump]')?.textContent.includes('跳转至对应部分起点') === true`,
     ),
     true,
   );
   await select(
-    'section[aria-label="簇 2 · 检查点"] [data-checkpoint-start-jump]',
+    'section[aria-label="论点 2 · 回顾"] [data-checkpoint-start-jump]',
   );
   await wait(
     `!!one('form[title*="物理页 3 /"]') && !!one('[data-reader-jump-highlight="first-line"]') && !!one('aside[data-reader-sidebar-layout="bottom-drawer"]') && !!one('[data-cluster-tab="2"][aria-pressed="true"]')`,
@@ -520,7 +518,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
   );
   await select('[data-cluster-tab="1"]');
   await wait(
-    `!!one('form[title*="物理页 3 /"]') && !one('[data-reader-jump-highlight]') && !!one('aside[aria-label="阅读侧栏"]') && !!one('[data-cluster-tab="1"][aria-pressed="true"]') && !!one('section[aria-label="簇 1 · 检查点"]')`,
+    `!!one('form[title*="物理页 3 /"]') && !one('[data-reader-jump-highlight]') && !!one('aside[aria-label="阅读侧栏"]') && !!one('[data-cluster-tab="1"][aria-pressed="true"]') && !!one('section[aria-label="论点 1 · 回顾"]')`,
   );
   await evaluate(`return new Promise((resolve) => setTimeout(resolve, 250))`);
   assert.equal(
@@ -535,12 +533,12 @@ await withSmokeServer('browser', async (server, url, resources) => {
   );
   assert.equal(
     await evaluate<boolean>(
-      `return one('section[aria-label="簇 1 · 检查点"] [data-checkpoint-start-jump]')?.textContent.includes('跳转至对应部分起点') === true`,
+      `return one('section[aria-label="论点 1 · 回顾"] [data-checkpoint-start-jump]')?.textContent.includes('跳转至对应部分起点') === true`,
     ),
     true,
   );
   await select(
-    'section[aria-label="簇 1 · 检查点"] [data-checkpoint-start-jump]',
+    'section[aria-label="论点 1 · 回顾"] [data-checkpoint-start-jump]',
   );
   await wait(
     `!!one('form[title*="物理页 1 /"]') && !!one('[data-reader-jump-highlight="first-line"]') && !!one('aside[aria-label="阅读侧栏"]') && !!one('[data-cluster-tab="1"][aria-pressed="true"]')`,
@@ -548,7 +546,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
   await wait(`(() => {
     const brackets = all('[data-cluster-bracket]');
     const badges = all('[data-cluster-badge]');
-    return brackets.length > 0 && brackets.every((el) => el.dataset.clusterNumber === '1') && badges.length > 0 && badges.every((el) => el.textContent.trim() === '簇 1') && !one('[data-cluster-bracket][data-cluster-number="2"]');
+    return brackets.length > 0 && brackets.every((el) => el.dataset.clusterNumber === '1') && badges.length > 0 && badges.every((el) => el.textContent.trim() === '论点 1') && !one('[data-cluster-bracket][data-cluster-number="2"]');
   })()`);
   await wait(`!one('[data-reader-jump-highlight]')`);
   await select('[aria-label="下一页"]');
@@ -573,7 +571,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
   await evaluate(`return new Promise((resolve) => setTimeout(resolve, 250))`);
   assert.equal(
     await evaluate<boolean>(
-      `return !!one('form[title*="物理页 2 /"]') && !one('[data-reader-jump-highlight]') && !!one('[data-cluster-tab="2"][aria-pressed="true"]') && !!one('section[aria-label="簇 2 · 检查点"]')`,
+      `return !!one('form[title*="物理页 2 /"]') && !one('[data-reader-jump-highlight]') && !!one('[data-cluster-tab="2"][aria-pressed="true"]') && !!one('section[aria-label="论点 2 · 回顾"]')`,
     ),
     true,
   );
@@ -582,7 +580,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
     desktopScrollBefore,
   );
   await select(
-    'section[aria-label="簇 2 · 检查点"] [data-checkpoint-start-jump]',
+    'section[aria-label="论点 2 · 回顾"] [data-checkpoint-start-jump]',
   );
   await wait(
     `!!one('form[title*="物理页 3 /"]') && !!one('[data-reader-jump-highlight="first-line"]') && !!one('aside[aria-label="阅读侧栏"]') && !!one('[data-cluster-tab="2"][aria-pressed="true"]')`,
@@ -590,7 +588,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
   await wait(`(() => {
     const brackets = all('[data-cluster-bracket]');
     const badges = all('[data-cluster-badge]');
-    return brackets.length > 0 && brackets.every((el) => el.dataset.clusterNumber === '2') && badges.length > 0 && badges.every((el) => el.textContent.trim() === '簇 2') && !one('[data-cluster-bracket][data-cluster-number="1"]');
+    return brackets.length > 0 && brackets.every((el) => el.dataset.clusterNumber === '2') && badges.length > 0 && badges.every((el) => el.textContent.trim() === '论点 2') && !one('[data-cluster-bracket][data-cluster-number="1"]');
   })()`);
   await wait(`!one('[data-reader-jump-highlight]')`);
   const desktopPageThreeScroll = await evaluate<number>(
@@ -689,7 +687,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
   await answer('回收读前预问', '把反复阅读改为主动回忆。');
   await press('保存并继续');
   await wait(
-    `one('[aria-label="本章沉淀"]') && has('全对 6 · 部分 0 · 错 0 · 跳过/未评 0') && has('论证簇 · 2') && has('知识点 · 6') && has('复习 ')`,
+    `one('[aria-label="本章沉淀"]') && has('全对 6 · 部分 0 · 错 0 · 跳过/未评 0') && has('论点 · 2') && has('知识点 · 6') && has('复习 ')`,
   );
   await wait(`!!one('form[title*="物理页 3 /"]')`);
   await press('定位原文', `one('[aria-label="本章沉淀"]')`);

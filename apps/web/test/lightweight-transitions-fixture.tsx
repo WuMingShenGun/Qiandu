@@ -95,7 +95,7 @@ const sampleGraph: BookGraphResponse = {
       bookId: 'book-t',
       chapterId: 'ch-1',
       clusterSeq: 0,
-      claim: '这是一个用于验证知识图谱详情抽屉滑入滑出过渡动效的论证簇。',
+      claim: '这是一个用于验证知识图谱详情抽屉滑入滑出过渡动效的论点。',
       anchors: [],
       unitIds: [],
       childObjectIds: ['obj-1'],

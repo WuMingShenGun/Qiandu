@@ -533,7 +533,7 @@ describe('reader checkpoint state', () => {
     expect(
       checkpointCues([confirmed], 4, [], {
         'practiced:thread-2': '   ',
-        'practice:thread-2': '另一个检查点',
+        'practice:thread-2': '另一个回顾',
       }).hasTodo,
     ).toBe(false);
     const unconfirmed: CheckpointItemView = {
@@ -609,7 +609,7 @@ describe('reader checkpoint state', () => {
         }),
       );
     expect(renderCue(true)).toBe('');
-    expect(renderCue(false)).toMatch(/检查点待确认.*继续确认 \(Alt\+C\)/);
+    expect(renderCue(false)).toMatch(/回顾待确认.*继续确认 \(Alt\+C\)/);
     expect(renderCue(false)).not.toContain('稍后');
   });
 });

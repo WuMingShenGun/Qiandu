@@ -65,7 +65,7 @@ export function ReaderSidebarHeader({
                 )}
                 {tab === 'companion' && hasTodo && (
                   <span
-                    aria-label="有待办检查点"
+                    aria-label="有待办回顾"
                     className="size-1.5 shrink-0 rounded-full bg-[var(--qiandu-accent)]"
                   />
                 )}

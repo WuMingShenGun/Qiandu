@@ -18,7 +18,7 @@ const reviewUpcomingBucketLabels: Record<ReviewUpcomingBucket, string> = {
   later: '更晚',
 };
 export const reviewUpcomingStatusLabels = {
-  judged: '次日待入队',
+  judged: '次日等待排入复习',
   scheduled: '已排期',
 } as const;
 

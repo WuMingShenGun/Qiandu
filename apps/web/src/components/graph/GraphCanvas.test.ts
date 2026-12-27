@@ -32,7 +32,7 @@ const object: GraphObject = {
   chapterId: 'chapter',
   chapterSeq: 0,
   objectType: 'concept',
-  statement: '合成知识对象',
+  statement: '合成知识点',
   anchors: [],
   status: 'scheduled',
   importance: 1,
@@ -54,7 +54,7 @@ const cluster: GraphCluster = {
   createdAt: '2026-01-01T00:00:00Z',
   chapterId: 'chapter',
   clusterSeq: 0,
-  claim: '合成论证簇',
+  claim: '合成论点',
   anchors: [],
   unitIds: [],
   childObjectIds: ['object'],
@@ -252,7 +252,7 @@ it('keeps coverage rings and risk dots for cognitive clusters and marks shared o
   const graph = makeGraph({
     clusters: [
       cluster,
-      { ...cluster, id: 'other', clusterSeq: 1, claim: '另一论证簇' },
+      { ...cluster, id: 'other', clusterSeq: 1, claim: '另一论点' },
     ],
     edges: [edge('l1', 'l1', 'rebuttal', 'cluster', 'other')],
   });
@@ -261,7 +261,7 @@ it('keeps coverage rings and risk dots for cognitive clusters and marks shared o
   expect(html).toContain('conic-gradient');
   expect(html).toContain('50%');
   expect(html).toContain('graph-risk--red');
-  expect(html).toContain('aria-label="包含需复习的知识对象"');
+  expect(html).toContain('aria-label="包含需复习的知识点"');
   const expanded = new Set([
     ...defaultExpanded(graph),
     viewIds.cluster('cluster'),
@@ -270,7 +270,7 @@ it('keeps coverage rings and risk dots for cognitive clusters and marks shared o
   const shared = canvas(graph, { expanded });
   expect(shared.match(/data-graph-node="object"/g)).toHaveLength(2);
   expect(shared.match(/共属 2 论点/g)).toHaveLength(2);
-  expect(shared).not.toContain('未匹配知识对象');
+  expect(shared).not.toContain('未匹配知识点');
 });
 
 it('groups isolated objects under a chapter branch and labels them as isolated knowledge points', () => {
@@ -289,7 +289,7 @@ it('groups isolated objects under a chapter branch and labels them as isolated k
   });
   expect(expanded).toContain('data-graph-node="alone"');
   expect(expanded).toContain('孤立对象');
-  expect(expanded).not.toContain('未匹配知识对象');
+  expect(expanded).not.toContain('未匹配知识点');
 });
 
 it('hides logical relation edges by default and highlights them for selection or show-all', () => {
@@ -300,7 +300,7 @@ it('hides logical relation edges by default and highlights them for selection or
         ...cluster,
         id: 'other',
         clusterSeq: 1,
-        claim: '另一论证簇',
+        claim: '另一论点',
         childObjectIds: ['object', 'other-object'],
       },
     ],
@@ -365,7 +365,7 @@ it('renders the tree inside GraphView with toolbar controls, precise legend and 
   expect(html).toContain('第一章');
   expect(html).toContain('未备课章节');
   expect(html).toContain('graph-node--unprepared');
-  expect(html).toContain('合成论证簇');
+  expect(html).toContain('合成论点');
   expect(html).toContain('data-graph-toggle="chapter:chapter"');
   expect(html).toContain('data-graph-toggle="cluster:cluster"');
   expect(html).toMatch(
@@ -375,7 +375,7 @@ it('renders the tree inside GraphView with toolbar controls, precise legend and 
     /<div[^>]*data-graph-node="second"[^>]*data-graph-kind="chapter"[^>]*role="note"/,
   );
   expect(html).not.toMatch(/<button[^>]*data-graph-node="second"/);
-  expect(html).not.toContain('未匹配知识对象');
+  expect(html).not.toContain('未匹配知识点');
 });
 
 it('keeps full L3 details with evidence limits, source jumps, review history and shared membership', () => {
@@ -386,7 +386,7 @@ it('keeps full L3 details with evidence limits, source jumps, review history and
         ...cluster,
         id: 'second',
         clusterSeq: 1,
-        claim: '第二论证簇',
+        claim: '第二论点',
         childObjectIds: ['object'],
       },
     ],
@@ -421,10 +421,10 @@ it('keeps full L3 details with evidence limits, source jumps, review history and
     }),
   );
   expect(clusterHtml).toContain('论据');
-  expect(clusterHtml).toContain('合成知识对象');
+  expect(clusterHtml).toContain('合成知识点');
   expect(clusterHtml).toContain('适用边界');
   expect(clusterHtml).toContain('仅限初学者');
-  expect(clusterHtml).toContain('展开知识对象');
+  expect(clusterHtml).toContain('展开知识点');
   expect(
     renderToStaticMarkup(
       createElement(GraphDetails, {
@@ -435,7 +435,7 @@ it('keeps full L3 details with evidence limits, source jumps, review history and
         onSelect: noop,
       }),
     ),
-  ).toContain('收起知识对象');
+  ).toContain('收起知识点');
   const objectHtml = renderToStaticMarkup(
     createElement(GraphDetails, {
       graph,
@@ -445,8 +445,8 @@ it('keeps full L3 details with evidence limits, source jumps, review history and
     }),
   );
   expect(objectHtml).toContain('共属 2 论点');
-  expect(objectHtml).toContain('合成论证簇');
-  expect(objectHtml).toContain('第二论证簇');
+  expect(objectHtml).toContain('合成论点');
+  expect(objectHtml).toContain('第二论点');
   expect(objectHtml).toContain('掌握度 42 分');
   expect(objectHtml).toContain('轻松');
   expect(objectHtml).toContain('定位原文');
@@ -463,8 +463,8 @@ it('hides the cluster expand toggle when no member objects are visible', () => {
     }),
   );
   expect(emptyHtml).not.toContain('graph-action');
-  expect(emptyHtml).not.toContain('展开知识对象');
-  expect(emptyHtml).not.toContain('收起知识对象');
+  expect(emptyHtml).not.toContain('展开知识点');
+  expect(emptyHtml).not.toContain('收起知识点');
 
   const missingCluster = { ...cluster, childObjectIds: ['missing'] };
   const missingHtml = renderToStaticMarkup(
@@ -477,7 +477,7 @@ it('hides the cluster expand toggle when no member objects are visible', () => {
     }),
   );
   expect(missingHtml).not.toContain('graph-action');
-  expect(missingHtml).not.toContain('收起知识对象');
+  expect(missingHtml).not.toContain('收起知识点');
 });
 
 it('renders a fullscreen toggle in GraphView and supports an overlay close button in GraphDetails', () => {
