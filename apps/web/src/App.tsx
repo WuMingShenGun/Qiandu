@@ -51,6 +51,7 @@ import {
 import { offlineCache } from './lib/offline-cache.ts';
 import { reviewEntryAvailable } from './lib/p3-entry-gates.ts';
 import { setNoteWritesBlocked } from './lib/note-write-lifecycle.ts';
+import { usePairHashBootstrap } from './lib/use-pair-hash-bootstrap.ts';
 
 type BootstrapState =
   | { readonly status: 'loading' }
@@ -154,24 +155,17 @@ export function App() {
     setState({ status: 'loading' });
     setReloadTick((count) => count + 1);
   }, []);
+  const { pairNotice, isPairError } = usePairHashBootstrap(handleRefresh);
 
   useEffect(() => {
-    const onHashChange = () => {
-      setHash(window.location.hash);
-    };
-    const onOnline = () => {
-      handleRefresh();
-    };
-    const onOffline = () => {
-      handleOfflineDetected();
-    };
+    const onHashChange = () => setHash(window.location.hash);
     window.addEventListener('hashchange', onHashChange);
-    window.addEventListener('online', onOnline);
-    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', handleRefresh);
+    window.addEventListener('offline', handleOfflineDetected);
     return () => {
       window.removeEventListener('hashchange', onHashChange);
-      window.removeEventListener('online', onOnline);
-      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', handleRefresh);
+      window.removeEventListener('offline', handleOfflineDetected);
     };
   }, [handleOfflineDetected, handleRefresh]);
 
@@ -195,25 +189,25 @@ export function App() {
   const showGraph = graphBookId !== null;
   const showQuiz = quizBookId !== null;
   const showReview = route === '/review';
-  const showBookshelf =
-    !showAccessSettings &&
-    !showGlossarySettings &&
-    !showModelSettings &&
-    !showOcrSettings &&
-    !showImport &&
-    !showNotes &&
-    !showBookDetail &&
-    !showGraph &&
-    !showQuiz &&
-    !showReview &&
-    !showBookRead;
+  const showBookshelf = !(
+    showAccessSettings ||
+    showGlossarySettings ||
+    showModelSettings ||
+    showOcrSettings ||
+    showImport ||
+    showNotes ||
+    showBookDetail ||
+    showGraph ||
+    showQuiz ||
+    showReview ||
+    showBookRead
+  );
 
   const isOffline = state.status === 'offline';
   const requiresAuth =
     state.status === 'ready' &&
     state.auth.authMode === 'password' &&
     !state.auth.authenticated;
-  // Variant C Zen Reading Workbench owns the full viewport with a single root scroll container.
   const reader = showBookRead ? (
     <Suspense
       fallback={
@@ -259,10 +253,20 @@ export function App() {
             )}
 
             {state.status === 'ready' && requiresAuth && (
-              <AuthGatePanel
-                status={state.auth}
-                onAuthenticated={handleRefresh}
-              />
+              <div className="space-y-3">
+                {pairNotice && (
+                  <p
+                    role={isPairError ? 'alert' : 'status'}
+                    className="font-sans text-xs text-[var(--qiandu-warn-text)]"
+                  >
+                    {pairNotice}
+                  </p>
+                )}
+                <AuthGatePanel
+                  status={state.auth}
+                  onAuthenticated={handleRefresh}
+                />
+              </div>
             )}
 
             {state.status === 'error' && (

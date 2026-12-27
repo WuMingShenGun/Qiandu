@@ -522,8 +522,7 @@ describe('AUTH_MODE=none, non-loopback warning, and log/error secret redaction',
     );
     expect(sessionsRes.status).toBe(200);
 
-    // Non-loopback host (0.0.0.0) triggers prominent security warning.
-    const exposedWarnings: string[] = [];
+    // D86: non-loopback host (0.0.0.0) refuses startup under AUTH_MODE=none.
     const exposedServer = createQianduServer({
       host: '0.0.0.0',
       port: 0,
@@ -531,18 +530,11 @@ describe('AUTH_MODE=none, non-loopback warning, and log/error secret redaction',
       webDistDir: makeTempDir('qiandu-none-exposed-web-'),
       authMode: 'none',
       clock: createManualClock('2026-12-14T12:00:00.000Z'),
-      logger: {
-        warn: (msg) => exposedWarnings.push(msg),
-        error: () => {},
-      },
     });
     runningServers.push(exposedServer);
-    await exposedServer.start();
-
-    expect(exposedWarnings).toHaveLength(1);
-    expect(exposedWarnings[0]).toMatch(/SECURITY WARNING/i);
-    expect(exposedWarnings[0]).toContain('AUTH_MODE=none');
-    expect(exposedWarnings[0]).toContain('0.0.0.0');
+    await expect(exposedServer.start()).rejects.toThrow(
+      /AUTH_MODE=none.*0\.0\.0\.0/,
+    );
 
     // Host loopback classifier edge checks (RFC 5737 TEST-NET-3 IP used for public non-loopback).
     expect(isLoopbackHost('127.0.0.1')).toBe(true);

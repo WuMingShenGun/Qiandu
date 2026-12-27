@@ -15,6 +15,7 @@ import {
   ACP_DRIVERS,
   API_ERROR_CODES,
   API_ROUTES,
+  AUTH_PAIRING_API_ROUTES,
   SYSTEM_TLS_API_ROUTES,
   CAPABILITY_REASON_CODES,
   COGNITIVE_API_ROUTES,
@@ -158,6 +159,7 @@ const SHARED_ROUTE_OBJECTS: Readonly<
   Record<string, Readonly<Record<string, string>>>
 > = {
   API_ROUTES,
+  AUTH_PAIRING_API_ROUTES,
   SYSTEM_TLS_API_ROUTES,
   MODEL_API_ROUTES,
   ACP_API_ROUTES,
@@ -1750,6 +1752,7 @@ describe('P0 + P1 + P2 + P3 API & Error Contract 1-to-1 parity', () => {
     const { normalizedPaths } = extractDocumentedEndpoints(markdown);
 
     const expectedSharedRoutes: readonly string[] = [
+      ...Object.values(AUTH_PAIRING_API_ROUTES),
       PRIVACY_SETTINGS_API_ROUTES.privacySettings,
       ...Object.values(RETRIEVAL_API_ROUTES),
       buildWebSearchProviderRoute(':providerId'),

@@ -45,6 +45,14 @@ POST /v1/auth/change-password
   Request  AuthChangePasswordRequest
   Success  200 AuthActionResponse
   Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 403 FORBIDDEN
+POST /v1/auth/pair-token
+  Request  CreatePairTokenRequest
+  Success  200 CreatePairTokenResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 403 FORBIDDEN
+POST /v1/auth/pair-consume
+  Request  ConsumePairTokenRequest
+  Success  200 AuthActionResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 403 FORBIDDEN, 429 RATE_LIMITED
 ~~~
 
 ## [settings-router.ts](../apps/server/src/http/settings-router.ts)

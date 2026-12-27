@@ -6,6 +6,7 @@ import type {
 import {
   API_ROUTES,
   APP_CODENAME,
+  AUTH_PAIRING_API_ROUTES,
   type ApiErrorBody,
   type AuthActionResponse,
   type AuthMode,
@@ -52,6 +53,7 @@ import {
   serializeSessionCookie,
 } from './cookies.ts';
 import { readJsonBody } from './json-body.ts';
+import { isLoopbackHost } from './host-safety.ts';
 import { createLibraryRouter } from './library-router.ts';
 import { createNotesRouter } from './notes-router.ts';
 import { createOcrRouter } from './ocr-router.ts';
@@ -128,6 +130,11 @@ interface ApiRouterDeps {
 
 const SESSION_DELETE_PREFIX = `${API_ROUTES.authSessions}/`;
 const SAFE_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+function isLoopbackRemoteAddress(req: IncomingMessage): boolean {
+  const remote = req.socket.remoteAddress;
+  return typeof remote === 'string' && isLoopbackHost(remote);
+}
 
 function getHeaderString(req: IncomingMessage, name: string): string | null {
   const val = req.headers[name];
@@ -301,6 +308,28 @@ export function createApiRouter(deps: ApiRouterDeps) {
     const sessionToken = readSessionTokenFromRequest(req);
     const secureCookie = isSecureRequest(req);
 
+    // D86: while owner password is not yet initialized under password mode,
+    // only local loopback sockets may access API endpoints (including /v1/auth/setup).
+    const setupRequired =
+      deps.authMode === 'password' && !auth.getStatus(undefined).initialized;
+    if (setupRequired && !isLoopbackRemoteAddress(req)) {
+      respond.sendError(
+        res,
+        403,
+        {
+          error: {
+            code: 'FORBIDDEN',
+            category: 'auth',
+            message:
+              'Owner password must be configured from local loopback before remote access is allowed.',
+            retryable: false,
+          },
+        },
+        { headOnly },
+      );
+      return;
+    }
+
     // Public auth & capabilities routes.
     if (pathname === API_ROUTES.authStatus) {
       if (method !== 'GET' && method !== 'HEAD') {
@@ -350,6 +379,35 @@ export function createApiRouter(deps: ApiRouterDeps) {
       const created = await auth.login({
         password: body.password,
         username: body.username,
+        deviceLabel:
+          typeof body.deviceLabel === 'string' ? body.deviceLabel : undefined,
+        userAgent: getHeaderString(req, 'user-agent'),
+        ip: extractClientIp(req),
+      });
+      const payload: AuthActionResponse = {
+        ok: true,
+        authenticated: true,
+        username: created.username,
+      };
+      respond.sendJson(res, 200, payload, {
+        extraHeaders: {
+          'set-cookie': serializeSessionCookie(created.sessionToken, {
+            maxAgeSeconds: created.maxAgeSeconds,
+            secure: secureCookie,
+          }),
+        },
+      });
+      return;
+    }
+
+    if (pathname === AUTH_PAIRING_API_ROUTES.pairConsume) {
+      if (method !== 'POST') {
+        sendMethodNotAllowed(res, method, pathname, headOnly);
+        return;
+      }
+      const body = await readJsonBody(req);
+      const created = auth.consumePairingToken({
+        rawToken: body.rawToken,
         deviceLabel:
           typeof body.deviceLabel === 'string' ? body.deviceLabel : undefined,
         userAgent: getHeaderString(req, 'user-agent'),
@@ -450,6 +508,24 @@ export function createApiRouter(deps: ApiRouterDeps) {
       }
     } else if (sessionToken) {
       currentSession = auth.authenticateSession(sessionToken);
+    }
+
+    if (pathname === AUTH_PAIRING_API_ROUTES.pairToken) {
+      if (method !== 'POST') {
+        sendMethodNotAllowed(res, method, pathname, headOnly);
+        return;
+      }
+      const body = await readJsonBody(req);
+      const activeLocalTlsCa = deps.getLocalTlsCa?.();
+      if (activeLocalTlsCa) {
+        await activeLocalTlsCa.ensureFreshLeafCertificate();
+      }
+      const result = auth.createPairingToken({
+        targetOrigin: body.targetOrigin,
+        tlsMode: body.tlsMode,
+      });
+      respond.sendJson(res, 200, result);
+      return;
     }
 
     if (pathname === API_ROUTES.authLogout) {

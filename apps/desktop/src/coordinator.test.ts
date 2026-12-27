@@ -165,10 +165,14 @@ async function waitUntil(
 class FakeWindow implements DesktopWindow {
   readonly loadCalls: string[] = [];
   showCount = 0;
+  hideCount = 0;
   focusCount = 0;
   restoreCount = 0;
   minimized = false;
   private readonly timeline: string[];
+  private readonly closeListeners: Array<
+    (event: { preventDefault(): void }) => void
+  > = [];
   private readonly closedListeners: Array<() => void> = [];
   private willNavigateHandler?: (url: string) => boolean;
   private windowOpenHandler?: (url: string) => 'allow' | 'deny';
@@ -186,6 +190,11 @@ class FakeWindow implements DesktopWindow {
   show(): void {
     this.showCount += 1;
     this.timeline.push('window:show');
+  }
+
+  hide(): void {
+    this.hideCount += 1;
+    this.timeline.push('window:hide');
   }
 
   focus(): void {
@@ -211,13 +220,28 @@ class FakeWindow implements DesktopWindow {
     this.willNavigateHandler = handler;
   }
 
+  onClose(listener: (event: { preventDefault(): void }) => void): void {
+    this.closeListeners.push(listener);
+  }
+
   onClosed(listener: () => void): void {
     this.closedListeners.push(listener);
   }
 
   simulateClose(): void {
-    for (const listener of [...this.closedListeners]) {
-      listener();
+    let prevented = false;
+    const event = {
+      preventDefault() {
+        prevented = true;
+      },
+    };
+    for (const listener of [...this.closeListeners]) {
+      listener(event);
+    }
+    if (!prevented) {
+      for (const listener of [...this.closedListeners]) {
+        listener();
+      }
     }
   }
 
@@ -1888,5 +1912,183 @@ describe('desktop startup coordinator', () => {
     } finally {
       launchSpy.mockRestore();
     }
+  });
+
+  it('keeps backend alive and hides window when tray residency toggle is ON, and shuts down cleanly on tray Quit or when toggle is OFF', async () => {
+    const portableRoot = makeTempDir('qiandu-tray-portable-');
+    const paths = resolvePortablePaths({
+      isPackaged: true,
+      execPath: join(portableRoot, 'Qiandu.exe'),
+      platform: 'linux',
+    });
+
+    interface FakeTrayMenuItem {
+      label?: string;
+      type?: 'normal' | 'separator' | 'checkbox';
+      checked?: boolean;
+      click?: () => void;
+    }
+
+    const { EventEmitter } = await import('node:events');
+    const createScenario = async () => {
+      const sentIpc: unknown[] = [];
+      let menuItems: FakeTrayMenuItem[] = [];
+      let trayDestroyed = false;
+      let trayClick: (() => void) | null = null;
+
+      class FakeChild extends EventEmitter {
+        pid = 99123;
+        connected = true;
+        exitCode: number | null = null;
+        signalCode: NodeJS.Signals | null = null;
+        stdout = new EventEmitter();
+        stderr = new EventEmitter();
+        send(message: unknown) {
+          sentIpc.push(message);
+          if (
+            typeof message === 'object' &&
+            message !== null &&
+            (message as { type?: string }).type === 'qiandu:shutdown'
+          ) {
+            this.exitCode = 0;
+            this.connected = false;
+            setImmediate(() => this.emit('close', 0, null));
+          }
+          return true;
+        }
+        kill() {
+          this.exitCode = 0;
+          this.emit('close', 0, null);
+          return true;
+        }
+      }
+
+      const fakeChild = new FakeChild();
+      const baseHost = new FakeHost({
+        portableRootOverride: portableRoot,
+        execPath: join(portableRoot, 'Qiandu.exe'),
+      });
+      const host = {
+        ...baseHost,
+        isPackaged: baseHost.isPackaged,
+        execPath: baseHost.execPath,
+        platform: baseHost.platform,
+        env: baseHost.env,
+        devRepoRoot: baseHost.devRepoRoot,
+        portableRootOverride: baseHost.portableRootOverride,
+        setPath: (
+          name: 'userData' | 'sessionData' | 'crashDumps' | 'logs',
+          path: string,
+        ) => baseHost.setPath(name, path),
+        requestSingleInstanceLock: () => baseHost.requestSingleInstanceLock(),
+        onSecondInstance: (listener: () => void) =>
+          baseHost.onSecondInstance(listener),
+        whenReady: () => baseHost.whenReady(),
+        onWindowAllClosed: (listener: () => void) =>
+          baseHost.onWindowAllClosed(listener),
+        onBeforeQuit: (listener: (event: { preventDefault(): void }) => void) =>
+          baseHost.onBeforeQuit(listener),
+        createMainWindow: () => baseHost.createMainWindow(),
+        openExternal: (url: string) => baseHost.openExternal(url),
+        quit: () => baseHost.quit(),
+        exit: (code: number) => baseHost.exit(code),
+        createTray: () => ({
+          setContextMenu: (items: readonly FakeTrayMenuItem[]) => {
+            menuItems = [...items];
+          },
+          setToolTip: () => undefined,
+          onClick: (listener: () => void) => {
+            trayClick = listener;
+          },
+          destroy: () => {
+            trayDestroyed = true;
+          },
+        }),
+      } as DesktopHost;
+
+      const startPromise = startDesktopApp(host, {
+        paths,
+        preferredPort: 0,
+        readyTimeoutMs: 5_000,
+        healthTimeoutMs: 2_000,
+        spawnProcess: (() => fakeChild) as unknown as typeof nodeSpawn,
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ status: 'ok' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      });
+      await waitUntil(() => fakeChild.listenerCount('message') > 0, 2_000);
+      fakeChild.emit('message', {
+        type: 'qiandu:ready',
+        host: '127.0.0.1',
+        port: 41237,
+        url: 'http://127.0.0.1:41237',
+        authMode: 'none',
+        schemaVersion: 22,
+      });
+
+      const result = await startPromise;
+      expect(result.status).toBe('running');
+      if (result.status !== 'running') {
+        throw new Error(`expected running, got ${result.status}`);
+      }
+      track(result.app);
+
+      return {
+        app: result.app,
+        baseHost,
+        sentIpc,
+        getMenu: () => menuItems,
+        isTrayDestroyed: () => trayDestroyed,
+        clickTray: () => trayClick?.(),
+      };
+    };
+
+    // Session 1: toggle ON -> window close hides window & keeps backend running.
+    const s1 = await createScenario();
+    const toggleOn = s1
+      .getMenu()
+      .find((item) => item.label?.includes('关窗时驻留后台托盘'));
+    expect(toggleOn).toBeDefined();
+    expect(toggleOn?.checked).toBe(false);
+    toggleOn?.click?.();
+    const win1 = s1.baseHost.lastWindow();
+    const showBefore = win1.showCount;
+    win1.simulateClose();
+    expect(win1.hideCount).toBe(1);
+    expect(s1.sentIpc).toEqual([]);
+    expect(s1.baseHost.exitCodes).toEqual([]);
+
+    // Clicking tray restores and focuses main window.
+    s1.clickTray();
+    expect(win1.showCount).toBe(showBefore + 1);
+    expect(win1.focusCount).toBeGreaterThanOrEqual(1);
+
+    // Tray Quit stops backend child cleanly and destroys tray.
+    const quitItem = s1
+      .getMenu()
+      .find((item) => item.label?.includes('彻底退出潜读'));
+    expect(quitItem).toBeDefined();
+    quitItem?.click?.();
+    const outcome1 = await s1.app.whenExited();
+    expect(outcome1.appExitCode).toBe(0);
+    expect(s1.sentIpc).toContainEqual({ type: 'qiandu:shutdown' });
+    expect(s1.isTrayDestroyed()).toBe(true);
+
+    // Session 2: persisted ON preference reloads, toggling OFF restores close-to-quit.
+    const s2 = await createScenario();
+    const persistedToggle = s2
+      .getMenu()
+      .find((item) => item.label?.includes('关窗时驻留后台托盘'));
+    expect(persistedToggle?.checked).toBe(true);
+    persistedToggle?.click?.();
+    const win2 = s2.baseHost.lastWindow();
+    win2.simulateClose();
+    const outcome2 = await s2.app.whenExited();
+    expect(outcome2.appExitCode).toBe(0);
+    expect(win2.hideCount).toBe(0);
+    expect(s2.sentIpc).toContainEqual({ type: 'qiandu:shutdown' });
+    expect(s2.isTrayDestroyed()).toBe(true);
   });
 });
