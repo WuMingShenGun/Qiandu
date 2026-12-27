@@ -77,6 +77,7 @@ type GraphViewport = GraphTransform & {
 };
 
 interface RelationPath {
+  readonly description: string;
   readonly id: string;
   readonly layer: 'l1' | 'l2';
   readonly edgeType: KnowledgeEdgeRecord['edgeType'];
@@ -112,7 +113,7 @@ const SIZES: Readonly<
   cluster: { width: 320, height: 104 },
   // Width comfortably fits long statements without skinny tall cards.
   object: { width: 280, height: 100 },
-  isolated: { width: 190, height: 60 },
+  isolated: { width: 230, height: 76 },
 };
 const STRONG_FONT_PX = 14.72;
 const STRONG_LINE_HEIGHT_PX = 20;
@@ -238,6 +239,13 @@ function measureWrappedLines(
   );
 }
 
+export function chapterLabel(chapter: GraphChapter) {
+  if (chapter.structureState === 'available') return chapter.title;
+  const status =
+    chapter.structureState === 'needs_ocr' ? '待文字识别' : '未备课';
+  return status + ' · ' + chapter.title;
+}
+
 function measureNodeSize(
   draft: Draft,
   mode: BookGraphResponse['mode'],
@@ -247,7 +255,7 @@ function measureNodeSize(
 
   const horizontalChrome = draft.expandable ? 68 : 32;
   if (draft.kind === 'chapter') {
-    const title = draft.chapter?.title ?? draft.id;
+    const title = draft.chapter ? chapterLabel(draft.chapter) : draft.id;
     const textWidth = base.width - horizontalChrome;
     const titleLines = measureWrappedLines(title, textWidth, STRONG_FONT_PX);
     const height = Math.ceil(
@@ -282,7 +290,7 @@ function measureNodeSize(
         CARD_VERTICAL_CHROME_PX +
           claimLines * STRONG_LINE_HEIGHT_PX +
           CONTENT_GAP_PX +
-          SMALL_LINE_HEIGHT_PX +
+          2 * SMALL_LINE_HEIGHT_PX +
           CARD_HEIGHT_BUFFER_PX,
       ),
     );
@@ -765,6 +773,10 @@ export function clipGraphLayout(
   return { nodes, treeEdges };
 }
 
+function endpointTitle(node: LayoutNode) {
+  return node.cluster?.claim ?? node.object?.statement ?? node.id;
+}
+
 function relationCurve(source: LayoutNode, target: LayoutNode) {
   if (source.viewId === target.viewId) return null;
   const sourceCenterX = source.x + source.width / 2;
@@ -862,6 +874,7 @@ export function layoutRelationEdges(
       layer: relation.layer,
       edgeType: relation.edgeType,
       label: relation.label,
+      description: `${endpointTitle(source)} 与 ${endpointTitle(target)}：${relation.label}`,
       d: curve.d,
       labelX: curve.labelX,
       labelY: curve.labelY,

@@ -139,11 +139,13 @@ export interface PendingMergeConfirmationView {
 }
 
 export interface GraphCluster extends ArgumentClusterRecord {
+  cascadeChildCount?: number;
   coverage: number;
   hasRed: boolean;
   hasYellow: boolean;
 }
 export interface GraphObject extends KnowledgeObjectRecord {
+  reviewStability?: number | null;
   masteryScore: number | null;
   masteryColor: 'gray' | 'red' | 'yellow' | 'green';
   needsRelearn: boolean;
@@ -173,6 +175,7 @@ export interface BookGraphResponse {
   }[];
   clusters: readonly GraphCluster[];
   objects: readonly GraphObject[];
+  disabledObjects?: readonly GraphObject[];
   edges: readonly KnowledgeEdgeRecord[];
   pendingMergeConfirmations?: readonly PendingMergeConfirmationView[];
 }

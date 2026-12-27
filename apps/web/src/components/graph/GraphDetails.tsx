@@ -7,14 +7,30 @@ import type {
 } from '@qiandu/shared';
 import { libraryClient } from '../../lib/library-client.ts';
 import { CitationBlock } from '../shared/CitationBlock.tsx';
+import { Trash2 } from 'lucide-react';
+import {
+  GraphCorrectionMenu,
+  type ApplyCorrection,
+} from './GraphCorrectionMenu.tsx';
 import { graphSourceUrl } from './graph-source.ts';
 import { relationLabels } from './graph-layout.ts';
+
+function reviewStatus(object: GraphObject, frozen: boolean) {
+  if (object.status === 'disabled') return '已停用复习';
+  if (object.needsRelearn) return '待重学';
+  if (object.masteryScore === null) return '未评估';
+  if (frozen) return '复习提醒已暂停';
+  return '回忆概率 ' + object.masteryScore + '%';
+}
 
 type Props = {
   graph: BookGraphResponse;
   selected: GraphCluster | GraphObject | null;
   onSelect: (id: string) => void;
   onExpand: (id: string) => void;
+  onCorrect: ApplyCorrection;
+  onMerge: () => void;
+  busy?: boolean;
   expanded?: boolean;
   fullscreen?: boolean;
   onClose?: () => void;
@@ -24,6 +40,9 @@ export function GraphDetails({
   selected,
   onSelect,
   onExpand,
+  onCorrect,
+  onMerge,
+  busy = false,
   expanded = false,
   fullscreen = false,
   onClose,
@@ -66,12 +85,15 @@ export function GraphDetails({
   const postponedUntil =
     object?.inFreezeWindow || object?.exempt ? object.postponedUntilAt : null;
   const vacation = !!graph.vacationPausedAt;
-  const freezeLabel = vacation
-    ? '⏳ 休假免扰中'
-    : postponedUntil
-      ? (object?.exempt ? '⏳ 已顺延豁免至 ' : '⏳ 已顺延至 ') +
-        postponedUntil.slice(0, 10)
-      : null;
+  const freezeLabel =
+    object?.status === 'disabled'
+      ? null
+      : vacation
+        ? '⏳ 休假免扰中'
+        : postponedUntil
+          ? (object?.exempt ? '⏳ 已顺延豁免至 ' : '⏳ 已顺延至 ') +
+            postponedUntil.slice(0, 10)
+          : null;
   const objectIds = new Set(graph.objects.map((item) => item.id));
   const clusterHasVisibleChildren =
     cluster !== null && cluster.childObjectIds.some((id) => objectIds.has(id));
@@ -87,26 +109,20 @@ export function GraphDetails({
     [...graph.clusters, ...graph.objects].map((node) => [node.id, node]),
   );
   const reasoning = new Set<string>();
-  const limits = new Set<string>();
   for (const id of cluster?.childObjectIds ?? []) {
     const child = all.get(id);
     if (child && 'statement' in child) reasoning.add(child.statement);
   }
   for (const edge of neighbors) {
-    if (edge.edgeType === 'contrast' || edge.edgeType === 'rebuttal')
-      limits.add(edge.evidenceAnchor.quote);
-    else if (edge.edgeType !== 'parallel')
+    if (
+      edge.edgeType !== 'parallel' &&
+      edge.edgeType !== 'contrast' &&
+      edge.edgeType !== 'rebuttal'
+    )
       reasoning.add(edge.evidenceAnchor.quote);
   }
-  for (const anchor of displayNode.anchors) {
-    if (
-      /仅限|只有|除非|前提|不适用|条件下|仅当|\b(?:only if|unless|except|limited to)\b/iu.test(
-        anchor.quote,
-      )
-    )
-      limits.add(anchor.quote);
-    else if (!reasoning.size) reasoning.add(anchor.quote);
-  }
+  if (!reasoning.size && displayNode.anchors[0])
+    reasoning.add(displayNode.anchors[0].quote);
   async function jump(anchor: QuoteAnchor) {
     if (!displayNode) return;
     lookup.current?.abort();
@@ -145,9 +161,19 @@ export function GraphDetails({
       inert={fullscreen ? !isOpen : undefined}
       data-open={fullscreen ? (isOpen ? 'true' : 'false') : undefined}
     >
-      {onClose ? (
-        <div className="graph-details-header">
-          <h2>{cluster ? '论点' : '知识点'}</h2>
+      <div className="graph-details-header">
+        <h2>{cluster ? '论点' : '知识点'}</h2>
+        {!displayNode.isOrphaned && (
+          <GraphCorrectionMenu
+            key={displayNode.id}
+            node={displayNode}
+            mode={graph.mode}
+            disabled={busy}
+            onCorrect={onCorrect}
+            onMerge={onMerge}
+          />
+        )}
+        {onClose && (
           <button
             type="button"
             className="graph-details-close"
@@ -156,10 +182,8 @@ export function GraphDetails({
           >
             关闭
           </button>
-        </div>
-      ) : (
-        <h2>{cluster ? '论点' : '知识点'}</h2>
-      )}
+        )}
+      </div>
       <h3>{cluster?.claim ?? object?.statement}</h3>
       {cluster && clusterHasVisibleChildren && (
         <button
@@ -171,7 +195,7 @@ export function GraphDetails({
           {expanded ? '收起知识点' : '展开知识点'}
         </button>
       )}
-      {object && (
+      {object && object.status !== 'disabled' && (
         <>
           <h4>所属论点</h4>
           {parentClusters.length > 0 ? (
@@ -204,16 +228,14 @@ export function GraphDetails({
       )}
       {object && graph.mode === 'cognitive' && (
         <p>
-          {object.needsRelearn
-            ? '待重学'
-            : object.masteryScore === null
-              ? '未评估'
-              : `掌握度 ${object.masteryScore} 分`}
+          {reviewStatus(object, !!freezeLabel)}
           {object.waitingForAdmission ? ' · 等待排入复习' : ''}
           {object.status === 'paused_quota'
             ? ' · 超出本书复习上限，暂缓排入'
             : ''}
-          {object.dueAt && object.dueAt !== postponedUntil
+          {object.status !== 'disabled' &&
+          object.dueAt &&
+          object.dueAt !== postponedUntil
             ? ` · 到期 ${object.dueAt.slice(0, 10)}`
             : ''}
         </p>
@@ -246,12 +268,6 @@ export function GraphDetails({
         [...reasoning].map((text) => <p key={text}>{text}</p>)
       ) : (
         <p>暂无关联论据</p>
-      )}
-      <h4>适用边界</h4>
-      {limits.size ? (
-        [...limits].map((text) => <p key={text}>{text}</p>)
-      ) : (
-        <p>原文出处中暂无明确的限定条件</p>
       )}
       <h4>原文出处</h4>
       {displayNode.anchors.length ? (
@@ -309,6 +325,24 @@ export function GraphDetails({
                   {edge.sourceId === displayNode.id ? '→' : '←'}{' '}
                   {relationLabels[edge.edgeType]}
                 </small>
+                <button
+                  className="graph-delete-edge"
+                  type="button"
+                  disabled={busy}
+                  aria-label="删除此关系边"
+                  title="删除此关系边"
+                  onClick={() =>
+                    onCorrect({
+                      kind: 'delete_edge',
+                      targetLayer: edge.layer,
+                      fromId: edge.sourceId,
+                      toId: edge.targetId,
+                      relationType: edge.edgeType,
+                    })
+                  }
+                >
+                  <Trash2 aria-hidden size={15} />
+                </button>
                 <CitationBlock
                   anchor={edge.evidenceAnchor}
                   onJumpToAnchor={jump}

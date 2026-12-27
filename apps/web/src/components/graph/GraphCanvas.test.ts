@@ -10,8 +10,15 @@ import {
 } from '@qiandu/shared';
 import { GraphView } from '../GraphPage.tsx';
 import { GraphDetails } from './GraphDetails.tsx';
+import { HideNodeOptions } from './GraphCorrectionMenu.tsx';
+import { MergeSummary } from './GraphMergeDialog.tsx';
 import { GraphCanvas } from './GraphCanvas.tsx';
-import { defaultExpanded, viewIds } from './graph-layout.ts';
+import {
+  allExpanded,
+  layoutGraphTree,
+  defaultExpanded,
+  viewIds,
+} from './graph-layout.ts';
 
 const anchor = {
   kind: 'quote' as const,
@@ -126,6 +133,7 @@ function canvas(
   graph: BookGraphResponse,
   options: {
     expanded?: ReadonlySet<string>;
+    mergeSource?: GraphObject | GraphCluster;
     selected?: string | null;
     showAllRelations?: boolean;
   } = {},
@@ -135,6 +143,7 @@ function canvas(
     createElement(GraphCanvas, {
       graph,
       expanded,
+      mergeSource: options.mergeSource,
       selected: options.selected ?? null,
       showAllRelations: options.showAllRelations ?? false,
       onSelect: noop,
@@ -153,7 +162,33 @@ it('shows an unprepared content chapter as a dashed placeholder in the tree', ()
   });
   const html = canvas(graph);
   expect(html).toContain('graph-node--unprepared');
-  expect(html).toContain('未备课');
+  expect(html).toContain('未备课 · 第一章');
+  const page = renderToStaticMarkup(
+    createElement(GraphView, {
+      graph: {
+        ...graph,
+        chapters: [
+          ...graph.chapters,
+          {
+            ...chapter,
+            chapterId: 'ocr',
+            title: '扫描章',
+            structureState: 'needs_ocr',
+          },
+          {
+            ...chapter,
+            chapterId: 'intro',
+            title: '前言',
+            sectionKind: 'front_matter',
+            structureState: 'missing',
+          },
+        ],
+      },
+    }),
+  );
+  expect(page).toContain('待文字识别 · 扫描章');
+  expect(page).not.toContain('前言');
+  expect(page).not.toContain('graph-missing');
   expect(html).toContain('data-graph-kind="chapter"');
   expect(html).toContain('第一章');
   expect(html).toContain('data-graph-kind="root"');
@@ -242,7 +277,9 @@ it('marks exempt points with an accessible hourglass and keeps the coverage ring
   );
   const parent = nodeMarkup(html, 'data-graph-node="cluster"');
   expect(parent).toContain('100%');
-  expect(parent).toContain('已判定 1/1');
+  expect(parent).toContain('第一章');
+  expect(parent).toContain('title="已判定');
+  expect(parent).toContain('1/1 已判定');
   expect(parent).not.toContain('graph-risk');
 });
 
@@ -252,6 +289,8 @@ function pointDetails(
 ) {
   return renderToStaticMarkup(
     createElement(GraphDetails, {
+      onCorrect: noop,
+      onMerge: noop,
       graph: makeGraph({ objects: [selected], vacationPausedAt }),
       selected,
       onExpand: noop,
@@ -316,6 +355,8 @@ it('labels again objects as red needs-relearn in the node and details without a 
   expect(objectMarkup).not.toContain('100 分');
   const details = renderToStaticMarkup(
     createElement(GraphDetails, {
+      onCorrect: noop,
+      onMerge: noop,
       graph,
       selected: relearn,
       onExpand: noop,
@@ -368,6 +409,7 @@ it('groups isolated objects under a chapter branch and labels them as isolated k
   });
   expect(expanded).toContain('data-graph-node="alone"');
   expect(expanded).toContain('孤立对象');
+  expect(nodeMarkup(expanded, 'data-graph-node="alone"')).toContain('第一章');
   expect(expanded).not.toContain('未匹配知识点');
 });
 
@@ -431,6 +473,9 @@ it('renders the tree inside GraphView with toolbar controls, precise legend and 
   });
   const html = renderToStaticMarkup(createElement(GraphView, { graph }));
   expect(html).toContain('56.25%');
+  expect(html).toContain('回忆概率');
+  expect(html).toContain('论点红点');
+  expect(html).toContain('论点黄点');
   expect(html).toContain('⏳ 顺延豁免');
   expect(html).toContain('显示全部关系线');
   expect(html).toContain('aria-pressed="false"');
@@ -458,7 +503,7 @@ it('renders the tree inside GraphView with toolbar controls, precise legend and 
   expect(html).not.toContain('未匹配知识点');
 });
 
-it('keeps full L3 details with evidence limits, source jumps, review history and shared membership', () => {
+it('keeps full L3 details without inferred limits, source jumps, review history and shared membership', () => {
   const graph = makeGraph({
     clusters: [
       { ...cluster, childObjectIds: ['object', 'other-object'] },
@@ -494,20 +539,26 @@ it('keeps full L3 details with evidence limits, source jumps, review history and
   });
   const clusterHtml = renderToStaticMarkup(
     createElement(GraphDetails, {
+      onCorrect: noop,
+      onMerge: noop,
       graph,
       selected: graph.clusters[0]!,
       onExpand: noop,
       onSelect: noop,
     }),
   );
+  expect(clusterHtml).toContain('⋯');
+  expect(clusterHtml).toContain('删除此关系边');
   expect(clusterHtml).toContain('论据');
   expect(clusterHtml).toContain('合成知识点');
-  expect(clusterHtml).toContain('适用边界');
+  expect(clusterHtml).not.toContain('适用边界');
   expect(clusterHtml).toContain('仅限初学者');
   expect(clusterHtml).toContain('展开知识点');
   expect(
     renderToStaticMarkup(
       createElement(GraphDetails, {
+        onCorrect: noop,
+        onMerge: noop,
         graph,
         selected: graph.clusters[0]!,
         expanded: true,
@@ -518,6 +569,8 @@ it('keeps full L3 details with evidence limits, source jumps, review history and
   ).toContain('收起知识点');
   const objectHtml = renderToStaticMarkup(
     createElement(GraphDetails, {
+      onCorrect: noop,
+      onMerge: noop,
       graph,
       selected: { ...graph.objects[0]!, anchors: [anchor] },
       onExpand: noop,
@@ -527,7 +580,9 @@ it('keeps full L3 details with evidence limits, source jumps, review history and
   expect(objectHtml).toContain('共属 2 论点');
   expect(objectHtml).toContain('合成论点');
   expect(objectHtml).toContain('第二论点');
-  expect(objectHtml).toContain('掌握度 42 分');
+  expect(objectHtml).toContain('回忆概率 42%');
+  expect(objectHtml).not.toContain('适用边界');
+  expect(objectHtml).not.toContain('42 分');
   expect(objectHtml).toContain('轻松');
   expect(objectHtml).toContain('定位原文');
 });
@@ -536,6 +591,8 @@ it('hides the cluster expand toggle when no member objects are visible', () => {
   const emptyCluster = { ...cluster, childObjectIds: [] };
   const emptyHtml = renderToStaticMarkup(
     createElement(GraphDetails, {
+      onCorrect: noop,
+      onMerge: noop,
       graph: makeGraph({ clusters: [emptyCluster] }),
       selected: emptyCluster,
       onExpand: noop,
@@ -549,6 +606,8 @@ it('hides the cluster expand toggle when no member objects are visible', () => {
   const missingCluster = { ...cluster, childObjectIds: ['missing'] };
   const missingHtml = renderToStaticMarkup(
     createElement(GraphDetails, {
+      onCorrect: noop,
+      onMerge: noop,
       graph: makeGraph({ clusters: [missingCluster] }),
       selected: missingCluster,
       expanded: true,
@@ -569,6 +628,8 @@ it('renders a fullscreen toggle in GraphView and supports an overlay close butto
 
   const overlayHtml = renderToStaticMarkup(
     createElement(GraphDetails, {
+      onCorrect: noop,
+      onMerge: noop,
       graph,
       selected: cluster,
       fullscreen: true,
@@ -583,6 +644,8 @@ it('renders a fullscreen toggle in GraphView and supports an overlay close butto
 
   const emptyOverlayHtml = renderToStaticMarkup(
     createElement(GraphDetails, {
+      onCorrect: noop,
+      onMerge: noop,
       graph,
       selected: null,
       fullscreen: true,
@@ -593,4 +656,140 @@ it('renders a fullscreen toggle in GraphView and supports an overlay close butto
   );
   expect(emptyOverlayHtml).toContain('graph-details--overlay');
   expect(emptyOverlayHtml).toContain('data-open="false"');
+});
+
+it('labels up to 24 visible relations and only highlighted ones beyond that, with accessible endpoints', () => {
+  const clusters = [
+    cluster,
+    { ...cluster, id: 'b', claim: '论点乙' },
+    { ...cluster, id: 'c', claim: '论点丙' },
+  ];
+  const edges = Array.from({ length: 24 }, (_, i) =>
+    edge('edge' + i, 'l1', 'rebuttal', 'cluster', 'b'),
+  );
+  const showAllRelations = true;
+  const small = canvas(makeGraph({ clusters, edges }), { showAllRelations });
+  expect(small.match(/class="graph-relation-label"/g)).toHaveLength(24);
+  const dense = makeGraph({
+    clusters,
+    edges: [...edges, edge('extra', 'l1', 'parallel', 'b', 'c')],
+  });
+  const html = canvas(dense, { showAllRelations });
+  expect(html).not.toContain('graph-relation-label');
+  expect(html).toContain('合成论点 与 论点乙：反驳');
+  expect(
+    canvas(dense, { showAllRelations, selected: 'c' }).match(
+      /class="graph-relation-label"/g,
+    ),
+  ).toHaveLength(1);
+});
+
+it('checks cascading by default for an argument and explains reversible point hiding', () => {
+  const html = renderToStaticMarkup(
+    createElement(HideNodeOptions, { node: cluster }),
+  );
+  expect(html).toMatch(/type="checkbox"[^>]*checked=""/);
+  expect(html).toContain('同时隐藏其下 1 个知识点');
+  const withDisabled = renderToStaticMarkup(
+    createElement(HideNodeOptions, {
+      node: { ...cluster, cascadeChildCount: 2 },
+    }),
+  );
+  expect(withDisabled).toContain('同时隐藏其下 2 个知识点');
+  expect(html).toContain('孤立知识点');
+  const point = renderToStaticMarkup(
+    createElement(HideNodeOptions, { node: object }),
+  );
+  expect(point).not.toContain('checkbox');
+  expect(point).toContain('已隐藏');
+});
+
+it('restricts merge selection to other nodes on the same layer and previews retained progress', () => {
+  const from = { ...object, reviewStability: 7 };
+  const to = {
+    ...object,
+    id: 'other',
+    statement: '目标知识点',
+    reviewStability: 2,
+  };
+  const graph = makeGraph({
+    objects: [from, to],
+    clusters: [{ ...cluster, childObjectIds: [from.id, to.id] }],
+  });
+  const html = canvas(graph, {
+    expanded: new Set([...defaultExpanded(graph), viewIds.cluster('cluster')]),
+    mergeSource: from,
+  });
+  for (const id of ['chapter', 'cluster', 'object'])
+    expect(nodeMarkup(html, 'data-graph-node="' + id + '"')).toContain(
+      'disabled=""',
+    );
+  expect(nodeMarkup(html, 'data-graph-node="other"')).not.toContain(
+    'disabled=""',
+  );
+  const summary = renderToStaticMarkup(
+    createElement(MergeSummary, { from, to, mode: 'cognitive' }),
+  );
+  expect(summary).toContain('保留「目标知识点」');
+  expect(summary).toContain('采用「合成知识点」的复习进度');
+  expect(summary).toContain(
+    '<strong>合并操作不可撤销（合并后仅可停用复习）</strong>',
+  );
+});
+
+it('lays out 800 points and renders only the visible portion within the interaction budget', () => {
+  const objects = Array.from({ length: 800 }, (_, index) => ({
+    ...object,
+    id: 'point' + index,
+    statement: '测试知识点' + index,
+  }));
+  const graph = makeGraph({
+    objects,
+    clusters: [{ ...cluster, childObjectIds: objects.map((item) => item.id) }],
+    edges: objects
+      .slice(1)
+      .map((item, index) =>
+        edge('e' + index, 'l2', 'causal', objects[index]!.id, item.id),
+      ),
+  });
+  const expanded = allExpanded(graph);
+  const start = performance.now();
+  const layout = layoutGraphTree(graph, { expanded });
+  const laidOut = performance.now();
+  const html = canvas(graph, { expanded, showAllRelations: true });
+  const rendered = performance.now();
+  const layoutMs = laidOut - start;
+  const renderMs = rendered - laidOut;
+  console.info(
+    '800 points, 799 edges: layout ' +
+      layoutMs.toFixed(2) +
+      ' ms, clipped canvas including layout ' +
+      renderMs.toFixed(2) +
+      ' ms',
+  );
+  expect(layout.nodes).toHaveLength(803);
+  expect(html).toContain('data-graph-node="point0"');
+  expect(html).not.toContain('data-graph-node="point799"');
+  expect(layoutMs).toBeLessThan(150);
+  expect(renderMs).toBeLessThan(300);
+});
+
+it('keeps a deactivated point recoverable without mislabelling its suppressed memberships', () => {
+  const disabled = { ...object, status: 'disabled' as const };
+  const graph = makeGraph({ objects: [], disabledObjects: [disabled] });
+  const html = renderToStaticMarkup(createElement(GraphView, { graph }));
+  expect(html).toContain('已停用复习（1）');
+  expect(html).toContain('合成知识点');
+  const details = renderToStaticMarkup(
+    createElement(GraphDetails, {
+      graph: { ...graph, clusters: [{ ...cluster, childObjectIds: [] }] },
+      selected: disabled,
+      onCorrect: noop,
+      onMerge: noop,
+      onSelect: noop,
+      onExpand: noop,
+    }),
+  );
+  expect(details).toContain('已停用复习');
+  expect(details).not.toContain('孤立知识点');
 });

@@ -372,6 +372,164 @@ for (const [width, height] of [
       await wait(
         `location.hash.startsWith('#/books/${bookId}/read?page=1') && one('article[data-physical-page="1"] .textLayer')?.textContent.includes('Active recall')`,
       );
+      await go('#/books/' + bookId + '/graph');
+      await press('全部展开');
+      await press('适应画布');
+      const pointSelector = '[data-graph-node="' + edgeSource + '"]';
+      // Chromium dispatches the native button click on the Enter keypress (CR).
+      async function activateButton() {
+        for (const type of ['keyDown', 'keyUp'] as const)
+          await browser.send('Input.dispatchKeyEvent', {
+            type,
+            key: 'Enter',
+            code: 'Enter',
+            windowsVirtualKeyCode: 13,
+            text: type === 'keyDown' ? '\r' : '',
+          });
+      }
+      const menuSelector = '[aria-label="节点纠错"]';
+      await select('[data-graph-kind="cluster"]');
+      await evaluate("one('[aria-label=节点纠错]').focus()");
+      await activateButton();
+      await wait("!!one('.graph-menu-actions') && !button('停用复习')");
+      await browser.pressKey('Tab');
+      await wait("document.activeElement.innerText==='标记不相关'");
+      await browser.send('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: 'ArrowDown',
+        code: 'ArrowDown',
+        windowsVirtualKeyCode: 40,
+      });
+      await browser.send('Input.dispatchKeyEvent', {
+        type: 'keyUp',
+        key: 'ArrowDown',
+        code: 'ArrowDown',
+        windowsVirtualKeyCode: 40,
+      });
+      await wait("document.activeElement.innerText==='合并到…'");
+      await browser.pressKey('Escape');
+      await wait(
+        "!one('.graph-menu-actions') && document.activeElement===one('[aria-label=节点纠错]')",
+      );
+      await select(menuSelector);
+      await press('标记不相关');
+      await wait(
+        "one('[name=cascade]')?.checked && has('同时隐藏其下 3 个知识点')",
+      );
+      await press('确认隐藏');
+      await text('1 个论点 · 3 个知识点');
+      await press('已隐藏');
+      await wait("all('.graph-hidden button').length===4");
+      await select('.graph-hidden li:nth-child(2) button');
+      await text('1 个论点 · 4 个知识点');
+      await wait("all('.graph-hidden button').length===3");
+      await select('.graph-hidden li:first-child button');
+      await text('2 个论点 · 6 个知识点');
+      await press('已隐藏');
+      await select(pointSelector);
+      await select('[aria-label="删除此关系边"]');
+      await text('已删除关系边');
+      await press('已隐藏');
+      await press('恢复', "one('.graph-hidden')");
+      await wait(
+        "!!one('[aria-label=删除此关系边]') && !one('.graph-hidden button')",
+      );
+      await press('已隐藏');
+      await select(menuSelector);
+      await press('标记不相关');
+      await press('确认隐藏');
+      await text('2 个论点 · 5 个知识点');
+      await press('已隐藏');
+      await press('恢复', "one('.graph-hidden')");
+      await text('2 个论点 · 6 个知识点');
+      await press('已隐藏');
+      await select(pointSelector);
+      await select(menuSelector);
+      await wait(
+        '!!one(\'[aria-label="什么是「不相关」"]\') && !!one(\'[aria-label="什么是「停用」"]\')',
+      );
+      await press('停用复习');
+      await text('已停用复习');
+      await browser.reload();
+      await select('.graph-disabled summary');
+      await select('.graph-disabled button');
+      await select(menuSelector);
+      await press('恢复复习');
+      await text('2 个论点 · 6 个知识点');
+      await press('全部展开');
+      await press('适应画布');
+      await select(pointSelector);
+      await select(menuSelector);
+      await press('合并到…');
+      await text('按 Esc 取消');
+      await wait(
+        "document.activeElement.matches('[data-graph-kind=object]:not(:disabled)')",
+      );
+      await activateButton();
+      await text('合并操作不可撤销');
+      await browser.pressKey('Escape');
+      await wait("!has('按 Esc 取消')");
+      await select(pointSelector);
+      await select(menuSelector);
+      await press('合并到…');
+      await select('[data-graph-kind="object"]:not(:disabled)');
+      await text('合并操作不可撤销');
+      await press('确认合并');
+      await text('2 个论点 · 5 个知识点');
+      await browser.reload();
+      await text('2 个论点 · 5 个知识点');
+      assert(
+        await evaluate(
+          'return document.documentElement.scrollWidth<=innerWidth',
+        ),
+      );
+
+      // Exercise both outcomes of a low-overlap replay against the real resolve endpoint.
+      const [primary, secondary] = await evaluate<string[]>(
+        "return all('[data-graph-kind=cluster]').map(el=>el.dataset.graphNode)",
+      );
+      assert(primary && secondary);
+      const pending =
+        db.prepare(`INSERT INTO graph_corrections(id,book_id,action_type,target_layer,target_id,secondary_id,anchor_fingerprint_json,statement_snapshot,payload_json,review_status,created_at)
+      VALUES (?,?,'merge_node','l1','old-primary','old-secondary','{}','旧论点甲',?,'needs_confirm','now')`);
+      for (const choice of ['cancel', 'confirm']) {
+        pending.run(
+          choice,
+          bookId,
+          JSON.stringify({
+            candidatePrimaryId: primary,
+            candidateSecondaryId: secondary,
+            secondaryStatementSnapshot: '旧论点乙',
+            primaryOverlap: 0.6,
+            secondaryOverlap: 0.9,
+            confirmReason: 'low_overlap',
+          }),
+        );
+        await browser.reload();
+        await wait(
+          "has('旧论点甲') && has('旧论点乙') && has('2 个论点 · 5 个知识点')",
+        );
+        await press(choice === 'cancel' ? '取消此合并' : '确认延续合并');
+        await wait("!has('旧论点甲') && !has('旧论点乙')");
+        await text(
+          choice === 'cancel'
+            ? '2 个论点 · 5 个知识点'
+            : '1 个论点 · 5 个知识点',
+        );
+      }
+      // Add an unprepared chapter to the imported book for partial reflective navigation.
+      db.prepare("UPDATE books SET reading_mode='reflective' WHERE id=?").run(
+        bookId,
+      );
+      db.prepare(
+        `INSERT INTO book_chapters(id,book_id,chapter_index,title,start_physical_page,end_physical_page,start_printed_page,end_printed_page,source,confidence,created_at,prep_start_physical_page,prep_end_physical_page) VALUES ('pending',?,1,'新增章节',3,3,'3','3','outline',1,'now',3,3)`,
+      ).run(bookId);
+      await go('#/books/' + bookId);
+      await text('全书结构');
+      await press('知识图谱');
+      await wait(
+        "has('阅读体悟') && has('未备课 · 新增章节') && document.documentElement.scrollWidth<=innerWidth",
+      );
       await go('#/settings/access');
       await press('AI 已开启（点击关闭）');
       await text('AI 已关闭（点击开启）');
@@ -384,7 +542,7 @@ for (const [width, height] of [
       console.info(
         '[P3]',
         width + 'x' + height,
-        'settings, import, prep, checkpoint, five-step review, Easy, defer, recovery, graph, source and AI gate passed',
+        'settings, import, prep, checkpoint, five-step review, Easy, defer, recovery, graph corrections, merge replay, reflective partial readiness, source and AI gate passed',
       );
     },
     clock,

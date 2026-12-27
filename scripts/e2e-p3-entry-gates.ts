@@ -8,8 +8,11 @@ const stubSource = [
   "const json=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'content-type':'application/json'}});",
   'const originalFetch=window.fetch.bind(window);',
   "const book={id:'book-a',fileHash:'synthetic',title:'Synthetic Book',originalFilename:'Synthetic Book.pdf',fileSizeBytes:1,originalPdfPath:'',readingMode:scenario.startsWith('reflective')?'reflective':'cognitive',subGenre:'undecided',allowOutboundContent:scenario!=='unauthorized',readingGoal:null,pageCount:1,importStatus:'readable',deletedAt:null,purgeAfter:null,createdAt:'2026-01-01T00:00:00.000Z',updatedAt:'2026-01-01T00:00:00.000Z'};",
-  "const structureState=['reflective-prepared','shared'].includes(scenario)?'available':'missing';",
+  "const structureState=['reflective-prepared','reflective-partial','shared','large'].includes(scenario)?'available':'missing';",
   "const graph={bookId:'book-a',mode:book.readingMode,targetRetention:0.8,redThreshold:0.6,chapters:[{chapterId:'chapter-a',chapterIndex:0,title:'Synthetic Chapter',level:1,sectionKind:'content',structureState,read:false}],clusters:[],objects:[],edges:[]};",
+  `if(scenario==='reflective-partial') graph.chapters.push(
+    {...graph.chapters[0], chapterId:'missing',chapterIndex:1,title:'第二章',structureState:'missing'},
+    {...graph.chapters[0], chapterId:'ocr',chapterIndex:2,title:'第三章',structureState:'needs_ocr'});`,
   `if(scenario==='large'){
     graph.objects=Array.from({length:800},(_,i)=>({id:'p'+i,statement:'知识点 '+i,chapterId:'chapter-a',anchors:[],reviewHistory:[]}));
     graph.edges=Array.from({length:799},(_,i)=>({id:'e'+i,sourceId:'p'+i,targetId:'p'+(i+1),layer:'l2'}));
@@ -41,9 +44,9 @@ const stubSource = [
   "if(path==='/v1/auth/status')return json({authMode:'none',initialized:true,authenticated:true});",
   "if(path==='/v1/capabilities')return json({generatedAt:new Date().toISOString(),authMode:'none',aiEnabled:available,features:{ocr:{available,reason:null},prep:{available,reason:available?null:'provider_not_configured'},checkpoint:{available,reason:null},annotateClassify:{available,reason:null},review:{available,reason:available?null:'provider_not_configured'},freeChat:{available,reason:null,sub:{webSearch:{available:false,reason:null},noteSearch:{available:false,reason:null},semanticSearch:{available:false,reason:null},pageControl:{available:false,reason:null}}}},models:[],limits:{dailyNew:15,dailyTotal:30,perBookRatio:0.75,prepMaxParallel:3}});",
   "if(path==='/v1/books/book-a')return json({book,chapters:[],latestJob:null});",
-  "if(path==='/v1/books/book-a/graph'){window.graphRequests++;return json(graph);}",
-  "if(path==='/v1/books/book-a/prep')return json({bookId:'book-a',prepStatus:'idle',prepDenominatorLocked:false,activeL2Denominator:0,sourceLanguage:'unknown',qaLanguage:'zh-CN',latestPrepJob:null,chapters:[{chapterId:'chapter-a',chapterIndex:0,title:'Synthetic Chapter',structureState,chapterPrepState:{status:'pending',totalClusters:0,usableClusters:0,errorCode:null},unitCount:0,objectCount:0}]});",
-  "if(path==='/v1/review/summary')return json({localDay:'2026-12-16',dueCount:0,newCount:0,groupCount:0,backlogCount:0,waitingCount:0,unauthorizedCount:0,remainingNew:15,remainingTotal:30});",
+  "if(path==='/v1/books/book-a/graph'){window.graphRequests++;if(scenario==='retry' && window.graphRequests===1)return json({},503);return json(graph);}",
+  "if(path==='/v1/books/book-a/prep')return json({bookId:'book-a',prepStatus:'idle',prepDenominatorLocked:false,activeL2Denominator:0,sourceLanguage:'unknown',qaLanguage:'zh-CN',latestPrepJob:null,chapters:graph.chapters.map(chapter=>({...chapter,chapterPrepState:{status:'pending',totalClusters:0,usableClusters:0,errorCode:null},unitCount:0,objectCount:0}))});",
+  "if(path==='/v1/review/summary')return json({localDay:'2026-12-16',dueCount:0,newCount:0,groupCount:0,backlogCount:0,waitingCount:0,unauthorizedCount:0,remainingNew:15,remainingTotal:30,freezeState:{vacationPausedAt:null,backlogSoftLandingUntilDay:null,isSoftLandingActive:false,effectiveDailyNew:15,configuredDailyNew:15}});",
   "if(path==='/v1/review/upcoming')return json({localDay:'2026-12-16',total:0,counts:{tomorrow:0,next_7_days:0,later:0},items:[]});",
   "if(path==='/v1/review/sessions/active')return json({session:null});",
   "if(path==='/v1/settings/cognitive')return json({allowAnswerPaste:false});",
@@ -74,6 +77,18 @@ await withSmokeServer(
       [720, 900],
     ] as const) {
       await browser.setViewport(width, height);
+      await browser.navigate(origin + '/?gate=retry#/books/book-a/graph');
+      await browser.waitFor(
+        'retry and return after failure',
+        "document.body.innerText.includes('返回书籍详情') && document.querySelector('.graph-page button')",
+      );
+      await browser.evaluate(
+        "document.querySelector('.graph-page button').click()",
+      );
+      await browser.waitFor(
+        'successful graph retry',
+        "window.graphRequests===2 && document.querySelector('.graph-canvas')",
+      );
       await browser.navigate(origin + '/?gate=large#/books/book-a/graph');
       await browser.waitFor(
         'large graph',
@@ -383,6 +398,20 @@ await withSmokeServer(
         "document.body.innerText.includes('请先生成全书结构')",
       );
 
+      await browser.navigate(
+        origin + '/?gate=reflective-partial#/books/book-a',
+      );
+      await browser.waitFor(
+        'partial reflective entry',
+        'document.querySelector(\'a[href$="/graph"]\')',
+      );
+      await browser.evaluate(
+        'document.querySelector(\'a[href$="/graph"]\').click()',
+      );
+      await browser.waitFor(
+        'partial reflective placeholders',
+        "document.body.innerText.includes('未备课 · 第二章') && document.body.innerText.includes('待文字识别 · 第三章') && document.documentElement.scrollWidth <= innerWidth",
+      );
       await browser.navigate(
         origin + '/?gate=reflective-prepared#/books/book-a',
       );

@@ -5,6 +5,15 @@ export function reviewEntryAvailable(
   return !offline && capabilities?.features.review.available === true;
 }
 
+type StructureChapter = { structureState?: string; sectionKind?: string };
+export function hasAvailableStructure(chapters: readonly StructureChapter[]) {
+  return chapters.some(
+    (chapter) =>
+      (chapter.sectionKind ?? 'content') === 'content' &&
+      chapter.structureState === 'available',
+  );
+}
+
 export function graphEntryAvailable(
   book: {
     id: string;
@@ -15,7 +24,7 @@ export function graphEntryAvailable(
   graph: {
     bookId: string;
     mode: 'cognitive' | 'reflective';
-    chapters: readonly { structureState?: string }[];
+    chapters: readonly StructureChapter[];
   } | null,
   offline: boolean,
 ): boolean {
@@ -30,7 +39,6 @@ export function graphEntryAvailable(
     book.readingMode === 'reflective' &&
     graph?.bookId === book.id &&
     graph.mode === 'reflective' &&
-    graph.chapters.length > 0 &&
-    graph.chapters.every((chapter) => chapter.structureState === 'available')
+    hasAvailableStructure(graph.chapters)
   );
 }

@@ -178,7 +178,7 @@ it.skipIf(!hasBrowser())(
         canvasWidth: number;
         headerDisplay: string;
         legendDisplay: string;
-        missingDisplay: string;
+        hasMissingBanner: boolean;
         detailsOpen: string | null;
         detailsVisibility: string;
         detailsInert: boolean;
@@ -193,7 +193,7 @@ it.skipIf(!hasBrowser())(
           canvasWidth: canvas.width,
           headerDisplay: getComputedStyle(document.querySelector('.graph-header')).display,
           legendDisplay: getComputedStyle(document.querySelector('.graph-legend')).display,
-          missingDisplay: getComputedStyle(document.querySelector('.graph-missing')).display,
+          hasMissingBanner: !!document.querySelector('.graph-missing'),
           detailsOpen: details.getAttribute('data-open'),
           detailsVisibility: getComputedStyle(details).visibility,
           detailsInert: details.inert,
@@ -205,7 +205,7 @@ it.skipIf(!hasBrowser())(
       expect(fsMetrics.canvasWidth).toBeGreaterThan(1200);
       expect(fsMetrics.headerDisplay).toBe('none');
       expect(fsMetrics.legendDisplay).toBe('none');
-      expect(fsMetrics.missingDisplay).toBe('none');
+      expect(fsMetrics.hasMissingBanner).toBe(false);
       expect(fsMetrics.detailsOpen).toBe('false');
       expect(fsMetrics.detailsInert).toBe(true);
       expect(fsMetrics.toggleText).toBe('退出全屏');

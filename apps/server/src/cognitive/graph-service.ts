@@ -45,13 +45,17 @@ export function readBookGraph(
     clock,
   ).getCognitiveSettings();
   const cognitive = mode === 'cognitive';
-  const objects = readObjects(
+  const points = readObjects(
     db,
     bookId,
     targetRetention,
     cognitive ? clock.toIsoString() : null,
     vacationPausedAt !== null,
   );
+  const objects = points.filter((point) => point.status !== 'disabled');
+  const disabledObjects = cognitive
+    ? points.filter((point) => point.status === 'disabled' && !point.isOrphaned)
+    : [];
   const progress = createReadingProgressService({ db, clock }).getProgress(
     bookId,
   );
@@ -120,6 +124,7 @@ export function readBookGraph(
     chapters,
     clusters,
     objects,
+    ...(disabledObjects.length ? { disabledObjects } : {}),
     edges,
     pendingMergeConfirmations: readPendingMergeConfirmations(db, bookId),
   };
@@ -143,7 +148,7 @@ function readObjects(
  r.id AS itemId,r.fsrs_state_json AS stateJson,r.last_verdict AS lastVerdict,r.last_rating AS lastRating,
  r.due_at AS dueAt,r.postponed_until_at AS postponedUntilAt
  FROM knowledge_objects k LEFT JOIN book_chapters ch ON ch.id=k.chapter_id
- LEFT JOIN review_items r ON r.book_id=k.book_id AND r.knowledge_object_id=k.id WHERE k.book_id=? AND k.status!='disabled' AND (ch.id IS NULL OR (${ACTIVE_CHAPTER_SQL})) AND ${visibleL2Sql('k')} ORDER BY ch.chapter_index,k.chapter_seq,k.id`,
+ LEFT JOIN review_items r ON r.book_id=k.book_id AND r.knowledge_object_id=k.id WHERE k.book_id=? AND (ch.id IS NULL OR (${ACTIVE_CHAPTER_SQL})) AND ${visibleL2Sql('k')} ORDER BY ch.chapter_index,k.chapter_seq,k.id`,
     )
     .all(bookId) as Array<
     Omit<KnowledgeObjectRecord, 'anchors' | 'isOrphaned'> & {
@@ -169,10 +174,8 @@ function readObjects(
       postponedUntilAt,
       ...record
     }) => {
-      const value =
-        now && stateJson
-          ? computeRetrievability(JSON.parse(stateJson), now)
-          : null;
+      const state = now && stateJson ? JSON.parse(stateJson) : null;
+      const value = now && state ? computeRetrievability(state, now) : null;
       const mastery = graphMastery(
         record.status,
         value,
@@ -187,6 +190,7 @@ function readObjects(
         anchors: JSON.parse(anchorsJson),
         isOrphaned: !!orphaned,
         ...mastery,
+        ...(now ? { reviewStability: state?.stability ?? null } : {}),
         waitingForAdmission: !!now && mastery.waitingForAdmission,
         lastVerdict: now ? lastVerdict : null,
         dueAt: now ? dueAt : null,
@@ -288,9 +292,8 @@ function readClusters(
       }) => {
         const excluded = (id: string) =>
           disabled.has(id) || hiddenBySectionKind.has(id) || hidden.l2.has(id);
-        const ids = [...new Set<string>(JSON.parse(childrenJson))].filter(
-          (id) => !excluded(id),
-        );
+        const uniqueIds = [...new Set<string>(JSON.parse(childrenJson))];
+        const ids = uniqueIds.filter((id) => !excluded(id));
         const childObjectIds = ids.filter((id) => members.has(id));
         const snapshots: GraphCluster['childSnapshots'] = JSON.parse(
           snapshotsJson,
@@ -315,6 +318,9 @@ function readClusters(
             anchors: JSON.parse(anchorsJson) as GraphCluster['anchors'],
             unitIds: JSON.parse(unitsJson),
             childObjectIds,
+            // Cascading also hides deactivated children, which are excluded from coverage.
+            cascadeChildCount: uniqueIds.filter((id) => !hidden.l2.has(id))
+              .length,
             childSnapshots: snapshots,
             stale: !!outdated || ids.some((id) => !members.has(id)),
             isOrphaned: !!orphaned,

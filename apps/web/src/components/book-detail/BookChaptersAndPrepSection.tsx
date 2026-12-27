@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import type { BookChapterSummary, BookSummary } from '@qiandu/shared';
 import { BookPrepProgressSection } from './BookPrepProgressSection.tsx';
 import {
@@ -32,6 +33,19 @@ export function BookChaptersAndPrepSection({
   onChaptersUpdated,
   onBookUpdated,
 }: BookChaptersAndPrepSectionProps) {
+  useEffect(() => {
+    if (state.status !== 'ready') return;
+    const chapterId = new URLSearchParams(
+      window.location.hash.split('?')[1],
+    ).get('chapterId');
+    if (!chapterId) return;
+    const row = document.querySelector<HTMLElement>(
+      '[data-chapter-id="' + CSS.escape(chapterId) + '"]',
+    );
+    const group = row?.closest('details');
+    if (group) group.open = true;
+    row?.scrollIntoView({ block: 'center' });
+  }, [state.status, bookId]);
   const book = state.book;
   const chapters = state.status === 'ready' ? state.chapters : [];
 
@@ -118,7 +132,7 @@ function BookChapterLinks({
   return (
     <ol className="space-y-1.5">
       {chapters.map((chapter) => (
-        <li key={chapter.id}>
+        <li key={chapter.id} data-chapter-id={chapter.id}>
           <a
             href={readUrl}
             onClick={() => handlePrepareChapter(chapter.startPhysicalPage)}
