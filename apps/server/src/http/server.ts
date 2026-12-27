@@ -37,6 +37,10 @@ import {
 } from '../capabilities/capabilities-service.ts';
 import { APP_VERSION, resolveAppRoot, type ServerConfig } from '../config.ts';
 import {
+  createCognitiveArchetypeService,
+  type CognitiveArchetypeService,
+} from '../cognitive/cognitive-archetype-service.ts';
+import {
   createPrepOrchestrator,
   type PrepOrchestrator,
 } from '../cognitive/prep-orchestrator.ts';
@@ -479,6 +483,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
   let bookService: BookService | null = null;
   let sseHub: SseHub | null = null;
   let parseJobQueue: ParseJobQueue | null = null;
+  let cognitiveArchetypeService: CognitiveArchetypeService | null = null;
   let prepOrchestrator: PrepOrchestrator | null = null;
   let reflectiveEntryService: ReflectiveEntryService | null = null;
   let chatService: ChatService | null = null;
@@ -849,6 +854,8 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     webSearch = null;
     await reflectiveEntryService?.shutdown();
     reflectiveEntryService = null;
+    await cognitiveArchetypeService?.shutdown();
+    cognitiveArchetypeService = null;
     await prepOrchestrator?.shutdown();
     prepOrchestrator = null;
     const hubToClose = sseHub;
@@ -1100,6 +1107,15 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         redact: (text) => redactor.redact(text),
       });
 
+      cognitiveArchetypeService = createCognitiveArchetypeService({
+        db: database.db,
+        clock,
+        gateway: gatewayService,
+        appRoot,
+        promptsDir: options.promptsDir,
+        logger,
+      });
+
       prepOrchestrator = createPrepOrchestrator({
         capabilities: capabilitiesService,
         db: database.db,
@@ -1109,6 +1125,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         sseHub,
         appRoot,
         promptsDir: options.promptsDir,
+        archetypeService: cognitiveArchetypeService,
       });
       reflectiveEntryService = createReflectiveEntryService({
         db: database.db,
@@ -1138,12 +1155,17 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
       }
       const composedParseQueueHooks: ParseQueueHooks = {
         ...userParseQueueHooks,
-        onParseFinished: (ctx) => {
+        onParseFinished: async (ctx) => {
           try {
             indexFinishedBook(ctx.bookId);
+            if (cognitiveArchetypeService) {
+              await cognitiveArchetypeService.inferBookArchetypeIfNeeded(
+                ctx.bookId,
+              );
+            }
             prepOrchestrator?.autoEnqueue(ctx.bookId);
           } finally {
-            userParseQueueHooks?.onParseFinished?.(ctx);
+            await userParseQueueHooks?.onParseFinished?.(ctx);
           }
         },
         onOcrFinished: (ctx) => {
@@ -1302,6 +1324,8 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     stopAcpUsageRefreshTimer();
     await reflectiveEntryService?.shutdown();
     reflectiveEntryService = null;
+    await cognitiveArchetypeService?.shutdown();
+    cognitiveArchetypeService = null;
     chatService?.shutdown();
     chatService = null;
     await noteBackground?.stop();

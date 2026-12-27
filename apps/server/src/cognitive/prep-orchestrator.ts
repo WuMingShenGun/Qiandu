@@ -33,6 +33,7 @@ import {
 } from '../library/section-classifier.ts';
 import { ModelServiceError } from '../models/errors.ts';
 import { createCognitiveAiGate } from './cognitive-ai-gate.ts';
+import type { CognitiveArchetypeService } from './cognitive-archetype-service.ts';
 import {
   chapterHasExtractedKnowledge,
   chapterHasReusableStructure,
@@ -79,9 +80,13 @@ export function createPrepOrchestrator(
     books: BookService;
     sseHub: SseHub;
     capabilities: CapabilitiesService;
+    archetypeService?: Pick<
+      CognitiveArchetypeService,
+      'scheduleInference' | 'waitForBook'
+    >;
   },
 ) {
-  const { db, clock, books, sseHub, gateway } = runtime;
+  const { db, clock, books, sseHub, gateway, archetypeService } = runtime;
   const gate = createCognitiveAiGate(db);
   const queue = createExtractionQueue(db);
   const tasks = new Map<
@@ -460,6 +465,9 @@ export function createPrepOrchestrator(
         incremental: !spec?.strategy,
         questionsOnly: spec?.strategy === 'questions_only',
         stage2Only: spec?.strategy === 'stage2_only',
+        waitForArchetype: archetypeService
+          ? () => archetypeService.waitForBook(bookId)
+          : undefined,
         readQaLanguage: () => readBookPrepMeta(bookId).qaLanguage,
         queue,
         signal,
@@ -915,6 +923,7 @@ export function createPrepOrchestrator(
     let queued: string | undefined;
     let reauthorized = false;
     let switchedToFullBook = false;
+    let shouldInferArchetype = false;
     const book = books.updateBookMetadata(
       bookId,
       metadata,
@@ -925,6 +934,13 @@ export function createPrepOrchestrator(
           previous.allowOutboundContent && !updated.allowOutboundContent;
         reauthorized =
           !previous.allowOutboundContent && updated.allowOutboundContent;
+        if (
+          switched &&
+          updated.readingMode === 'cognitive' &&
+          !updated.archetypeConfirmed
+        ) {
+          shouldInferArchetype = true;
+        }
         if (strategyChanged) {
           rebalanceBookQuota(db, bookId, clock.toIsoString());
           switchedToFullBook =
@@ -950,6 +966,9 @@ export function createPrepOrchestrator(
       },
     );
     if (stopped) abortAttempt(stopped);
+    if (shouldInferArchetype) {
+      archetypeService?.scheduleInference(bookId);
+    }
     if (queued) schedule(queued);
     else if (reauthorized) resumeQueued();
     if (

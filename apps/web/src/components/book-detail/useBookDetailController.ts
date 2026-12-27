@@ -127,6 +127,8 @@ export function useBookDetailController(bookId: string, isOffline: boolean) {
             id: detail.book.id,
             title: detail.book.title,
             readingMode: detail.book.readingMode,
+            cognitiveArchetype: detail.book.cognitiveArchetype,
+            archetypeConfirmed: detail.book.archetypeConfirmed,
             pageCount: detail.book.pageCount,
             allowOutboundContent: detail.book.allowOutboundContent,
             updatedAt: detail.book.updatedAt,

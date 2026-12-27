@@ -237,6 +237,7 @@ async function mountReaderLayoutFixture(): Promise<void> {
     bookId: 'book-a',
     chapterId: 'ch-1',
     prepared: false,
+    checkpointCoverage: 0,
     mode: null,
     currentStep: 'select_mode',
     statuses: {
@@ -245,7 +246,16 @@ async function mountReaderLayoutFixture(): Promise<void> {
       apply: 'not_started',
       reclaim: 'not_started',
     },
-    freeRecall: { draftAnswerText: '', pendingVerdict: null },
+    freeRecall: {
+      draftAnswerText: '',
+      pendingVerdict: null,
+      plan: {
+        mode: 'full',
+        checkpointCoverage: 0,
+        remediationTargets: [],
+        skeletonClaims: [],
+      },
+    },
     explain: {
       targets: [],
       prompt: null,

@@ -22,6 +22,7 @@ import {
   buildBookRoute,
   createManualClock,
   type ApiErrorBody,
+  type BookDetailResponse,
   type BookSummary,
   type BooksListResponse,
   type CapabilitiesResponse,
@@ -980,5 +981,98 @@ describe('PDF library upload, SHA-256 dedup, read-only storage, per-book capabil
     } finally {
       atomicDb.close();
     }
+  });
+
+  it('exposes cognitiveArchetype and archetypeConfirmed on GET/PATCH /v1/books/:id with strict validation', async () => {
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: makeTempDir('qiandu-lib-archetype-'),
+      webDistDir: makeTempDir('qiandu-lib-archetype-web-'),
+      authMode: 'none',
+    });
+    runningServers.push(server);
+    const { url } = await server.start();
+    const pdfBytes = buildValidPdfFixture({
+      pages: [
+        { lines: [{ text: 'Distributed architecture chapter one.', y: 700 }] },
+      ],
+    });
+
+    const cogUpload = (await (
+      await fetch(`${url}${LIBRARY_API_ROUTES.booksUpload}`, {
+        method: 'POST',
+        body: makePdfFormData({
+          bytes: pdfBytes,
+          filename: 'cog-archetype.pdf',
+          readingMode: 'cognitive',
+        }),
+      })
+    ).json()) as UploadBookResponse;
+
+    const initialDetail = (await (
+      await fetch(`${url}${buildBookRoute(cogUpload.book.id)}`)
+    ).json()) as BookDetailResponse;
+    expect(initialDetail.book.cognitiveArchetype).toBe('general');
+    expect(initialDetail.book.archetypeConfirmed).toBe(false);
+
+    const patchRes = await fetch(`${url}${buildBookRoute(cogUpload.book.id)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cognitiveArchetype: 'methodology' }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patched = (await patchRes.json()) as {
+      book: BookDetailResponse['book'];
+    };
+    expect(patched.book.cognitiveArchetype).toBe('methodology');
+    expect(patched.book.archetypeConfirmed).toBe(true);
+
+    // Explicitly choosing 'general' also marks archetypeConfirmed = true.
+    const generalRes = await fetch(
+      `${url}${buildBookRoute(cogUpload.book.id)}`,
+      {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ cognitiveArchetype: 'general' }),
+      },
+    );
+    expect(generalRes.status).toBe(200);
+    const generalBody = (await generalRes.json()) as {
+      book: BookDetailResponse['book'];
+    };
+    expect(generalBody.book.cognitiveArchetype).toBe('general');
+    expect(generalBody.book.archetypeConfirmed).toBe(true);
+
+    // Invalid enum rejected with 400.
+    const invalidRes = await fetch(
+      `${url}${buildBookRoute(cogUpload.book.id)}`,
+      {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ cognitiveArchetype: 'poetry' }),
+      },
+    );
+    expect(invalidRes.status).toBe(400);
+
+    // Reflective book rejects cognitiveArchetype with 400.
+    const refUpload = (await (
+      await fetch(`${url}${LIBRARY_API_ROUTES.booksUpload}`, {
+        method: 'POST',
+        body: makePdfFormData({
+          bytes: buildValidPdfFixture({
+            pages: [{ lines: [{ text: 'Reflective essays.', y: 700 }] }],
+          }),
+          filename: 'ref-archetype.pdf',
+          readingMode: 'reflective',
+        }),
+      })
+    ).json()) as UploadBookResponse;
+    const refPatch = await fetch(`${url}${buildBookRoute(refUpload.book.id)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cognitiveArchetype: 'system_tech' }),
+    });
+    expect(refPatch.status).toBe(400);
   });
 });

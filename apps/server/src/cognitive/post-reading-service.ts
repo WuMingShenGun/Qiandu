@@ -89,10 +89,13 @@ export function createPostReadingService(
     const start = event?.started_at ?? nowIso;
     const done = kind === 'completed' || kind === 'skipped';
     const active = coverage(state);
+    const plan = freeRecall.plan;
     const ids =
       step === 'explain'
         ? explain.targets.map((target) => target.objectId)
-        : active.map((object) => object.objectId);
+        : step === 'free_recall' && plan.mode === 'skeleton'
+          ? plan.remediationTargets.map((target) => target.objectId)
+          : active.map((object) => object.objectId);
     const evidenceAnchors =
       step === 'reclaim'
         ? reclaim.guesses.flatMap((guess) => guess.evidenceAnchors)
@@ -207,9 +210,13 @@ export function createPostReadingService(
     const loaded = open('free_recall');
     if (!coverage(loaded.state).length)
       sessionError(409, 'No eligible objects.');
-    const graded = await postReadingModel(runtime, loaded.state, input).grade(
-      input.answerText,
-    );
+    const plan = loaded.state.freeRecall.plan;
+    const exemptObjectIds =
+      plan.mode === 'skeleton' ? loaded.readCoverage.hitObjectIds : [];
+    const graded = await postReadingModel(runtime, loaded.state, input, {
+      skeletonClaims: loaded.skeletonClaims,
+      exemptObjectIds,
+    }).grade(input.answerText);
     return withImmediateTransaction(db, () => {
       if (load().revision !== loaded.revision)
         sessionError(409, 'Chapter changed during grading.');
@@ -221,8 +228,10 @@ export function createPostReadingService(
           adjustmentAction: 'accept',
         })),
       });
-      const verdict = {
+      const verdict: PendingRecallVerdict = {
         ...graded,
+        recallMode: plan.mode,
+        exemptObjectIds,
         eventId: loaded.events.get('free_recall')!.id,
         previewDueByObjectId,
         previewResults: results,
@@ -235,13 +244,26 @@ export function createPostReadingService(
   function pending(loaded: Loaded, input: PreviewFreeRecallAdjustRequest) {
     const event = loaded.events.get('free_recall');
     const verdict = loaded.state.freeRecall.pendingVerdict;
+    const activeObjectIds = coverage(loaded.state).map(
+      (object) => object.objectId,
+    );
+    const activeIdSet = new Set(activeObjectIds);
+    const verdictIdsJson = verdict
+      ? JSON.stringify(verdict.pointJudgments.map((point) => point.objectId))
+      : '';
+    const matchesObjects =
+      !!verdict &&
+      event?.object_ids_json === verdictIdsJson &&
+      (verdict.recallMode === 'skeleton'
+        ? verdict.pointJudgments.every((point) =>
+            activeIdSet.has(point.objectId),
+          )
+        : event?.object_ids_json === JSON.stringify(activeObjectIds));
     if (
       !event ||
       event.id !== input.eventId ||
       event.confirmed_at ||
-      !verdict ||
-      event.object_ids_json !==
-        JSON.stringify(coverage(loaded.state).map((object) => object.objectId))
+      !matchesObjects
     )
       sessionError(409, 'No matching pending recall.');
     return {
@@ -286,12 +308,20 @@ export function createPostReadingService(
         };
       }
       const { verdict, schedule } = pending(loaded, input);
+      const extraExclusions =
+        verdict.recallMode === 'skeleton'
+          ? verdict.exemptObjectIds.map((objectId) => ({
+              objectId,
+              reason: 'covered_in_reading',
+            }))
+          : undefined;
       const result = finalizeInTx(
         runtime,
         verdict,
         schedule,
         { ...input, sessionId: session(input.sessionId) },
         hash,
+        extraExclusions,
       );
       advance();
       return result;

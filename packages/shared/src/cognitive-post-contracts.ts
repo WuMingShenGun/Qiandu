@@ -1,3 +1,4 @@
+import type { PointVerdict } from './cognitive-contracts.ts';
 import type {
   CheckpointAiRequest,
   CheckpointPointResult,
@@ -99,8 +100,26 @@ interface ExplainTurn {
   exposedWeakObjectIds: readonly string[];
   shouldClose: boolean;
 }
+export type FreeRecallMode = 'full' | 'skeleton';
+interface FreeRecallRemediationTarget {
+  objectId: string;
+  statement: string;
+  readInVerdict: PointVerdict | null;
+}
+interface FreeRecallSkeletonClaim {
+  clusterId: string;
+  claim: string;
+}
+export interface FreeRecallPlan {
+  mode: FreeRecallMode;
+  checkpointCoverage: number;
+  remediationTargets: readonly FreeRecallRemediationTarget[];
+  skeletonClaims: readonly FreeRecallSkeletonClaim[];
+}
 export interface PendingRecallVerdict extends PendingCheckpointVerdict {
   misconceptionObjectIds: readonly string[];
+  recallMode: FreeRecallMode;
+  exemptObjectIds: readonly string[];
 }
 interface PreReadingGuessView {
   questionId: string;
@@ -119,12 +138,14 @@ export interface PostReadingStateResponse {
   bookId: string;
   chapterId: string;
   prepared: boolean;
+  checkpointCoverage: number;
   mode: PostReadingMode | null;
   currentStep: ReturnType<typeof currentPostStep>;
   statuses: PostStatuses;
   freeRecall: {
     draftAnswerText: string;
     pendingVerdict: PendingRecallVerdict | null;
+    plan: FreeRecallPlan;
   };
   explain: {
     targets: readonly Pick<CoverageObjectView, 'objectId' | 'statement'>[];

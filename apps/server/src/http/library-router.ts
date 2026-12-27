@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  COGNITIVE_ARCHETYPES,
   LIBRARY_API_ROUTES,
   PREP_STRATEGIES,
   READING_MODES,
@@ -9,6 +10,7 @@ import {
   type BookPagesResponse,
   type BooksListResponse,
   type ClearTrashRequest,
+  type CognitiveArchetype,
   type PrepStrategy,
   type ReadingMode,
   type ReflectiveSubGenre,
@@ -212,6 +214,21 @@ function parseUpdateBookMetadataBody(
                 'Field "prepStrategy" must be "progressive" or "full_book".',
             });
           })();
+  const cognitiveArchetype =
+    body.cognitiveArchetype === undefined
+      ? undefined
+      : typeof body.cognitiveArchetype === 'string' &&
+          (COGNITIVE_ARCHETYPES as readonly string[]).includes(
+            body.cognitiveArchetype,
+          )
+        ? (body.cognitiveArchetype as CognitiveArchetype)
+        : (() => {
+            throw new LibraryServiceError({
+              statusCode: 400,
+              code: 'VALIDATION_ERROR',
+              message: `Field "cognitiveArchetype" must be one of ${COGNITIVE_ARCHETYPES.join(', ')}.`,
+            });
+          })();
   const subGenre = parseOptionalSubGenre(body.subGenre, false);
 
   const allowOutboundContent =
@@ -244,6 +261,7 @@ function parseUpdateBookMetadataBody(
     ...(title !== undefined ? { title } : {}),
     ...(readingMode !== undefined ? { readingMode } : {}),
     ...(prepStrategy !== undefined ? { prepStrategy } : {}),
+    ...(cognitiveArchetype !== undefined ? { cognitiveArchetype } : {}),
     ...(subGenre !== undefined ? { subGenre } : {}),
     ...(allowOutboundContent !== undefined ? { allowOutboundContent } : {}),
     ...(readingGoal !== undefined ? { readingGoal } : {}),

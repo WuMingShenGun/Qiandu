@@ -12,6 +12,7 @@ import {
 import { basename, extname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  COGNITIVE_ARCHETYPES,
   PREP_STRATEGIES,
   READING_MODES,
   REFLECTIVE_SUB_GENRES,
@@ -25,6 +26,7 @@ import {
   type BookSummary,
   type ChapterSource,
   type Clock,
+  type CognitiveArchetype,
   type ErrorCategory,
   type ParseJobSummary,
   type PrepStrategy,
@@ -87,6 +89,8 @@ interface BookRow {
   readonly original_pdf_path: string;
   readonly reading_mode: ReadingMode;
   readonly prep_strategy: PrepStrategy;
+  readonly cognitive_archetype: CognitiveArchetype;
+  readonly archetype_confirmed: number;
   readonly sub_genre: ReflectiveSubGenre;
   readonly allow_outbound_content: number;
   readonly reading_goal: string | null;
@@ -171,6 +175,8 @@ function mapBookRow(row: BookRow): BookSummary {
     originalPdfPath: row.original_pdf_path,
     readingMode: row.reading_mode,
     prepStrategy: row.prep_strategy,
+    cognitiveArchetype: row.cognitive_archetype,
+    archetypeConfirmed: row.archetype_confirmed === 1,
     subGenre: row.sub_genre,
     allowOutboundContent: row.allow_outbound_content === 1,
     readingGoal: row.reading_goal,
@@ -250,6 +256,13 @@ function mapChapterRow(row: BookChapterRow): BookChapterSummary {
     prepStartPhysicalPage: row.prep_start_physical_page,
     prepEndPhysicalPage: row.prep_end_physical_page,
   };
+}
+
+function isCognitiveArchetype(value: unknown): value is CognitiveArchetype {
+  return (
+    typeof value === 'string' &&
+    (COGNITIVE_ARCHETYPES as readonly string[]).includes(value)
+  );
 }
 
 function isPrepStrategy(value: unknown): value is PrepStrategy {
@@ -1004,6 +1017,27 @@ export function createBookService(options: BookServiceOptions) {
       nextSubGenre = patch.subGenre;
     }
 
+    let nextArchetype: CognitiveArchetype = current.cognitive_archetype;
+    let nextArchetypeConfirmed = current.archetype_confirmed;
+    if (patch.cognitiveArchetype !== undefined) {
+      if (!isCognitiveArchetype(patch.cognitiveArchetype)) {
+        throw new LibraryServiceError({
+          statusCode: 400,
+          code: 'VALIDATION_ERROR',
+          message: `Invalid cognitiveArchetype: ${String(patch.cognitiveArchetype)}`,
+        });
+      }
+      if (nextMode !== 'cognitive') {
+        throw new LibraryServiceError({
+          statusCode: 400,
+          code: 'VALIDATION_ERROR',
+          message: '体悟模式不支持设置认知体裁。',
+        });
+      }
+      nextArchetype = patch.cognitiveArchetype;
+      nextArchetypeConfirmed = 1;
+    }
+
     let nextAllowOutbound = current.allow_outbound_content === 1;
     if (patch.allowOutboundContent !== undefined) {
       if (typeof patch.allowOutboundContent !== 'boolean') {
@@ -1043,6 +1077,8 @@ export function createBookService(options: BookServiceOptions) {
            entry_card_dismissed=CASE WHEN sub_genre!=? THEN 0 ELSE entry_card_dismissed END,
            reading_mode = ?,
            prep_strategy = ?,
+           cognitive_archetype = ?,
+           archetype_confirmed = ?,
            sub_genre = ?,
            allow_outbound_content = ?,
            reading_goal = ?,
@@ -1055,6 +1091,8 @@ export function createBookService(options: BookServiceOptions) {
       nextSubGenre,
       nextMode,
       nextPrepStrategy,
+      nextArchetype,
+      nextArchetypeConfirmed,
       nextSubGenre,
       nextAllowOutbound ? 1 : 0,
       nextGoal,

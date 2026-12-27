@@ -73,7 +73,9 @@ interface ParsePageHookContext {
 }
 
 export interface ParseQueueHooks {
-  readonly onParseFinished?: (ctx: { readonly bookId: string }) => void;
+  readonly onParseFinished?: (ctx: {
+    readonly bookId: string;
+  }) => Promise<void> | void;
   readonly onBeforePage?: (ctx: ParsePageHookContext) => Promise<void> | void;
   readonly onPageParsed?: (ctx: {
     readonly bookId: string;
@@ -1992,12 +1994,12 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
             // Relocation hook errors must not suppress terminal SSE delivery.
           }
         }
-        sseHub.publish(succeededSummary);
         try {
-          hooks?.onParseFinished?.({ bookId });
+          await hooks?.onParseFinished?.({ bookId });
         } catch {
-          return;
+          // Hook errors must not suppress terminal SSE delivery.
         }
+        sseHub.publish(succeededSummary);
       }
     } catch (error) {
       if (shuttingDown || task.mode === 'shutdown') {

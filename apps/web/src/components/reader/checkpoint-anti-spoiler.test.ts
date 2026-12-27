@@ -433,6 +433,7 @@ const reclaimState: PostReadingStateResponse = {
   bookId: 'book-1',
   chapterId: 'chapter-1',
   prepared: true,
+  checkpointCoverage: 0,
   mode: 'fast',
   currentStep: 'reclaim',
   statuses: {
@@ -441,7 +442,16 @@ const reclaimState: PostReadingStateResponse = {
     apply: 'not_started',
     reclaim: 'not_started',
   },
-  freeRecall: { draftAnswerText: '', pendingVerdict: null },
+  freeRecall: {
+    draftAnswerText: '',
+    pendingVerdict: null,
+    plan: {
+      mode: 'full',
+      checkpointCoverage: 0,
+      remediationTargets: [],
+      skeletonClaims: [],
+    },
+  },
   explain: {
     targets: [],
     prompt: null,

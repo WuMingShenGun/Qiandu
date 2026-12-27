@@ -766,3 +766,174 @@ it('caps pre_reading at 4, keeps passing stance, and drops failing stance withou
   expect(failing.stance).toBeNull();
   expect(failing.incomplete).toBe(false);
 });
+
+it('rejects cluster_checkpoint with >=3 objects when stem leaks >=12 consecutive non-punctuation chars from an answerPoint or lacks framing', async () => {
+  const context = makeContext(3);
+  const ids = context.objects.map((o) => o.objectId);
+  const leakingAnswer = '异步复制在网络分区时必然产生脑裂与写冲突风险';
+  const repairReasons: string[] = [];
+
+  const result = await qualityGate({
+    existingQuestions: [],
+    prepMode: 'full',
+    reuseStructure: false,
+    input: {
+      clusters: [makeCluster('c1', ids, 'Replication tradeoff claim')],
+      edges: [],
+      stance: null,
+      questions: [
+        makeQuestion('qc_leak', 'cluster_checkpoint', ids, 'c1', {
+          stem: '请说明为何异步复制在网络分区时必然产生脑裂与写冲突风险？',
+          answerPoints: [
+            { objectId: ids[0]!, text: leakingAnswer },
+            { objectId: ids[1]!, text: '主节点失联期间仍可能接受局部写入' },
+            { objectId: ids[2]!, text: '需要共识协议或租约机制约束边界' },
+          ],
+        }),
+        ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
+      ],
+    },
+    context,
+    resolve: resolveAnchor,
+    bookHash: 'book-hash',
+    chapterId: 'ch-1',
+    chapterTitle: 'Chapter 1',
+    remainingClusterBudget: 6,
+    review: passAllVerdicts,
+    repair: async (failures) => {
+      repairReasons.push(...failures.map((f) => f.reason.detail));
+      return {
+        clusters: [],
+        edges: [],
+        stance: null,
+        questions: [
+          makeQuestion('qc_leak', 'cluster_checkpoint', ids, 'c1', {
+            stem: '请从机制、代价与适用边界三个角度说明异步复制为何存在一致性隐患？',
+            answerPoints: [
+              { objectId: ids[0]!, text: leakingAnswer },
+              { objectId: ids[1]!, text: '短术语' },
+              { objectId: ids[2]!, text: '需要共识协议或租约机制约束边界' },
+            ],
+          }),
+        ],
+      };
+    },
+  });
+
+  expect(repairReasons).toContain(
+    'cluster_checkpoint stem leaks answerPoint verbatim or lacks framing',
+  );
+  expect(
+    result.questions.some(
+      (q) =>
+        q.questionKey === 'qc_leak' && q.questionType === 'cluster_checkpoint',
+    ),
+  ).toBe(true);
+
+  const shortStemReasons: string[] = [];
+  await qualityGate({
+    existingQuestions: [],
+    prepMode: 'full',
+    reuseStructure: false,
+    input: {
+      clusters: [makeCluster('c1', ids, 'Short stem claim')],
+      edges: [],
+      stance: null,
+      questions: [
+        makeQuestion('qc_tiny', 'cluster_checkpoint', ids, 'c1', {
+          stem: '异步复制机制？',
+        }),
+        ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
+      ],
+    },
+    context,
+    resolve: resolveAnchor,
+    bookHash: 'book-hash',
+    chapterId: 'ch-1',
+    chapterTitle: 'Chapter 1',
+    remainingClusterBudget: 6,
+    review: passAllVerdicts,
+    repair: async (failures) => {
+      shortStemReasons.push(...failures.map((f) => f.reason.detail));
+      return { clusters: [], edges: [], stance: null, questions: [] };
+    },
+  });
+  expect(shortStemReasons).toContain(
+    'cluster_checkpoint stem leaks answerPoint verbatim or lacks framing',
+  );
+});
+
+it('forwards QC dimension-skeleton and dimension-leak reasons verbatim to repairFailures', async () => {
+  const context = makeContext(3);
+  const ids = context.objects.map((o) => o.objectId);
+  const captured: string[] = [];
+
+  await qualityGate({
+    existingQuestions: [],
+    prepMode: 'full',
+    reuseStructure: false,
+    input: {
+      clusters: [
+        makeCluster('c1', ids, 'Claim A'),
+        makeCluster('c2', ids, 'Claim B'),
+      ],
+      edges: [],
+      stance: null,
+      questions: [
+        makeQuestion('qc_skel', 'cluster_checkpoint', ids, 'c1', {
+          stem: '请综合说明本章关于分布式缓存的核心观点？',
+        }),
+        makeQuestion('qc_dim_leak', 'cluster_checkpoint', ids, 'c2', {
+          stem: '请从雪崩、击穿和穿透三个角度说明缓存失效如何应对？',
+        }),
+        ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
+      ],
+    },
+    context,
+    resolve: resolveAnchor,
+    bookHash: 'book-hash',
+    chapterId: 'ch-1',
+    chapterTitle: 'Chapter 1',
+    remainingClusterBudget: 6,
+    review: async (questions) =>
+      questions.map((q) => {
+        if (q.questionKey === 'qc_skel') {
+          return {
+            questionKey: q.questionKey,
+            answerableFromBook: true,
+            noAnswerLeakage: true,
+            guessableBeforeReading: true,
+            textAnswerable: false,
+            reason: '缺少不泄底的作答维度骨架',
+          };
+        }
+        if (q.questionKey === 'qc_dim_leak') {
+          return {
+            questionKey: q.questionKey,
+            answerableFromBook: true,
+            noAnswerLeakage: false,
+            guessableBeforeReading: true,
+            textAnswerable: true,
+            reason: '维度词直接泄底答案要点',
+          };
+        }
+        return {
+          questionKey: q.questionKey,
+          answerableFromBook: true,
+          noAnswerLeakage: true,
+          guessableBeforeReading: true,
+          textAnswerable: true,
+          reason: null,
+        };
+      }),
+    repair: async (failures) => {
+      captured.push(...failures.map((f) => f.reason.detail));
+      return { clusters: [], edges: [], stance: null, questions: [] };
+    },
+  });
+
+  expect(captured.some((d) => d.includes('缺少不泄底的作答维度骨架'))).toBe(
+    true,
+  );
+  expect(captured.some((d) => d.includes('维度词直接泄底答案要点'))).toBe(true);
+});
