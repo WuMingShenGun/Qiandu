@@ -66,6 +66,12 @@ export function SynthesisStepContent({
   const hasGrade = Boolean(
     synthesis.bridgeFeedbackMd || synthesis.bridgePass !== null,
   );
+  const canRevealBlindBoxes = Boolean(
+    revealBlindBoxes ||
+    hasGrade ||
+    bridgeAttempt.trim() ||
+    synthesis.bridgeAttemptText?.trim(),
+  );
 
   if (step === 'bridge') {
     return (
@@ -125,8 +131,14 @@ export function SynthesisStepContent({
             </button>
             <button
               type="button"
+              disabled={!canRevealBlindBoxes}
+              title={
+                canRevealBlindBoxes
+                  ? undefined
+                  : '请先填写转折串讲后再揭晓原书参照'
+              }
               onClick={onToggleReveal}
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--qiandu-border)] px-3 py-1.5 text-xs text-[var(--qiandu-muted)] hover:text-[var(--qiandu-ink)]"
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--qiandu-border)] px-3 py-1.5 text-xs text-[var(--qiandu-muted)] hover:text-[var(--qiandu-ink)] disabled:opacity-50"
             >
               {revealBlindBoxes ? (
                 <>

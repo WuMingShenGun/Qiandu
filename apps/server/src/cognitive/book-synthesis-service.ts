@@ -524,8 +524,18 @@ export function createBookSynthesisService(runtime: PrepRuntime) {
   const { db, clock, gateway, appRoot, promptsDir } = runtime;
   const settings = createCognitiveSettingsService(db, clock);
 
+  function assertCognitiveBook(book: { reading_mode: string }) {
+    if (book.reading_mode !== 'cognitive') {
+      sessionError(
+        409,
+        'Book synthesis is only available in cognitive reading mode.',
+      );
+    }
+  }
+
   function list(bookId: string): BookSynthesesListResponse {
-    const { scopes } = loadBookScopeData(db, bookId);
+    const { book, scopes } = loadBookScopeData(db, bookId);
+    assertCognitiveBook(book);
     const rows = db
       .prepare(
         `SELECT bs.*, ch.title AS part_title
@@ -548,12 +558,7 @@ export function createBookSynthesisService(runtime: PrepRuntime) {
     input: CreateBookSynthesisRequest,
   ): Promise<BookSynthesisRecord> {
     const { book, scopes } = loadBookScopeData(db, bookId);
-    if (book.reading_mode !== 'cognitive') {
-      sessionError(
-        409,
-        'Book synthesis is only available in cognitive reading mode.',
-      );
-    }
+    assertCognitiveBook(book);
     const targetPartId =
       input.scopeKind === 'part' ? (input.partChapterId ?? null) : null;
     if (input.scopeKind === 'part' && !targetPartId) {
@@ -659,6 +664,7 @@ export function createBookSynthesisService(runtime: PrepRuntime) {
     const id = randomUUID();
     const nowIso = clock.toIsoString();
     withImmediateTransaction(db, () => {
+      activeBook(db, bookId);
       db.prepare(
         `INSERT INTO book_syntheses (
            id, book_id, scope_kind, part_chapter_id, skeleton_json,
@@ -689,11 +695,15 @@ export function createBookSynthesisService(runtime: PrepRuntime) {
     },
   ): Promise<BookSynthesisRecord> {
     const { book, scopes } = loadBookScopeData(db, bookId);
+    assertCognitiveBook(book);
     const existingRow = loadSynthesisRow(db, bookId, synthesisId);
     if (!existingRow) {
       sessionError(404, 'Synthesis session not found.');
     }
     const existing = toRecord(existingRow);
+    if (existing.status === 'completed') {
+      sessionError(409, 'Completed synthesis cannot be re-graded.');
+    }
     const scope = scopes.find(
       (entry) =>
         entry.scopeKind === existing.scopeKind &&
@@ -837,8 +847,12 @@ export function createBookSynthesisService(runtime: PrepRuntime) {
     const nowIso = clock.toIsoString();
 
     return withImmediateTransaction(db, () => {
+      activeBook(db, bookId);
       const fresh = loadSynthesisRow(db, bookId, synthesisId);
       if (!fresh) sessionError(404, 'Synthesis session not found.');
+      if (fresh.status === 'completed') {
+        sessionError(409, 'Completed synthesis cannot be re-graded.');
+      }
       db.prepare(
         `UPDATE book_syntheses
          SET skeleton_json = ?,
@@ -867,8 +881,10 @@ export function createBookSynthesisService(runtime: PrepRuntime) {
     synthesisId: string,
     input: CompleteBookSynthesisRequest,
   ): CompleteBookSynthesisResponse {
-    activeBook(db, bookId);
+    const { book } = loadBookScopeData(db, bookId);
+    assertCognitiveBook(book);
     return withImmediateTransaction(db, () => {
+      activeBook(db, bookId);
       const row = loadSynthesisRow(db, bookId, synthesisId);
       if (!row) {
         sessionError(404, 'Synthesis session not found.');

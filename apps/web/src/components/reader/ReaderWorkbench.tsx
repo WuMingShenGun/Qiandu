@@ -113,13 +113,18 @@ export function ReaderWorkbench({
     totalPages,
   };
   const getPrintedPageLabel = usePageLabel(layers);
-  const { cropEnabled, cropBusy, toggleCrop, savePageOffset } =
-    useReaderCropAndOffset({
-      bookId,
-      offlineMode,
-      cropMargins: bookMeta?.cropMargins ?? null,
-      patchBookMeta,
-    });
+  const cropState = useReaderCropAndOffset({
+    bookId,
+    offlineMode,
+    cropMargins: bookMeta?.cropMargins ?? null,
+    patchBookMeta,
+  });
+  const { cropEnabled, cropBusy, toggleCrop, savePageOffset } = cropState;
+  const lastContentChapterId = chapters.reduce<string | null>(
+    (acc, ch) => (ch.sectionKind === 'content' && ch.prepEnabled ? ch.id : acc),
+    null,
+  );
+  const hudError = cropState.cropError ?? cropState.offsetError;
   const inspection = useBackJumpOrigin(bookId, totalPages);
   const session = useCognitiveSession({
     bookId,
@@ -353,17 +358,20 @@ export function ReaderWorkbench({
           <BackJumpPill
             physicalPage={inspection.origin.physicalPage}
             onReturn={() => {
-              const { origin } = inspection;
-              if (origin)
-                jumpToPhysicalPage(
-                  origin.physicalPage,
-                  true,
-                  origin.scrollRatio,
-                );
+              const o = inspection.origin;
+              if (o) jumpToPhysicalPage(o.physicalPage, true, o.scrollRatio);
             }}
           />
         )}
         <div className="pointer-events-none absolute inset-0 z-20">{hud}</div>
+        {hudError && (
+          <p
+            role="alert"
+            className="absolute top-14 left-1/2 z-30 -translate-x-1/2 rounded-lg border border-[var(--qiandu-warn-border)] bg-[var(--qiandu-warn-bg)] px-3 py-1.5 text-xs text-[var(--qiandu-warn-text)] shadow"
+          >
+            {hudError}
+          </p>
+        )}
       </div>
       <ReaderSidebar
         capability={capabilities?.features.prep}
@@ -378,6 +386,11 @@ export function ReaderWorkbench({
               controller={checkpoints}
               post={post}
               learning={learning}
+              readingMode={readingMode}
+              isOffline={offlineMode}
+              isLastContentChapter={
+                !!activeChapter && activeChapter.id === lastContentChapterId
+              }
               onClose={closeSidebarDirect}
               onJump={(anchor, firstLine) => {
                 inspection.begin();

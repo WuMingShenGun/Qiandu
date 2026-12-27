@@ -49,6 +49,7 @@ interface PdfViewportLike {
   readonly width: number;
   readonly height: number;
   readonly scale: number;
+  convertToViewportPoint?: (x: number, y: number) => readonly number[];
 }
 
 interface PdfRenderTaskLike {
@@ -69,6 +70,7 @@ interface PdfPageLike<TViewport extends PdfViewportLike = PdfViewportLike> {
     readonly transform?: number[];
   }): PdfRenderTaskLike;
   streamTextContent(): ReadableStream<unknown>;
+  getTextContent?: () => Promise<{ readonly items: readonly unknown[] }>;
   cleanup(resetStats?: boolean): boolean | void;
 }
 
@@ -89,6 +91,10 @@ interface PdfRenderCanvasRequest<
     readonly width: number;
     readonly height: number;
     readonly aspectRatio: number;
+  }) => void;
+  readonly onCheckCropOverflow?: (info: {
+    readonly page: PdfPageLike<TViewport>;
+    readonly unscaledViewport: TViewport;
   }) => void;
   readonly createTextLayer?: (params: {
     readonly page: PdfPageLike<TViewport>;
@@ -292,6 +298,7 @@ export function createPdfCanvasRenderController() {
         if (myGen !== generation) {
           return { status: 'cancelled' };
         }
+        req.onCheckCropOverflow?.({ page, unscaledViewport });
         return { status: 'done' };
       } catch (error) {
         if (myGen !== generation || isCancellationError(error)) {

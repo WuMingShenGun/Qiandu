@@ -17,10 +17,13 @@ export function QuizWorkshopView({ bookId }: { bookId: string }) {
     busy,
     thought,
     feedback,
+    followupBusy,
+    followupFeedback,
     current,
     setCurrent,
     allowNotes,
-    controller,
+    abortGrade,
+    abortFollowup,
     open,
     create,
     grade,
@@ -49,8 +52,12 @@ export function QuizWorkshopView({ bookId }: { bookId: string }) {
         </a>
       </header>
       <nav className="flex gap-2">
-        <button onClick={() => setMode('new')}>新建演练</button>
-        <button onClick={() => setMode('history')}>历史演练记录</button>
+        <button type="button" onClick={() => setMode('new')}>
+          新建演练
+        </button>
+        <button type="button" onClick={() => setMode('history')}>
+          历史演练记录
+        </button>
       </nav>
       {error && (
         <p role="alert" className="rounded border p-3">
@@ -65,25 +72,33 @@ export function QuizWorkshopView({ bookId }: { bookId: string }) {
         </p>
       )}
       {mode === 'history' ? (
-        <ul className="space-y-2">
-          {sessions.map((session) => (
-            <li key={session.id}>
-              <button
-                className="w-full rounded border p-3 text-left"
-                onClick={() => void open(session.id)}
-              >
-                {new Date(session.createdAt).toLocaleString('zh-CN')} ·{' '}
-                {session.answeredCount}/{session.itemCount} 题
-              </button>
-            </li>
-          ))}
-        </ul>
+        sessions.length === 0 ? (
+          <p className="rounded-xl border border-[var(--qiandu-border)] p-4 text-sm text-[var(--qiandu-muted)]">
+            暂无历史演练记录，点击「新建演练」开始。
+          </p>
+        ) : (
+          <ul className="space-y-2">
+            {sessions.map((session) => (
+              <li key={session.id}>
+                <button
+                  type="button"
+                  className="w-full rounded border p-3 text-left"
+                  onClick={() => void open(session.id)}
+                >
+                  {new Date(session.createdAt).toLocaleString('zh-CN')} ·{' '}
+                  {session.answeredCount}/{session.itemCount} 题
+                </button>
+              </li>
+            ))}
+          </ul>
+        )
       ) : detail && item ? (
         <>
           <nav aria-label="题目导航" className="flex gap-2">
             {detail.items.map((entry, index) => (
               <button
                 key={entry.id}
+                type="button"
                 aria-current={index === current ? 'step' : undefined}
                 onClick={() => setCurrent(index)}
                 className="rounded border px-3 py-1"
@@ -97,8 +112,11 @@ export function QuizWorkshopView({ bookId }: { bookId: string }) {
             <QuizVerdictCard
               key={item.id}
               item={item}
+              followupBusy={followupBusy}
+              followupFeedback={followupFeedback}
               onFollowup={(message) => void followup(message)}
-              onSync={() => void sync()}
+              onCancelFollowup={abortFollowup}
+              onSync={(objectIds) => void sync(objectIds)}
               onSaveNote={() => void save()}
             />
           ) : (
@@ -109,7 +127,7 @@ export function QuizWorkshopView({ bookId }: { bookId: string }) {
               thought={thought}
               feedback={feedback}
               onSubmit={(stance, answer) => void grade(stance, answer)}
-              onCancel={() => controller?.abort()}
+              onCancel={abortGrade}
             />
           )}
         </>

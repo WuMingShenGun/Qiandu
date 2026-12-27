@@ -4,7 +4,10 @@ import { describe, expect, it, vi } from 'vitest';
 import type { NoteRecord } from '@qiandu/shared';
 import { arePdfPageCanvasPropsEqual, PdfPageCanvas } from './PdfPageCanvas.tsx';
 import type { PDFDocumentProxy } from './pdfjs-runtime.ts';
-import { findHitNoteHighlight } from './usePdfPageCanvasController.ts';
+import {
+  detectTextContentCropOverflow,
+  findHitNoteHighlight,
+} from './usePdfPageCanvasController.ts';
 
 type PageProps = ComponentProps<typeof PdfPageCanvas>;
 const timestamp = '2026-12-26T12:00:00.000Z';
@@ -187,4 +190,57 @@ it('selects the first matching highlight up to and including three pixels beyond
   expect(hit(43.01, 25)).toBeUndefined();
   expect(hit(20, 16.99)).toBeUndefined();
   expect(hit(20, 33.01)).toBeUndefined();
+});
+
+it('detects runtime text-content crop overflow while ignoring top/bottom header and footer bands', () => {
+  const viewport = { width: 1000, height: 1000 };
+  const margins = { top: 0.1, right: 0.15, bottom: 0.1, left: 0.15 };
+
+  // Wide header inside top 12% noise band -> ignored
+  expect(
+    detectTextContentCropOverflow(
+      [
+        {
+          str: 'Running Header',
+          transform: [1, 0, 0, 1, 20, 960],
+          width: 950,
+          height: 12,
+        },
+      ],
+      viewport,
+      margins,
+    ),
+  ).toBe(false);
+
+  // Body text inside margins -> no overflow
+  expect(
+    detectTextContentCropOverflow(
+      [
+        {
+          str: 'Normal line',
+          transform: [1, 0, 0, 1, 180, 500],
+          width: 620,
+          height: 14,
+        },
+      ],
+      viewport,
+      margins,
+    ),
+  ).toBe(false);
+
+  // Wide table cell outside right margin by > 1% -> overflow detected
+  expect(
+    detectTextContentCropOverflow(
+      [
+        {
+          str: 'Wide Table Col',
+          transform: [1, 0, 0, 1, 200, 500],
+          width: 700,
+          height: 14,
+        },
+      ],
+      viewport,
+      margins,
+    ),
+  ).toBe(true);
 });

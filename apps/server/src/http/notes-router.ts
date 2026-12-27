@@ -276,15 +276,58 @@ export function createNotesRouter(deps: NotesRouterDeps) {
             res.end();
           }
         } catch (err) {
-          if (!res.headersSent) throw err;
-          emit({
-            type: 'error',
-            code:
-              err instanceof ModelServiceError ? err.code : 'UPSTREAM_ERROR',
-            category: 'upstream',
-            message: 'Visual query interrupted.',
-            retryable: true,
-          });
+          if (res.destroyed || res.writableEnded) return true;
+          const canceled =
+            scope.signal.aborted ||
+            (err instanceof ModelServiceError && err.statusCode === 499) ||
+            (err instanceof Error && err.name === 'AbortError');
+          const writeCanceled = () => {
+            if (!res.headersSent) {
+              res.writeHead(200, {
+                'content-type': 'text/event-stream; charset=utf-8',
+                'cache-control': 'no-store',
+                'x-content-type-options': 'nosniff',
+              });
+            }
+            const json = JSON.stringify({
+              type: 'canceled',
+              reason: 'canceled',
+            });
+            res.write(
+              'event: canceled\ndata: ' +
+                (respond.redactSse?.(json) ?? json) +
+                '\n\n',
+            );
+          };
+          if (!res.headersSent) {
+            if (canceled) {
+              writeCanceled();
+              res.end();
+              return true;
+            }
+            throw err;
+          }
+          if (canceled) {
+            writeCanceled();
+          } else {
+            emit({
+              type: 'error',
+              code:
+                err instanceof ModelServiceError ? err.code : 'UPSTREAM_ERROR',
+              category:
+                err instanceof ModelServiceError ? err.category : 'upstream',
+              message:
+                err instanceof ModelServiceError
+                  ? err.message
+                  : 'Visual query interrupted.',
+              retryable:
+                err instanceof ModelServiceError ? err.retryable : false,
+              ...(err instanceof ModelServiceError &&
+              err.canSwitchModel !== undefined
+                ? { canSwitchModel: err.canSwitchModel }
+                : {}),
+            });
+          }
           res.end();
         } finally {
           scope.cleanup();

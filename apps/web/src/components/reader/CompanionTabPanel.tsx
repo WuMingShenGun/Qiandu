@@ -7,7 +7,11 @@ import {
   ListChecks,
   SkipForward,
 } from 'lucide-react';
-import type { CheckpointItemView, QuoteAnchor } from '@qiandu/shared';
+import type {
+  CheckpointItemView,
+  QuoteAnchor,
+  ReadingMode,
+} from '@qiandu/shared';
 import {
   AiUnavailableInlineCard,
   needsModelSetup,
@@ -68,12 +72,18 @@ export function CompanionTabPanel({
   post,
   onJump,
   onClose,
+  readingMode,
+  isOffline,
+  isLastContentChapter,
 }: {
   learning: ReturnType<typeof useCompanionLearning>;
   controller: ChapterCheckpoints;
   post: PostController;
   onJump: (anchor: QuoteAnchor, firstLine?: boolean) => void;
   onClose: () => void;
+  readingMode?: ReadingMode;
+  isOffline?: boolean;
+  isLastContentChapter?: boolean;
 }) {
   const { loading, failure, reason } = controller;
   if (!learning.chapter) return <p>当前页面不在章节范围内。</p>;
@@ -114,6 +124,9 @@ export function CompanionTabPanel({
       post={post}
       onJump={onJump}
       onClose={onClose}
+      readingMode={readingMode}
+      isOffline={isOffline}
+      isLastContentChapter={isLastContentChapter}
     />
   );
 }
@@ -126,6 +139,9 @@ function Stages({
   post,
   onJump,
   onClose,
+  readingMode,
+  isOffline,
+  isLastContentChapter,
 }: Parameters<typeof CompanionTabPanel>[0] & {
   chapterId: string;
   quiet: React.ReactNode;
@@ -228,6 +244,10 @@ function Stages({
           allowPaste={learning.allowPaste}
           onJump={onJump}
           summaryOnly={effectiveSummaryOnly}
+          bookId={controller.bookId}
+          readingMode={readingMode}
+          isOffline={isOffline}
+          isLastContentChapter={isLastContentChapter}
         />
       ) : quiet ? null : selected ? (
         <CheckpointPanel

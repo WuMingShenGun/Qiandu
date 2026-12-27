@@ -60,12 +60,14 @@ async function stream<
   });
   let result: R | undefined;
   let failure: ApiClientError | undefined;
+  let canceled = false;
   await readSseStream<T>(
     response,
     (event) => {
       onEvent?.(event);
       if (event.type === 'verdict' || event.type === 'done')
         result = (event.type === 'verdict' ? event : event) as unknown as R;
+      if (event.type === 'canceled') canceled = true;
       if (event.type === 'error') {
         const detail = (event as { error: ApiErrorBody }).error.error;
         failure = new ApiClientError({
@@ -77,9 +79,11 @@ async function stream<
     (event) =>
       event.type === 'verdict' ||
       event.type === 'done' ||
+      event.type === 'canceled' ||
       event.type === 'error',
   );
   if (failure) throw failure;
+  if (canceled) throw new DOMException('Canceled', 'AbortError');
   if (!result) throw new TypeError('网络连接中断，请重试');
   return result;
 }

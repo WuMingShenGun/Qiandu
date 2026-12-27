@@ -16,6 +16,7 @@ import { reasoning } from './cognitive-checkpoint-router.ts';
 import { fields, validId } from './cognitive-session-input.ts';
 import { matchRoute } from './cognitive-session-router.ts';
 import { readJsonBody } from './json-body.ts';
+import { createRequestAbortScope } from './models-router.ts';
 
 function invalid(): never {
   return sessionError(400, 'Invalid synthesis request.');
@@ -100,12 +101,7 @@ async function gradeStream(
   input: GradeBookSynthesisRequest,
   respond: ApiResponseHelpers,
 ): Promise<true> {
-  const controller = new AbortController();
-  res.once('close', () => {
-    if (!res.writableEnded) {
-      controller.abort(new DOMException('Client disconnected.', 'AbortError'));
-    }
-  });
+  const scope = createRequestAbortScope(res);
   const startStream = () => {
     if (res.headersSent) return;
     res.writeHead(200, {
@@ -126,28 +122,28 @@ async function gradeStream(
   };
   try {
     const synthesis = await service.grade(bookId, synthesisId, input, {
-      signal: controller.signal,
+      signal: scope.signal,
       onEvent: (event) => {
-        if (!controller.signal.aborted && !res.destroyed) writeEvent(event);
+        if (!scope.signal.aborted && !res.destroyed) writeEvent(event);
       },
     });
-    if (controller.signal.aborted) {
-      throw (
-        controller.signal.reason ?? new DOMException('Canceled.', 'AbortError')
-      );
+    if (scope.signal.aborted) {
+      throw scope.signal.reason ?? new DOMException('Canceled.', 'AbortError');
     }
     writeEvent({ type: 'done', synthesis });
     if (!res.destroyed) res.end();
   } catch (error) {
     if (res.destroyed) return true;
     const canceled =
-      controller.signal.aborted ||
+      scope.signal.aborted ||
       (error instanceof ModelServiceError && error.statusCode === 499) ||
       (error instanceof Error && error.name === 'AbortError');
     if (!res.headersSent && !canceled) throw error;
     if (canceled) writeEvent({ type: 'canceled', reason: 'canceled' });
     else writeEvent({ type: 'error', error: streamErrorBody(error) });
     if (!res.destroyed) res.end();
+  } finally {
+    scope.cleanup();
   }
   return true;
 }

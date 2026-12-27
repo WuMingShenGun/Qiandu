@@ -18,6 +18,7 @@ import {
   type DeleteNoteResponse,
   type ApiErrorBody,
   API_ROUTES,
+  createManualClock,
   croppedViewportPointToOriginalNormalized,
   originalNormalizedRectToCroppedStagePx,
   ZERO_PAGE_MARGINS,
@@ -97,6 +98,7 @@ async function setup(real = false) {
   const root = mkdtempSync(join(tmpdir(), 'qiandu-region-'));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   const password = randomUUID();
+  const clock = createManualClock('2026-12-20T12:00:00.000Z');
   const rasterize = vi.fn(async () => ({
     pngBytes: png,
     width: 1,
@@ -110,6 +112,7 @@ async function setup(real = false) {
     webDistDir: root,
     authMode: 'password',
     ownerPassword: password,
+    clock,
     regionRasterizer: real ? undefined : rasterize,
     noteAiDebounceMs: 60000,
   });
@@ -148,7 +151,7 @@ async function setup(real = false) {
       pages: [{ width: 144, height: 216, lines: [{ text: 'Region', y: 100 }] }],
     }),
   );
-  return { request, root, server, url, rasterize };
+  return { request, root, server, url, rasterize, clock };
 }
 
 it('round trips the same selection through odd page cropping and the full viewport', () => {
@@ -318,7 +321,8 @@ it('creates, updates, shares, deletes and restores crops, then purges the book d
   const { undoToken } = (await (
     await request(lastUrl, undefined, 'DELETE')
   ).json()) as DeleteNoteResponse;
-  await vi.waitFor(() => expect(existsSync(file)).toBe(false));
+  // Crop PNG MUST survive inside the 5-second undo window.
+  expect(existsSync(file)).toBe(true);
   expect((await request(lastUrl + '/undo-delete', { undoToken })).status).toBe(
     200,
   );
@@ -327,6 +331,42 @@ it('creates, updates, shares, deletes and restores crops, then purges the book d
   expect((await request(note.cropImageUrl)).status).toBe(404);
   server.getBookService()!.purgeTrashBook('book');
   expect(existsSync(join(root, 'derived/crops/book'))).toBe(false);
+});
+
+it('permanently deletes an expired soft-deleted region note and its crop PNG on undo-delete', async () => {
+  const { request, root, server, clock } = await setup();
+  const created = await request(notesUrl, {
+    type: 'margin',
+    body: '图表备注',
+    anchor,
+    clientRequestId: 'expire-me',
+  });
+  expect(created.status).toBe(201);
+  const { note } = (await created.json()) as CreateNotesResponse;
+  const relPath = 'derived/crops/book/' + note.cropImageUrl!.split('/').pop();
+  const file = join(root, relPath);
+  expect(existsSync(file)).toBe(true);
+
+  const { undoToken } = (await (
+    await request('/v1/notes/' + note.id, undefined, 'DELETE')
+  ).json()) as DeleteNoteResponse;
+  // Still inside 5s undo window: crop PNG remains on disk.
+  expect(existsSync(file)).toBe(true);
+
+  // Advance past the 5s undo window and attempt undo-delete.
+  clock.advanceBy(6_000);
+  const expired = await request(`/v1/notes/${note.id}/undo-delete`, {
+    undoToken,
+  });
+  expect(expired.status).toBe(409);
+
+  // Note row MUST be permanently deleted and unreferenced crop PNG removed.
+  const row = server
+    .getDatabase()!
+    .db.prepare('SELECT id FROM notes WHERE id = ?')
+    .get(note.id);
+  expect(row).toBeUndefined();
+  expect(existsSync(file)).toBe(false);
 });
 
 it('gates outbound content and text-only models, then streams the image and page context through the vision fallback', async () => {

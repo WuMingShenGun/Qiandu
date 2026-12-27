@@ -68,6 +68,7 @@ describe('D83 Quiz Workshop HTTP & SSE integration', () => {
   let receivedPrompts: string[];
   let nextStubMode:
     'generate' | 'generate_invalid' | 'grade_ok' | 'followup_ok';
+  let onBeforeStubRespond: (() => void) | null = null;
 
   async function listenStub() {
     receivedPrompts = [];
@@ -80,6 +81,11 @@ describe('D83 Quiz Workshop HTTP & SSE integration', () => {
       };
       const prompt = parsed.messages?.map((m) => m.content).join('\n') ?? '';
       receivedPrompts.push(prompt);
+      if (onBeforeStubRespond) {
+        const hook = onBeforeStubRespond;
+        onBeforeStubRespond = null;
+        hook();
+      }
 
       const sendSse = (chunks: { reasoning?: string; content?: string }[]) => {
         res.writeHead(200, {
@@ -651,5 +657,60 @@ describe('D83 Quiz Workshop HTTP & SSE integration', () => {
     expect(list.sessions[0]!.status).toBe('failed');
     expect(list.sessions[0]!.errorMessage).toBeTruthy();
     expect(list.sessions[0]!.errorMessage).not.toContain('stub-secret-key');
+  });
+
+  it('refuses to persist quiz grade when the book is soft-deleted while model call is in flight', async () => {
+    nextStubMode = 'generate';
+    const createRes = await fetch(`${baseUrl}/v1/books/${BOOK_ID}/quizzes`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        scopeKind: 'read_chapters',
+        lenses: ['fallacy_trap'],
+        itemCount: 1,
+        providerId: 'prov-quiz',
+        model: 'quiz-stub-model',
+      } satisfies CreateQuizSessionRequest),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as QuizSessionDetailResponse;
+    const itemId = created.items[0]!.id;
+
+    nextStubMode = 'grade_ok';
+    onBeforeStubRespond = () => {
+      db.prepare('UPDATE books SET deleted_at = ? WHERE id = ?').run(
+        NOW_ISO,
+        BOOK_ID,
+      );
+    };
+
+    const gradeRes = await fetch(
+      `${baseUrl}/v1/books/${BOOK_ID}/quizzes/${created.session.id}/items/${itemId}/grade`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          requestId: 'req-grade-after-delete',
+          userStance: 'flawed',
+          answerText: '试图在删书后落库',
+          providerId: 'prov-quiz',
+          model: 'quiz-stub-model',
+        }),
+      },
+    );
+    const contentType = gradeRes.headers.get('content-type') ?? '';
+    if (contentType.includes('text/event-stream')) {
+      const events = parseSseEvents<QuizGradeStreamEvent>(
+        await gradeRes.text(),
+      );
+      expect(events.some((e) => e.type === 'error')).toBe(true);
+      expect(events.some((e) => e.type === 'verdict')).toBe(false);
+    } else {
+      expect(gradeRes.status).toBe(404);
+    }
+    const row = db
+      .prepare('SELECT answered_at FROM quiz_items WHERE id = ?')
+      .get(itemId) as { answered_at: string | null };
+    expect(row.answered_at).toBeNull();
   });
 });

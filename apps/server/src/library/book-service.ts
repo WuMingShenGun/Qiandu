@@ -494,6 +494,7 @@ export function createBookService(options: BookServiceOptions) {
       { table: 'note_embeddings', column: 'book_id', optional: true },
       { table: 'chat_threads', column: 'book_id', optional: true },
       { table: 'book_syntheses', column: 'book_id', optional: true },
+      { table: 'graph_corrections', column: 'book_id', optional: true },
       { table: 'quiz_sessions', column: 'book_id', optional: true },
       { table: 'quiz_items', column: 'book_id', optional: true },
       { table: 'book_chunks_fts', column: 'book_id', optional: true },
@@ -521,6 +522,11 @@ export function createBookService(options: BookServiceOptions) {
       'derived',
       bookId,
     ).absolutePath;
+    const cropsZoneDir = dataDir.resolveRelative(
+      'derived',
+      'crops',
+      bookId,
+    ).absolutePath;
 
     if (existsSync(bookZoneDir)) {
       throw new Error(
@@ -530,6 +536,11 @@ export function createBookService(options: BookServiceOptions) {
     if (existsSync(derivedZoneDir)) {
       throw new Error(
         `Zero-residue assertion failed: directory still exists at derived/${bookId}.`,
+      );
+    }
+    if (existsSync(cropsZoneDir)) {
+      throw new Error(
+        `Zero-residue assertion failed: directory still exists at derived/crops/${bookId}.`,
       );
     }
   }

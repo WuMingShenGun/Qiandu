@@ -230,4 +230,42 @@ describe('BookSynthesisPanel', () => {
     expect(completeHtml).toContain('一键存入收获清单与全书笔记');
     expect(completeHtml).toContain('降低外在负荷并保留间隔提取');
   });
+
+  it('disables revealing blind-box answers until the reader enters a bridge attempt', () => {
+    const html = renderToStaticMarkup(
+      createElement(BookSynthesisView, {
+        scopes: SCOPES,
+        activeSynthesis: {
+          ...SAMPLE_SYNTHESIS,
+          bridgeAttemptText: null,
+          bridgeFeedbackMd: null,
+          bridgePass: null,
+        },
+        step: 'bridge',
+        loading: false,
+        busy: false,
+        error: null,
+        isOffline: false,
+        bridgeAttempt: '',
+        tensionAnswers: {},
+        revealBlindBoxes: false,
+        streamingFeedback: '',
+        streamingThought: '',
+        statusMessage: null,
+        noteTitle: '',
+        noteBody: '',
+        onOpenScope: NOOP,
+        onCloseActive: NOOP,
+        onGoStep: NOOP,
+        onChangeBridgeAttempt: NOOP,
+        onChangeTensionAnswer: NOOP,
+        onToggleReveal: NOOP,
+        onSubmitGrade: NOOP,
+        onChangeNoteTitle: NOOP,
+        onChangeNoteBody: NOOP,
+        onComplete: NOOP,
+      }),
+    );
+    expect(html).toMatch(/disabled=""[^>]*>.*揭晓原书转折参照/s);
+  });
 });

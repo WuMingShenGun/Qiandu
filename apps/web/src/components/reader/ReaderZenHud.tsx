@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Crop,
+  FlaskConical,
   Scan,
   Eye,
   Info,
@@ -192,6 +193,17 @@ export function ReaderZenHud({
               </button>
             )}
             <DialogueButton offline={isOffline} />
+            {readingMode === 'cognitive' && (
+              <a
+                href={`#/books/${encodeURIComponent(bookId)}/quiz`}
+                aria-label="深度测验工坊"
+                title="深度测验工坊"
+                className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[var(--qiandu-muted)] transition hover:bg-[var(--qiandu-wash)] hover:text-[var(--qiandu-ink)]"
+              >
+                <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="hidden lg:inline">深度测验工坊</span>
+              </a>
+            )}
             <a
               href={buildBookHashUrl(bookId)}
               aria-label="书籍详情"
