@@ -116,6 +116,36 @@ describe('PdfPageCanvas', () => {
     expect(html).toContain('First chapter');
     expect(html).toContain('进入本章读后回顾');
   });
+
+  it('wraps stage in cropped viewport when crop is enabled on non-exempted pages and shows exemption badge on wide pages', () => {
+    const cropMargins = {
+      schemaVer: 1 as const,
+      odd: { top: 0.1, right: 0.05, bottom: 0.1, left: 0.15 },
+      even: { top: 0.1, right: 0.15, bottom: 0.1, left: 0.05 },
+      exemptedPages: [1, 8],
+      sampledPageCount: 20,
+      computedAt: timestamp,
+    };
+
+    // Page 8 is exempted -> full viewport + subtle exemption badge
+    const exemptedHtml = renderPage({
+      physicalPage: 8,
+      cropEnabled: true,
+      cropMargins,
+    });
+    expect(exemptedHtml).not.toContain('data-crop-viewport="true"');
+    expect(exemptedHtml).toContain('本页宽幅已自动保留全页');
+
+    // Page 7 is non-exempted odd page -> cropped viewport wrapper
+    const croppedHtml = renderPage({
+      physicalPage: 7,
+      cropEnabled: true,
+      cropMargins,
+    });
+    expect(croppedHtml).toContain('data-crop-viewport="true"');
+    expect(croppedHtml).toContain('qiandu-pdf-stage');
+    expect(croppedHtml).not.toContain('本页宽幅已自动保留全页');
+  });
 });
 
 it('memoizes by document, callback and note identity even when the note list is rebuilt', () => {

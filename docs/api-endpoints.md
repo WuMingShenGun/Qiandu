@@ -408,6 +408,10 @@ POST /v1/books/:bookId/chapters/reclassify
   Request  optional-empty
   Success  200 ReclassifyChaptersResponse
   Errors   400 VALIDATION_ERROR, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 499 TASK_FAILED
+POST /v1/books/:bookId/crop-margins/recompute
+  Request  optional-empty
+  Success  200 RecomputeBookCropMarginsResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
 GET /v1/jobs/:jobId
   Request  none
   Success  200 JobResponse

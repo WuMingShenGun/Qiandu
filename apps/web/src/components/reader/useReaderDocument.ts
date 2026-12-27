@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   BookChapterSummary,
+  BookCropMargins,
   BookPageLayer,
   CapabilitiesResponse,
   ReadingMode,
@@ -26,6 +27,8 @@ interface ReaderBookMeta {
   readonly title: string;
   readonly readingMode: ReadingMode;
   readonly pageCount: number;
+  readonly pageOffset?: number | null;
+  readonly cropMargins?: BookCropMargins | null;
   readonly allowOutboundContent: boolean;
 }
 
@@ -316,8 +319,16 @@ export function useReaderDocument({
     onRetryOnline?.();
   }, [onRetryOnline]);
 
+  const patchBookMeta = useCallback(
+    (patch: Partial<Pick<ReaderBookMeta, 'pageOffset' | 'cropMargins'>>) => {
+      setBookMeta((prev) => (prev ? { ...prev, ...patch } : prev));
+    },
+    [],
+  );
+
   return {
     bookMeta,
+    patchBookMeta,
     pagesMeta: nativePagesMeta ?? EMPTY_PAGES,
     missingText,
     pageLayerByPhysical: nativeLayerByPhysical,

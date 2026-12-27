@@ -1075,4 +1075,125 @@ describe('PDF library upload, SHA-256 dedup, read-only storage, per-book capabil
     });
     expect(refPatch.status).toBe(400);
   });
+
+  it('persists validated pageOffset on PATCH /v1/books/:id and recomputes crop margins via POST', async () => {
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: makeTempDir('qiandu-lib-crop-'),
+      webDistDir: makeTempDir('qiandu-lib-crop-web-'),
+      authMode: 'none',
+    });
+    runningServers.push(server);
+    const { url } = await server.start();
+    const upload = (await (
+      await fetch(`${url}${LIBRARY_API_ROUTES.booksUpload}`, {
+        method: 'POST',
+        body: makePdfFormData({
+          bytes: buildValidPdfFixture({
+            pages: [
+              { lines: [{ text: 'Cover page title', y: 700 }] },
+              {
+                lines: [
+                  { text: 'Body paragraph on page two.', y: 650 },
+                  { text: 'Second body line on page two.', y: 620 },
+                ],
+              },
+              {
+                lines: [
+                  { text: 'Body paragraph on page three.', y: 650 },
+                  { text: 'Second body line on page three.', y: 620 },
+                ],
+              },
+            ],
+          }),
+          filename: 'offset-and-crop.pdf',
+          readingMode: 'cognitive',
+        }),
+      })
+    ).json()) as UploadBookResponse;
+
+    expect(upload.book.pageOffset).toBeNull();
+    // Wait for initial parse job to reach terminal state
+    for (let i = 0; i < 60; i += 1) {
+      const jobRes = await fetch(`${url}/v1/jobs/${upload.job!.id}`);
+      const jobPayload = (await jobRes.json()) as {
+        readonly job: { readonly status: string };
+      };
+      if (
+        jobPayload.job.status === 'succeeded' ||
+        jobPayload.job.status === 'failed'
+      ) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    const patchRes = await fetch(`${url}${buildBookRoute(upload.book.id)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pageOffset: 16 }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patched = (await patchRes.json()) as {
+      readonly book: { readonly pageOffset: number | null };
+    };
+    expect(patched.book.pageOffset).toBe(16);
+
+    const detailRes = await fetch(`${url}${buildBookRoute(upload.book.id)}`);
+    expect(detailRes.status).toBe(200);
+    const detail = (await detailRes.json()) as BookDetailResponse;
+    expect(detail.book.pageOffset).toBe(16);
+    expect(detail.book.cropMargins?.schemaVer).toBe(1);
+    expect(detail.book.cropMargins?.exemptedPages).toContain(1);
+
+    for (const badOffset of [-501, 5001, 1.5, '16', true]) {
+      const badRes = await fetch(`${url}${buildBookRoute(upload.book.id)}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ pageOffset: badOffset }),
+      });
+      expect(badRes.status).toBe(400);
+    }
+
+    const clearRes = await fetch(`${url}${buildBookRoute(upload.book.id)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pageOffset: null }),
+    });
+    expect(clearRes.status).toBe(200);
+    const cleared = (await clearRes.json()) as {
+      readonly book: { readonly pageOffset: number | null };
+    };
+    expect(cleared.book.pageOffset).toBeNull();
+
+    const recomputeRes = await fetch(
+      `${url}${buildBookRoute(upload.book.id)}/crop-margins/recompute`,
+      { method: 'POST' },
+    );
+    expect(recomputeRes.status).toBe(200);
+    const recomputed = (await recomputeRes.json()) as {
+      readonly bookId: string;
+      readonly cropMargins: {
+        readonly schemaVer: number;
+        readonly exemptedPages: readonly number[];
+        readonly odd: {
+          readonly top: number;
+          readonly right: number;
+          readonly bottom: number;
+          readonly left: number;
+        };
+      };
+    };
+    expect(recomputed.bookId).toBe(upload.book.id);
+    expect(recomputed.cropMargins.schemaVer).toBe(1);
+    expect(recomputed.cropMargins.exemptedPages).toContain(1);
+    expect(recomputed.cropMargins.odd.top).toBeGreaterThanOrEqual(0);
+    expect(recomputed.cropMargins.odd.top).toBeLessThanOrEqual(0.35);
+
+    const afterRecompute = (await (
+      await fetch(`${url}${buildBookRoute(upload.book.id)}`)
+    ).json()) as BookDetailResponse;
+    expect(afterRecompute.book.cropMargins).toEqual(recomputed.cropMargins);
+  });
 });

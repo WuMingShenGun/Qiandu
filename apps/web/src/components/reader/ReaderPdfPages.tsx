@@ -2,6 +2,7 @@ import { memo, useMemo, useEffect, useState } from 'react';
 import { prepClient } from '../../lib/prep-client.ts';
 import type {
   BookChapterSummary,
+  BookCropMargins,
   FeatureCapability,
   NoteRecord,
   ReadingMode,
@@ -37,6 +38,8 @@ export const ReaderPdfPages = memo(function ReaderPdfPages({
   bookId,
   readingMode,
   postReading,
+  cropMargins,
+  cropEnabled,
 }: Pick<
   ReturnType<typeof useReaderDocument>,
   | 'chapters'
@@ -63,6 +66,8 @@ export const ReaderPdfPages = memo(function ReaderPdfPages({
   readingMode: ReadingMode;
   onOpenReflectiveDialogue?: (context: ReflectiveDialogueContext) => void;
   postReading?: { bookId: string; open: (chapterId: string) => void };
+  cropMargins?: BookCropMargins | null;
+  cropEnabled?: boolean;
 }) {
   const [prepared, setPrepared] = useState<ReadonlySet<string>>(new Set());
   const prepBookId = postReading?.bookId;
@@ -184,6 +189,8 @@ export const ReaderPdfPages = memo(function ReaderPdfPages({
               onMeasuredAspectRatio={handleMeasuredAspectRatio}
               onSelectNote={handleSelectNoteFromPage}
               onOpenChapterThought={handleCreateChapterThought}
+              cropMargins={cropMargins}
+              cropEnabled={cropEnabled}
             />
           );
         })}

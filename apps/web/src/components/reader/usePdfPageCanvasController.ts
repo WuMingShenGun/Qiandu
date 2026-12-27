@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { NoteRecord } from '@qiandu/shared';
+import {
+  hasNonZeroMargins,
+  resolveEffectivePageMargins,
+  type NoteRecord,
+} from '@qiandu/shared';
 import type { PdfPageCanvasProps } from './PdfPageCanvas.tsx';
 import {
   computePdfStageMetrics,
@@ -68,7 +72,26 @@ export function usePdfPageCanvasController(props: PdfPageCanvasProps) {
     readonly error: string | null;
   } | null>(null);
 
-  const targetWidth = Math.max(240, Math.round(basePageWidth * (zoom / 100)));
+  const activeMargins = resolveEffectivePageMargins(
+    props.cropMargins ?? null,
+    Boolean(props.cropEnabled),
+    physicalPage,
+  );
+  const isCropped = hasNonZeroMargins(activeMargins);
+  const isCropExempted =
+    Boolean(props.cropEnabled) &&
+    Boolean(props.cropMargins) &&
+    physicalPage !== 1 &&
+    props.cropMargins!.exemptedPages.includes(physicalPage);
+  const visibleW = Math.max(0.3, 1 - activeMargins.left - activeMargins.right);
+  const visibleH = Math.max(0.3, 1 - activeMargins.top - activeMargins.bottom);
+  const clipTargetWidth = Math.max(
+    240,
+    Math.round(basePageWidth * (zoom / 100)),
+  );
+  const targetWidth = isCropped
+    ? Math.max(240, Math.round(clipTargetWidth / visibleW))
+    : clipTargetWidth;
   const renderKey = `${physicalPage}:${targetWidth}`;
 
   const metrics = computePdfStageMetrics({
@@ -81,6 +104,16 @@ export function usePdfPageCanvasController(props: PdfPageCanvasProps) {
         ? measuredSize
         : null,
   });
+  const clipWidth = isCropped ? clipTargetWidth : metrics.stageWidth;
+  const clipHeight = isCropped
+    ? Math.max(1, Math.round(metrics.stageHeight * visibleH))
+    : metrics.stageHeight;
+  const cropOffsetLeft = isCropped
+    ? Math.round(activeMargins.left * metrics.stageWidth)
+    : 0;
+  const cropOffsetTop = isCropped
+    ? Math.round(activeMargins.top * metrics.stageHeight)
+    : 0;
 
   const nativeText = props.nativeLayer?.canonicalText;
   const ocrText = props.ocrLayer?.canonicalText;
@@ -226,6 +259,12 @@ export function usePdfPageCanvasController(props: PdfPageCanvasProps) {
     canvasRef,
     textLayerRef,
     ...metrics,
+    isCropped,
+    isCropExempted,
+    clipWidth,
+    clipHeight,
+    cropOffsetLeft,
+    cropOffsetTop,
     relocatedNotes,
     marginTicks,
     handleMeasuredHighlights,

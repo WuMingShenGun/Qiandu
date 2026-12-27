@@ -1071,6 +1071,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         db: database.db,
         dataDir,
         clock,
+        pdfjsAssetsDir: options.pdfjsAssetsDir,
       });
 
       const retrievalDeps = {
@@ -1158,6 +1159,15 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         onParseFinished: async (ctx) => {
           try {
             indexFinishedBook(ctx.bookId);
+            if (bookService) {
+              try {
+                await bookService.recomputeBookCropMargins(ctx.bookId);
+              } catch (cropErr) {
+                logger.warn(
+                  `裁白边分析失败，阅读时可手动重试计算：${cropErr instanceof Error ? cropErr.message : String(cropErr)}`,
+                );
+              }
+            }
             if (cognitiveArchetypeService) {
               await cognitiveArchetypeService.inferBookArchetypeIfNeeded(
                 ctx.bookId,

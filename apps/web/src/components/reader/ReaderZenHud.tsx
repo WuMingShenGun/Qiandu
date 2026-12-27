@@ -3,6 +3,7 @@ import {
   BookMarked,
   ChevronLeft,
   ChevronRight,
+  Crop,
   Eye,
   Info,
   List,
@@ -13,7 +14,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { ReadingMode } from '@qiandu/shared';
+import { formatDualPageLabel, type ReadingMode } from '@qiandu/shared';
 import { buildBookHashUrl } from '../../lib/hash-route.ts';
 import {
   DEFAULT_READER_ZOOM,
@@ -25,12 +26,16 @@ import { useTheme } from '../../lib/theme.ts';
 import { DialogueButton } from '../dialogue/DialogueDrawerProvider.tsx';
 import { ThemeCycleButton } from '../ThemeCycleButton.tsx';
 import { sidebarToggleText } from './checkpoint-ui-state.ts';
+import { PageOffsetPopover } from './PageOffsetPopover.tsx';
 
 interface ReaderZenHudProps {
   readonly bookId: string;
   readonly bookTitle: string;
   readonly currentPhysicalPage: number;
   readonly currentPrintedPage: string;
+  readonly pageOffset?: number | null;
+  readonly cropEnabled?: boolean;
+  readonly cropBusy?: boolean;
   readonly totalPages: number;
   readonly zoom: number;
   readonly pinned: boolean;
@@ -44,8 +49,13 @@ interface ReaderZenHudProps {
   readonly onToggleSidebar: () => void;
   readonly onPrevPage: () => void;
   readonly onNextPage: () => void;
-  readonly onJumpByInput: (rawInput: string) => boolean;
+  readonly onJumpByInput: (
+    rawInput: string,
+    mode?: 'printed' | 'physical',
+  ) => boolean;
   readonly onChangeZoom: (nextZoom: number) => void;
+  readonly onToggleCrop?: () => void;
+  readonly onSavePageOffset?: (nextOffset: number | null) => Promise<boolean>;
 }
 
 export function ReaderZenHud({
@@ -53,6 +63,9 @@ export function ReaderZenHud({
   bookTitle,
   currentPhysicalPage,
   currentPrintedPage,
+  pageOffset = null,
+  cropEnabled = false,
+  cropBusy = false,
   totalPages,
   zoom,
   pinned,
@@ -68,26 +81,44 @@ export function ReaderZenHud({
   onNextPage,
   onJumpByInput,
   onChangeZoom,
+  onToggleCrop,
+  onSavePageOffset,
 }: ReaderZenHudProps) {
   const { resolvedTheme, darkPdfDim, toggleDarkPdfDim } = useTheme();
   const sidebarLabel = sidebarToggleText(readingMode, isOffline);
-  const [pageInput, setPageInput] = useState(currentPrintedPage);
+  const [jumpMode, setJumpMode] = useState<'printed' | 'physical'>('printed');
+  const dualPageLabel = formatDualPageLabel(
+    currentPhysicalPage,
+    currentPrintedPage,
+    pageOffset,
+  );
+  const activeBookPage =
+    pageOffset !== null && currentPhysicalPage - pageOffset >= 1
+      ? String(currentPhysicalPage - pageOffset)
+      : null;
+  const displayedInputDefault =
+    pageOffset !== null
+      ? jumpMode === 'physical'
+        ? String(currentPhysicalPage)
+        : (activeBookPage ?? String(currentPhysicalPage))
+      : currentPrintedPage;
+  const [pageInput, setPageInput] = useState(displayedInputDefault);
   const [jumpInvalid, setJumpInvalid] = useState(false);
   const composingRef = useRef(false);
 
   useEffect(() => {
     if (!composingRef.current) {
-      setPageInput(currentPrintedPage);
+      setPageInput(displayedInputDefault);
       setJumpInvalid(false);
     }
-  }, [currentPrintedPage]);
+  }, [displayedInputDefault]);
 
   const handleJumpSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (composingRef.current) {
       return;
     }
-    const ok = onJumpByInput(pageInput);
+    const ok = onJumpByInput(pageInput, jumpMode);
     if (ok) {
       setJumpInvalid(false);
     } else {
@@ -220,11 +251,31 @@ export function ReaderZenHud({
             <form
               onSubmit={handleJumpSubmit}
               className="flex items-center gap-1 px-1"
-              title={`印刷页 ${currentPrintedPage} · 物理页 ${currentPhysicalPage} / ${totalPages}`}
+              title={
+                pageOffset !== null
+                  ? `${dualPageLabel} · 物理页 ${currentPhysicalPage} / ${totalPages}（可输入 pdf:页码 直跳物理页）`
+                  : `印刷页 ${currentPrintedPage} · 物理页 ${currentPhysicalPage} / ${totalPages}`
+              }
             >
-              <span className="font-serif text-[11px] text-[var(--qiandu-muted)]">
-                p.
-              </span>
+              {pageOffset !== null ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setJumpMode((m) =>
+                      m === 'printed' ? 'physical' : 'printed',
+                    )
+                  }
+                  aria-label="切换印刷页或 PDF 物理页跳转模式"
+                  title="点击切换跳转口径（也可直接输入 pdf:页码）"
+                  className="rounded px-1 py-0.5 text-[10px] font-medium text-[var(--qiandu-accent)] transition hover:bg-[var(--qiandu-wash)]"
+                >
+                  {jumpMode === 'physical' ? 'PDF' : '印'}
+                </button>
+              ) : (
+                <span className="font-serif text-[11px] text-[var(--qiandu-muted)]">
+                  p.
+                </span>
+              )}
               <input
                 type="text"
                 inputMode="text"
@@ -244,9 +295,9 @@ export function ReaderZenHud({
                 onBlur={() => {
                   if (
                     pageInput.trim() === '' ||
-                    pageInput === currentPrintedPage
+                    pageInput === displayedInputDefault
                   ) {
-                    setPageInput(currentPrintedPage);
+                    setPageInput(displayedInputDefault);
                     setJumpInvalid(false);
                   }
                 }}
@@ -256,10 +307,27 @@ export function ReaderZenHud({
                     : 'border-transparent focus:border-[var(--qiandu-accent)]'
                 }`}
               />
-              <span className="hidden text-[11px] text-[var(--qiandu-muted)] tabular-nums sm:inline">
-                / {totalPages || '—'}
-              </span>
+              {pageOffset !== null ? (
+                <span
+                  data-dual-page-label="true"
+                  className="hidden max-w-[140px] truncate text-[11px] text-[var(--qiandu-muted)] tabular-nums sm:inline"
+                >
+                  {dualPageLabel}
+                </span>
+              ) : (
+                <span className="hidden text-[11px] text-[var(--qiandu-muted)] tabular-nums sm:inline">
+                  / {totalPages || '—'}
+                </span>
+              )}
             </form>
+
+            {!isOffline && onSavePageOffset && (
+              <PageOffsetPopover
+                currentPhysicalPage={currentPhysicalPage}
+                pageOffset={pageOffset}
+                onSavePageOffset={onSavePageOffset}
+              />
+            )}
 
             <button
               type="button"
@@ -307,6 +375,32 @@ export function ReaderZenHud({
           </div>
 
           <span className="h-4 w-px bg-[var(--qiandu-border)]" />
+
+          {/* Auto-crop PDF white margins toggle */}
+          {onToggleCrop && (
+            <button
+              type="button"
+              onClick={onToggleCrop}
+              disabled={cropBusy}
+              aria-pressed={cropEnabled}
+              aria-label="自动裁白边"
+              title={
+                cropEnabled
+                  ? '关闭自动裁白边'
+                  : '开启自动裁白边（奇偶页安全留白）'
+              }
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium whitespace-nowrap transition disabled:opacity-50 ${
+                cropEnabled
+                  ? 'bg-[var(--qiandu-tint)] text-[var(--qiandu-accent)]'
+                  : 'text-[var(--qiandu-muted)] hover:bg-[var(--qiandu-wash)] hover:text-[var(--qiandu-ink)]'
+              }`}
+            >
+              <Crop className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden md:inline">
+                {cropBusy ? '分析中…' : '裁白边'}
+              </span>
+            </button>
+          )}
 
           {/* Three-state theme toggle */}
           <ThemeCycleButton
