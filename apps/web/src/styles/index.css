@@ -718,3 +718,68 @@ body,
     background-color: transparent;
   }
 }
+
+.qiandu-mobile .qiandu-scroll-screen:has([data-mobile-bottom-tab-bar]) {
+  padding-bottom: calc(60px + env(safe-area-inset-bottom));
+}
+.qiandu-mobile nav[aria-label='主导航'] a:not([href='#/import']) {
+  display: none;
+}
+.qiandu-mobile nav[aria-label='主导航'] a span {
+  display: none;
+}
+.qiandu-mobile nav[aria-label='主导航'] a {
+  justify-content: center;
+}
+.qiandu-mobile :is(textarea, input, select) {
+  font-size: max(16px, var(--text-sm)) !important;
+}
+.qiandu-coarse :is(button, a[href], input[type='range']),
+.qiandu-mobile [data-mobile-reader-hud] :is(button, a, input) {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+/* A fractional opening translation can change the measured keyboard-locked rect. */
+[data-mobile-three-snap-drawer][data-keyboard-open][data-state='open'] {
+  transform: none;
+  transition: none;
+}
+[data-mobile-three-snap-drawer] :is(.overflow-y-auto, [data-dialogue-scroll]) {
+  overflow-anchor: none;
+}
+[data-mobile-three-snap-drawer] [data-reader-sidebar-header] {
+  padding: 0 16px 4px;
+  flex-shrink: 0;
+}
+[data-mobile-three-snap-drawer][data-keyboard-open]
+  [data-sidebar-font-size-controls] {
+  display: none;
+}
+[data-mobile-three-snap-drawer][data-keyboard-open]
+  [data-reader-sidebar-header] {
+  padding-inline: 6px;
+}
+[data-mobile-three-snap-drawer][data-keyboard-open] [data-sidebar-tab] {
+  padding-inline: 4px;
+}
+[data-mobile-three-snap-drawer] [data-dialogue-scroll] + div {
+  max-height: 60%;
+  overflow-y: auto;
+  padding: 8px;
+}
+[data-mobile-three-snap-drawer] textarea[aria-label='对话输入'] {
+  height: 48px;
+  min-height: 44px;
+  padding: 6px;
+}
+
+.qiandu-zen-hud[data-mobile-reader-hud] {
+  position: absolute;
+  inset: 0;
+  background: none;
+  backdrop-filter: none;
+}
+.qiandu-mobile [data-reflow-pane] [aria-label='查看原版 PDF 页'] {
+  bottom: calc(56px + env(safe-area-inset-bottom));
+}

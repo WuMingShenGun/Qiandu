@@ -1,3 +1,4 @@
+import { GraphOutlineAccordion } from './GraphOutlineAccordion.tsx';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
@@ -792,4 +793,35 @@ it('keeps a deactivated point recoverable without mislabelling its suppressed me
   );
   expect(details).toContain('已停用复习');
   expect(details).not.toContain('孤立知识点');
+});
+
+it('renders mobile chapter, coverage and knowledge details with correction controls', () => {
+  const graph = makeGraph({
+    chapters: [{ ...chapter, read: true }],
+    objects: [
+      { ...object, masteryColor: 'green', masteryScore: 94 },
+      { ...object, id: 'postponed', exempt: true },
+    ],
+    clusters: [{ ...cluster, childObjectIds: ['object', 'postponed'] }],
+  });
+  const html = renderToStaticMarkup(
+    createElement(GraphOutlineAccordion, {
+      graph,
+      selected: graph.objects[0]!,
+      onSelect: noop,
+      onCorrect: noop,
+      onMerge: noop,
+    }),
+  );
+  for (const label of [
+    '第一章',
+    '合成论点',
+    '覆盖率 50%',
+    '已掌握',
+    '豁免',
+    '合成知识点',
+    '节点纠错',
+    '原文出处',
+  ])
+    expect(html).toContain(label);
 });

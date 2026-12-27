@@ -217,6 +217,15 @@ for (const [width, height] of [
       await go('#/books/' + bookId);
       await press('知识图谱');
       await text('2 个论点 · 6 个知识点');
+      if (width === 720) {
+        await wait("!!one('[data-graph-outline]') && !one('.graph-canvas')");
+        await select('[data-graph-outline] summary[data-graph-node]');
+        await select('[data-graph-outline] button[data-graph-node]');
+        await wait(
+          "!!one('[data-graph-outline] .graph-details [aria-label=节点纠错]')",
+        );
+        await press('切换自由画布');
+      }
       await wait(
         '!!one(\'[data-graph-kind="root"]\') && !!one(\'[data-graph-kind="chapter"]\') && !!one(\'[data-graph-kind="cluster"]\') && all(\'[data-graph-kind="object"]\').length===0',
       );
@@ -373,6 +382,7 @@ for (const [width, height] of [
         `location.hash.startsWith('#/books/${bookId}/read?page=1') && one('article[data-physical-page="1"] .textLayer')?.textContent.includes('Active recall')`,
       );
       await go('#/books/' + bookId + '/graph');
+      if (width === 720) await press('切换自由画布');
       await press('全部展开');
       await press('适应画布');
       const pointSelector = '[data-graph-node="' + edgeSource + '"]';
@@ -451,6 +461,7 @@ for (const [width, height] of [
       await press('停用复习');
       await text('已停用复习');
       await browser.reload();
+      if (width === 720) await press('切换自由画布');
       await select('.graph-disabled summary');
       await select('.graph-disabled button');
       await select(menuSelector);
@@ -478,6 +489,7 @@ for (const [width, height] of [
       await text('2 个论点 · 5 个知识点');
       await browser.reload();
       await text('2 个论点 · 5 个知识点');
+      if (width === 720) await press('切换自由画布');
       assert(
         await evaluate(
           'return document.documentElement.scrollWidth<=innerWidth',

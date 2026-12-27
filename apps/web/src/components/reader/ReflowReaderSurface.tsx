@@ -1,3 +1,5 @@
+import { useResponsiveLayout } from '../../lib/use-responsive-layout.ts';
+import { useSentenceTaps } from './mobile/MobileActionDock.tsx';
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { projectReflowMarks } from './reflow-anchors.ts';
 import type {
@@ -29,6 +31,9 @@ export function ReflowReaderSurface({
   ocrLayers,
   ...options
 }: ReflowReaderProps) {
+  const { isMobileLayout, isCoarseTouch } = useResponsiveLayout();
+  const { onPointerUp, ...gestures } = useSentenceTaps();
+  const touch = isMobileLayout || isCoarseTouch;
   const root = useRef<HTMLElement>(null);
   const marks = useMemo(
     () =>
@@ -67,6 +72,7 @@ export function ReflowReaderSurface({
   }, [jump]);
   return (
     <article
+      {...(touch ? gestures : {})}
       ref={root}
       data-reflow-reader="true"
       className="mx-auto px-6 pt-20 pb-[60vh] font-serif break-words"
@@ -89,6 +95,7 @@ export function ReflowReaderSurface({
                   m.ownerPage === page.physicalPage &&
                   m.blockId === block.blockId,
               )}
+              onSentenceUp={touch ? onPointerUp : undefined}
               {...options}
             />
           ))}

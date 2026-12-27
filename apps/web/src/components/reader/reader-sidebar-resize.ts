@@ -28,7 +28,7 @@ export function clampDesktopWidth(width: number): number {
     : DEFAULT_DESKTOP_WIDTH;
 }
 
-export function clampDrawerHeight(height: number): number {
+function clampDrawerHeight(height: number): number {
   return Number.isFinite(height)
     ? clamp(height, MIN_DRAWER_HEIGHT_DVH, MAX_DRAWER_HEIGHT_DVH)
     : DEFAULT_DRAWER_HEIGHT_DVH;

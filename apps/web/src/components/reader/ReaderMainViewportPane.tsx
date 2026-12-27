@@ -1,3 +1,5 @@
+import { useResponsiveLayout } from '../../lib/use-responsive-layout.ts';
+import { MobileReaderHud } from './mobile/MobileReaderHud.tsx';
 import { useMemo } from 'react';
 import { ChapterQuestionsContext } from './ChapterQuestionsCallout.tsx';
 import { ReaderReflowPane, RenderModeToggle } from './ReaderReflowPane.tsx';
@@ -59,7 +61,10 @@ export function ReaderMainViewportPane({
     }),
     [bookMeta?.readingMode, offlineMode, readerDocument.notes],
   );
-  const hud = (
+  const { isMobileLayout } = useResponsiveLayout();
+  const hud = isMobileLayout ? (
+    <MobileReaderHud controller={controller} />
+  ) : (
     <ReaderZenHud
       bookId={bookId}
       bookTitle={bookMeta?.title ?? '阅读工作台'}
@@ -162,7 +167,7 @@ export function ReaderMainViewportPane({
             onRetryOnline={readerDocument.retryOnline}
           />
         ) : controller.reflow ? (
-          <ReaderReflowPane key={bookId} controller={controller} />
+          <ReaderReflowPane key={'reflow-' + bookId} controller={controller} />
         ) : (
           <ClusterTrackContext.Provider value={cluster.tracks}>
             <ChapterQuestionsContext.Provider value={chapterQuestionsValue}>

@@ -1,3 +1,5 @@
+import { useResponsiveLayout } from '../../lib/use-responsive-layout.ts';
+import { MobileActionDock } from './mobile/MobileActionDock.tsx';
 import {
   Check,
   Copy,
@@ -24,6 +26,7 @@ interface ReaderSelectionToolbarProps {
   readonly busy?: boolean;
   readonly onHighlight: () => void;
   readonly onAnnotate: () => void;
+  readonly onExtend?: () => void;
   readonly onCopy: () => void;
   readonly onConfirmRebind: () => void;
   readonly onCancelRebind: () => void;
@@ -43,9 +46,11 @@ export function ReaderSelectionToolbar({
   onHighlight,
   onAnnotate,
   onCopy,
+  onExtend,
   onConfirmRebind,
   onCancelRebind,
 }: ReaderSelectionToolbarProps) {
+  const { isMobileLayout, isCoarseTouch } = useResponsiveLayout();
   const { show } = useDialogueDrawer();
   if (!selection) {
     return null;
@@ -64,6 +69,28 @@ export function ReaderSelectionToolbar({
           ? '正在检查 AI 权限'
           : null;
 
+  const query = () => {
+    if (!first || reason) return;
+    show({
+      kind: 'selection_query',
+      bookId,
+      content,
+      physicalPage: first.physicalPage,
+    });
+    window.getSelection()?.removeAllRanges();
+  };
+  if ((isMobileLayout || isCoarseTouch) && !isRebinding && !isOffline)
+    return (
+      <MobileActionDock
+        busy={busy}
+        queryReason={reason}
+        onHighlight={onHighlight}
+        onAnnotate={onAnnotate}
+        onQuery={query}
+        onCopy={onCopy}
+        onExtend={onExtend}
+      />
+    );
   return (
     <div
       role="toolbar"
@@ -187,16 +214,7 @@ export function ReaderSelectionToolbar({
               type="button"
               disabled={busy || !!reason}
               data-toolbar-action="query"
-              onClick={() => {
-                if (!first || reason) return;
-                show({
-                  kind: 'selection_query',
-                  bookId,
-                  content,
-                  physicalPage: first.physicalPage,
-                });
-                window.getSelection()?.removeAllRanges();
-              }}
+              onClick={query}
               className="rounded-lg px-2 py-1.5 text-[var(--qiandu-accent)] hover:bg-[var(--qiandu-wash)] disabled:opacity-40"
             >
               查询
