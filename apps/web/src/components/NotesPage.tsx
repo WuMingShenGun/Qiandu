@@ -279,7 +279,7 @@ function NotesList({
     );
   };
   const sourcePage = (note: EnrichedNoteRecord) =>
-    note.anchor.kind === 'quote'
+    'physicalPage' in note.anchor
       ? note.anchor.physicalPage
       : (note.chapterStartPage ?? 1);
   return (

@@ -412,18 +412,6 @@ POST /v1/books/:bookId/crop-margins/recompute
   Request  optional-empty
   Success  200 RecomputeBookCropMarginsResponse
   Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
-POST /v1/books/:bookId/pages/:physicalPage/region-crop
-  Request  RegionCropRequest
-  Success  200 RegionCropResponse
-  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
-GET /v1/books/:bookId/crops/:cropFile
-  Request  none
-  Success  200 image/png
-  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 404 NOT_FOUND
-POST /v1/books/:bookId/region-visual-query
-  Request  RegionVisualQueryRequest
-  Success  200 sse:region-visual-query.v1
-  Errors   400 VALIDATION_ERROR, 403 FORBIDDEN, 404 NOT_FOUND, 422 VALIDATION_ERROR
 GET /v1/jobs/:jobId
   Request  none
   Success  200 JobResponse
@@ -655,6 +643,18 @@ POST /v1/books/:bookId/ocr
 ## [notes-router.ts](../apps/server/src/http/notes-router.ts)
 
 ~~~text
+POST /v1/books/:bookId/pages/:physicalPage/region-crop
+  Request  RegionCropRequest
+  Success  200 RegionCropResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
+GET /v1/books/:bookId/crops/:cropFile
+  Request  none
+  Success  200 image/png
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 404 NOT_FOUND
+POST /v1/books/:bookId/region-visual-query
+  Request  RegionVisualQueryRequest
+  Success  200 sse:GatewayStreamEvent
+  Errors   400 VALIDATION_ERROR, 403 FORBIDDEN, 404 NOT_FOUND, 422 VALIDATION_ERROR, 503 MODEL_UNAVAILABLE
 GET /v1/notes
   Request  none; query:anchorStatus,bookId,category,hasBody,noteKind,q
   Success  200 NotesListResponse

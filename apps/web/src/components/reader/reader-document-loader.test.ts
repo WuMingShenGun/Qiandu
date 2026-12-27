@@ -368,6 +368,8 @@ describe('reader-document-loader parallel open, cleanup, and HTTP error isolatio
                 contextBefore: '',
                 contextAfter: ' text',
               },
+              regionBox: null,
+              cropImageUrl: null,
               anchorStatus: 'anchored',
               createdAt: '2026-12-13T20:00:00.000Z',
               updatedAt: '2026-12-13T20:00:00.000Z',

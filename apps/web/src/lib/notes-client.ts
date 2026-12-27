@@ -1,4 +1,7 @@
 import {
+  NOTE_API_ROUTES,
+  type RegionVisualQueryRequest,
+  type GatewayStreamEvent,
   buildBookNotesRoute,
   buildNotesRoute,
   buildNoteReanchorRoute,
@@ -19,6 +22,7 @@ import {
   type UndoDeleteNoteResponse,
   type UpdateNoteRequest,
 } from '@qiandu/shared';
+import { readSseStream } from './sse-stream.ts';
 import { ApiClientError } from './auth-client.ts';
 import {
   capabilitiesClient as defaultCapabilitiesClient,
@@ -38,6 +42,12 @@ interface NotesClientOptions {
 }
 
 interface NotesClient {
+  queryRegionVisual(
+    bookId: string,
+    req: RegionVisualQueryRequest,
+    onText: (text: string) => void,
+    signal: AbortSignal,
+  ): Promise<void>;
   listNotes(
     query: NotesQueryParams,
     signal?: AbortSignal,
@@ -96,8 +106,13 @@ function toCachedReadOnlyNote(note: NoteRecord): CachedReadOnlyNote {
     type: note.type,
     bookId: note.bookId,
     physicalPage:
-      note.anchor.kind === 'quote' ? note.anchor.physicalPage : null,
-    printedPage: note.anchor.kind === 'quote' ? note.anchor.printedPage : null,
+      'physicalPage' in note.anchor ? note.anchor.physicalPage : null,
+    printedPage:
+      note.anchor.kind === 'region'
+        ? String(note.anchor.physicalPage)
+        : note.anchor.kind === 'quote'
+          ? note.anchor.printedPage
+          : null,
     quote: note.anchor.kind === 'quote' ? note.anchor.quote : '',
     body: note.body,
     category: note.category,
@@ -229,6 +244,34 @@ export function createNotesClient(
       return data;
     },
 
+    async queryRegionVisual(bookId, req, onText, signal) {
+      const response = await fetchImpl(
+        NOTE_API_ROUTES.queryRegionVisual.replace(
+          ':bookId',
+          encodeURIComponent(bookId),
+        ),
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            accept: 'text/event-stream',
+          },
+          credentials: 'same-origin',
+          body: JSON.stringify(req),
+          signal,
+        },
+      );
+      if (response.status === 401) capabilities.invalidate();
+      await readSseStream<GatewayStreamEvent>(
+        response,
+        (event) => {
+          if (event.type === 'text_delta') onText(event.text);
+          if (event.type === 'error')
+            throw new ApiClientError({ ...event, status: response.status });
+        },
+        (event) => event.type === 'done' || event.type === 'error',
+      );
+    },
     createNote(bookId, req, signal) {
       return requestJson<CreateNotesResponse>(buildBookNotesRoute(bookId), {
         method: 'POST',

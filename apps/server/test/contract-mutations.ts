@@ -13,6 +13,12 @@ const intro = '`SelectionQueryRequest` and `SendChatMessageRequest`';
 
 const replacements: Replacement[] = [
   [
+    'GET /v1/books/:bookId/crops/:cropFile',
+    'image/png',
+    'image/jpeg',
+    'GET /v1/books/:param/crops/:param success contract',
+  ],
+  [
     'GET /v1/acp/presets',
     '`presets[]` for `agy`',
     '`presets[]` for `agy`, `gemini-cli`',

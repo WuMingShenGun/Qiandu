@@ -165,14 +165,14 @@ export function buildMarginTrackTicks(
 }
 
 /**
- * Group quote-anchored notes by physicalPage for O(1) per-page lookup.
+ * Group quote and region notes by physicalPage for O(1) per-page lookup.
  */
 export function groupNotesByPhysicalPage(
   notes: readonly NoteRecord[],
 ): ReadonlyMap<number, readonly NoteRecord[]> {
   const grouped = new Map<number, NoteRecord[]>();
   for (const note of notes) {
-    if (note.anchor.kind !== 'quote') continue;
+    if (!('physicalPage' in note.anchor)) continue;
     const list = grouped.get(note.anchor.physicalPage);
     if (list) list.push(note);
     else grouped.set(note.anchor.physicalPage, [note]);
@@ -254,7 +254,7 @@ export function sortNotesByBookPosition(
   }
 
   const pageKey = (note: NoteRecord): number => {
-    if (note.anchor.kind === 'quote') return note.anchor.physicalPage;
+    if ('physicalPage' in note.anchor) return note.anchor.physicalPage;
     if (note.anchor.kind === 'chapter') {
       return chapterPageById.get(note.anchor.chapterId) ?? 999_999;
     }

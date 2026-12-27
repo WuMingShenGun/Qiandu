@@ -68,6 +68,8 @@ const sampleNote: NoteRecord = {
     contextBefore: '',
     contextAfter: '',
   },
+  regionBox: null,
+  cropImageUrl: null,
   anchorStatus: 'anchored',
   createdAt: '2026-12-25T00:00:00.000Z',
   updatedAt: '2026-12-25T00:00:00.000Z',

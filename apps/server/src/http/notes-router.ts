@@ -1,9 +1,13 @@
+import { matchRoute } from './cognitive-session-router.ts';
+import { createRequestAbortScope } from './models-router.ts';
+import { ModelServiceError } from '../models/errors.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   ANCHOR_STATUSES,
   NOTE_API_ROUTES,
   NOTE_CATEGORIES,
   type Clock,
+  type GatewayStreamEvent,
   type NotesQueryParams,
 } from '@qiandu/shared';
 import { invalid } from '../retrieval/service-config.ts';
@@ -167,7 +171,11 @@ export function createNotesRouter(deps: NotesRouterDeps) {
     searchParams: URLSearchParams,
     headOnly: boolean,
   ): Promise<boolean> {
-    if (!notesRouteOwned(pathname)) return false;
+    const crop = matchRoute(pathname, NOTE_API_ROUTES.cropRegionImage);
+    const image = matchRoute(pathname, NOTE_API_ROUTES.getCropImage);
+    const query = matchRoute(pathname, NOTE_API_ROUTES.queryRegionVisual);
+    const region = crop ?? image ?? query;
+    if (!region && !notesRouteOwned(pathname)) return false;
 
     const noteService = deps.getNoteService();
     if (noteService === null) {
@@ -202,6 +210,87 @@ export function createNotesRouter(deps: NotesRouterDeps) {
         return true;
       }
       if (searchParams.size) invalid('此笔记接口不支持查询参数。');
+      if (region) {
+        const regions = noteService.regions;
+        if (!regions) invalid('Region crops unavailable.');
+        const bookId = validateId(region[0]!, 'book ID');
+        if (image ? method !== 'GET' && method !== 'HEAD' : method !== 'POST') {
+          sendMethodNotAllowed(respond, res, method, pathname, headOnly);
+          return true;
+        }
+        if (image) {
+          const png = regions.read(bookId, image[1]!);
+          res.writeHead(200, {
+            'content-type': 'image/png',
+            'content-length': png.length,
+            'cache-control': 'private, no-store',
+            'x-content-type-options': 'nosniff',
+          });
+          res.end(headOnly ? undefined : png);
+          return true;
+        }
+        const body = await readJsonBody(req);
+        const scope = createRequestAbortScope(res);
+        const emit = (event: GatewayStreamEvent) => {
+          if (res.destroyed || res.writableEnded) return;
+          if (!res.headersSent)
+            res.writeHead(200, {
+              'content-type': 'text/event-stream; charset=utf-8',
+              'cache-control': 'no-store',
+              'x-content-type-options': 'nosniff',
+            });
+          const json = JSON.stringify(event);
+          res.write(
+            'event: ' +
+              event.type +
+              '\ndata: ' +
+              (respond.redactSse?.(json) ?? json) +
+              '\n\n',
+          );
+        };
+        try {
+          if (crop) {
+            if (!/^[1-9]\d*$/.test(crop[1]!)) invalid('Invalid physicalPage.');
+            const result = await regions.create(
+              bookId,
+              { physicalPage: Number(crop[1]), regionBox: body.regionBox },
+              scope.signal,
+            );
+            respond.sendJson(res, 200, result);
+          } else {
+            const result = await regions.query(
+              bookId,
+              body,
+              scope.signal,
+              (event) => {
+                if (event.type === 'text_delta') emit(event);
+              },
+            );
+            if (!res.headersSent && result.text)
+              emit({ type: 'text_delta', text: result.text });
+            emit({
+              type: 'done',
+              usage: result.usage,
+              execution: result.execution,
+            });
+            res.end();
+          }
+        } catch (err) {
+          if (!res.headersSent) throw err;
+          emit({
+            type: 'error',
+            code:
+              err instanceof ModelServiceError ? err.code : 'UPSTREAM_ERROR',
+            category: 'upstream',
+            message: 'Visual query interrupted.',
+            retryable: true,
+          });
+          res.end();
+        } finally {
+          scope.cleanup();
+        }
+        return true;
+      }
       // ── /v1/books/:bookId/notes ──────────────────────────────────────────
       const bookIdEncoded = isBookNotesRoute(pathname);
       if (bookIdEncoded !== null) {
@@ -228,7 +317,10 @@ export function createNotesRouter(deps: NotesRouterDeps) {
             const validatedItems = body.items.map((item) =>
               validateCreateNotePayload(bookId, item),
             );
-            const notes = noteService.createNotesBatch(bookId, validatedItems);
+            const notes = await noteService.createNotesBatch(
+              bookId,
+              validatedItems,
+            );
             respond.sendJson(res, 201, {
               notes,
               note: notes[0]!,
@@ -239,7 +331,7 @@ export function createNotesRouter(deps: NotesRouterDeps) {
 
           // Single
           const validated = validateCreateNotePayload(bookId, body);
-          const note = noteService.createNote(bookId, validated);
+          const note = await noteService.createNote(bookId, validated);
           respond.sendJson(res, 201, {
             notes: [note],
             note,
@@ -321,7 +413,7 @@ export function createNotesRouter(deps: NotesRouterDeps) {
           });
         }
 
-        const result = noteService.undoDeleteNote(noteId, rawBody.undoToken);
+        const result = await noteService.restoreNote(noteId, rawBody.undoToken);
         respond.sendJson(res, 200, result);
         return true;
       }

@@ -504,24 +504,6 @@ group('library-router.ts', [
     '200 RecomputeBookCropMarginsResponse',
     '400 404',
   ],
-  [
-    'POST /v1/books/:bookId/pages/:physicalPage/region-crop',
-    'RegionCropRequest',
-    '200 RegionCropResponse',
-    '400 404',
-  ],
-  [
-    'GET /v1/books/:bookId/crops/:cropFile',
-    'none',
-    '200 image/png',
-    '400 401 404',
-  ],
-  [
-    'POST /v1/books/:bookId/region-visual-query',
-    'RegionVisualQueryRequest',
-    '200 sse:region-visual-query.v1',
-    '400 403 404 422',
-  ],
   ['GET /v1/jobs/:jobId', 'none', '200 JobResponse', '404'],
   [
     'GET /v1/jobs/:jobId/events',
@@ -800,6 +782,24 @@ group('ocr-router.ts', [
   ],
 ]);
 group('notes-router.ts', [
+  [
+    'POST /v1/books/:bookId/pages/:physicalPage/region-crop',
+    'RegionCropRequest',
+    '200 RegionCropResponse',
+    '400 404',
+  ],
+  [
+    'GET /v1/books/:bookId/crops/:cropFile',
+    'none',
+    '200 image/png',
+    '400 401 404',
+  ],
+  [
+    'POST /v1/books/:bookId/region-visual-query',
+    'RegionVisualQueryRequest',
+    '200 sse:GatewayStreamEvent',
+    '400 403 404 422 503',
+  ],
   [
     'GET /v1/notes',
     'none; query:anchorStatus,bookId,category,hasBody,noteKind,q',

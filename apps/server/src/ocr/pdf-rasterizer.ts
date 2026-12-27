@@ -12,11 +12,25 @@ import {
 
 const DEFAULT_RASTERIZE_TIMEOUT_MS = 60_000;
 
+function stripQianduEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(env).filter(([key]) => !/^QIANDU_/i.test(key)),
+  );
+}
+
 const PNG_SIGNATURE = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
 
 interface RasterizePdfPageInput {
+  readonly crop?: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  };
   readonly pdfPath: string;
   readonly pageNumber: number;
   readonly dpi: number;
@@ -201,13 +215,25 @@ export async function rasterizePdfPage(
       }
 
       const args = [
-        '-png',
         '-r',
         String(dpi),
         '-f',
         String(pageNumber),
         '-l',
         String(pageNumber),
+        ...(input.crop
+          ? [
+              '-x',
+              String(input.crop.x),
+              '-y',
+              String(input.crop.y),
+              '-W',
+              String(input.crop.width),
+              '-H',
+              String(input.crop.height),
+            ]
+          : []),
+        '-png',
         '-singlefile',
         pdfPath,
         outPrefix,
@@ -219,9 +245,7 @@ export async function rasterizePdfPage(
       let stderr = '';
       const child = spawn(binaryPath, args, {
         detached: getDetachedSpawnOption(),
-        env: Object.fromEntries(
-          Object.entries(process.env).filter(([key]) => !/^QIANDU_/i.test(key)),
-        ),
+        env: stripQianduEnv(),
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       childProcess = child;

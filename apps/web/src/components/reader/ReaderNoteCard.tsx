@@ -263,11 +263,13 @@ export function ReaderNoteCard({
             </button>
           ) : (
             <span className="rounded bg-[var(--qiandu-wash)] px-1.5 py-0.5 font-medium text-[var(--qiandu-ink)]">
-              {isInsight
-                ? (chapterTitle ?? '全书体悟')
-                : chapterTitle
-                  ? `本章想法 · ${chapterTitle}`
-                  : '本章想法'}
+              {note.anchor.kind === 'region'
+                ? '附图批注'
+                : isInsight
+                  ? (chapterTitle ?? '全书体悟')
+                  : chapterTitle
+                    ? `本章想法 · ${chapterTitle}`
+                    : '本章想法'}
             </span>
           )}
 

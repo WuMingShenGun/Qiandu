@@ -1,3 +1,4 @@
+import { usePdfRegionTool } from './usePdfRegionTool.ts';
 import { ReaderCanvasContent } from './ReaderCanvasContent.tsx';
 import { BackJumpPill } from './BackJumpPill.tsx';
 import { useBackJumpOrigin } from './useBackJumpOrigin.ts';
@@ -197,6 +198,10 @@ export function ReaderWorkbench({
     failedTargetId,
   } = annotations;
 
+  const { regionTool, toggleRegion } = usePdfRegionTool(
+    !offlineMode && !rebindingNoteId && !!pdfDocument,
+    annotations.createRegionNote,
+  );
   const closeSidebar = useCallback(() => {
     if (pendingDeleteNote !== null || rebindingNoteId !== null) {
       return;
@@ -286,6 +291,8 @@ export function ReaderWorkbench({
       onJumpByInput={handleJumpByInput}
       onChangeZoom={changeZoom}
       onToggleCrop={toggleCrop}
+      selecting={!!regionTool}
+      onToggleRegion={toggleRegion}
       onSavePageOffset={offlineMode ? undefined : savePageOffset}
     />
   );
@@ -339,6 +346,7 @@ export function ReaderWorkbench({
             activeChapter={activeChapter}
             onOpenReflectiveDialogue={onOpenReflectiveDialogue}
             cropEnabled={cropEnabled}
+            regionTool={regionTool}
           />
         </div>
         {inspection.origin && (

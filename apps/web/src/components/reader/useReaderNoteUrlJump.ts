@@ -132,6 +132,11 @@ export function useReaderNoteUrlJump(options: {
       return;
     }
     const anchor = note?.anchor;
+    if (anchor?.kind === 'region') {
+      jump(anchor.physicalPage, false);
+      if (note) select(note.id);
+      return;
+    }
     if (anchor && anchor.kind !== 'quote') {
       const chapter =
         anchor.kind === 'chapter'

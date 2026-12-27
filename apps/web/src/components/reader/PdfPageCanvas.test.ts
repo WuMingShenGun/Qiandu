@@ -41,6 +41,8 @@ const note: NoteRecord = {
     contextBefore: '',
     contextAfter: ' world',
   },
+  regionBox: null,
+  cropImageUrl: null,
   anchorStatus: 'anchored',
   createdAt: timestamp,
   updatedAt: timestamp,

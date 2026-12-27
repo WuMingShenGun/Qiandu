@@ -65,7 +65,7 @@ export interface ApiErrorBody {
     retryAfterSeconds?: number;
     lockedUntil?: string;
     canSwitchModel?: boolean;
-    reason?: CapabilityReasonCode;
+    reason?: CapabilityReasonCode | 'vision_required';
   };
 }
 

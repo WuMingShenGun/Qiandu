@@ -5,7 +5,7 @@ import type {
 } from '@qiandu/shared';
 
 interface ModelServiceErrorOptions {
-  readonly reason?: CapabilityReasonCode;
+  readonly reason?: CapabilityReasonCode | 'vision_required';
   readonly statusCode: number;
   readonly code: ApiErrorCode;
   readonly category: ErrorCategory;
@@ -19,7 +19,7 @@ interface ModelServiceErrorOptions {
 
 export class ModelServiceError extends Error {
   readonly upstreamCode?: string;
-  readonly reason?: CapabilityReasonCode;
+  readonly reason?: CapabilityReasonCode | 'vision_required';
   readonly statusCode: number;
   readonly code: ApiErrorCode;
   readonly category: ErrorCategory;

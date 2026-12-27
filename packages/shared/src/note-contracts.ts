@@ -54,6 +54,24 @@ export interface NormalizedRegionBox {
   readonly h: number;
 }
 
+export interface RegionCropRequest {
+  readonly regionBox: NormalizedRegionBox;
+}
+
+export interface RegionCropResponse {
+  readonly cropId: string;
+  readonly cropImagePath: string;
+  readonly cropImageUrl: string;
+  readonly widthPx: number;
+  readonly heightPx: number;
+}
+
+export interface RegionVisualQueryRequest extends RegionCropRequest {
+  readonly physicalPage: number;
+  readonly cropImagePath?: string;
+  readonly prompt?: string;
+}
+
 export interface RegionAnchor {
   readonly kind: 'region';
   readonly physicalPage: number;
@@ -80,8 +98,8 @@ export interface NoteRecord {
   readonly categorySource?: NoteCategorySource | null;
   readonly aiDraft?: NoteAiDraftRecord | null;
   readonly anchor: NoteAnchor;
-  readonly regionBox?: NormalizedRegionBox | null;
-  readonly cropImageUrl?: string | null;
+  readonly regionBox: NormalizedRegionBox | null;
+  readonly cropImageUrl: string | null;
   readonly anchorStatus: AnchorStatus;
   readonly relocationStage?: RelocationStage;
   readonly createdAt: string;

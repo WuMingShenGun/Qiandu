@@ -1,3 +1,8 @@
+import {
+  cropUrl,
+  validateRegionCropInput,
+  type RegionCropService,
+} from './region-crop-service.ts';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
@@ -183,62 +188,17 @@ function validateMarginAnchorPayload(
     return { kind: 'chapter', chapterId: chapterId.trim() };
   }
   if (kind === 'region') {
-    const physicalPage = raw['physicalPage'];
-    const box = raw['regionBox'];
+    const { physicalPage, regionBox } = validateRegionCropInput(
+      raw,
+      Number.MAX_SAFE_INTEGER,
+    );
+    const chapterId = raw.chapterId;
     if (
-      typeof physicalPage !== 'number' ||
-      !Number.isInteger(physicalPage) ||
-      physicalPage < 1
-    ) {
-      throw validationError(
-        'Field "anchor.physicalPage" must be an integer >= 1.',
-      );
-    }
-    if (!isPlainRecord(box))
-      throw validationError('Field "anchor.regionBox" must be an object.');
-    const { x, y, w, h } = box;
-    if (
-      [x, y, w, h].some(
-        (value) => typeof value !== 'number' || !Number.isFinite(value),
-      ) ||
-      (x as number) < 0 ||
-      (x as number) >= 1 ||
-      (y as number) < 0 ||
-      (y as number) >= 1 ||
-      (w as number) < 0.01 ||
-      (w as number) > 1 ||
-      (h as number) < 0.01 ||
-      (h as number) > 1 ||
-      (x as number) + (w as number) > 1.0001 ||
-      (y as number) + (h as number) > 1.0001
-    ) {
-      throw validationError(
-        'Field "anchor.regionBox" is outside the original page bounds.',
-      );
-    }
-    const chapterId = raw['chapterId'];
-    if (
-      chapterId !== undefined &&
-      chapterId !== null &&
-      typeof chapterId !== 'string'
-    ) {
-      throw validationError(
-        'Field "anchor.chapterId" must be a string or null.',
-      );
-    }
-    return {
-      kind: 'region',
-      physicalPage,
-      regionBox: {
-        x: x as number,
-        y: y as number,
-        w: w as number,
-        h: h as number,
-      },
-      ...(chapterId !== undefined
-        ? { chapterId: chapterId as string | null }
-        : {}),
-    };
+      chapterId != null &&
+      (typeof chapterId !== 'string' || !chapterId.trim())
+    )
+      throw validationError('Invalid chapterId.');
+    return { kind: 'region', physicalPage, regionBox, chapterId };
   }
   throw validationError(
     'Field "anchor.kind" for margin notes must be "quote", "chapter", or "region".',
@@ -281,7 +241,9 @@ export function validateCreateNotePayload(
   const cropImagePath = raw['cropImagePath'];
   if (
     clientRequestId !== undefined &&
-    (typeof clientRequestId !== 'string' || clientRequestId.length > 128)
+    (typeof clientRequestId !== 'string' ||
+      !clientRequestId.trim() ||
+      clientRequestId.length > 128)
   ) {
     throw validationError(
       'Field "clientRequestId" must be a string of at most 128 characters.',
@@ -289,7 +251,9 @@ export function validateCreateNotePayload(
   }
   if (
     cropImagePath !== undefined &&
-    (typeof cropImagePath !== 'string' || cropImagePath.length > 1024)
+    (anchor.kind !== 'region' ||
+      typeof cropImagePath !== 'string' ||
+      cropImagePath.length > 1024)
   ) {
     throw validationError(
       'Field "cropImagePath" must be a valid relative path.',
@@ -345,6 +309,7 @@ function constantTimeTokenMatch(
 }
 
 interface NoteServiceDeps {
+  readonly regions?: RegionCropService;
   readonly db: DatabaseSync;
   readonly clock: Clock;
   readonly background?: NoteBackgroundAiService;
@@ -409,15 +374,15 @@ function rowToNoteRecord(
   } else if (row.anchor_kind === 'chapter' && row.chapter_id !== null) {
     anchor = { kind: 'chapter', chapterId: row.chapter_id };
   } else if (row.anchor_kind === 'region' && row.physical_page !== null) {
-    const regionBox = row.region_box_json
-      ? JSON.parse(row.region_box_json)
-      : null;
+    const regionBox: RegionAnchor['regionBox'] = JSON.parse(
+      row.region_box_json!,
+    );
     anchor = {
       kind: 'region',
       physicalPage: row.physical_page,
       regionBox,
       ...(row.chapter_id ? { chapterId: row.chapter_id } : {}),
-    } as RegionAnchor;
+    };
   } else {
     // Degrade cleanly if book_chapters was re-parsed and ON DELETE SET NULL cleared chapter_id
     anchor = { kind: 'book' };
@@ -445,12 +410,9 @@ function rowToNoteRecord(
         }
       : null,
     anchor,
-    regionBox: row.region_box_json ? JSON.parse(row.region_box_json) : null,
+    regionBox: anchor.kind === 'region' ? anchor.regionBox : null,
     cropImageUrl: row.crop_image_path
-      ? '/v1/books/' +
-        encodeURIComponent(row.book_id) +
-        '/crops/' +
-        encodeURIComponent(row.crop_image_path.split('/').at(-1) ?? '')
+      ? cropUrl(row.book_id, row.crop_image_path.split('/').at(-1)!)
       : null,
     anchorStatus: row.anchor_status,
     createdAt: row.created_at,
@@ -475,13 +437,31 @@ function getPageCanonicalText(
   return canonicalizeAnchorText(row.canonical_text);
 }
 
+// Text anchors stay synchronous for existing service callers. Crops require async Poppler I/O.
+type TextNoteRequest = CreateNoteRequest & {
+  anchor: QuoteAnchor | ChapterAnchor;
+};
 export interface NoteService {
-  createNote(bookId: string, req: CreateNoteRequest): NoteRecord;
+  readonly regions?: RegionCropService;
+  createNote(bookId: string, req: TextNoteRequest): NoteRecord;
+  createNote(
+    bookId: string,
+    req: CreateNoteRequest,
+  ): NoteRecord | Promise<NoteRecord>;
+  restoreNote(
+    noteId: string,
+    undoToken: string,
+  ): Promise<UndoDeleteNoteResponse>;
+
   saveInsightInTx(bookId: string, body: string, anchor: NoteAnchor): NoteRecord;
   createNotesBatch(
     bookId: string,
-    items: readonly CreateNoteRequest[],
+    items: readonly TextNoteRequest[],
   ): NoteRecord[];
+  createNotesBatch(
+    bookId: string,
+    items: readonly CreateNoteRequest[],
+  ): NoteRecord[] | Promise<NoteRecord[]>;
   listBookNotes(bookId: string): BookNotesListResponse;
   listNotes(query: NotesQueryParams): NotesListResponse;
   getNote(noteId: string): NoteRecord;
@@ -497,6 +477,7 @@ export function createNoteService({
   db,
   clock,
   background,
+  regions,
 }: NoteServiceDeps): NoteService {
   installNoteIndex(db);
   function requireNote(noteId: string): NoteRow {
@@ -645,50 +626,33 @@ export function createNoteService({
         nowIso,
         nowIso,
       );
+    } else if (anchor.kind === 'region') {
+      if (anchor.chapterId)
+        requireChapterBelongsToBook(anchor.chapterId, bookId);
+      if (!req.cropImagePath || !regions)
+        throw validationError('Missing region crop.');
+      // Earlier batch entries may have lost their last reference while another page rendered.
+      regions.requireFile(bookId, req.cropImagePath.split('/').at(-1)!);
+      db.prepare(
+        `INSERT INTO notes (id, book_id, type, body, category, category_source,
+           anchor_kind, physical_page, chapter_id, region_box_json, crop_image_path,
+           anchor_status, created_at, updated_at)
+       VALUES (?,?,'margin',?,?,?,'region',?,?,?,?,'anchored',?,?)`,
+      ).run(
+        id,
+        bookId,
+        body,
+        category,
+        category ? 'manual' : null,
+        anchor.physicalPage,
+        anchor.chapterId ?? null,
+        JSON.stringify(anchor.regionBox),
+        req.cropImagePath,
+        nowIso,
+        nowIso,
+      );
     } else {
-      if (anchor.kind === 'region') {
-        const page = db
-          .prepare(
-            'SELECT 1 FROM book_pages WHERE book_id=? AND physical_page=?',
-          )
-          .get(bookId, anchor.physicalPage);
-        if (!page)
-          throw new NoteServiceError({
-            statusCode: 422,
-            code: 'VALIDATION_ERROR',
-            message: 'Region page does not belong to this book.',
-            category: 'network',
-          });
-        const cropPath =
-          'cropImagePath' in req ? (req.cropImagePath ?? null) : null;
-        db.prepare(
-          'INSERT INTO notes (id,book_id,type,body,category,category_source,anchor_kind,physical_page,chapter_id,region_box_json,crop_image_path,client_request_id,anchor_status,created_at,updated_at) VALUES (?,?,' +
-            "'margin'" +
-            ',?,?,?,' +
-            "'region'" +
-            ',?,?,?,?,?,' +
-            "'anchored'" +
-            ',?,?)',
-        ).run(
-          id,
-          bookId,
-          body,
-          category,
-          category ? 'manual' : null,
-          anchor.physicalPage,
-          anchor.chapterId ?? null,
-          JSON.stringify(anchor.regionBox),
-          cropPath,
-          'clientRequestId' in req ? (req.clientRequestId ?? null) : null,
-          nowIso,
-          nowIso,
-        );
-        return db
-          .prepare('SELECT * FROM notes WHERE id=?')
-          .get(id) as unknown as NoteRow;
-      }
-      const chapterAnchor = anchor as ChapterAnchor;
-      requireChapterBelongsToBook(chapterAnchor.chapterId, bookId);
+      requireChapterBelongsToBook(anchor.chapterId, bookId);
 
       db.prepare(
         `INSERT INTO notes (
@@ -702,12 +666,17 @@ export function createNoteService({
         body,
         category,
         category ? 'manual' : null,
-        chapterAnchor.chapterId,
+        anchor.chapterId,
         nowIso,
         nowIso,
       );
     }
 
+    if (req.clientRequestId)
+      db.prepare('UPDATE notes SET client_request_id=? WHERE id=?').run(
+        req.clientRequestId,
+        id,
+      );
     return db
       .prepare(`SELECT * FROM notes WHERE id = ?`)
       .get(id) as unknown as NoteRow;
@@ -832,8 +801,181 @@ export function createNoteService({
     return { relocatedCount, needsReanchorCount };
   }
 
+  function matchesRequest(row: NoteRow, req: CreateNoteRequest) {
+    const { anchor } = req;
+    if (
+      row.anchor_kind !== anchor.kind ||
+      row.body !== (req.body?.trim() ?? '')
+    )
+      return false;
+    if (row.category_source !== 'ai' && row.category !== (req.category ?? null))
+      return false;
+    if (anchor.kind === 'quote')
+      return (
+        row.physical_page === anchor.physicalPage &&
+        row.layer_type === anchor.layerType &&
+        row.quote === anchor.quote &&
+        row.start_offset === anchor.startOffset
+      );
+    if (row.chapter_id !== (anchor.chapterId ?? null)) return false;
+    return (
+      anchor.kind === 'chapter' || row.crop_image_path === req.cropImagePath
+    );
+  }
+
+  function persist(bookId: string, items: readonly CreateNoteRequest[]) {
+    const inserted = new Set<string>();
+    const notes = withImmediateTransaction(db, () => {
+      requireBookExists(bookId);
+      return items.map((req) => {
+        if (req.clientRequestId) {
+          const existing = db
+            .prepare('SELECT * FROM notes WHERE client_request_id=?')
+            .get(req.clientRequestId) as unknown as NoteRow | undefined;
+          if (existing) {
+            if (
+              existing.book_id !== bookId ||
+              existing.deleted_at ||
+              !matchesRequest(existing, req)
+            )
+              throw validationError('Conflicting clientRequestId.');
+            return rowToNoteRecord(existing);
+          }
+        }
+        const id = 'note_' + randomBytes(8).toString('hex');
+        inserted.add(id);
+        return rowToNoteRecord(
+          insertNote(id, bookId, req, clock.toIsoString()),
+        );
+      });
+    });
+    for (const note of notes)
+      if (note.body && inserted.delete(note.id))
+        background?.schedule(note.id, bookId);
+    return notes;
+  }
+
+  async function withCrops(bookId: string, items: CreateNoteRequest[]) {
+    if (!regions) throw validationError('Region crops unavailable.');
+    const prepared: CreateNoteRequest[] = [];
+    try {
+      for (const item of items) {
+        if (item.anchor.kind !== 'region') {
+          prepared.push(item);
+          continue;
+        }
+        if (item.anchor.chapterId)
+          requireChapterBelongsToBook(item.anchor.chapterId, bookId);
+        const crop = await regions.create(bookId, {
+          ...item.anchor,
+          cropImagePath: item.cropImagePath,
+        });
+        prepared.push({ ...item, cropImagePath: crop.cropImagePath });
+      }
+      return persist(bookId, prepared);
+    } catch (error) {
+      for (const item of prepared)
+        if (item.cropImagePath)
+          regions.removeUnused(bookId, item.cropImagePath);
+      throw error;
+    }
+  }
+  function createNotesBatch(
+    bookId: string,
+    items: readonly TextNoteRequest[],
+  ): NoteRecord[];
+  function createNotesBatch(
+    bookId: string,
+    items: readonly CreateNoteRequest[],
+  ): NoteRecord[] | Promise<NoteRecord[]>;
+  function createNotesBatch(
+    bookId: string,
+    items: readonly CreateNoteRequest[],
+  ): NoteRecord[] | Promise<NoteRecord[]> {
+    if (!Array.isArray(items) || !items.length)
+      throw validationError('Field "items" must be a non-empty array.');
+    const validated = items.map((item) =>
+      validateCreateNotePayload(bookId, item),
+    );
+    return validated.some((item) => item.anchor.kind === 'region')
+      ? withCrops(bookId, validated)
+      : persist(bookId, validated);
+  }
+  function createNote(bookId: string, req: TextNoteRequest): NoteRecord;
+  function createNote(
+    bookId: string,
+    req: CreateNoteRequest,
+  ): NoteRecord | Promise<NoteRecord>;
+  function createNote(
+    bookId: string,
+    req: CreateNoteRequest,
+  ): NoteRecord | Promise<NoteRecord> {
+    const notes = createNotesBatch(bookId, [req]);
+    return notes instanceof Promise
+      ? notes.then((items) => items[0]!)
+      : notes[0]!;
+  }
+  function verifyUndo(noteId: string, undoToken: string) {
+    const row = db
+      .prepare(
+        `SELECT n.*
+             FROM notes n
+             INNER JOIN books b ON b.id = n.book_id
+             WHERE n.id = ? AND n.deleted_at IS NOT NULL AND b.deleted_at IS NULL`,
+      )
+      .get(noteId) as unknown as NoteRow | undefined;
+
+    if (!row) {
+      throw new NoteServiceError({
+        statusCode: 404,
+        code: 'NOT_FOUND',
+        message: `Deleted note not found: ${noteId}`,
+        category: 'network',
+      });
+    }
+
+    const nowMs = clock.now().getTime();
+    const expiresMs = row.undo_expires_at
+      ? new Date(row.undo_expires_at).getTime()
+      : 0;
+
+    if (nowMs > expiresMs) {
+      throw new NoteServiceError({
+        statusCode: 409,
+        code: 'SUBMISSION_CONFLICT',
+        message:
+          'The 5-second undo window has expired. The note has been permanently deleted.',
+        category: 'network',
+      });
+    }
+
+    if (!constantTimeTokenMatch(row.undo_token, undoToken)) {
+      throw new NoteServiceError({
+        statusCode: 403,
+        code: 'FORBIDDEN',
+        message: 'Invalid undo token.',
+        category: 'auth',
+      });
+    }
+
+    return row;
+  }
+  function undoDeleteNote(noteId: string, undoToken: string) {
+    return withImmediateTransaction(db, () => {
+      verifyUndo(noteId, undoToken);
+      const nowIso = clock.toIsoString();
+      db.prepare(
+        `UPDATE notes SET deleted_at=NULL,undo_token=NULL,undo_expires_at=NULL,updated_at=? WHERE id=?`,
+      ).run(nowIso, noteId);
+      relocateSingleQuoteRow(requireNote(noteId));
+      return { note: rowToNoteRecord(requireNote(noteId)) };
+    });
+  }
+
   return {
     saveInsightInTx(bookId, body, anchor) {
+      if (anchor.kind === 'region')
+        throw validationError('Region anchors require a margin note.');
       const text = body.trim();
       if (!text) throw validationError('体悟卡正文不能为空。');
       requireBookExists(bookId);
@@ -877,38 +1019,9 @@ export function createNoteService({
         .get(id) as unknown as NoteRow;
       return rowToNoteRecord(row);
     },
-    createNote(bookId, req) {
-      const validated = validateCreateNotePayload(bookId, req);
-      const id = `note_${randomBytes(8).toString('hex')}`;
-      const nowIso = clock.toIsoString();
-      const row = withImmediateTransaction(db, () => {
-        requireBookExists(bookId);
-        return insertNote(id, bookId, validated, nowIso);
-      });
-      if (row.body) background?.schedule(id, bookId);
-      return rowToNoteRecord(row);
-    },
-
-    createNotesBatch(bookId, items) {
-      if (!Array.isArray(items) || items.length === 0) {
-        throw validationError('Field "items" must be a non-empty array.');
-      }
-      const validatedItems = items.map((item) =>
-        validateCreateNotePayload(bookId, item),
-      );
-      const nowIso = clock.toIsoString();
-      const notes = withImmediateTransaction(db, () => {
-        requireBookExists(bookId);
-        return validatedItems.map((validated) => {
-          const id = `note_${randomBytes(8).toString('hex')}`;
-          const row = insertNote(id, bookId, validated, nowIso);
-          return rowToNoteRecord(row);
-        });
-      });
-      for (const note of notes)
-        if (note.body) background?.schedule(note.id, bookId);
-      return notes;
-    },
+    regions,
+    createNote,
+    createNotesBatch,
 
     listNotes(query) {
       return withImmediateTransaction(db, () => {
@@ -960,7 +1073,7 @@ export function createNoteService({
           c.start_physical_page AS chapterStartPage, library.title AS bookTitle
           FROM (${NOTE_SELECT} ${visible} ${anchorStatus ? 'AND n.anchor_status=?' : ''}) item
           JOIN books library ON library.id=item.book_id
-          LEFT JOIN book_chapters c ON c.book_id=item.book_id AND c.id=CASE WHEN item.anchor_kind='quote' THEN
+          LEFT JOIN book_chapters c ON c.book_id=item.book_id AND c.id=CASE WHEN item.anchor_kind='quote' OR (item.anchor_kind='region' AND item.chapter_id IS NULL) THEN
             (SELECT ch.id FROM book_chapters ch WHERE ch.book_id=item.book_id AND item.physical_page BETWEEN ch.start_physical_page AND ch.end_physical_page
               ORDER BY ch.level DESC, ch.chapter_index DESC LIMIT 1) ELSE item.chapter_id END
           ORDER BY library.title, item.book_id, c.chapter_index NULLS LAST,
@@ -1113,8 +1226,8 @@ export function createNoteService({
     },
 
     deleteNote(noteId) {
-      const result = withImmediateTransaction(db, () => {
-        requireNote(noteId);
+      const { row, result } = withImmediateTransaction(db, () => {
+        const row = requireNote(noteId);
         const nowIso = clock.toIsoString();
         const undoToken = randomBytes(16).toString('hex');
         const undoExpiresAt = new Date(
@@ -1128,79 +1241,37 @@ export function createNoteService({
         ).run(nowIso, undoToken, undoExpiresAt, nowIso, noteId);
 
         db.prepare('DELETE FROM note_ai_drafts WHERE note_id=?').run(noteId);
-        return { deletedNoteId: noteId, undoToken, undoExpiresAt };
+        return {
+          row,
+          result: { deletedNoteId: noteId, undoToken, undoExpiresAt },
+        };
       });
       background?.cancel(noteId);
+      if (row.anchor_kind === 'region' && row.crop_image_path && regions) {
+        const path = row.crop_image_path;
+        queueMicrotask(() => {
+          if (db.isOpen) regions.removeUnused(row.book_id, path);
+        });
+      }
       return result;
     },
 
-    undoDeleteNote(noteId, undoToken) {
-      return withImmediateTransaction(db, () => {
-        const row = db
-          .prepare(
-            `SELECT n.*
-             FROM notes n
-             INNER JOIN books b ON b.id = n.book_id
-             WHERE n.id = ? AND n.deleted_at IS NOT NULL AND b.deleted_at IS NULL`,
-          )
-          .get(noteId) as unknown as NoteRow | undefined;
-
-        if (!row) {
-          throw new NoteServiceError({
-            statusCode: 404,
-            code: 'NOT_FOUND',
-            message: `Deleted note not found: ${noteId}`,
-            category: 'network',
-          });
-        }
-
-        const nowMs = clock.now().getTime();
-        const expiresMs = row.undo_expires_at
-          ? new Date(row.undo_expires_at).getTime()
-          : 0;
-
-        if (nowMs > expiresMs) {
-          db.prepare(`DELETE FROM notes WHERE id = ?`).run(noteId);
-          throw new NoteServiceError({
-            statusCode: 409,
-            code: 'SUBMISSION_CONFLICT',
-            message:
-              'The 5-second undo window has expired. The note has been permanently deleted.',
-            category: 'network',
-          });
-        }
-
-        if (!constantTimeTokenMatch(row.undo_token, undoToken)) {
-          throw new NoteServiceError({
-            statusCode: 403,
-            code: 'FORBIDDEN',
-            message: 'Invalid undo token.',
-            category: 'auth',
-          });
-        }
-
-        const nowIso = clock.toIsoString();
-        db.prepare(
-          `UPDATE notes
-           SET deleted_at = NULL, undo_token = NULL, undo_expires_at = NULL, updated_at = ?
-           WHERE id = ?`,
-        ).run(nowIso, noteId);
-
-        // Run mandatory relocation on the restored note
-        const restoredRow = db
-          .prepare(`SELECT * FROM notes WHERE id = ?`)
-          .get(noteId) as unknown as NoteRow;
-        relocateSingleQuoteRow(restoredRow);
-
-        return {
-          note: rowToNoteRecord(
-            db
-              .prepare(`SELECT * FROM notes WHERE id = ?`)
-              .get(noteId) as unknown as NoteRow,
-          ),
-        };
+    async restoreNote(noteId, undoToken) {
+      const row = verifyUndo(noteId, undoToken);
+      if (row.anchor_kind !== 'region' || !regions)
+        return undoDeleteNote(noteId, undoToken);
+      const crop = await regions.create(row.book_id, {
+        ...rowToNoteRecord(row).anchor,
+        cropImagePath: row.crop_image_path ?? undefined,
       });
+      try {
+        return undoDeleteNote(noteId, undoToken);
+      } catch (error) {
+        regions.removeUnused(row.book_id, crop.cropImagePath);
+        throw error;
+      }
     },
+    undoDeleteNote,
 
     relocateBookNotes(bookId, layerType) {
       withImmediateTransaction(db, () => {
