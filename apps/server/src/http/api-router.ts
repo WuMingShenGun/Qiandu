@@ -19,6 +19,8 @@ import type {
 } from '../auth/auth-service.ts';
 import type { CapabilitiesService } from '../capabilities/capabilities-service.ts';
 import { handleSettingsRequest } from './settings-router.ts';
+import { handleHostUpdateRequest } from './host-update-router.ts';
+import type { HostUpdateStore } from '../system/host-update-store.ts';
 import type { ParseJobQueue } from '../jobs/parse-job-queue.ts';
 import type { PrepOrchestrator } from '../cognitive/prep-orchestrator.ts';
 import { handlePrepRequest } from './cognitive-prep-router.ts';
@@ -87,6 +89,7 @@ interface ApiRouterDeps {
   readonly getSseHub?: () => SseHub | null;
   readonly getOcrConfigService?: () => OcrConfigService | null;
   readonly getNoteService?: () => NoteService | null;
+  readonly getHostUpdateStore?: () => HostUpdateStore | null;
   readonly maxUploadBytes?: number;
   readonly getReflectiveEntryService?: () => ReflectiveEntryService | null;
   readonly getChatService?: () => ChatService | null;
@@ -552,6 +555,22 @@ export function createApiRouter(deps: ApiRouterDeps) {
         () => sendMethodNotAllowed(res, method, pathname, headOnly),
         () => deps.getPrepOrchestrator?.()?.settingsChanged(),
       )
+    )
+      return;
+
+    const hostUpdateStore = deps.getHostUpdateStore?.();
+    if (
+      hostUpdateStore &&
+      (await handleHostUpdateRequest(
+        req,
+        res,
+        method,
+        pathname,
+        headOnly,
+        hostUpdateStore,
+        respond,
+        () => sendMethodNotAllowed(res, method, pathname, headOnly),
+      ))
     )
       return;
 

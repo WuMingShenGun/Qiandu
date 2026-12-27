@@ -664,6 +664,9 @@ export function createModelsRouter(deps: ModelsRouterDeps) {
         limit = parsedLimit;
       }
 
+      const bookIdRaw = parsedUrl.searchParams.get('bookId');
+      const bookId =
+        bookIdRaw !== null && bookIdRaw.length > 0 ? bookIdRaw : undefined;
       const providerId = parsedUrl.searchParams.get('providerId') ?? undefined;
       const modelId = parsedUrl.searchParams.get('modelId') ?? undefined;
       const rawTaskType = parsedUrl.searchParams.get('taskType');
@@ -699,6 +702,7 @@ export function createModelsRouter(deps: ModelsRouterDeps) {
       const payload: UsageLogsResponse = {
         logs: gateway.listUsageLogs({
           limit,
+          bookId,
           providerId,
           modelId,
           taskType,

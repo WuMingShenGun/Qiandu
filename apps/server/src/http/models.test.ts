@@ -679,6 +679,15 @@ describe('HTTP model gateway endpoints, auth/CSRF guards, capabilities, probe, S
       'gemini-2.5-pro',
       'gpt-4o',
     ]);
+    // bookId query filter returns only logs matching that bookId (empty here since none had bookId).
+    const filteredUsageRes = await fetch(
+      `${url}${MODEL_API_ROUTES.usageLogs}?bookId=nonexistent-book`,
+      { headers: { cookie } },
+    );
+    expect(filteredUsageRes.status).toBe(200);
+    const filteredUsageBody =
+      (await filteredUsageRes.json()) as UsageLogsResponse;
+    expect(filteredUsageBody.logs).toHaveLength(0);
 
     // 9. Verify provider list never exposes plaintext key and DELETE cascades cleanly.
     const listProvRes = await fetch(`${url}${MODEL_API_ROUTES.providers}`, {

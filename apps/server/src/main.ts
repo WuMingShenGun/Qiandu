@@ -4,6 +4,10 @@ import {
   createSecretRedactor,
   type SecretRedactor,
 } from './secrets/redaction.ts';
+import {
+  createHostUpdateStore,
+  parseHostUpdateStateMessage,
+} from './system/host-update-store.ts';
 
 const LOG_PRIORITY: Readonly<Record<LogLevel, number>> = {
   debug: 10,
@@ -66,10 +70,35 @@ async function main(): Promise<void> {
   const capabilityCatalogRegistry =
     process.env.QIANDU_PI_CATALOG_REGISTRY_URL?.trim() ||
     'https://registry.npmjs.org';
+  const hasIpc = typeof process.send === 'function';
+  const hostUpdateStore = createHostUpdateStore();
   const server = createQianduServer({
     ...config,
     appRoot,
     logger,
+    hostUpdateStore,
+    ...(hasIpc
+      ? {
+          migrationHooks: {
+            beforeMigrations({ fromVersion, toVersion }) {
+              sendIpcMessage({
+                channel: 'qiandu:lifecycle',
+                status: 'migrating',
+                fromVersion,
+                toVersion,
+              });
+            },
+            afterMigrations({ fromVersion, toVersion }) {
+              sendIpcMessage({
+                channel: 'qiandu:lifecycle',
+                status: 'migration_done',
+                fromVersion,
+                toVersion,
+              });
+            },
+          },
+        }
+      : {}),
     capabilityCatalog: {
       registryUrl: capabilityCatalogRegistry,
       autoCheck: true,
@@ -77,6 +106,7 @@ async function main(): Promise<void> {
   });
   activeRedactor = server.getRedactor();
 
+  let unsubscribeHostUpdateAction: (() => void) | null = null;
   let started = false;
   let shuttingDown = false;
   let pendingShutdownSignal: string | null = null;
@@ -85,6 +115,8 @@ async function main(): Promise<void> {
       return;
     }
     shuttingDown = true;
+    unsubscribeHostUpdateAction?.();
+    unsubscribeHostUpdateAction = null;
     logger.info?.(`[qiandu] received ${signal}, shutting down...`);
     void server.stop().then(
       () => process.exit(0),
@@ -113,16 +145,43 @@ async function main(): Promise<void> {
   process.once('SIGINT', () => shutdown('SIGINT'));
   process.once('SIGTERM', () => shutdown('SIGTERM'));
 
-  const hasIpc = typeof process.send === 'function';
   if (hasIpc) {
+    unsubscribeHostUpdateAction = hostUpdateStore.onAction((action) => {
+      sendIpcMessage({ channel: 'qiandu:host-update-action', action });
+    });
     process.on('message', (message: unknown) => {
+      if (typeof message !== 'object' || message === null) {
+        return;
+      }
       if (
-        typeof message === 'object' &&
-        message !== null &&
         'type' in message &&
         (message as { type?: unknown }).type === 'qiandu:shutdown'
       ) {
         shutdown('ipc:qiandu:shutdown');
+        return;
+      }
+      if ('channel' in message) {
+        const channel = (message as { channel?: unknown }).channel;
+        if (channel !== 'qiandu:host-update') {
+          logger.warn(
+            `[qiandu] ignoring invalid IPC channel: ${String(channel)}`,
+          );
+          return;
+        }
+        const parsed = parseHostUpdateStateMessage(message);
+        if (parsed === null) {
+          logger.warn(
+            '[qiandu] ignoring invalid qiandu:host-update IPC payload',
+          );
+          return;
+        }
+        hostUpdateStore.set({
+          ...parsed,
+          message:
+            typeof parsed.message === 'string'
+              ? activeRedactor.redact(parsed.message)
+              : null,
+        });
       }
     });
     process.once('disconnect', () => shutdown('ipc:disconnect'));

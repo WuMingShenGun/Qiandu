@@ -37,15 +37,20 @@ export interface DesktopMessageBoxOptions {
   readonly cancelId?: number;
 }
 
-export interface DesktopProgressWindow {
-  updateProgress(progress: {
-    readonly receivedBytes: number;
-    readonly totalBytes: number;
-    readonly statusText: string;
-  }): void;
-  onCancel(listener: () => void): void;
-  close(): void;
+type HostUpdatePhase = 'idle' | 'downloading' | 'staged' | 'error';
+
+export interface HostUpdateState {
+  readonly phase: HostUpdatePhase;
+  readonly version: string | null;
+  readonly downloadedBytes: number;
+  readonly totalBytes: number;
+  readonly percent: number | null;
+  readonly message: string | null;
+  readonly releasePageUrl: string | null;
+  readonly updatedAt: string;
 }
+
+export type HostUpdateAction = 'cancel' | 'apply_and_restart' | 'dismiss_error';
 
 interface PersistedUpdaterState {
   skippedVersion?: string;
@@ -63,11 +68,6 @@ interface StagedUpdateRecord {
   readonly stagedAt: string;
 }
 
-export interface DesktopProgressWindowOptions {
-  readonly title: string;
-  readonly version: string;
-}
-
 interface DesktopUpdaterOptions {
   readonly currentVersion: string;
   readonly portableRoot: string;
@@ -80,9 +80,7 @@ interface DesktopUpdaterOptions {
     options: DesktopMessageBoxOptions,
   ) => Promise<number>;
   readonly openExternal: (url: string) => Promise<void> | void;
-  readonly createProgressWindow?: (
-    options: DesktopProgressWindowOptions,
-  ) => DesktopProgressWindow;
+  readonly onStateChanged?: (state: HostUpdateState) => void;
   readonly onStagedVersionChanged?: (version: string | undefined) => void;
   readonly requestInstallRestart: () => void;
 }
@@ -116,6 +114,37 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function makeIdleState(): HostUpdateState {
+  return {
+    phase: 'idle',
+    version: null,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    percent: null,
+    message: null,
+    releasePageUrl: null,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function computePercent(
+  downloadedBytes: number,
+  totalBytes: number,
+): number | null {
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0) {
+    return null;
+  }
+  return Math.max(
+    0,
+    Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)),
+  );
+}
+
+function sanitizeStatusMessage(text: string): string {
+  const trimmed = text.trim();
+  return trimmed.length <= 200 ? trimmed : `${trimmed.slice(0, 199)}…`;
+}
+
 export class DesktopUpdater {
   private readonly options: DesktopUpdaterOptions;
   private readonly updaterDir: string;
@@ -124,13 +153,13 @@ export class DesktopUpdater {
   private readonly configPath: string;
   private readonly logPath: string;
   private staged: StagedUpdateRecord | null = null;
+  private state: HostUpdateState = makeIdleState();
   private pendingInstall = false;
   private activeAbortController: AbortController | null = null;
   private activeCheckPromise: Promise<void> | null = null;
   private activeCheckManual = false;
   private activeCheckPrompted = false;
   private busy = false;
-  private closePromptShown = false;
 
   constructor(options: DesktopUpdaterOptions) {
     this.options = options;
@@ -140,6 +169,46 @@ export class DesktopUpdater {
     this.configPath = join(this.updaterDir, 'config.json');
     this.logPath = join(this.updaterDir, 'updater.log');
     this.loadStagedFromDisk();
+    if (this.staged !== null) {
+      this.state = {
+        phase: 'staged',
+        version: this.staged.version,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        percent: 100,
+        message: null,
+        releasePageUrl: null,
+        updatedAt: this.staged.stagedAt || new Date().toISOString(),
+      };
+    }
+  }
+
+  private emitState(next: HostUpdateState): void {
+    this.state = next;
+    this.options.onStateChanged?.({ ...next });
+  }
+
+  getState(): HostUpdateState {
+    return { ...this.state };
+  }
+
+  dismissError(): void {
+    if (this.state.phase === 'error') {
+      this.emitState(makeIdleState());
+    }
+  }
+
+  requestInstallFromUi(): boolean {
+    if (this.staged === null) {
+      this.log(
+        'WARN',
+        'ignored apply_and_restart action because no update is staged',
+      );
+      return false;
+    }
+    this.pendingInstall = true;
+    this.options.requestInstallRestart();
+    return true;
   }
 
   private log(level: 'INFO' | 'WARN' | 'ERROR', message: string): void {
@@ -257,6 +326,7 @@ export class DesktopUpdater {
     if (result.cleaned || result.rollbackError !== undefined) {
       this.staged = null;
       this.options.onStagedVersionChanged?.(undefined);
+      this.emitState(makeIdleState());
       if (result.cleaned) {
         this.log(
           'INFO',
@@ -289,7 +359,7 @@ export class DesktopUpdater {
 
   async checkManually(): Promise<void> {
     if (this.staged !== null) {
-      await this.promptInstallStaged();
+      this.requestInstallFromUi();
       return;
     }
     if (this.busy) {
@@ -301,11 +371,7 @@ export class DesktopUpdater {
       if (inFlight) {
         await inFlight;
       }
-      if (this.staged !== null) {
-        await this.promptInstallStaged();
-        return;
-      }
-      if (inFlightPrompted() || this.busy) {
+      if (this.staged !== null || inFlightPrompted() || this.busy) {
         return;
       }
     }
@@ -429,18 +495,18 @@ export class DesktopUpdater {
         'WARN',
         `install directory is not writable: ${writable.reason ?? 'permission denied'}`,
       );
-      const choice = await this.options.showMessageBox({
-        type: 'warning',
-        title: '无法写入程序目录',
-        message: '当前程序目录没有写入权限，无法执行自动更新。',
-        detail: `目录：${this.options.portableRoot}\n原因：${writable.reason ?? '权限不足'}\n\n请将整个潜读文件夹移动到普通可写目录（例如桌面或用户文件夹）后再试，或前往发布页手动下载。`,
-        buttons: ['打开发布页', '知道了'],
-        defaultId: 0,
-        cancelId: 1,
+      this.emitState({
+        phase: 'error',
+        version: manifest.version,
+        downloadedBytes: 0,
+        totalBytes: manifest.size,
+        percent: null,
+        message: sanitizeStatusMessage(
+          `程序目录没有写入权限（${writable.reason ?? '权限不足'}）`,
+        ),
+        releasePageUrl: manifest.releasePageUrl,
+        updatedAt: new Date().toISOString(),
       });
-      if (choice === 0) {
-        this.openExternalSafely(manifest.releasePageUrl);
-      }
       return;
     }
 
@@ -456,20 +522,30 @@ export class DesktopUpdater {
     rmSync(partPath, { force: true });
     rmSync(zipPath, { force: true });
 
-    let canceled = false;
-    const progressWindow = this.options.createProgressWindow?.({
-      title: `正在下载潜读 v${manifest.version}`,
-      version: manifest.version,
-    });
-    progressWindow?.onCancel(() => {
-      canceled = true;
-      abortController.abort();
-    });
-    progressWindow?.updateProgress({
-      receivedBytes: 0,
-      totalBytes: manifest.size,
-      statusText: '正在连接下载源…',
-    });
+    let lastProgressEmitAt = 0;
+    const emitDownloading = (
+      downloadedBytes: number,
+      totalBytes: number,
+      message: string,
+      force = false,
+    ): void => {
+      const now = Date.now();
+      if (!force && now - lastProgressEmitAt < 150) {
+        return;
+      }
+      lastProgressEmitAt = now;
+      this.emitState({
+        phase: 'downloading',
+        version: manifest.version,
+        downloadedBytes,
+        totalBytes,
+        percent: computePercent(downloadedBytes, totalBytes),
+        message,
+        releasePageUrl: null,
+        updatedAt: new Date().toISOString(),
+      });
+    };
+    emitDownloading(0, manifest.size, '正在连接下载源…', true);
 
     try {
       const response = await this.options.fetchImpl(manifest.downloadUrl, {
@@ -478,11 +554,11 @@ export class DesktopUpdater {
       });
       if (!response.ok) {
         throw new Error(
-          `下载失败：HTTP ${String(response.status)} ${response.statusText}`.trim(),
+          `HTTP ${String(response.status)} ${response.statusText}`.trim(),
         );
       }
       if (!response.body) {
-        throw new Error('下载响应为空。');
+        throw new Error('下载响应为空');
       }
       const headerLength = Number(
         response.headers.get('content-length') ?? '0',
@@ -498,6 +574,7 @@ export class DesktopUpdater {
       const writer = createWriteStream(partPath);
       const reader = response.body.getReader();
       let receivedBytes = 0;
+      let emittedFirstChunk = false;
 
       try {
         for (;;) {
@@ -520,11 +597,14 @@ export class DesktopUpdater {
               }
             });
           });
-          progressWindow?.updateProgress({
+          const finished = totalBytes > 0 && receivedBytes >= totalBytes;
+          emitDownloading(
             receivedBytes,
             totalBytes,
-            statusText: '正在下载更新包…',
-          });
+            '正在下载更新包…',
+            !emittedFirstChunk || finished,
+          );
+          emittedFirstChunk = true;
         }
         await new Promise<void>((resolveEnd, rejectEnd) => {
           writer.end((err?: Error | null) => {
@@ -545,38 +625,37 @@ export class DesktopUpdater {
         throw streamError;
       }
 
-      progressWindow?.updateProgress({
+      emitDownloading(
         receivedBytes,
         totalBytes,
-        statusText: '正在校验 SHA-256 完整性…',
-      });
+        '正在校验 SHA-256 完整性…',
+        true,
+      );
 
       const actualSha256 = hash.digest('hex').toLowerCase();
       if (actualSha256 !== manifest.sha256.toLowerCase()) {
         rmSync(partPath, { force: true });
-        throw new Error(
-          `SHA-256 校验未通过（预期 ${manifest.sha256.slice(0, 12)}…，实际 ${actualSha256.slice(0, 12)}…），已自动删除损坏的更新包。`,
-        );
+        throw new Error(`SHA-256 校验未通过，已删除损坏的更新包`);
       }
       if (manifest.size > 0 && receivedBytes !== manifest.size) {
         rmSync(partPath, { force: true });
         throw new Error(
-          `更新包大小不匹配（预期 ${String(manifest.size)} 字节，实际 ${String(receivedBytes)} 字节），已自动删除。`,
+          `更新包大小不匹配（预期 ${String(manifest.size)} 字节，实际 ${String(receivedBytes)} 字节）`,
         );
       }
 
       renameSync(partPath, zipPath);
-      progressWindow?.updateProgress({
-        receivedBytes,
-        totalBytes,
-        statusText: '校验通过，正在解压至暂存目录…',
-      });
+      emitDownloading(receivedBytes, totalBytes, '正在解压更新包…', true);
+
+      if (abortController.signal.aborted) {
+        throw new DOMException('Download canceled', 'AbortError');
+      }
 
       withNoAsar(() => {
         rawFs.rmSync(stagingContainerDir, { recursive: true, force: true });
       });
       extractZipArchive(zipPath, stagingContainerDir);
-      if (canceled || abortController.signal.aborted) {
+      if (abortController.signal.aborted) {
         withNoAsar(() => {
           rawFs.rmSync(stagingContainerDir, { recursive: true, force: true });
         });
@@ -584,8 +663,7 @@ export class DesktopUpdater {
       }
       const stagingRoot = resolveExtractedRoot(stagingContainerDir);
 
-      progressWindow?.close();
-
+      const stagedAt = new Date().toISOString();
       this.setStaged({
         version: manifest.version,
         tag: manifest.tag,
@@ -595,17 +673,25 @@ export class DesktopUpdater {
         stagingContainerDir,
         stagingRoot,
         releasePageUrl: manifest.releasePageUrl,
-        stagedAt: new Date().toISOString(),
+        stagedAt,
       });
-      this.closePromptShown = false;
 
       this.log('INFO', `downloaded, verified and staged v${manifest.version}`);
-      await this.promptInstallStaged();
+      this.emitState({
+        phase: 'staged',
+        version: manifest.version,
+        downloadedBytes: receivedBytes,
+        totalBytes,
+        percent: 100,
+        message: null,
+        releasePageUrl: null,
+        updatedAt: stagedAt,
+      });
     } catch (error) {
-      progressWindow?.close();
       rmSync(partPath, { force: true });
-      if (canceled || isAbortError(error)) {
+      if (abortController.signal.aborted || isAbortError(error)) {
         this.log('INFO', `download canceled for v${manifest.version}`);
+        this.emitState(makeIdleState());
         return;
       }
       rmSync(zipPath, { force: true });
@@ -614,64 +700,17 @@ export class DesktopUpdater {
         'ERROR',
         `download/verify failed for v${manifest.version}: ${msg}`,
       );
-      const choice = await this.options.showMessageBox({
-        type: 'error',
-        title: '下载更新失败',
-        message: `更新包下载或校验失败（v${manifest.version}）。`,
-        detail: `${msg}\n\n您可以前往发布页手动下载。`,
-        buttons: ['打开发布页', '关闭'],
-        defaultId: 0,
-        cancelId: 1,
+      this.emitState({
+        phase: 'error',
+        version: manifest.version,
+        downloadedBytes: 0,
+        totalBytes: manifest.size,
+        percent: null,
+        message: sanitizeStatusMessage(msg),
+        releasePageUrl: manifest.releasePageUrl,
+        updatedAt: new Date().toISOString(),
       });
-      if (choice === 0) {
-        this.openExternalSafely(manifest.releasePageUrl);
-      }
     }
-  }
-
-  async promptInstallStaged(): Promise<void> {
-    const staged = this.staged;
-    if (!staged) {
-      return;
-    }
-    const choice = await this.options.showMessageBox({
-      type: 'question',
-      title: `更新已就绪（v${staged.version}）`,
-      message: `新版本 v${staged.version} 已下载并通过 SHA-256 校验。`,
-      detail:
-        '点击「立即重启更新」后将优雅退出当前程序，原地替换除 data/ 外的程序文件并自动重启。\n若选择「稍后」，可随时通过「帮助 → 重启并安装」完成升级。',
-      buttons: ['立即重启更新', '稍后'],
-      defaultId: 0,
-      cancelId: 1,
-    });
-    if (choice === 0) {
-      this.pendingInstall = true;
-      this.options.requestInstallRestart();
-    }
-  }
-
-  async promptOnCloseIfStaged(): Promise<'allow-close' | 'cancel-close'> {
-    const staged = this.staged;
-    if (!staged || this.pendingInstall || this.closePromptShown) {
-      return 'allow-close';
-    }
-    this.closePromptShown = true;
-    const choice = await this.options.showMessageBox({
-      type: 'question',
-      title: '顺手安装已下载的更新？',
-      message: `已下载并校验完成新版本 v${staged.version}，是否在退出时顺手完成更新？`,
-      detail: '更新会自动保留 data/ 中的全部 AI 配置与阅读数据。',
-      buttons: ['立即更新并重启', '直接退出', '取消'],
-      defaultId: 0,
-      cancelId: 2,
-    });
-    if (choice === 2) {
-      return 'cancel-close';
-    }
-    if (choice === 0) {
-      this.pendingInstall = true;
-    }
-    return 'allow-close';
   }
 
   preparePendingInstallHelper(): MaterializedReplaceHelper | null {

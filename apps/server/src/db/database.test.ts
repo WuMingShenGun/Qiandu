@@ -1270,7 +1270,7 @@ describe('versioned sqlite database', () => {
 
     const handle = openDatabase({ dataDir, clock });
     try {
-      expect(handle.schemaVersion).toBe(18);
+      expect(handle.schemaVersion).toBe(19);
       expect(handle.dbRelativePath).toBe('db/qiandu.sqlite');
       expect(handle.snapshotPaths).toEqual([]);
 
@@ -1369,6 +1369,11 @@ describe('versioned sqlite database', () => {
         {
           version: 18,
           name: 'checkpoint_threads_and_messages',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+        {
+          version: 19,
+          name: 'prep_strategy_chapter_switch_and_usage_detail',
           applied_at: '2026-12-14T08:00:00.000Z',
         },
       ]);
@@ -1710,6 +1715,405 @@ describe('versioned sqlite database', () => {
     } finally {
       handle.close();
     }
+  });
+  it('migrates v18 to v19 with prep_strategy, prep_enabled backfill, usage log columns and indexes', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-27T00:00:00.000Z');
+    const v18Migrations = DEFAULT_MIGRATIONS.filter((m) => m.version <= 18);
+    const previous = openDatabase({
+      dataDir,
+      clock,
+      migrations: v18Migrations,
+    });
+    try {
+      expect(previous.schemaVersion).toBe(18);
+      previous.db
+        .prepare(
+          `INSERT INTO books (id, file_hash, title, original_filename, file_size_bytes, original_pdf_path, reading_mode, allow_outbound_content, page_count, import_status, created_at, updated_at)
+           VALUES ('b1', 'h1', 'Book 1', 'b1.pdf', 100, 'books/b1.pdf', 'cognitive', 1, 20, 'readable', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+      const insertChapter = previous.db.prepare(
+        `INSERT INTO book_chapters (id, book_id, chapter_index, title, level, start_physical_page, end_physical_page, start_printed_page, end_printed_page, source, confidence, section_kind, created_at)
+         VALUES (?, 'b1', ?, ?, 1, 1, 5, '1', '5', 'outline', 1.0, ?, '2026-12-27T00:00:00Z')`,
+      );
+      insertChapter.run('ch-content', 0, '正文第一章', 'content');
+      insertChapter.run('ch-front', 1, '前言', 'front_matter');
+      insertChapter.run('ch-toc', 2, '目录', 'toc');
+      insertChapter.run('ch-back', 3, '后记', 'back_matter');
+      // Historical log referencing a deleted/absent book must survive v19 migration without FK failure.
+      previous.db
+        .prepare(
+          `INSERT INTO model_usage_logs (id, request_id, provider_id, model_id, task_type, status, latency_ms, input_tokens, output_tokens, created_at)
+           VALUES ('log-old', 'req-old', 'prov-1', 'm1', 'prep', 'succeeded', 100, 10, 20, '2026-12-26T00:00:00Z')`,
+        )
+        .run();
+    } finally {
+      previous.close();
+    }
+
+    const upgraded = openDatabase({ dataDir, clock });
+    try {
+      expect(LATEST_SCHEMA_VERSION).toBe(19);
+      expect(upgraded.schemaVersion).toBe(19);
+      expect(upgraded.db.prepare('PRAGMA user_version').get()).toEqual({
+        user_version: 19,
+      });
+      expect(
+        upgraded.db
+          .prepare(
+            'SELECT version, name FROM schema_migrations WHERE version = 19',
+          )
+          .get(),
+      ).toEqual({
+        version: 19,
+        name: 'prep_strategy_chapter_switch_and_usage_detail',
+      });
+
+      const book = upgraded.db
+        .prepare("SELECT prep_strategy FROM books WHERE id = 'b1'")
+        .get();
+      expect(book).toEqual({ prep_strategy: 'progressive' });
+      expect(() =>
+        upgraded.db
+          .prepare("UPDATE books SET prep_strategy = 'invalid' WHERE id = 'b1'")
+          .run(),
+      ).toThrow(/CHECK/);
+      expect(
+        upgraded.db
+          .prepare(
+            "UPDATE books SET prep_strategy = 'full_book' WHERE id = 'b1'",
+          )
+          .run().changes,
+      ).toBe(1);
+
+      const chapters = upgraded.db
+        .prepare(
+          "SELECT id, section_kind, prep_enabled FROM book_chapters WHERE book_id = 'b1' ORDER BY chapter_index",
+        )
+        .all();
+      expect(chapters).toEqual([
+        { id: 'ch-content', section_kind: 'content', prep_enabled: 1 },
+        { id: 'ch-front', section_kind: 'front_matter', prep_enabled: 0 },
+        { id: 'ch-toc', section_kind: 'toc', prep_enabled: 0 },
+        { id: 'ch-back', section_kind: 'back_matter', prep_enabled: 0 },
+      ]);
+      expect(() =>
+        upgraded.db
+          .prepare(
+            "UPDATE book_chapters SET prep_enabled = 2 WHERE id = 'ch-content'",
+          )
+          .run(),
+      ).toThrow(/CHECK/);
+
+      const logCols = (
+        upgraded.db
+          .prepare('PRAGMA table_info(model_usage_logs)')
+          .all() as Array<{ name: string }>
+      ).map((col) => col.name);
+      expect(logCols).toEqual(
+        expect.arrayContaining([
+          'book_id',
+          'sub_task',
+          'error_detail_redacted',
+        ]),
+      );
+      expect(
+        upgraded.db
+          .prepare(
+            "SELECT id, book_id, sub_task, error_detail_redacted FROM model_usage_logs WHERE id = 'log-old'",
+          )
+          .get(),
+      ).toEqual({
+        id: 'log-old',
+        book_id: null,
+        sub_task: null,
+        error_detail_redacted: null,
+      });
+
+      const indexes = (
+        upgraded.db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'model_usage_logs'",
+          )
+          .all() as Array<{ name: string }>
+      ).map((row) => row.name);
+      expect(indexes).toEqual(
+        expect.arrayContaining([
+          'idx_usage_logs_book_created',
+          'idx_usage_logs_task_created',
+        ]),
+      );
+    } finally {
+      upgraded.close();
+    }
+
+    // Reopening does not re-run v19 or create another snapshot.
+    const reopened = openDatabase({ dataDir, clock });
+    try {
+      expect(reopened.schemaVersion).toBe(19);
+      expect(reopened.snapshotPaths).toHaveLength(0);
+    } finally {
+      reopened.close();
+    }
+  });
+
+  it('runs manageOwnTransaction migrations outside an outer transaction and validates bookkeeping', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-27T01:00:00.000Z');
+    const v1: DatabaseMigration[] = [
+      {
+        version: 1,
+        name: 'base_v1',
+        up(db) {
+          db.exec('CREATE TABLE base (id TEXT PRIMARY KEY) STRICT;');
+        },
+      },
+    ];
+    openDatabase({ dataDir, clock, migrations: v1 }).close();
+
+    let sawTransactionOnEntry = true;
+    let sawForeignKeysOff: number | undefined;
+    const v2SelfManaged: DatabaseMigration[] = [
+      ...v1,
+      {
+        version: 2,
+        name: 'self_managed_v2',
+        manageOwnTransaction: true,
+        up(db) {
+          sawTransactionOnEntry = db.isTransaction;
+          db.exec('PRAGMA foreign_keys = OFF;');
+          try {
+            sawForeignKeysOff = (
+              db.prepare('PRAGMA foreign_keys').get() as {
+                foreign_keys: number;
+              }
+            ).foreign_keys;
+            db.exec('BEGIN IMMEDIATE;');
+            try {
+              db.exec('CREATE TABLE rebuilt (id TEXT PRIMARY KEY) STRICT;');
+              db.prepare(
+                'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+              ).run(2, 'self_managed_v2', clock.toIsoString());
+              db.exec('PRAGMA user_version = 2;');
+              db.exec('COMMIT;');
+            } catch (error) {
+              if (db.isTransaction) db.exec('ROLLBACK;');
+              throw error;
+            }
+          } finally {
+            db.exec('PRAGMA foreign_keys = ON;');
+          }
+        },
+      },
+    ];
+
+    const upgraded = openDatabase({
+      dataDir,
+      clock,
+      migrations: v2SelfManaged,
+    });
+    try {
+      expect(sawTransactionOnEntry).toBe(false);
+      expect(sawForeignKeysOff).toBe(0);
+      expect(upgraded.schemaVersion).toBe(2);
+      expect(upgraded.db.isTransaction).toBe(false);
+      expect(upgraded.db.prepare('PRAGMA foreign_keys').get()).toEqual({
+        foreign_keys: 1,
+      });
+      expect(
+        upgraded.db
+          .prepare('SELECT version FROM schema_migrations WHERE version = 2')
+          .get(),
+      ).toEqual({ version: 2 });
+    } finally {
+      upgraded.close();
+    }
+  });
+
+  it('keeps DB healthy when a manageOwnTransaction migration throws and restores foreign_keys', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-27T01:00:00.000Z');
+    const v1: DatabaseMigration[] = [
+      {
+        version: 1,
+        name: 'base_v1',
+        up(db) {
+          db.exec('CREATE TABLE base (id TEXT PRIMARY KEY) STRICT;');
+          db.prepare("INSERT INTO base (id) VALUES ('keep')").run();
+        },
+      },
+    ];
+    openDatabase({ dataDir, clock, migrations: v1 }).close();
+
+    const failingV2: DatabaseMigration[] = [
+      ...v1,
+      {
+        version: 2,
+        name: 'self_managed_fail',
+        manageOwnTransaction: true,
+        up(db) {
+          db.exec('PRAGMA foreign_keys = OFF;');
+          try {
+            db.exec('BEGIN IMMEDIATE;');
+            try {
+              db.exec('CREATE TABLE tmp_fail (id TEXT PRIMARY KEY) STRICT;');
+              throw new Error('self-managed boom');
+            } catch (error) {
+              if (db.isTransaction) db.exec('ROLLBACK;');
+              throw error;
+            }
+          } finally {
+            db.exec('PRAGMA foreign_keys = ON;');
+          }
+        },
+      },
+    ];
+
+    expect(() =>
+      openDatabase({ dataDir, clock, migrations: failingV2 }),
+    ).toThrow('self-managed boom');
+
+    const recovered = openDatabase({ dataDir, clock, migrations: v1 });
+    try {
+      expect(recovered.schemaVersion).toBe(1);
+      expect(recovered.db.isTransaction).toBe(false);
+      expect(recovered.db.prepare('PRAGMA foreign_keys').get()).toEqual({
+        foreign_keys: 1,
+      });
+      expect(
+        recovered.db
+          .prepare('SELECT version FROM schema_migrations WHERE version = 2')
+          .get(),
+      ).toBeUndefined();
+      expect(recovered.db.prepare('SELECT id FROM base').get()).toEqual({
+        id: 'keep',
+      });
+    } finally {
+      recovered.close();
+    }
+  });
+
+  it('rejects a manageOwnTransaction migration that forgets bookkeeping or leaves foreign_keys off', () => {
+    const dataDir1 = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-27T01:00:00.000Z');
+    const v1: DatabaseMigration[] = [
+      {
+        version: 1,
+        name: 'base_v1',
+        up(db) {
+          db.exec('CREATE TABLE base (id TEXT PRIMARY KEY) STRICT;');
+        },
+      },
+    ];
+    openDatabase({ dataDir: dataDir1, clock, migrations: v1 }).close();
+
+    const missingBookkeeping: DatabaseMigration[] = [
+      ...v1,
+      {
+        version: 2,
+        name: 'forgot_bookkeeping',
+        manageOwnTransaction: true,
+        up(db) {
+          db.exec('CREATE TABLE forgot (id TEXT PRIMARY KEY) STRICT;');
+        },
+      },
+    ];
+    expect(() =>
+      openDatabase({
+        dataDir: dataDir1,
+        clock,
+        migrations: missingBookkeeping,
+      }),
+    ).toThrow(/schema_migrations|user_version/);
+
+    const dataDir2 = initializeDataDir(makeTempDir());
+    openDatabase({ dataDir: dataDir2, clock, migrations: v1 }).close();
+    const forgotFkRestore: DatabaseMigration[] = [
+      ...v1,
+      {
+        version: 2,
+        name: 'forgot_fk_restore',
+        manageOwnTransaction: true,
+        up(db) {
+          db.exec('PRAGMA foreign_keys = OFF;');
+          db.prepare(
+            'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+          ).run(2, 'forgot_fk_restore', clock.toIsoString());
+          db.exec('PRAGMA user_version = 2;');
+        },
+      },
+    ];
+    expect(() =>
+      openDatabase({ dataDir: dataDir2, clock, migrations: forgotFkRestore }),
+    ).toThrow(/CRITICAL_MIGRATION_ABORT/);
+  });
+
+  it('invokes beforeMigrations/afterMigrations hooks only when pending migrations exist and ignores hook errors', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-27T01:00:00.000Z');
+    const v1: DatabaseMigration[] = [
+      {
+        version: 1,
+        name: 'base_v1',
+        up(db) {
+          db.exec('CREATE TABLE base (id TEXT PRIMARY KEY) STRICT;');
+        },
+      },
+    ];
+    openDatabase({ dataDir, clock, migrations: v1 }).close();
+
+    const events: string[] = [];
+    const snapshotsDir = join(dataDir.zonePath('db'), 'snapshots');
+    const v2: DatabaseMigration[] = [
+      ...v1,
+      {
+        version: 2,
+        name: 'v2_add',
+        up(db) {
+          db.exec('CREATE TABLE added (id TEXT PRIMARY KEY) STRICT;');
+          events.push('up');
+        },
+      },
+    ];
+    openDatabase({
+      dataDir,
+      clock,
+      migrations: v2,
+      hooks: {
+        beforeMigrations(info) {
+          const snapCount = existsSync(snapshotsDir)
+            ? readdirSync(snapshotsDir).length
+            : 0;
+          events.push(
+            `before:${info.fromVersion}->${info.toVersion}:snaps=${snapCount}`,
+          );
+          throw new Error('before hook failure should not abort migration');
+        },
+        afterMigrations(info) {
+          const snapCount = readdirSync(snapshotsDir).length;
+          events.push(
+            `after:${info.fromVersion}->${info.toVersion}:snaps=${snapCount}`,
+          );
+          throw new Error('after hook failure should not abort migration');
+        },
+      },
+    }).close();
+
+    expect(events).toEqual(['before:1->2:snaps=0', 'up', 'after:1->2:snaps=1']);
+
+    // No pending migrations -> hooks must NOT run.
+    const noopEvents: string[] = [];
+    openDatabase({
+      dataDir,
+      clock,
+      migrations: v2,
+      hooks: {
+        beforeMigrations: () => noopEvents.push('before'),
+        afterMigrations: () => noopEvents.push('after'),
+      },
+    }).close();
+    expect(noopEvents).toEqual([]);
   });
 });
 

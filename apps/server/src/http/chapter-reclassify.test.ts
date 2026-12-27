@@ -675,25 +675,12 @@ describe('POST /v1/books/:bookId/chapters/reclassify', () => {
     const ctx = await setupWithStubGateway();
     const bookId = await ctx.uploadReadableBook(false);
 
-    // First verify schema without prep_enabled works cleanly.
+    // On Schema v19+, prep_enabled is present by default and synced for non-user chapters.
     const colsBefore = ctx.db
       .prepare('PRAGMA table_info(book_chapters)')
       .all() as Array<{ name: string }>;
-    expect(colsBefore.some((c) => c.name === 'prep_enabled')).toBe(false);
+    expect(colsBefore.some((c) => c.name === 'prep_enabled')).toBe(true);
 
-    const v18Res = await fetch(
-      `${ctx.url}${buildBookChaptersReclassifyRoute(bookId)}`,
-      { method: 'POST' },
-    );
-    expect(v18Res.status).toBe(200);
-    expect(
-      ((await v18Res.json()) as ReclassifyChaptersResponse).aiReviewStatus,
-    ).toBe('skipped');
-
-    // Now simulate v19 prep_enabled column presence.
-    ctx.db.exec(
-      'ALTER TABLE book_chapters ADD COLUMN prep_enabled INTEGER NOT NULL DEFAULT 1',
-    );
     const chapters = (
       (await (
         await fetch(`${ctx.url}${buildBookChaptersRoute(bookId)}`)
@@ -722,6 +709,9 @@ describe('POST /v1/books/:bookId/chapters/reclassify', () => {
       { method: 'POST' },
     );
     expect(v19Res.status).toBe(200);
+    expect(
+      ((await v19Res.json()) as ReclassifyChaptersResponse).aiReviewStatus,
+    ).toBe('skipped');
 
     const rows = ctx.db
       .prepare(
@@ -763,5 +753,21 @@ describe('POST /v1/books/:bookId/chapters/reclassify', () => {
         prep_enabled: 1,
       },
     ]);
+
+    // Simulate a pre-v19 schema where prep_enabled does not exist yet.
+    ctx.db.exec('ALTER TABLE book_chapters DROP COLUMN prep_enabled');
+    const colsAfterDrop = ctx.db
+      .prepare('PRAGMA table_info(book_chapters)')
+      .all() as Array<{ name: string }>;
+    expect(colsAfterDrop.some((c) => c.name === 'prep_enabled')).toBe(false);
+
+    const v18Res = await fetch(
+      `${ctx.url}${buildBookChaptersReclassifyRoute(bookId)}`,
+      { method: 'POST' },
+    );
+    expect(v18Res.status).toBe(200);
+    expect(
+      ((await v18Res.json()) as ReclassifyChaptersResponse).aiReviewStatus,
+    ).toBe('skipped');
   });
 });

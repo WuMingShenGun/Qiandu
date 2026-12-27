@@ -72,6 +72,19 @@ PATCH /v1/settings/privacy
   Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED
 ~~~
 
+## [host-update-router.ts](../apps/server/src/http/host-update-router.ts)
+
+~~~text
+GET /v1/system/host-update
+  Request  none
+  Success  200 HostUpdateResponse
+  Errors   401 UNAUTHORIZED
+POST /v1/system/host-update/action
+  Request  HostUpdateActionRequest
+  Success  200/202 HostUpdateActionResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED
+~~~
+
 ## [embedding-router.ts](../apps/server/src/http/embedding-router.ts)
 
 ~~~text
@@ -222,7 +235,7 @@ POST /v1/models/:id/confirm-capabilities
   Success  200 ModelResponse
   Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
 GET /v1/usage/logs
-  Request  none; query:limit,modelId,providerId,status,taskType
+  Request  none; query:bookId,limit,modelId,providerId,status,taskType
   Success  200 UsageLogsResponse
   Errors   400 VALIDATION_ERROR
 ~~~

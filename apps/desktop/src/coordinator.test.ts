@@ -17,7 +17,7 @@ import {
 } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   startDesktopApp,
   type DesktopAppController,
@@ -530,7 +530,7 @@ describe('desktop startup coordinator', () => {
       expect(spawnCall?.file).toBe(process.execPath);
       expect(spawnCall?.args).toEqual([serverEntry]);
       expect(spawnCall?.windowsHide).toBe(true);
-      expect(spawnCall?.stdio).toEqual(['pipe', 'pipe', 'pipe', 'ipc']);
+      expect(spawnCall?.stdio).toEqual(['ignore', 'pipe', 'pipe', 'ipc']);
       expect(spawnCall?.detached).toBe(process.platform !== 'win32');
       expect(spawnCall?.env.ELECTRON_RUN_AS_NODE).toBe('1');
       expect(spawnCall?.env.QIANDU_APP_ROOT).toBe(repoRoot);
@@ -1440,4 +1440,453 @@ describe('desktop startup coordinator', () => {
     expect(outcome.appExitCode).toBe(0);
     expect(await waitUntil(() => checkAborted, 2_000)).toBe(true);
   }, 15_000);
+
+  it('extends startup wait to 300s during migrating lifecycle heartbeat and restores short timeout after migration_done', async () => {
+    vi.useFakeTimers();
+    try {
+      const { EventEmitter } = await import('node:events');
+      const portableRoot = makeTempDir('qiandu-desktop-migrate-timeout-');
+      const paths = pathsWithServerEntry(
+        portableRoot,
+        join(portableRoot, 'fake-server.js'),
+      );
+
+      class FakeChild extends EventEmitter {
+        stdout = new EventEmitter();
+        stderr = new EventEmitter();
+        pid = undefined;
+        exitCode: number | null = null;
+        signalCode: NodeJS.Signals | null = null;
+        connected = true;
+        send(msg: unknown) {
+          if (
+            typeof msg === 'object' &&
+            msg !== null &&
+            (msg as { type?: unknown }).type === 'qiandu:shutdown'
+          ) {
+            this.exitCode = 0;
+            queueMicrotask(() => this.emit('close', 0, null));
+          }
+          return true;
+        }
+        kill() {
+          this.exitCode = 0;
+          this.emit('close', 0, null);
+          return true;
+        }
+      }
+
+      const fakeChild = new FakeChild();
+      const host = new FakeHost({ portableRootOverride: portableRoot });
+
+      const startPromise = startDesktopApp(host, {
+        paths,
+        preferredPort: 0,
+        readyTimeoutMs: 30_000,
+        healthTimeoutMs: 5_000,
+        spawnProcess: (() => fakeChild) as unknown as typeof nodeSpawn,
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ status: 'ok' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      });
+
+      // Allow async preamble (whenReady/presentLoadingPage/isLocalPortAvailable) to attach listener.
+      await vi.advanceTimersByTimeAsync(100);
+
+      // Signal migration started.
+      fakeChild.emit('message', {
+        channel: 'qiandu:lifecycle',
+        status: 'migrating',
+        fromVersion: 18,
+        toVersion: 19,
+      });
+
+      // Advance well past the normal 30s timeout — must NOT be killed.
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(fakeChild.exitCode).toBeNull();
+
+      // Emit ready at 45s -> startup succeeds cleanly.
+      fakeChild.emit('message', {
+        type: 'qiandu:ready',
+        host: '127.0.0.1',
+        port: 41234,
+        url: 'http://127.0.0.1:41234',
+        authMode: 'none',
+        schemaVersion: 19,
+      });
+      await vi.advanceTimersByTimeAsync(50);
+
+      const result = await startPromise;
+      expect(result.status).toBe('running');
+      if (result.status === 'running') {
+        await result.app.quit();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('distinguishes migrating timeout from normal timeout and restores short timeout after migration_done', async () => {
+    vi.useFakeTimers();
+    try {
+      const { EventEmitter } = await import('node:events');
+
+      const runScenario = async (emitMigrationDone: boolean) => {
+        const portableRoot = makeTempDir('qiandu-desktop-migrate-expire-');
+        const paths = pathsWithServerEntry(
+          portableRoot,
+          join(portableRoot, 'fake-server.js'),
+        );
+        class FakeChild extends EventEmitter {
+          stdout = new EventEmitter();
+          stderr = new EventEmitter();
+          pid = undefined;
+          exitCode: number | null = null;
+          signalCode: NodeJS.Signals | null = null;
+          connected = true;
+          send() {
+            return true;
+          }
+          kill() {
+            this.exitCode = 0;
+            queueMicrotask(() => this.emit('close', 0, null));
+            return true;
+          }
+        }
+        const fakeChild = new FakeChild();
+        const host = new FakeHost({ portableRootOverride: portableRoot });
+        const startPromise = startDesktopApp(host, {
+          paths,
+          preferredPort: 0,
+          readyTimeoutMs: 1_000,
+          healthTimeoutMs: 500,
+          spawnProcess: (() => fakeChild) as unknown as typeof nodeSpawn,
+        });
+        await vi.advanceTimersByTimeAsync(50);
+        fakeChild.emit('message', {
+          channel: 'qiandu:lifecycle',
+          status: 'migrating',
+          fromVersion: 18,
+          toVersion: 19,
+        });
+        if (emitMigrationDone) {
+          fakeChild.emit('message', {
+            channel: 'qiandu:lifecycle',
+            status: 'migration_done',
+            fromVersion: 18,
+            toVersion: 19,
+          });
+          await vi.advanceTimersByTimeAsync(1_100);
+        } else {
+          await vi.advanceTimersByTimeAsync(300_100);
+        }
+        // Flush raceWithTimeout after terminateChildAfterFailure kills fakeChild.
+        await vi.advanceTimersByTimeAsync(500);
+        const res = await startPromise;
+        return res;
+      };
+
+      const doneRes = await runScenario(true);
+      expect(doneRes.status).toBe('startup-failed');
+      if (doneRes.status === 'startup-failed') {
+        expect(doneRes.error.message).toContain('启动超时');
+        expect(doneRes.error.message).not.toContain('迁移');
+      }
+
+      const migratingRes = await runScenario(false);
+      expect(migratingRes.status).toBe('startup-failed');
+      if (migratingRes.status === 'startup-failed') {
+        expect(migratingRes.error.message).toContain('迁移');
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('handles persistent qiandu:host-update-action IPC messages after startup and closes without prompting', async () => {
+    const { EventEmitter } = await import('node:events');
+    const portableRoot = makeTempDir('qiandu-desktop-ipc-actions-');
+    const paths = pathsWithServerEntry(
+      portableRoot,
+      join(portableRoot, 'fake-server.js'),
+    );
+    const sentMessages: unknown[] = [];
+
+    class FakeChild extends EventEmitter {
+      stdout = new EventEmitter();
+      stderr = new EventEmitter();
+      pid = undefined;
+      exitCode: number | null = null;
+      signalCode: NodeJS.Signals | null = null;
+      connected = true;
+      send(msg: unknown) {
+        sentMessages.push(msg);
+        if (
+          typeof msg === 'object' &&
+          msg !== null &&
+          (msg as { type?: unknown }).type === 'qiandu:shutdown'
+        ) {
+          this.exitCode = 0;
+          setImmediate(() => this.emit('close', 0, null));
+        }
+        return true;
+      }
+      kill() {
+        this.exitCode = 0;
+        this.emit('close', 0, null);
+        return true;
+      }
+    }
+
+    const fakeChild = new FakeChild();
+    const dialogs: string[] = [];
+    const baseHost = new FakeHost({ portableRootOverride: portableRoot });
+    const host: DesktopHost = {
+      isPackaged: baseHost.isPackaged,
+      execPath: baseHost.execPath,
+      platform: baseHost.platform,
+      env: baseHost.env,
+      devRepoRoot: baseHost.devRepoRoot,
+      portableRootOverride: baseHost.portableRootOverride,
+      appVersion: '0.1.0',
+      updateFetchImpl: async () => new Response('nope', { status: 500 }),
+      setPath: (name, path) => baseHost.setPath(name, path),
+      requestSingleInstanceLock: () => baseHost.requestSingleInstanceLock(),
+      onSecondInstance: (listener) => baseHost.onSecondInstance(listener),
+      whenReady: () => baseHost.whenReady(),
+      onWindowAllClosed: (listener) => baseHost.onWindowAllClosed(listener),
+      onBeforeQuit: (listener) => baseHost.onBeforeQuit(listener),
+      createMainWindow: () => baseHost.createMainWindow(),
+      showMessageBox: async (options) => {
+        dialogs.push(options.title);
+        return 0;
+      },
+      openExternal: (url) => baseHost.openExternal(url),
+      quit: () => baseHost.quit(),
+      exit: (code) => baseHost.exit(code),
+    };
+
+    const startPromise = startDesktopApp(host, {
+      paths,
+      preferredPort: 0,
+      readyTimeoutMs: 5_000,
+      healthTimeoutMs: 2_000,
+      spawnProcess: (() => fakeChild) as unknown as typeof nodeSpawn,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ status: 'ok' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    });
+
+    await waitUntil(() => fakeChild.listenerCount('message') > 0, 2_000);
+    fakeChild.emit('message', {
+      type: 'qiandu:ready',
+      host: '127.0.0.1',
+      port: 41235,
+      url: 'http://127.0.0.1:41235',
+      authMode: 'none',
+      schemaVersion: 18,
+    });
+
+    const result = await startPromise;
+    expect(result.status).toBe('running');
+    if (result.status !== 'running') {
+      throw new Error(`expected running, got ${result.status}`);
+    }
+    track(result.app);
+
+    // Wait for initial state push to child.
+    expect(
+      sentMessages.some(
+        (m) =>
+          typeof m === 'object' &&
+          m !== null &&
+          (m as { channel?: unknown }).channel === 'qiandu:host-update',
+      ),
+    ).toBe(true);
+
+    // Emit actions AFTER ready (must still be handled by persistent listener).
+    // apply_and_restart when nothing is staged must be ignored (no quit).
+    fakeChild.emit('message', {
+      channel: 'qiandu:host-update-action',
+      action: 'apply_and_restart',
+    });
+    fakeChild.emit('message', {
+      channel: 'qiandu:host-update-action',
+      action: 'cancel',
+    });
+    fakeChild.emit('message', {
+      channel: 'qiandu:host-update-action',
+      action: 'dismiss_error',
+    });
+    expect(baseHost.exitCodes).toEqual([]);
+    expect(dialogs).toEqual([]);
+
+    // Closing window quits immediately with zero close-prompt dialog.
+    baseHost.lastWindow().simulateClose();
+    const outcome = await result.app.whenExited();
+    expect(outcome.appExitCode).toBe(0);
+    expect(dialogs).toEqual([]);
+  });
+
+  it('pushes pre-staged update state on startup, quits without close prompt, and applies staged update on apply_and_restart IPC action', async () => {
+    const { EventEmitter } = await import('node:events');
+    const { mkdirSync, readdirSync, writeFileSync } = await import('node:fs');
+    const { DesktopUpdater } = await import('./updater.ts');
+    const launchSpy = vi
+      .spyOn(DesktopUpdater.prototype, 'launchPreparedHelper')
+      .mockImplementation(() => undefined);
+    try {
+      const runWithStaged = async (triggerApplyAction: boolean) => {
+        const portableRoot = makeTempDir('qiandu-desktop-staged-ipc-');
+        const paths = pathsWithServerEntry(
+          portableRoot,
+          join(portableRoot, 'fake-server.js'),
+        );
+        const updaterDir = join(paths.dataDir, 'updater');
+        const stagingRoot = join(updaterDir, 'staging', '9.9.9');
+        mkdirSync(stagingRoot, { recursive: true });
+        writeFileSync(
+          join(updaterDir, 'staged.json'),
+          JSON.stringify({
+            version: '9.9.9',
+            tag: 'v9.9.9',
+            assetName: 'Qiandu-9.9.9-win-x64-portable.zip',
+            sha256: 'a'.repeat(64),
+            zipPath: join(updaterDir, 'downloads', 'Qiandu-9.9.9.zip'),
+            stagingContainerDir: stagingRoot,
+            stagingRoot,
+            releasePageUrl: 'https://github.com/example/qiandu/releases/v9.9.9',
+            stagedAt: '2026-12-26T08:00:00.000Z',
+          }),
+        );
+
+        const sentMessages: Array<Record<string, unknown>> = [];
+        class FakeChild extends EventEmitter {
+          stdout = new EventEmitter();
+          stderr = new EventEmitter();
+          pid = undefined;
+          exitCode: number | null = null;
+          signalCode: NodeJS.Signals | null = null;
+          connected = true;
+          send(msg: unknown) {
+            if (typeof msg === 'object' && msg !== null) {
+              sentMessages.push(msg as Record<string, unknown>);
+              if ((msg as { type?: unknown }).type === 'qiandu:shutdown') {
+                this.exitCode = 0;
+                setImmediate(() => this.emit('close', 0, null));
+              }
+            }
+            return true;
+          }
+          kill() {
+            this.exitCode = 0;
+            this.emit('close', 0, null);
+            return true;
+          }
+        }
+
+        const fakeChild = new FakeChild();
+        const dialogs: string[] = [];
+        const baseHost = new FakeHost({
+          portableRootOverride: portableRoot,
+          execPath: join(portableRoot, 'Qiandu.exe'),
+        });
+        const host: DesktopHost = {
+          isPackaged: baseHost.isPackaged,
+          execPath: baseHost.execPath,
+          platform: baseHost.platform,
+          env: baseHost.env,
+          devRepoRoot: baseHost.devRepoRoot,
+          portableRootOverride: baseHost.portableRootOverride,
+          appVersion: '0.1.0',
+          updateFetchImpl: async () => new Response('nope', { status: 500 }),
+          setPath: (name, path) => baseHost.setPath(name, path),
+          requestSingleInstanceLock: () => baseHost.requestSingleInstanceLock(),
+          onSecondInstance: (listener) => baseHost.onSecondInstance(listener),
+          whenReady: () => baseHost.whenReady(),
+          onWindowAllClosed: (listener) => baseHost.onWindowAllClosed(listener),
+          onBeforeQuit: (listener) => baseHost.onBeforeQuit(listener),
+          createMainWindow: () => baseHost.createMainWindow(),
+          showMessageBox: async (options) => {
+            dialogs.push(options.title);
+            return 0;
+          },
+          openExternal: (url) => baseHost.openExternal(url),
+          quit: () => baseHost.quit(),
+          exit: (code) => baseHost.exit(code),
+        };
+
+        const startPromise = startDesktopApp(host, {
+          paths,
+          preferredPort: 0,
+          readyTimeoutMs: 5_000,
+          healthTimeoutMs: 2_000,
+          spawnProcess: (() => fakeChild) as unknown as typeof nodeSpawn,
+          fetchImpl: async () =>
+            new Response(JSON.stringify({ status: 'ok' }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }),
+        });
+        await waitUntil(() => fakeChild.listenerCount('message') > 0, 2_000);
+        fakeChild.emit('message', {
+          type: 'qiandu:ready',
+          host: '127.0.0.1',
+          port: 41236,
+          url: 'http://127.0.0.1:41236',
+          authMode: 'none',
+          schemaVersion: 18,
+        });
+
+        const result = await startPromise;
+        expect(result.status).toBe('running');
+        if (result.status !== 'running') {
+          throw new Error(`expected running, got ${result.status}`);
+        }
+        track(result.app);
+
+        const stateMsg = sentMessages.find(
+          (m) => m.channel === 'qiandu:host-update',
+        );
+        expect(stateMsg?.state).toMatchObject({
+          phase: 'staged',
+          version: '9.9.9',
+        });
+
+        if (triggerApplyAction) {
+          fakeChild.emit('message', {
+            channel: 'qiandu:host-update-action',
+            action: 'apply_and_restart',
+          });
+        } else {
+          baseHost.lastWindow().simulateClose();
+        }
+        const outcome = await result.app.whenExited();
+        expect(outcome.appExitCode).toBe(0);
+        expect(dialogs).toEqual([]);
+        expect(baseHost.exitCodes).toEqual([0]);
+        return updaterDir;
+      };
+
+      // Closing window with staged update must NOT prompt or install.
+      const closeUpdaterDir = await runWithStaged(false);
+      expect(
+        readdirSync(closeUpdaterDir).some((f) => f.startsWith('apply-update.')),
+      ).toBe(false);
+      expect(launchSpy).not.toHaveBeenCalled();
+
+      // apply_and_restart IPC action must quit cleanly and materialize + launch the helper.
+      const applyUpdaterDir = await runWithStaged(true);
+      expect(
+        readdirSync(applyUpdaterDir).some((f) => f.startsWith('apply-update.')),
+      ).toBe(true);
+      expect(launchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      launchSpy.mockRestore();
+    }
+  });
 });
