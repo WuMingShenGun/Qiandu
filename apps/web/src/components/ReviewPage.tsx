@@ -12,6 +12,7 @@ import { reviewClient } from '../lib/review-client.ts';
 import { buildBookReadHashUrl } from '../lib/hash-route.ts';
 import { authClient } from '../lib/auth-client.ts';
 import { ReviewSessionFlow } from './ReviewSessionFlow.tsx';
+import { TermHint } from './shared/TermHint.tsx';
 import { ReviewUpcomingSection } from './ReviewUpcomingSection.tsx';
 import {
   reviewRatingLabels,
@@ -320,12 +321,12 @@ export function ReviewPage({
         {summary && (
           <p className="mt-2 text-sm text-[var(--qiandu-muted)]">
             今天 {summary.dueCount} 个到期 · {summary.newCount} 个新 · 分{' '}
-            {summary.groupCount} 组 · 积压 {summary.backlogCount}
+            {summary.groupCount} 组 · 待安排复习 {summary.backlogCount}
             <br />
-            另有 {summary.waitingCount} 个已判定等待入队 ·{' '}
+            另有 {summary.waitingCount} 个已学完，等待排入每日复习 ·{' '}
             {summary.unauthorizedCount} 个因未授权暂不可复习
             <br />
-            剩余额度：新增 {summary.remainingNew} · 总量{' '}
+            今日还可加入：新增 {summary.remainingNew} · 总量{' '}
             {summary.remainingTotal}
           </p>
         )}
@@ -394,6 +395,7 @@ export function ReviewPage({
           继续复习
         </button>
       )}
+      <TermHint term="retrieval-probability" />
       {session && current && draft && (
         <ReviewSessionFlow
           session={session}

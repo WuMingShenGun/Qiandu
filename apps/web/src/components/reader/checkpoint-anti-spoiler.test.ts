@@ -192,17 +192,17 @@ describe('checkpoint claim anti-spoiler', () => {
     (phase) => {
       const html = renderPanel(phases[phase]);
       expect(html).toContain(stem);
-      expect(html).toContain('簇 1 · 检查点');
+      expect(html).toContain('论点 1 · 回顾');
       expect(html).toContain('覆盖 2 个知识点');
       expect(html).not.toContain(claim);
-      expect(html).not.toContain('本簇核心主张');
+      expect(html).not.toContain('本论点核心主张');
       expect(html).not.toContain('data-cluster-claim');
       const header = headerOf(html);
       expect(header).toContain('跳转至对应部分起点');
-      expect(header).not.toContain('簇 1 · 检查点');
+      expect(header).not.toContain('论点 1 · 回顾');
       expect(header).toContain('覆盖 2 个知识点');
       expect(header).not.toContain(claim);
-      expect(header).not.toContain('本簇核心主张');
+      expect(header).not.toContain('本论点核心主张');
     },
   );
 
@@ -211,16 +211,16 @@ describe('checkpoint claim anti-spoiler', () => {
     (phase) => {
       const html = renderPanel(phases[phase]);
       expect(html).toContain(stem);
-      expect(html).toContain('簇 1 · 检查点');
+      expect(html).toContain('论点 1 · 回顾');
       expect(html).toContain('覆盖 2 个知识点');
       expect(html).toMatch(
-        /<aside[^>]*data-cluster-claim[^>]*>[\s\S]*?本簇核心主张[\s\S]*?主动回忆能巩固记忆。[\s\S]*?<\/aside>/,
+        /<aside[^>]*data-cluster-claim[^>]*>[\s\S]*?本论点核心主张[\s\S]*?主动回忆能巩固记忆。[\s\S]*?<\/aside>/,
       );
       const header = headerOf(html);
       expect(header).toContain('跳转至对应部分起点');
       expect(header).toContain('覆盖 2 个知识点');
       expect(header).not.toContain(claim);
-      expect(header).not.toContain('本簇核心主张');
+      expect(header).not.toContain('本论点核心主张');
     },
   );
 
@@ -235,11 +235,11 @@ describe('checkpoint claim anti-spoiler', () => {
     expect(stemBlock).toContain('font-semibold');
     expect(stemBlock).not.toContain('text-sm');
     expect(stemBlock).not.toContain(claim);
-    expect(html.indexOf(stem)).toBeLessThan(html.indexOf('本簇核心主张'));
+    expect(html.indexOf(stem)).toBeLessThan(html.indexOf('本论点核心主张'));
     const claimBlock =
       /<aside[^>]*data-cluster-claim[^>]*>[\s\S]*?<\/aside>/.exec(html)?.[0];
     expect(claimBlock).toBeDefined();
-    expect(claimBlock).toContain('本簇核心主张');
+    expect(claimBlock).toContain('本论点核心主张');
     expect(claimBlock).toContain('bg-[var(--qiandu-wash)]');
     expect(claimBlock).toContain('text-[var(--qiandu-muted)]');
     expect(claimBlock).not.toContain('font-semibold');
@@ -251,7 +251,7 @@ describe('checkpoint claim anti-spoiler', () => {
       const html = renderPanel({ ...phases[phase], clusterClaim: null });
       expect(html).toContain(stem);
       expect(html).not.toContain('data-cluster-claim');
-      expect(html).not.toContain('本簇核心主张');
+      expect(html).not.toContain('本论点核心主张');
     },
   );
 
@@ -259,7 +259,7 @@ describe('checkpoint claim anti-spoiler', () => {
     const html = renderPanel({ ...phases.pending, clusterClaim: '   ' });
     expect(html).toContain(stem);
     expect(html).not.toContain('data-cluster-claim');
-    expect(html).not.toContain('本簇核心主张');
+    expect(html).not.toContain('本论点核心主张');
   });
 });
 

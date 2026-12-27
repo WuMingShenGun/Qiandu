@@ -89,7 +89,7 @@ export function OuterClusterTrack({
   return (
     <div
       data-margin-track="outer"
-      aria-label="论证簇范围轨道"
+      aria-label="论点范围轨道"
       className={`relative hidden w-14 md:block ${spans.length ? 'pointer-events-auto' : 'pointer-events-none'}`}
     >
       {spans.map((span) => (
@@ -113,7 +113,7 @@ export function OuterClusterTrack({
           />
           {span.startsOnPage && (
             <span
-              aria-label="本簇起点"
+              aria-label="本论点起点"
               className="pointer-events-none absolute left-0 top-0 h-[3px] w-3 bg-current"
             />
           )}
@@ -130,7 +130,7 @@ export function OuterClusterTrack({
             />
           ) : (
             <span
-              aria-label="本簇终点"
+              aria-label="本论点终点"
               className="pointer-events-none absolute bottom-0 left-0 h-[3px] w-3 bg-current"
             />
           )}
@@ -138,7 +138,7 @@ export function OuterClusterTrack({
             data-cluster-badge={span.clusterNumber}
             className="pointer-events-none absolute left-2.5 top-0 inline-flex -translate-y-1/2 items-center whitespace-nowrap rounded-full border border-[var(--qiandu-accent)] bg-[var(--qiandu-tint)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--qiandu-accent)] shadow-sm"
           >
-            簇 {span.clusterNumber}
+            论点 {span.clusterNumber}
           </span>
         </button>
       ))}

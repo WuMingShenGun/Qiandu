@@ -13,7 +13,7 @@ const stubSource = [
   `if(scenario==='large'){
     graph.objects=Array.from({length:800},(_,i)=>({id:'p'+i,statement:'知识点 '+i,chapterId:'chapter-a',anchors:[],reviewHistory:[]}));
     graph.edges=Array.from({length:799},(_,i)=>({id:'e'+i,sourceId:'p'+i,targetId:'p'+(i+1),layer:'l2'}));
-    graph.clusters=[{id:'large',chapterId:'chapter-a',clusterSeq:0,claim:'合成论证簇',childObjectIds:graph.objects.map(node=>node.id),coverage:0,hasRed:false,hasYellow:false,stale:false,anchors:[],childSnapshots:[]}];
+    graph.clusters=[{id:'large',chapterId:'chapter-a',clusterSeq:0,claim:'合成论点',childObjectIds:graph.objects.map(node=>node.id),coverage:0,hasRed:false,hasYellow:false,stale:false,anchors:[],childSnapshots:[]}];
   }`,
   `if(scenario==='shared'){
     graph.chapters=[
@@ -22,9 +22,9 @@ const stubSource = [
       {chapterId:'chapter-c',chapterIndex:2,title:'末尾章节',level:1,sectionKind:'content',structureState:'available',read:false},
     ];
     graph.clusters=[
-      {id:'c1',chapterId:'chapter-a',clusterSeq:0,claim:'共享论证簇一',childObjectIds:['shared','o2'],childSnapshots:[],coverage:0.5,hasRed:false,hasYellow:true,stale:false,anchors:[],unitIds:[]},
-      {id:'c2',chapterId:'chapter-a',clusterSeq:1,claim:'共享论证簇二',childObjectIds:['shared'],childSnapshots:[],coverage:0,hasRed:false,hasYellow:false,stale:false,anchors:[],unitIds:[]},
-      {id:'c3',chapterId:'chapter-c',clusterSeq:0,claim:'末尾论证簇',childObjectIds:['o3'],childSnapshots:[],coverage:0,hasRed:false,hasYellow:false,stale:false,anchors:[],unitIds:[]},
+      {id:'c1',chapterId:'chapter-a',clusterSeq:0,claim:'共享论点一',childObjectIds:['shared','o2'],childSnapshots:[],coverage:0.5,hasRed:false,hasYellow:true,stale:false,anchors:[],unitIds:[]},
+      {id:'c2',chapterId:'chapter-a',clusterSeq:1,claim:'共享论点二',childObjectIds:['shared'],childSnapshots:[],coverage:0,hasRed:false,hasYellow:false,stale:false,anchors:[],unitIds:[]},
+      {id:'c3',chapterId:'chapter-c',clusterSeq:0,claim:'末尾论点',childObjectIds:['o3'],childSnapshots:[],coverage:0,hasRed:false,hasYellow:false,stale:false,anchors:[],unitIds:[]},
     ];
     graph.objects=[
       {id:'shared',bookId:'book-a',chapterId:'chapter-a',statement:'长期记忆的形成依赖间隔复习与主动提取相结合的练习方式与及时反馈',objectType:'concept',anchors:[],status:'judged',importance:5,isOrphaned:false,stateVersion:1,createdAt:'2026-01-01T00:00:00.000Z',updatedAt:'2026-01-01T00:00:00.000Z',masteryScore:null,masteryColor:'gray',retrievability:null,lastVerdict:'partial',dueAt:null,waitingForAdmission:true,reviewHistory:[]},

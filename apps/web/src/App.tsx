@@ -7,6 +7,7 @@ import type {
   ReviewQueueSummaryResponse,
 } from '@qiandu/shared';
 import { AccessPrivacySettingsPanel } from './components/AccessPrivacySettingsPanel.tsx';
+import { GlossarySettingsPanel } from './components/settings/GlossarySettingsPanel.tsx';
 import { AuthGatePanel } from './components/AuthGatePanel.tsx';
 import { BookDetailPanel } from './components/BookDetailPanel.tsx';
 import { GraphPage } from './components/GraphPage.tsx';
@@ -182,6 +183,7 @@ export function App() {
   const notesBookId = parseBookNotesRouteId(route);
   const showNotes = route === '/notes' || notesBookId !== null;
   const showAccessSettings = route === '/settings/access';
+  const showGlossarySettings = route === '/settings/glossary';
   const showModelSettings = route === '/settings/models';
   const showOcrSettings = route === '/settings/ocr';
   const showImport = route === '/import';
@@ -191,6 +193,7 @@ export function App() {
   const showReview = route === '/review';
   const showBookshelf =
     !showAccessSettings &&
+    !showGlossarySettings &&
     !showModelSettings &&
     !showOcrSettings &&
     !showImport &&
@@ -366,7 +369,10 @@ export function App() {
             </main>
           )}
 
-          {(showModelSettings || showOcrSettings || showAccessSettings) && (
+          {(showModelSettings ||
+            showOcrSettings ||
+            showAccessSettings ||
+            showGlossarySettings) && (
             <main className="mx-auto w-full max-w-4xl px-4 py-8 sm:px-6">
               <nav
                 aria-label="设置分区"
@@ -395,6 +401,13 @@ export function App() {
                 >
                   <Shield className="h-3.5 w-3.5" aria-hidden="true" />
                   访问与隐私
+                </a>
+                <a
+                  href="#/settings/glossary"
+                  aria-current={showGlossarySettings ? 'page' : undefined}
+                  className="inline-flex items-center rounded-lg px-3.5 py-2 font-medium"
+                >
+                  术语说明
                 </a>
                 <a
                   href="#/settings/ocr"
@@ -441,6 +454,8 @@ export function App() {
                   </>
                 ) : showModelSettings ? (
                   <ModelSettingsPanel />
+                ) : showGlossarySettings ? (
+                  <GlossarySettingsPanel />
                 ) : showOcrSettings ? (
                   <OcrSettingsPanel />
                 ) : (

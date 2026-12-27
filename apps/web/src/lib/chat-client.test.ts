@@ -121,7 +121,7 @@ it('maps pre-stream JSON errors with actionable fields to ApiClientError', async
             code: 'MODEL_UNAVAILABLE',
             category: 'model_unavailable',
             reason: 'acp_auth_required',
-            message: 'Login required',
+            message: '当前没有可用的 AI 模型',
             canSwitchModel: true,
             retryable: false,
           },
@@ -144,6 +144,6 @@ it('maps pre-stream JSON errors with actionable fields to ApiClientError', async
     reason: 'acp_auth_required',
     canSwitchModel: true,
     retryable: false,
-    message: 'Login required',
+    message: '当前没有可用的 AI 模型',
   });
 });

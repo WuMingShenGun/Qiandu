@@ -405,7 +405,7 @@ it.skipIf(!hasBrowser())(
         ),
       ).toBe('424px');
 
-      // 2. Companion sub-view: select 簇 2, close/reopen and reload restore 簇 2.
+      // 2. Companion sub-view: select 论点 2, close/reopen and reload restore 论点 2.
       await run(`one('[data-cluster-tab="2"]').click()`);
       await wait(
         `one('[data-cluster-tab="2"]').getAttribute('aria-pressed') === 'true'`,

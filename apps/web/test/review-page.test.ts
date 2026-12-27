@@ -434,7 +434,7 @@ it.skipIf(!hasBrowser())(
       );
       await browser.waitFor(
         'rating error',
-        "document.querySelector('[role=alert]')?.innerText.includes('Temporary rating failure.')",
+        "document.querySelector('[role=alert]')?.innerText.includes('请求失败，请稍后重试')",
         5000,
       );
       expect(
@@ -592,10 +592,10 @@ it.skipIf(!hasBrowser())(
       );
       const text = await browser.evaluate('document.body.innerText');
       for (const label of [
-        '积压 3',
-        '4 个已判定等待入队',
+        '待安排复习 3',
+        '4 个已学完，等待排入每日复习',
         '2 个因未授权暂不可复习',
-        '剩余额度：新增 15 · 总量 30',
+        '今日还可加入：新增 15 · 总量 30',
       ])
         expect(text).toContain(label);
       expect(text).toContain('关键词后仍遗漏');
@@ -686,7 +686,7 @@ it.skipIf(!hasBrowser())(
         '明天',
         '未来 7 天',
         '更晚',
-        '次日待入队',
+        '次日等待排入复习',
         '已排期',
         '96 分',
         '72 分',
