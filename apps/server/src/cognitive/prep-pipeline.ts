@@ -179,6 +179,7 @@ async function invokePrepModel(
     readonly signal: AbortSignal;
     readonly idleTimeoutMs: number;
     readonly hardTimeoutMs: number;
+    readonly subTask?: string;
   },
 ) {
   for (let attempt = 0; ; attempt += 1) {
@@ -432,6 +433,10 @@ export async function runPipeline(
         const content = `${baseContent}${correction}`;
         const requestId = `${job.id}_${chapter.id}_${promptId}_${chunk}_${hash}${options.retry ? '_retry' : ''}${attempt ? `_correction${attempt}_${randomUUID().slice(0, 8)}` : ''}`;
         const { reasoningLevel, ...timeouts } = readPrepCallSettings(db);
+        const subTask =
+          options.chunk && options.chunk !== 'all'
+            ? `${promptId}:${options.chunk}`
+            : promptId;
         const response = await invokePrepModel(
           gateway,
           {
@@ -441,7 +446,7 @@ export async function runPipeline(
             messages: [{ role: 'user', content }],
             reasoningLevel,
           },
-          { signal, ...timeouts },
+          { signal, ...timeouts, subTask },
         );
         signal.throwIfAborted();
         const parsed = parseStructuredModelOutput(response.text, validator);

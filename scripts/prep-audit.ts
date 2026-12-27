@@ -5,8 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const USAGE = [
-  'Usage: node scripts/prep-audit.ts <sqlite-path> <bookId> [--summary] [--out file.md]',
+  'Usage: node scripts/prep-audit.ts <sqlite-path> [bookId] [--book-id id] [--job-id id] [--summary] [--assert] [--out file.md]',
   'Opens the SQLite database read-only and prints a Markdown prep audit report (or compact --summary status table).',
+  'When --assert is set and any accounting/integrity red flag is detected, exits with code 3.',
   'For a WAL-mode database, SQLite may create or require -shm/-wal sidecar files next to it (the directory must be writable for those); the main database file is never modified.',
 ].join('\n');
 
@@ -41,6 +42,32 @@ interface ChapterStateRow {
   readonly chapter_id: string;
   readonly status: string;
   readonly error_code: string | null;
+  readonly total_clusters: number | null;
+  readonly usable_clusters: number | null;
+}
+
+interface JobDetailRow {
+  readonly id: string;
+  readonly status: string;
+  readonly stage: string | null;
+  readonly attempt: number | null;
+  readonly error_code: string | null;
+  readonly error_message: string | null;
+  readonly started_at: string | null;
+  readonly finished_at: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+interface JobPerspective {
+  readonly jobId: string;
+  readonly jobTableMissing: boolean;
+  readonly job: JobDetailRow | null;
+  readonly coveredChapters: ReadonlyArray<{
+    readonly chapterId: string;
+    readonly title: string;
+    readonly status: string;
+  }>;
 }
 
 interface ActiveJobRow {
@@ -154,21 +181,26 @@ function loadChapterStates(
   db: DatabaseSync,
   bookId: string,
 ): Map<string, ChapterStateRow> {
+  if (!tableExists(db, 'chapter_prep_states')) {
+    return new Map();
+  }
   const columns = tableColumns(db, 'chapter_prep_states');
   const errorCode = columns.has('error_code')
     ? 'error_code'
     : 'NULL AS error_code';
+  const totalClusters = columns.has('total_clusters')
+    ? 'total_clusters'
+    : 'NULL AS total_clusters';
+  const usableClusters = columns.has('usable_clusters')
+    ? 'usable_clusters'
+    : 'NULL AS usable_clusters';
   const rows = db
     .prepare(
-      `SELECT chapter_id, status, ${errorCode} FROM chapter_prep_states WHERE book_id = ?`,
+      `SELECT chapter_id, status, ${errorCode}, ${totalClusters}, ${usableClusters}
+       FROM chapter_prep_states WHERE book_id = ?`,
     )
     .all(bookId) as unknown as ChapterStateRow[];
   return new Map(rows.map((row) => [row.chapter_id, row]));
-}
-
-function loadStates(db: DatabaseSync, bookId: string): Map<string, string> {
-  const states = loadChapterStates(db, bookId);
-  return new Map([...states.entries()].map(([id, row]) => [id, row.status]));
 }
 
 function tableExists(db: DatabaseSync, table: string): boolean {
@@ -407,13 +439,392 @@ const TIMEOUT_ERROR_CODES = new Set([
   'HARD_TIMEOUT',
 ]);
 
-function loadPrepLogs(db: DatabaseSync): UsageLogRow[] {
-  return db
+interface PrepLogsResult {
+  readonly logs: UsageLogRow[];
+  readonly filteredByBook: boolean;
+}
+
+function loadPrepLogs(db: DatabaseSync, bookId: string): PrepLogsResult {
+  if (!tableExists(db, 'model_usage_logs')) {
+    return { logs: [], filteredByBook: true };
+  }
+  const columns = tableColumns(db, 'model_usage_logs');
+  if (columns.has('book_id')) {
+    const logs = db
+      .prepare(
+        `SELECT status, error_code, latency_ms, output_tokens
+         FROM model_usage_logs WHERE task_type = 'prep' AND book_id = ?`,
+      )
+      .all(bookId) as unknown as UsageLogRow[];
+    return { logs, filteredByBook: true };
+  }
+  const logs = db
     .prepare(
       `SELECT status, error_code, latency_ms, output_tokens
        FROM model_usage_logs WHERE task_type = 'prep'`,
     )
     .all() as unknown as UsageLogRow[];
+  return { logs, filteredByBook: false };
+}
+
+function extractChapterIdFromItemKey(
+  itemKey: string,
+  chapterIds: ReadonlySet<string>,
+): string {
+  if (chapterIds.has(itemKey)) return itemKey;
+  const match = /^chapter:(.+?)(?::(?:stage\d+.*|qc))?$/.exec(itemKey);
+  if (match && match[1]) return match[1];
+  return itemKey;
+}
+
+function loadJobPerspective(
+  db: DatabaseSync,
+  bookId: string,
+  jobId: string,
+  chapters: readonly ChapterRow[],
+  chapterStates: ReadonlyMap<string, ChapterStateRow>,
+): JobPerspective {
+  if (!tableExists(db, 'async_jobs')) {
+    return { jobId, jobTableMissing: true, job: null, coveredChapters: [] };
+  }
+  const jobCols = tableColumns(db, 'async_jobs');
+  const sel = (col: string) => (jobCols.has(col) ? col : `NULL AS ${col}`);
+  const job = db
+    .prepare(
+      `SELECT id, status, ${sel('stage')}, ${sel('attempt')}, ${sel('error_code')},
+              ${sel('error_message')}, ${sel('started_at')}, ${sel('finished_at')},
+              created_at, updated_at
+       FROM async_jobs WHERE id = ? AND book_id = ?`,
+    )
+    .get(jobId, bookId) as unknown as JobDetailRow | undefined;
+
+  const chapterMap = new Map(chapters.map((ch) => [ch.id, ch]));
+  const chapterIds = new Set(chapterMap.keys());
+  const coveredIds = new Set<string>();
+  if (tableExists(db, 'parse_checkpoints')) {
+    const rows = db
+      .prepare(
+        `SELECT DISTINCT item_key FROM parse_checkpoints
+         WHERE job_id = ? AND stage = 'prep'`,
+      )
+      .all(jobId) as Array<{ item_key: string }>;
+    for (const row of rows) {
+      coveredIds.add(extractChapterIdFromItemKey(row.item_key, chapterIds));
+    }
+  }
+  const coveredChapters = [...coveredIds]
+    .sort((a, b) => {
+      const ca = chapterMap.get(a);
+      const cb = chapterMap.get(b);
+      if (ca && cb)
+        return ca.chapter_index - cb.chapter_index || a.localeCompare(b);
+      if (ca) return -1;
+      if (cb) return 1;
+      return a.localeCompare(b);
+    })
+    .map((chapterId) => ({
+      chapterId,
+      title: chapterMap.get(chapterId)?.title ?? '（未知章节）',
+      status: chapterStates.get(chapterId)?.status ?? '无记录',
+    }));
+  return {
+    jobId,
+    jobTableMissing: false,
+    job: job ?? null,
+    coveredChapters,
+  };
+}
+
+function parseJsonStringArray(raw: string): string[] | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      !Array.isArray(parsed) ||
+      parsed.some((item) => typeof item !== 'string')
+    ) {
+      return null;
+    }
+    return parsed as string[];
+  } catch {
+    return null;
+  }
+}
+
+function collectRedFlags(
+  db: DatabaseSync,
+  bookId: string,
+  chapters: readonly ChapterRow[],
+  chapterStates: ReadonlyMap<string, ChapterStateRow>,
+  jobPerspective: JobPerspective | null,
+): string[] {
+  const flags: string[] = [];
+  const hasClusters = tableExists(db, 'argument_clusters');
+  const hasQuestions = tableExists(db, 'questions');
+  const hasObjects = tableExists(db, 'knowledge_objects');
+  const hasStates = tableExists(db, 'chapter_prep_states');
+
+  const clusterCols = hasClusters
+    ? tableColumns(db, 'argument_clusters')
+    : new Set<string>();
+  const objectCols = hasObjects
+    ? tableColumns(db, 'knowledge_objects')
+    : new Set<string>();
+  const activeClusterFilter = clusterCols.has('is_orphaned')
+    ? 'is_orphaned = 0'
+    : '1 = 1';
+
+  const activeClusterIdsByChapter = new Map<string, Set<string>>();
+  if (hasClusters) {
+    const rows = db
+      .prepare(
+        `SELECT id, chapter_id, child_object_ids_json
+         FROM argument_clusters WHERE book_id = ? AND ${activeClusterFilter}`,
+      )
+      .all(bookId) as Array<{
+      id: string;
+      chapter_id: string;
+      child_object_ids_json: string;
+    }>;
+    const objectsById = new Map<
+      string,
+      { is_orphaned: number; status: string | null }
+    >();
+    if (hasObjects) {
+      const orphanExpr = objectCols.has('is_orphaned')
+        ? 'is_orphaned'
+        : '0 AS is_orphaned';
+      const statusExpr = objectCols.has('status') ? 'status' : 'NULL AS status';
+      for (const obj of db
+        .prepare(
+          `SELECT id, ${orphanExpr}, ${statusExpr} FROM knowledge_objects WHERE book_id = ?`,
+        )
+        .all(bookId) as Array<{
+        id: string;
+        is_orphaned: number;
+        status: string | null;
+      }>) {
+        objectsById.set(obj.id, obj);
+      }
+    }
+
+    for (const row of rows) {
+      const set =
+        activeClusterIdsByChapter.get(row.chapter_id) ?? new Set<string>();
+      set.add(row.id);
+      activeClusterIdsByChapter.set(row.chapter_id, set);
+
+      // Rule 3: child_object_ids_json referencing missing / orphaned / disabled knowledge_objects
+      if (hasObjects) {
+        const childIds = parseJsonStringArray(row.child_object_ids_json);
+        if (childIds === null) {
+          flags.push(
+            `[3] 论点簇 \`${row.id}\` 的 child_object_ids_json 不是有效的字符串数组`,
+          );
+        } else {
+          for (const childId of childIds) {
+            const obj = objectsById.get(childId);
+            if (!obj) {
+              flags.push(
+                `[3] 论点簇 \`${row.id}\` 引用了不存在的知识点 \`${childId}\``,
+              );
+            } else if (obj.is_orphaned === 1) {
+              flags.push(
+                `[3] 论点簇 \`${row.id}\` 引用了孤儿知识点 \`${childId}\` (is_orphaned=1)`,
+              );
+            } else if (obj.status === 'disabled') {
+              flags.push(
+                `[3] 论点簇 \`${row.id}\` 引用了已禁用知识点 \`${childId}\` (status=disabled)`,
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const checkpointClusterIdsByChapter = new Map<string, Set<string>>();
+  if (hasQuestions) {
+    const qRows = db
+      .prepare(
+        `SELECT id, chapter_id, cluster_id, question_type, coverage_object_ids_json
+         FROM questions WHERE book_id = ?`,
+      )
+      .all(bookId) as Array<{
+      id: string;
+      chapter_id: string;
+      cluster_id: string | null;
+      question_type: string;
+      coverage_object_ids_json: string;
+    }>;
+    const knownObjectIds = new Set<string>();
+    if (hasObjects) {
+      for (const obj of db
+        .prepare(`SELECT id FROM knowledge_objects WHERE book_id = ?`)
+        .all(bookId) as Array<{ id: string }>) {
+        knownObjectIds.add(obj.id);
+      }
+    }
+    for (const q of qRows) {
+      if (q.question_type === 'cluster_checkpoint' && q.cluster_id !== null) {
+        const set =
+          checkpointClusterIdsByChapter.get(q.chapter_id) ?? new Set<string>();
+        set.add(q.cluster_id);
+        checkpointClusterIdsByChapter.set(q.chapter_id, set);
+      }
+      // Rule 4: questions.coverage_object_ids_json pointing to nonexistent knowledge_objects
+      if (hasObjects) {
+        const covIds = parseJsonStringArray(q.coverage_object_ids_json);
+        if (covIds === null) {
+          flags.push(
+            `[4] 题目 \`${q.id}\` 的 coverage_object_ids_json 不是有效的字符串数组`,
+          );
+        } else {
+          for (const covId of covIds) {
+            if (!knownObjectIds.has(covId)) {
+              flags.push(
+                `[4] 题目 \`${q.id}\` 的 coverage_object_ids_json 引用了不存在的知识点 \`${covId}\``,
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (hasStates) {
+    const stateCols = tableColumns(db, 'chapter_prep_states');
+    const hasCounts =
+      stateCols.has('total_clusters') && stateCols.has('usable_clusters');
+    const chapterById = new Map(chapters.map((ch) => [ch.id, ch]));
+
+    for (const [chapterId, state] of chapterStates.entries()) {
+      const chapter = chapterById.get(chapterId);
+      // Rule 1: total_clusters / usable_clusters mismatch
+      if (hasCounts && hasClusters) {
+        const activeIds =
+          activeClusterIdsByChapter.get(chapterId) ?? new Set<string>();
+        const actualTotal = activeIds.size;
+        if (
+          state.total_clusters !== null &&
+          state.total_clusters !== actualTotal
+        ) {
+          flags.push(
+            `[1] 章节 \`${chapterId}\` 的 total_clusters=${state.total_clusters} 与实际活跃论点簇数 ${actualTotal} 不一致`,
+          );
+        }
+        if (hasQuestions) {
+          const withCheckpoint =
+            checkpointClusterIdsByChapter.get(chapterId) ?? new Set<string>();
+          let actualUsable = 0;
+          for (const id of activeIds) {
+            if (withCheckpoint.has(id)) actualUsable += 1;
+          }
+          if (
+            state.usable_clusters !== null &&
+            state.usable_clusters !== actualUsable
+          ) {
+            flags.push(
+              `[1] 章节 \`${chapterId}\` 的 usable_clusters=${state.usable_clusters} 与含 cluster_checkpoint 题的活跃簇数 ${actualUsable} 不一致`,
+            );
+          }
+        }
+      }
+
+      // Rule 2: ready with usable < total, or partial_available with usable === total
+      if (
+        hasCounts &&
+        state.total_clusters !== null &&
+        state.usable_clusters !== null
+      ) {
+        if (
+          state.status === 'ready' &&
+          state.usable_clusters < state.total_clusters
+        ) {
+          flags.push(
+            `[2] 章节 \`${chapterId}\` 状态为 ready，但 usable_clusters (${state.usable_clusters}) < total_clusters (${state.total_clusters})`,
+          );
+        } else if (
+          state.status === 'partial_available' &&
+          state.usable_clusters === state.total_clusters
+        ) {
+          flags.push(
+            `[2] 章节 \`${chapterId}\` 状态为 partial_available，但 usable_clusters (${state.usable_clusters}) == total_clusters (${state.total_clusters})`,
+          );
+        }
+      }
+
+      // Rule 5: non-content chapter marked ready or partial_available
+      if (
+        chapter &&
+        chapter.section_kind !== 'content' &&
+        (state.status === 'ready' || state.status === 'partial_available')
+      ) {
+        flags.push(
+          `[5] 非正文章节 \`${chapterId}\`（${chapter.section_kind}）状态却为 ${state.status}`,
+        );
+      }
+    }
+  }
+
+  // Rule 6: job succeeded yet a covered chapter is failed
+  if (jobPerspective?.job?.status === 'succeeded') {
+    for (const covered of jobPerspective.coveredChapters) {
+      if (covered.status === 'failed') {
+        flags.push(
+          `[6] 任务 \`${jobPerspective.job.id}\` 状态为 succeeded，但覆盖章节 \`${covered.chapterId}\` 当前状态为 failed`,
+        );
+      }
+    }
+  }
+
+  return flags;
+}
+
+function renderJobPerspective(
+  lines: string[],
+  perspective: JobPerspective,
+): void {
+  lines.push('## 任务视角', '');
+  if (perspective.jobTableMissing) {
+    lines.push('- 说明：当前库缺少 async_jobs 表，无法展示任务详情。', '');
+    return;
+  }
+  if (!perspective.job) {
+    lines.push(`- 未找到任务：\`${perspective.jobId}\`。`, '');
+    return;
+  }
+  const job = perspective.job;
+  lines.push(`- 任务 ID：\`${job.id}\``);
+  lines.push(`- 状态：${job.status}`);
+  lines.push(`- 阶段：${job.stage ?? '—'}`);
+  lines.push(`- 尝试次数：${job.attempt ?? '—'}`);
+  lines.push(`- error_code：${job.error_code ?? '—'}`);
+  lines.push(`- error_message：${job.error_message ?? '—'}`);
+  lines.push(`- 开始时间：${job.started_at ?? '—'}`);
+  lines.push(`- 结束时间：${job.finished_at ?? '—'}`);
+  lines.push('- 覆盖章节：');
+  if (perspective.coveredChapters.length === 0) {
+    lines.push('  - 无');
+  } else {
+    for (const chapter of perspective.coveredChapters) {
+      lines.push(
+        `  - \`${chapter.chapterId}\` ${normalizeText(chapter.title)}：${chapter.status}`,
+      );
+    }
+  }
+  lines.push('');
+}
+
+function renderRedFlags(lines: string[], flags: readonly string[]): void {
+  lines.push('## 红灯', '');
+  if (flags.length === 0) {
+    lines.push('未发现红灯。');
+  } else {
+    for (const flag of flags) {
+      lines.push(`- ${flag}`);
+    }
+  }
+  lines.push('', `- 红灯计数：${flags.length}`, '');
 }
 
 function formatNumber(value: number | null): string {
@@ -442,8 +853,9 @@ function renderStatistics(
   states: ReadonlyMap<string, string>,
   objectCount: number,
   clusterCount: number,
-  logs: readonly UsageLogRow[],
+  logsResult: PrepLogsResult,
 ): void {
+  const { logs, filteredByBook } = logsResult;
   lines.push('## 统计', '');
   lines.push('### 章节', '');
   lines.push(`- 章节总数：${chapters.length}`);
@@ -466,6 +878,11 @@ function renderStatistics(
   lines.push(`- 知识点总数：${objectCount}`);
   lines.push(`- 论点总数：${clusterCount}`);
   lines.push('', '### 备课调用', '');
+  if (!filteredByBook) {
+    lines.push(
+      '- 说明：当前库早于 v19（缺少 book_id 列），备课调用统计已回退为全库范围。',
+    );
+  }
   const succeeded = logs.filter((log) => log.status === 'succeeded');
   const failed = logs.filter((log) => log.status === 'failed');
   const timedOut = failed.filter(
@@ -547,10 +964,17 @@ function buildKeywordHits(
   return groups;
 }
 
-function renderReport(db: DatabaseSync, bookId: string): string {
+function buildFullReport(
+  db: DatabaseSync,
+  bookId: string,
+  options: { readonly jobId?: string } = {},
+): { readonly report: string; readonly redFlags: string[] } {
   const book = loadBook(db, bookId);
   const chapters = loadChapters(db, bookId);
-  const states = loadStates(db, bookId);
+  const chapterStates = loadChapterStates(db, bookId);
+  const states = new Map(
+    [...chapterStates.entries()].map(([id, row]) => [id, row.status]),
+  );
   const objects = loadObjects(db, bookId);
   const clusters = loadClusters(db, bookId);
   const objectsById = new Map(objects.map((object) => [object.id, object]));
@@ -652,9 +1076,23 @@ function renderReport(db: DatabaseSync, bookId: string): string {
     states,
     objects.length,
     clusters.length,
-    loadPrepLogs(db),
+    loadPrepLogs(db, bookId),
   );
-  return lines.join('\n');
+  const jobPerspective = options.jobId
+    ? loadJobPerspective(db, bookId, options.jobId, chapters, chapterStates)
+    : null;
+  if (jobPerspective) {
+    renderJobPerspective(lines, jobPerspective);
+  }
+  const redFlags = collectRedFlags(
+    db,
+    bookId,
+    chapters,
+    chapterStates,
+    jobPerspective,
+  );
+  renderRedFlags(lines, redFlags);
+  return { report: lines.join('\n'), redFlags };
 }
 
 export interface PrepAuditOutput {
@@ -666,6 +1104,9 @@ export interface PrepAuditArgs {
   readonly values: {
     readonly out?: string;
     readonly summary?: boolean;
+    readonly 'book-id'?: string;
+    readonly 'job-id'?: string;
+    readonly assert?: boolean;
     readonly help?: boolean;
   };
   readonly positionals: string[];
@@ -673,6 +1114,7 @@ export interface PrepAuditArgs {
 
 export interface AuditPrepDatabaseOptions {
   readonly summary?: boolean;
+  readonly jobId?: string;
 }
 
 export function parsePrepAuditArgs(args: readonly string[]): PrepAuditArgs {
@@ -682,9 +1124,40 @@ export function parsePrepAuditArgs(args: readonly string[]): PrepAuditArgs {
     options: {
       out: { type: 'string' },
       summary: { type: 'boolean' },
+      'book-id': { type: 'string' },
+      'job-id': { type: 'string' },
+      assert: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
   });
+}
+
+function buildAuditResult(
+  dbPath: string,
+  bookId: string,
+  options: AuditPrepDatabaseOptions = {},
+): { readonly report: string; readonly redFlags: string[] } {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    if (options.summary) {
+      const chapters = loadChapters(db, bookId);
+      const chapterStates = loadChapterStates(db, bookId);
+      const jobPerspective = options.jobId
+        ? loadJobPerspective(db, bookId, options.jobId, chapters, chapterStates)
+        : null;
+      const redFlags = collectRedFlags(
+        db,
+        bookId,
+        chapters,
+        chapterStates,
+        jobPerspective,
+      );
+      return { report: renderSummary(db, bookId), redFlags };
+    }
+    return buildFullReport(db, bookId, { jobId: options.jobId });
+  } finally {
+    db.close();
+  }
 }
 
 export function auditPrepDatabase(
@@ -692,14 +1165,7 @@ export function auditPrepDatabase(
   bookId: string,
   options: AuditPrepDatabaseOptions = {},
 ): string {
-  const db = new DatabaseSync(dbPath, { readOnly: true });
-  try {
-    return options.summary
-      ? renderSummary(db, bookId)
-      : renderReport(db, bookId);
-  } finally {
-    db.close();
-  }
+  return buildAuditResult(dbPath, bookId, options).report;
 }
 
 const DEFAULT_OUTPUT: PrepAuditOutput = {
@@ -730,24 +1196,49 @@ export function runPrepAuditCli(
     output.stdout(`${USAGE}\n`);
     return 0;
   }
-  if (positionals.length !== 2) {
-    output.stderr('[prep-audit] Expected <sqlite-path> and <bookId>.\n');
+  if (positionals.length < 1 || positionals.length > 2) {
+    output.stderr(
+      '[prep-audit] Expected <sqlite-path> and <bookId> (or --book-id).\n',
+    );
     output.stderr(`${USAGE}\n`);
     return 1;
   }
-  const [dbPath, bookId] = positionals as [string, string];
+  const dbPath = positionals[0]!;
+  const positionalBookId = positionals[1];
+  const flagBookId = values['book-id'];
+  if (
+    positionalBookId !== undefined &&
+    flagBookId !== undefined &&
+    positionalBookId !== flagBookId
+  ) {
+    output.stderr(
+      `[prep-audit] Conflicting book IDs: positional "${positionalBookId}" vs --book-id "${flagBookId}".\n`,
+    );
+    output.stderr(`${USAGE}\n`);
+    return 1;
+  }
+  const bookId = flagBookId ?? positionalBookId;
+  if (!bookId) {
+    output.stderr('[prep-audit] Expected <bookId> or --book-id <id>.\n');
+    output.stderr(`${USAGE}\n`);
+    return 1;
+  }
   if (!existsSync(dbPath)) {
     output.stderr(`[prep-audit] Database file not found: ${dbPath}\n`);
     return 1;
   }
   try {
-    const report = auditPrepDatabase(dbPath, bookId, {
+    const { report, redFlags } = buildAuditResult(dbPath, bookId, {
       summary: values.summary,
+      jobId: values['job-id'],
     });
     if (values.out !== undefined) {
       writeFileSync(values.out, report, 'utf8');
     } else {
       output.stdout(report);
+    }
+    if (values.assert && redFlags.length > 0) {
+      return 3;
     }
   } catch (error) {
     output.stderr(

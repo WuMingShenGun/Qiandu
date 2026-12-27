@@ -5,7 +5,7 @@ import { afterEach, expect, it } from 'vitest';
 import { createManualClock } from '@qiandu/shared';
 import { initializeDataDir } from '../storage/data-dir.ts';
 import { openDatabase } from './database.ts';
-import { DEFAULT_MIGRATIONS } from './migrations.ts';
+import { DEFAULT_MIGRATIONS, LATEST_SCHEMA_VERSION } from './migrations.ts';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -167,7 +167,7 @@ it('migrates v17 single-shot checkpoint history into checkpoint threads and mess
 
   const current = openDatabase({ dataDir, clock });
   try {
-    expect(current.schemaVersion).toBe(18);
+    expect(current.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
     const threads = current.db
       .prepare(
         `SELECT id,book_id,chapter_id,question_id,seq,title,parent_thread_id,

@@ -11,10 +11,11 @@ import { computeChapterPrepRanges } from '../library/section-classifier.ts';
 export interface DatabaseMigration {
   readonly version: number;
   readonly name: string;
+  readonly manageOwnTransaction?: boolean;
   up(db: DatabaseSync, appliedAt?: string): void;
 }
 
-export const LATEST_SCHEMA_VERSION = 18;
+export const LATEST_SCHEMA_VERSION = 19;
 
 export const DEFAULT_MIGRATIONS: readonly DatabaseMigration[] = [
   {
@@ -1593,6 +1594,33 @@ export const DEFAULT_MIGRATIONS: readonly DatabaseMigration[] = [
           messageAt,
         );
       }
+    },
+  },
+  {
+    version: 19,
+    name: 'prep_strategy_chapter_switch_and_usage_detail',
+    up(db) {
+      db.exec(`
+        ALTER TABLE books
+          ADD COLUMN prep_strategy TEXT NOT NULL DEFAULT 'progressive'
+          CHECK (prep_strategy IN ('progressive', 'full_book'));
+
+        ALTER TABLE book_chapters
+          ADD COLUMN prep_enabled INTEGER NOT NULL DEFAULT 1
+          CHECK (prep_enabled IN (0, 1));
+
+        UPDATE book_chapters
+           SET prep_enabled = CASE WHEN section_kind = 'content' THEN 1 ELSE 0 END;
+
+        ALTER TABLE model_usage_logs ADD COLUMN book_id TEXT;
+        ALTER TABLE model_usage_logs ADD COLUMN sub_task TEXT;
+        ALTER TABLE model_usage_logs ADD COLUMN error_detail_redacted TEXT;
+
+        CREATE INDEX IF NOT EXISTS idx_usage_logs_book_created
+          ON model_usage_logs(book_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_usage_logs_task_created
+          ON model_usage_logs(task_type, created_at);
+      `);
     },
   },
 ];

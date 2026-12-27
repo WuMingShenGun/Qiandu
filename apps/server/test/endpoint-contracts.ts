@@ -290,7 +290,7 @@ group('models-router.ts', [
   ],
   [
     'GET /v1/usage/logs',
-    'none; query:limit,modelId,providerId,status,taskType',
+    'none; query:bookId,limit,modelId,providerId,status,taskType',
     '200 UsageLogsResponse',
     '400',
   ],
