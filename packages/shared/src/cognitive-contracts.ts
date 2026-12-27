@@ -88,6 +88,34 @@ type L1EdgeType =
   'problem_answer' | 'premise_conclusion' | 'parallel' | 'rebuttal';
 type L2EdgeType =
   'support' | 'causal' | 'example' | 'contrast' | 'dependency' | 'parallel';
+export const ANSWER_MODES = [
+  'free_text',
+  'skipped',
+  'rescued',
+  'draft',
+  'goal',
+  'stance_choice',
+  'mental_self_check',
+] as const;
+export type AnswerMode = (typeof ANSWER_MODES)[number];
+
+const ANSWER_MODE_SET: ReadonlySet<string> = new Set(ANSWER_MODES);
+
+/** 历史值 `'typed'` 与未知值统一归一为 `'free_text'`，供读取比较使用。 */
+export function normalizeAnswerMode(value: string): AnswerMode {
+  if (value === 'typed') return 'free_text';
+  return ANSWER_MODE_SET.has(value) ? (value as AnswerMode) : 'free_text';
+}
+
+/** 写入前校验：允许七值集（`'typed'` 归一为 `'free_text'`），未知值抛错拒绝落库。 */
+export function assertAnswerMode(value: string): AnswerMode {
+  if (value === 'typed') return 'free_text';
+  if (!ANSWER_MODE_SET.has(value)) {
+    throw new Error(`Invalid learning_events.answer_mode: ${value}`);
+  }
+  return value as AnswerMode;
+}
+
 export type CheckpointStatus =
   | 'not_reached'
   | 'previewing'
@@ -284,6 +312,7 @@ export interface LearningEventRecord extends BookRecordIdentity {
   readonly questionSnapshot: QuestionSnapshot;
   readonly questionVersion: number;
   readonly answerText: string;
+  /** 值集见 `ANSWER_MODES` / `AnswerMode`；保留 `string` 以兼容既有夹具，写入由 `assertAnswerMode` 校验。 */
   readonly answerMode: string;
   readonly hintLevel: HintLevel;
   readonly hintTrace: readonly {

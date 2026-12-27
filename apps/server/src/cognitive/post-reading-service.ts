@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import type {
-  ConfirmFreeRecallRequest,
-  PendingRecallVerdict,
-  PostReadingModeRequest,
-  PostReadingStateResponse,
-  PostReadingStep,
-  PostReadingStepRequest,
-  PreviewFreeRecallAdjustRequest,
-  SubmitFreeRecallRequest,
+import {
+  assertAnswerMode,
+  type ConfirmFreeRecallRequest,
+  type PendingRecallVerdict,
+  type PostReadingModeRequest,
+  type PostReadingStateResponse,
+  type PostReadingStep,
+  type PostReadingStepRequest,
+  type PreviewFreeRecallAdjustRequest,
+  type SubmitFreeRecallRequest,
 } from '@qiandu/shared';
 import { withImmediateTransaction } from '../db/database.ts';
 import {
@@ -133,7 +134,9 @@ export function createPostReadingService(
       JSON.stringify(ids),
       JSON.stringify(snapshot),
       kind === 'skipped' ? '' : answer,
-      kind === 'draft' || kind === 'skipped' ? kind : 'free_text',
+      assertAnswerMode(
+        kind === 'draft' || kind === 'skipped' ? kind : 'free_text',
+      ),
       pending ? JSON.stringify(pending) : null,
       pending?.wholeSuggestedRating ?? null,
       done ? nowIso : null,
