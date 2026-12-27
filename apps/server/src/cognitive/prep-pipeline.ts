@@ -11,6 +11,7 @@ import {
   type BookChapterSummary,
   type BookSummary,
   type Clock,
+  type CognitiveArchetype,
   type ParseJobSummary,
   type PrepMode,
   type ReasoningLevel,
@@ -240,6 +241,7 @@ export async function runPipeline(
     incremental: boolean;
     questionsOnly?: boolean;
     stage2Only?: boolean;
+    waitForArchetype?: () => Promise<void>;
     queue: ReturnType<typeof createExtractionQueue>;
     signal: AbortSignal;
     progress: (stage: 'prep' | 'qc', completed: number) => void;
@@ -259,6 +261,7 @@ export async function runPipeline(
     incremental,
     questionsOnly = false,
     stage2Only = false,
+    waitForArchetype,
     signal,
     queue,
     progress,
@@ -685,6 +688,20 @@ export async function runPipeline(
             reuseStructure && !questionsOnly
               ? loadPreparedQuestions(db, chapter.id)
               : [];
+          if (!structureOnly && waitForArchetype) {
+            await waitForArchetype();
+            signal.throwIfAborted();
+          }
+          const archetypeRow = db
+            .prepare(
+              'SELECT cognitive_archetype FROM books WHERE id=? AND deleted_at IS NULL',
+            )
+            .get(bookId) as
+            { readonly cognitive_archetype?: CognitiveArchetype } | undefined;
+          const cognitiveArchetype: CognitiveArchetype =
+            archetypeRow?.cognitive_archetype ??
+            book.cognitiveArchetype ??
+            'general';
           let clusters: Generation['clusters'];
           let input: Generation;
           if (structureOnly) {
@@ -703,6 +720,7 @@ export async function runPipeline(
                 ...context,
                 clusters,
                 existingQuestions,
+                cognitiveArchetype,
               })),
               clusters,
             };
@@ -725,7 +743,7 @@ export async function runPipeline(
             const questions = await invoke(
               'prep-questions',
               validateQuestions,
-              { ...context, clusters, existingQuestions },
+              { ...context, clusters, existingQuestions, cognitiveArchetype },
             );
             input = {
               ...structure,
@@ -739,6 +757,12 @@ export async function runPipeline(
               state(chapter, 'qc');
               progress('qc', completed);
             });
+          const clusterSizes = Object.fromEntries(
+            clusters.map((cluster) => [
+              cluster.clusterKey,
+              cluster.childObjectIds.length,
+            ]),
+          );
           const result = await qualityGate({
             existingQuestions,
             prepMode,
@@ -754,14 +778,24 @@ export async function runPipeline(
               invoke(
                 'prep-qc-chapter',
                 validateVerdicts,
-                { questions, ...(stance ? { stance } : {}) },
+                {
+                  questions,
+                  ...(stance ? { stance } : {}),
+                  cognitiveArchetype,
+                  clusterSizes,
+                },
                 { retry },
               ),
             repair: (failures) =>
               invoke(
                 'prep-questions',
                 validateQuestions,
-                { ...context, clusters, repairFailures: failures },
+                {
+                  ...context,
+                  clusters,
+                  repairFailures: failures,
+                  cognitiveArchetype,
+                },
                 { retry: true },
               ),
           });

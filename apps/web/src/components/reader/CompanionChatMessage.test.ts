@@ -273,6 +273,7 @@ describe('companion chat message hierarchy', () => {
       bookId: 'book-1',
       chapterId: 'ch1',
       prepared: true,
+      checkpointCoverage: 0,
       mode: 'full',
       currentStep: 'explain',
       statuses: {
@@ -281,7 +282,16 @@ describe('companion chat message hierarchy', () => {
         apply: 'not_started',
         reclaim: 'not_started',
       },
-      freeRecall: { draftAnswerText: '', pendingVerdict: null },
+      freeRecall: {
+        draftAnswerText: '',
+        pendingVerdict: null,
+        plan: {
+          mode: 'full',
+          checkpointCoverage: 0,
+          remediationTargets: [],
+          skeletonClaims: [],
+        },
+      },
       explain: {
         targets: [{ objectId: 'o1', statement: '主动提取' }],
         prompt: '请向新手解释。',

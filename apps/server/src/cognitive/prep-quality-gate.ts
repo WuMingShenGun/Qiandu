@@ -16,7 +16,39 @@ const MAX_CLUSTER_CHILDREN = 6;
 const MIN_CLUSTER_CHILDREN = 3;
 const MIN_OBJECTS_FOR_SINGLE_CHECKPOINT = 3;
 const MAX_PRE_READING_QUESTIONS = 4;
+const MIN_CLUSTER_CHECKPOINT_STEM_CHARS = 12;
+const VERBATIM_LEAK_MIN_CHARS = 12;
 export const MAX_CLUSTERS_PER_CHAPTER = 6;
+
+function normalizeForLeakCheck(text: string): string {
+  return text.replace(/[\p{P}\p{S}\s]+/gu, '').toLowerCase();
+}
+
+function clusterStemLeaksAnswerPoint(
+  stem: string,
+  answerPoints: readonly { readonly text: string }[],
+): boolean {
+  const normalizedStem = normalizeForLeakCheck(stem);
+  if (normalizedStem.length < VERBATIM_LEAK_MIN_CHARS) return false;
+  for (const point of answerPoints) {
+    const normalizedPoint = normalizeForLeakCheck(point.text);
+    if (normalizedPoint.length < VERBATIM_LEAK_MIN_CHARS) continue;
+    for (
+      let offset = 0;
+      offset <= normalizedPoint.length - VERBATIM_LEAK_MIN_CHARS;
+      offset += 1
+    ) {
+      if (
+        normalizedStem.includes(
+          normalizedPoint.slice(offset, offset + VERBATIM_LEAK_MIN_CHARS),
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 export interface ClusterKnowledgeObject {
   objectId: string;
@@ -215,6 +247,7 @@ type RepairReasonCode =
   | 'missing_question'
   | 'invalid_stem'
   | 'coverage_below_minimum'
+  | 'cluster_stem_leaks_answer'
   | 'invalid_answer_points'
   | 'invalid_evidence_anchor'
   | 'pre_reading_meta_narrative'
@@ -244,6 +277,7 @@ function verifyQuestionWithReason(
     };
   if (question.questionType === 'cluster_checkpoint') {
     const uniqueCount = new Set(coverageObjectIds).size;
+    const effectiveClusterSize = clusterChildCount ?? uniqueCount;
     const minRequired = Math.min(
       MIN_CLUSTER_CHILDREN,
       clusterChildCount ?? MIN_CLUSTER_CHILDREN,
@@ -254,6 +288,19 @@ function verifyQuestionWithReason(
         reason: {
           code: 'coverage_below_minimum',
           detail: `coverageBelowMinimum: covered ${uniqueCount} unique objects, minimum required is ${minRequired}.`,
+        },
+      };
+    if (
+      effectiveClusterSize >= MIN_CLUSTER_CHILDREN &&
+      (stem.trim().length < MIN_CLUSTER_CHECKPOINT_STEM_CHARS ||
+        clusterStemLeaksAnswerPoint(stem, answerPoints))
+    )
+      return {
+        ok: false,
+        reason: {
+          code: 'cluster_stem_leaks_answer',
+          detail:
+            'cluster_checkpoint stem leaks answerPoint verbatim or lacks framing',
         },
       };
   }

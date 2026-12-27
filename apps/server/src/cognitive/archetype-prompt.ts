@@ -1,16 +1,12 @@
-import { parseStructuredModelOutput } from '@qiandu/shared';
+import {
+  COGNITIVE_ARCHETYPES,
+  parseStructuredModelOutput,
+  type CognitiveArchetype,
+} from '@qiandu/shared';
 import { schema } from './prep-schemas.ts';
 import { loadPromptTemplate } from './prompt-registry.ts';
 
-export const COGNITIVE_ARCHETYPES = [
-  'system_tech',
-  'argument_history',
-  'methodology',
-  'conceptual_theory',
-  'general',
-] as const;
-
-export type CognitiveArchetype = (typeof COGNITIVE_ARCHETYPES)[number];
+export { COGNITIVE_ARCHETYPES, type CognitiveArchetype };
 
 export interface ArchetypeInferenceInput {
   title: string;

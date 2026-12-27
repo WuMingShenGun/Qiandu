@@ -7,6 +7,7 @@ import { AnswerComposer } from './shared/AnswerComposer.tsx';
 import { CitationBlock } from './shared/CitationBlock.tsx';
 import { BookPageJumpProvider } from './shared/MarkdownPageJumpContext.tsx';
 import { SafeMarkdown } from './shared/SafeMarkdown.tsx';
+import { MentalFlashReviewCard } from './MentalFlashReviewCard.tsx';
 
 interface Props {
   session: ReviewSession;
@@ -20,6 +21,7 @@ interface Props {
     patch: Partial<NonNullable<ReviewSession['draft']>>,
   ) => void;
   onRecall: () => Promise<void>;
+  onMentalReveal: () => Promise<void>;
   onKeywords: () => Promise<void>;
   onEvidence: () => void;
   onVariant: () => Promise<void>;
@@ -47,6 +49,7 @@ export function ReviewSessionFlow({
   ratings,
   onSaveText,
   onRecall,
+  onMentalReveal,
   onKeywords,
   onEvidence,
   onVariant,
@@ -59,29 +62,76 @@ export function ReviewSessionFlow({
   onExit,
   onJumpToAnchor,
 }: Props) {
+  const [mentalMode, setMentalMode] = useState(() => {
+    try {
+      return localStorage.getItem('qiandu.review.mode') === 'mental_flash';
+    } catch {
+      return false;
+    }
+  });
+  function changeMode(enabled: boolean) {
+    setMentalMode(enabled);
+    try {
+      localStorage.setItem(
+        'qiandu.review.mode',
+        enabled ? 'mental_flash' : 'free_text',
+      );
+    } catch {
+      /* Storage may be unavailable. */
+    }
+  }
   return (
     <BookPageJumpProvider bookId={current.bookId}>
       <section className="space-y-5 rounded-2xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-6">
         <p className="font-medium">{current.snapshot.stem}</p>
         {session.stage === 'recall' && (
           <>
-            <p>先合上书，尽量回忆这一题。</p>
-            <AnswerComposer
-              label="自由回忆"
-              allowPaste={allowPaste}
-              disabled={busy}
-              value={draft.answerText}
-              onChange={(answerText) => onSaveText('recall', { answerText })}
-              onSubmit={onRecall}
-              footer={
-                <button
-                  disabled={busy || !draft.answerText.trim()}
-                  className="rounded-lg bg-[var(--qiandu-accent)] px-4 py-2"
-                >
-                  提交回忆
-                </button>
-              }
-            />
+            {mentalMode && (
+              <MentalFlashReviewCard
+                current={current}
+                stage="recall"
+                ratings={ratings}
+                results={draft.results ?? []}
+                busy={busy}
+                mentalMode={mentalMode}
+                onModeChange={changeMode}
+                onReveal={onMentalReveal}
+                onChooseRating={onChooseRating}
+                onShowResults={onShowResults}
+                onFinish={onFinish}
+                onNext={onNext}
+                onUseTyped={() => changeMode(false)}
+                onJumpToAnchor={onJumpToAnchor}
+              />
+            )}
+            {!mentalMode && (
+              <button type="button" onClick={() => changeMode(true)}>
+                切换到默想快刷
+              </button>
+            )}
+            {!mentalMode && (
+              <>
+                <p>先合上书，尽量回忆这一题。</p>
+                <AnswerComposer
+                  label="自由回忆"
+                  allowPaste={allowPaste}
+                  disabled={busy}
+                  value={draft.answerText}
+                  onChange={(answerText) =>
+                    onSaveText('recall', { answerText })
+                  }
+                  onSubmit={onRecall}
+                  footer={
+                    <button
+                      disabled={busy || !draft.answerText.trim()}
+                      className="rounded-lg bg-[var(--qiandu-accent)] px-4 py-2"
+                    >
+                      提交回忆
+                    </button>
+                  }
+                />
+              </>
+            )}
           </>
         )}
         {session.stage === 'keywords' && (
@@ -161,92 +211,123 @@ export function ReviewSessionFlow({
         )}
         {(session.stage === 'rating' || session.stage === 'complete') && (
           <>
-            <h2>{session.stage === 'complete' ? '本次结果' : '逐点自评'}</h2>
-            {draft.ratings.map((rating) => {
-              const selected =
-                ratings.find((item) => item.objectId === rating.objectId) ??
-                rating;
-              const result = draft.results?.find(
-                (item) => item.objectId === rating.objectId,
-              );
-              return (
-                <article
-                  data-object-id={rating.objectId}
-                  key={rating.objectId}
-                  className="space-y-2 border-t py-3"
-                >
-                  <p>
-                    {reviewResultStatement(
-                      {
-                        objectId: rating.objectId,
-                        statement: result?.statement,
-                      },
-                      draft.judgments,
-                    )}
-                  </p>
-                  <p>
-                    建议{' '}
-                    {
-                      { again: '重来', hard: '吃力', good: '良好' }[
-                        rating.suggestedRating
-                      ]
-                    }
-                  </p>
-                  {selected.finalRating !== rating.suggestedRating && (
-                    <p role="status">与模型建议不同，将以你的自评为准。</p>
-                  )}
-                  {result && (
-                    <>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span>
-                          {reviewRatingLabels[result.finalRating]} · 下次复习{' '}
-                          {result.dueAt.slice(0, 10)}
-                        </span>
-                      </div>
-                      {result.isStabilized && <p role="status">已稳固</p>}
-                    </>
-                  )}
-                  {(['again', 'hard', 'good', 'easy'] as const).map((value) => {
-                    const labels = {
-                      again: '重来',
-                      hard: '吃力',
-                      good: '良好',
-                      easy: '轻松',
-                    } as const;
-                    return (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        key={value}
-                        aria-label={`${rating.objectId} ${labels[value]}`}
-                        aria-pressed={selected.finalRating === value}
-                        onClick={() => onChooseRating(rating, value)}
-                      >
-                        {labels[value]}
-                      </button>
-                    );
-                  })}
-                </article>
-              );
-            })}
-            {session.stage === 'rating' ? (
-              <button disabled={busy} onClick={onShowResults}>
-                查看复习结果
-              </button>
-            ) : (
+            {draft.interactionMode === 'mental_flash' ? (
+              <MentalFlashReviewCard
+                current={current}
+                stage={session.stage}
+                ratings={ratings}
+                results={draft.results ?? []}
+                busy={busy}
+                mentalMode={true}
+                variantSkippedByMastery={draft.variantSkippedByMastery}
+                onModeChange={changeMode}
+                onReveal={onMentalReveal}
+                onChooseRating={onChooseRating}
+                onShowResults={onShowResults}
+                onFinish={onFinish}
+                onNext={onNext}
+                onUseTyped={() => changeMode(false)}
+                onJumpToAnchor={onJumpToAnchor}
+              />
+            ) : null}
+            {draft.interactionMode !== 'mental_flash' &&
+              draft.variantSkippedByMastery && (
+                <p role="status">熟点全命中，已免去变式题</p>
+              )}
+            {draft.interactionMode !== 'mental_flash' && (
               <>
-                <button disabled={busy} onClick={onUpdateRatings}>
-                  更新本次评分
-                </button>
-                <button disabled={busy} onClick={onFinish}>
-                  结束并保存
-                </button>
+                <h2>
+                  {session.stage === 'complete' ? '本次结果' : '逐点自评'}
+                </h2>
+                {draft.ratings.map((rating) => {
+                  const selected =
+                    ratings.find((item) => item.objectId === rating.objectId) ??
+                    rating;
+                  const result = draft.results?.find(
+                    (item) => item.objectId === rating.objectId,
+                  );
+                  return (
+                    <article
+                      data-object-id={rating.objectId}
+                      key={rating.objectId}
+                      className="space-y-2 border-t py-3"
+                    >
+                      <p>
+                        {reviewResultStatement(
+                          {
+                            objectId: rating.objectId,
+                            statement: result?.statement,
+                          },
+                          draft.judgments,
+                        )}
+                      </p>
+                      <p>
+                        建议{' '}
+                        {
+                          { again: '重来', hard: '吃力', good: '良好' }[
+                            rating.suggestedRating
+                          ]
+                        }
+                      </p>
+                      {selected.finalRating !== rating.suggestedRating && (
+                        <p role="status">与模型建议不同，将以你的自评为准。</p>
+                      )}
+                      {result && (
+                        <>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span>
+                              {reviewRatingLabels[result.finalRating]} ·
+                              下次复习 {result.dueAt.slice(0, 10)}
+                            </span>
+                          </div>
+                          {result.isStabilized && <p role="status">已稳固</p>}
+                        </>
+                      )}
+                      {(['again', 'hard', 'good', 'easy'] as const).map(
+                        (value) => {
+                          const labels = {
+                            again: '重来',
+                            hard: '吃力',
+                            good: '良好',
+                            easy: '轻松',
+                          } as const;
+                          return (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              key={value}
+                              aria-label={`${rating.objectId} ${labels[value]}`}
+                              aria-pressed={selected.finalRating === value}
+                              onClick={() => onChooseRating(rating, value)}
+                            >
+                              {labels[value]}
+                            </button>
+                          );
+                        },
+                      )}
+                    </article>
+                  );
+                })}
+                {session.stage === 'rating' ? (
+                  <button disabled={busy} onClick={onShowResults}>
+                    查看复习结果
+                  </button>
+                ) : (
+                  <>
+                    <button disabled={busy} onClick={onUpdateRatings}>
+                      更新本次评分
+                    </button>
+                    <button disabled={busy} onClick={onFinish}>
+                      结束并保存
+                    </button>
+                  </>
+                )}
+                {session.stage === 'complete' && (
+                  <button disabled={busy} onClick={onNext}>
+                    下一题
+                  </button>
+                )}
               </>
-            )}
-            {session.stage === 'complete' && (
-              <button disabled={busy} onClick={onNext}>
-                下一题
-              </button>
             )}
           </>
         )}
@@ -262,3 +343,4 @@ export function ReviewSessionFlow({
     </BookPageJumpProvider>
   );
 }
+import { useState } from 'react';

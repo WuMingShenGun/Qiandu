@@ -20,6 +20,8 @@ function sampleDetail(): BookDetailResponse {
       pageCount: 200,
       readingMode: 'cognitive',
       prepStrategy: 'progressive',
+      cognitiveArchetype: 'general',
+      archetypeConfirmed: false,
       subGenre: 'undecided',
       readingGoal: null,
       allowOutboundContent: false,

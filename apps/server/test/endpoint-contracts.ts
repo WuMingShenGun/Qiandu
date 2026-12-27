@@ -958,6 +958,12 @@ group('review-router.ts', [
     '400 401 403 404 409 422:QUALITY_GATE_FAILED 503',
   ],
   [
+    'POST /v1/review/sessions/:sessionId/mental-reveal',
+    'ReviewStageRequest',
+    '200 ReviewSessionResponse',
+    '400 401 403 404 409 503',
+  ],
+  [
     'POST /v1/review/sessions/:sessionId/keywords',
     'GradeReviewRequest',
     '200 ReviewSessionResponse',

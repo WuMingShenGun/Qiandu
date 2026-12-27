@@ -28,6 +28,7 @@ export const REVIEW_API_ROUTES = {
   evidence: '/v1/review/sessions/:sessionId/evidence',
   variant: '/v1/review/sessions/:sessionId/variant',
   rating: '/v1/review/sessions/:sessionId/rating',
+  mentalReveal: '/v1/review/sessions/:sessionId/mental-reveal',
   defer: '/v1/review/sessions/:sessionId/defer',
   close: '/v1/review/sessions/:sessionId/close',
 } as const;
@@ -49,6 +50,8 @@ export const buildReviewVariantRoute = (id: string) =>
   `${sessionRoute(id)}/variant`;
 export const buildReviewRatingRoute = (id: string) =>
   `${sessionRoute(id)}/rating`;
+export const buildReviewMentalRevealRoute = (id: string) =>
+  `${sessionRoute(id)}/mental-reveal`;
 export const buildReviewDeferRoute = (id: string) =>
   `${sessionRoute(id)}/defer`;
 export const buildReviewCloseRoute = (id: string) =>
@@ -140,6 +143,7 @@ export interface ReviewCoverage {
   isNew: boolean;
   stateVersion: number;
   itemVersion: number;
+  reps: number;
   statement: string;
   anchors: readonly QuoteAnchor[];
 }
@@ -163,6 +167,8 @@ export interface ReviewSession {
   draft: ReviewDraft | null;
 }
 export interface ReviewDraft {
+  interactionMode: 'typed' | 'mental_flash';
+  variantSkippedByMastery?: boolean;
   answerText: string;
   judgments: readonly CheckpointJudgment[];
   keywords: readonly string[];

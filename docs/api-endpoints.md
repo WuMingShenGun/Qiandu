@@ -773,6 +773,10 @@ POST /v1/review/sessions/:sessionId/grade
   Request  GradeReviewRequest
   Success  200 ReviewSessionResponse
   Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 403 FORBIDDEN, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 422 QUALITY_GATE_FAILED, 503 MODEL_UNAVAILABLE
+POST /v1/review/sessions/:sessionId/mental-reveal
+  Request  ReviewStageRequest
+  Success  200 ReviewSessionResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 403 FORBIDDEN, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 503 MODEL_UNAVAILABLE
 POST /v1/review/sessions/:sessionId/keywords
   Request  GradeReviewRequest
   Success  200 ReviewSessionResponse

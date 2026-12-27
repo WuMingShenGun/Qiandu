@@ -1,4 +1,5 @@
 import type {
+  CognitiveArchetype,
   PdfParagraph,
   ReadingMode,
   TextLayerType,
@@ -28,6 +29,8 @@ export interface CachedBookMetadata {
   readonly id: string;
   readonly title: string;
   readonly readingMode: ReadingMode;
+  readonly cognitiveArchetype?: CognitiveArchetype;
+  readonly archetypeConfirmed?: boolean;
   readonly pageCount: number;
   readonly allowOutboundContent: boolean;
   readonly updatedAt: string;
