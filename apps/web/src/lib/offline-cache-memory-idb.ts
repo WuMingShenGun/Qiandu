@@ -40,6 +40,11 @@ function extractKey(
   if (typeof keyPath === 'string' && value && typeof value === 'object') {
     return (value as Record<string, IdbKey>)[keyPath]!;
   }
+  if (Array.isArray(keyPath) && value && typeof value === 'object') {
+    return keyPath.map((part) =>
+      String((value as Record<string, unknown>)[part]),
+    );
+  }
   throw new Error('Missing out-of-line key for IndexedDB store');
 }
 

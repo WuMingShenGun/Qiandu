@@ -15,6 +15,7 @@ import {
 } from '@qiandu/shared';
 import { notesClient, toCachedReadOnlyNotes } from '../../lib/notes-client.ts';
 import { offlineCache } from '../../lib/offline-cache.ts';
+import { enqueueOfflineCreateNote } from '../../lib/offline-action-queue.ts';
 import { sortNotesByBookPosition } from './reader-note-relocation.ts';
 import {
   computeToolbarPosition,
@@ -466,10 +467,61 @@ export function useReaderNotesController({
 
   const createSelectionNotes = useCallback(
     async (openForAnnotation: boolean) => {
-      if (!activeSelection || offlineMode || busyAction) {
+      if (!activeSelection || busyAction) {
         return;
       }
       const reqBookId = bookId;
+      if (offlineMode) {
+        const createdAt = new Date().toISOString();
+        const localNotes = await Promise.all(
+          activeSelection.anchors.map(async (anchor) => {
+            const localAnchor = {
+              kind: 'quote' as const,
+              physicalPage: anchor.physicalPage,
+              printedPage: anchor.printedPage ?? String(anchor.physicalPage),
+              layerType: anchor.layerType,
+              startOffset: anchor.startOffset,
+              endOffset: anchor.endOffset,
+              quote: anchor.quote,
+              contextBefore: anchor.contextBefore,
+              contextAfter: anchor.contextAfter,
+            };
+            const action = await enqueueOfflineCreateNote({
+              actionType: 'create_note',
+              bookId: reqBookId,
+              chapterId: null,
+              type: openForAnnotation ? 'margin' : 'highlight',
+              body: '',
+              createdAt,
+              anchor: localAnchor,
+            });
+            return {
+              id: action.noteId,
+              bookId: reqBookId,
+              type: 'margin' as const,
+              body: '',
+              category: null,
+              anchor: localAnchor,
+              regionBox: null,
+              cropImageUrl: null,
+              anchorStatus: 'anchored' as const,
+              createdAt,
+              updatedAt: createdAt,
+            };
+          }),
+        );
+        setNotes((previous) =>
+          mergeUpsertNotes(previous, localNotes, chaptersRef.current),
+        );
+        const priorNotes = await offlineCache.getNotes(reqBookId);
+        await offlineCache.cacheNotes(reqBookId, [
+          ...priorNotes,
+          ...localNotes,
+        ]);
+        clearBrowserSelection();
+        showToast('离线笔记已保存，联网后自动同步');
+        return;
+      }
       setBusyAction(true);
       try {
         const items = activeSelection.anchors.map((anchor) => ({

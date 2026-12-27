@@ -40,6 +40,7 @@ export function RenderModeToggle({ controller }: Props) {
 export function ReaderReflowPane({ controller }: Props) {
   const {
     bookId,
+    offlineMode,
     currentPage,
     totalPages,
     viewport,
@@ -53,6 +54,8 @@ export function ReaderReflowPane({ controller }: Props) {
     bookId,
     currentPage,
     totalPages,
+    undefined,
+    offlineMode,
   );
   const entry = useMemo(() => ({ targetPage: currentPage }), [currentPage]);
   const sentences = useMemo(

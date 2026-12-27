@@ -4,6 +4,7 @@ import type {
   GetBookPageBlocksResponse,
 } from '@qiandu/shared';
 import { libraryClient } from '../../lib/library-client.ts';
+import { offlineCache } from '../../lib/offline-cache.ts';
 
 export function computeReflowBlockWindow(
   targetPage: number,
@@ -20,6 +21,7 @@ export function useReflowPageBlocks(
   targetPage: number,
   totalPages: number,
   preloadedPages?: readonly PageBlocksEntry[],
+  offlineMode = false,
 ) {
   const { fromPage, toPage } = computeReflowBlockWindow(targetPage, totalPages);
   const key = fromPage + ':' + toPage;
@@ -31,6 +33,35 @@ export function useReflowPageBlocks(
   useEffect(() => {
     if (preloadedPages || !bookId || toPage < fromPage) return;
     const controller = new AbortController();
+    if (offlineMode) {
+      void offlineCache.getOfflinePackPages(bookId).then((cached) => {
+        if (controller.signal.aborted || !cached.length) return;
+        const pages = cached
+          .filter(
+            (page) =>
+              page.physicalPage >= fromPage && page.physicalPage <= toPage,
+          )
+          .map(
+            ({
+              physicalPage,
+              layerType,
+              hasVisualFigures,
+              hasStitchedNextPrefix,
+              skippedHeadEndOffset,
+              blocks,
+            }) => ({
+              physicalPage,
+              layerType,
+              hasVisualFigures,
+              hasStitchedNextPrefix,
+              skippedHeadEndOffset,
+              blocks,
+            }),
+          );
+        setLoaded({ bookId, totalPages, fromPage, toPage, pages });
+      });
+      return () => controller.abort();
+    }
     const cached = cache.get(key);
     const request =
       cached?.bookId === bookId
@@ -54,7 +85,17 @@ export function useReflowPageBlocks(
         if (!controller.signal.aborted) setFailed(requestKey);
       });
     return () => controller.abort();
-  }, [bookId, cache, fromPage, key, preloadedPages, requestKey, toPage]);
+  }, [
+    bookId,
+    cache,
+    fromPage,
+    key,
+    offlineMode,
+    preloadedPages,
+    requestKey,
+    toPage,
+    totalPages,
+  ]);
   const pages = useMemo(
     () =>
       preloadedPages?.filter(

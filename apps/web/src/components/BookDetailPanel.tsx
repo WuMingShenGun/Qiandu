@@ -5,6 +5,7 @@ import { BookChaptersAndPrepSection } from './book-detail/BookChaptersAndPrepSec
 import { BookDetailHeaderSection } from './book-detail/BookDetailHeaderSection.tsx';
 import { BookEntryCardsSection } from './book-detail/BookEntryCardsSection.tsx';
 import { BookTakeawaysSection } from './book-detail/BookTakeawaysSection.tsx';
+import { OfflinePackControl } from './book-detail/OfflinePackControl.tsx';
 import { BookSynthesisPanel } from './synthesis/BookSynthesisPanel.tsx';
 import { useBookDetailController } from './book-detail/useBookDetailController.ts';
 
@@ -74,6 +75,7 @@ export function BookDetailView({
   return (
     <div className="space-y-6 font-sans text-sm">
       <BookDetailHeaderSection state={state} readUrl={readUrl} />
+      <OfflinePackControl bookId={bookId} />
       <BookEntryCardsSection
         state={state}
         isOffline={isOffline}

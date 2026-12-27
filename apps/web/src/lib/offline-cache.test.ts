@@ -80,7 +80,14 @@ describe('IndexedDB text-first read-only offline cache', () => {
     const cache = createOfflineCache(idb, { nowIso: () => nowIso });
 
     expect(cache.mode).toBe('read_only');
-    expect(OFFLINE_CACHE_STORES).toEqual(['books', 'pages', 'notes']);
+    expect(OFFLINE_CACHE_STORES).toEqual([
+      'books',
+      'pages',
+      'notes',
+      'page_blocks',
+      'review_snapshot',
+      'offline_action_queue',
+    ]);
 
     await cache.cacheBook({
       id: 'book_1',
@@ -666,9 +673,9 @@ describe('IndexedDB text-first read-only offline cache', () => {
     recordedTransactions.length = 0;
     await cache.removeBook('book_drop');
 
-    // Must execute in exactly ONE atomic readwrite transaction across all three stores.
+    // Must execute in exactly ONE atomic readwrite transaction across all stores.
     expect(recordedTransactions).toEqual([
-      { stores: ['books', 'pages', 'notes'], mode: 'readwrite' },
+      { stores: [...OFFLINE_CACHE_STORES], mode: 'readwrite' },
     ]);
 
     expect(await cache.getBook('book_drop')).toBeNull();
