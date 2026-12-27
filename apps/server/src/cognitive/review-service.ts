@@ -1,5 +1,6 @@
 import { reviewKeywordSchema } from './checkpoint-schemas.ts';
 import { ACTIVE_CHAPTER_SQL } from './active-chapter-sql.ts';
+import { visibleL1Sql, visibleL2Sql } from './graph-corrections-sql.ts';
 import { createCognitiveAiGate } from './cognitive-ai-gate.ts';
 import { createReviewLedger } from './review-ledger.ts';
 import {
@@ -37,6 +38,7 @@ import { masteryAt } from './fsrs-write-service.ts';
 import { learningModel } from './checkpoint-model.ts';
 import { generateReviewVariant } from './review-variant.ts';
 import { admitPool, dueGroups, type Cluster } from './review-queue.ts';
+import { resolveFreezeState } from './review-freeze-service.ts';
 
 interface Candidate {
   id: string;
@@ -46,6 +48,7 @@ interface Candidate {
   judgedAt: string;
   judgedDay: string | null;
   dueAt: string;
+  postponedUntilAt: string | null;
   state: string;
   lastRating: string;
   firstReviewedAt: string | null;
@@ -75,7 +78,10 @@ export function createReviewService(
   const ledger = createReviewLedger(db);
   function queue(sessionId?: string) {
     const { nowIso, localDay, targetRetention } = timing({});
-    const { dailyNew, dailyTotal } = capabilities.getCognitiveSettings();
+    const settings = capabilities.getCognitiveSettings();
+    const freezeState = resolveFreezeState(settings, localDay);
+    const { dailyTotal } = settings;
+    const effectiveDailyNew = freezeState.effectiveDailyNew;
     ledger.expire(nowIso);
     const summary: ReviewQueueSummaryResponse = {
       localDay,
@@ -85,8 +91,10 @@ export function createReviewService(
       backlogCount: 0,
       waitingCount: 0,
       unauthorizedCount: 0,
-      ...ledger.balance(localDay, dailyNew, dailyTotal),
+      ...ledger.balance(localDay, effectiveDailyNew, dailyTotal),
+      freezeState,
     };
+    if (settings.vacationPausedAt !== null) return { summary };
     if (
       !capabilities.getCapabilities({ authenticated: true }).features.review
         .available
@@ -95,18 +103,19 @@ export function createReviewService(
     const candidates = db
       .prepare(
         `SELECT k.id,k.book_id AS bookId,k.status,b.allow_outbound_content AS authorized,
- i.updated_at AS judgedAt,i.last_judged_local_day AS judgedDay,i.due_at AS dueAt,i.fsrs_state_json AS state,
+ i.updated_at AS judgedAt,i.last_judged_local_day AS judgedDay,i.due_at AS dueAt,i.postponed_until_at AS postponedUntilAt,i.fsrs_state_json AS state,
  i.last_rating AS lastRating,i.first_reviewed_at AS firstReviewedAt
  FROM knowledge_objects k JOIN books b ON b.id=k.book_id JOIN review_items i ON i.knowledge_object_id=k.id AND i.book_id=k.book_id
  JOIN book_chapters ch ON ch.id=k.chapter_id AND ch.book_id=k.book_id AND ${ACTIVE_CHAPTER_SQL}
  WHERE b.deleted_at IS NULL AND b.reading_mode='cognitive' AND k.is_orphaned=0 AND k.status IN ('judged','scheduled')
+ AND ${visibleL2Sql('k')}
  AND NOT EXISTS(SELECT 1 FROM review_deferrals d WHERE d.object_id=k.id AND d.local_day=?)`,
       )
       .all(localDay) as unknown as Candidate[];
     const byId = new Map(candidates.map((point) => [point.id, point]));
     const clusters: Cluster[] = db
       .prepare(
-        `SELECT ac.id,ac.book_id,ac.importance,ac.child_object_ids_json FROM argument_clusters ac JOIN book_chapters ch ON ch.id=ac.chapter_id AND ch.book_id=ac.book_id AND ${ACTIVE_CHAPTER_SQL} WHERE ac.stale=0 AND ac.is_orphaned=0`,
+        `SELECT ac.id,ac.book_id,ac.importance,ac.child_object_ids_json FROM argument_clusters ac JOIN book_chapters ch ON ch.id=ac.chapter_id AND ch.book_id=ac.book_id AND ${ACTIVE_CHAPTER_SQL} WHERE ac.stale=0 AND ac.is_orphaned=0 AND ${visibleL1Sql('ac')}`,
       )
       .all()
       .map((row) => ({
@@ -126,14 +135,18 @@ export function createReviewService(
         )
         .get(localDay)!.n,
     );
-    const admitted = admitPool(
-      pool.filter(
-        (point) => (point.judgedDay ?? point.judgedAt.slice(0, 10)) < localDay,
-      ),
-      clusters,
-      dailyNew,
-      Math.max(0, dailyNew - admittedToday),
-    );
+    const admitted =
+      effectiveDailyNew > 0
+        ? admitPool(
+            pool.filter(
+              (point) =>
+                (point.judgedDay ?? point.judgedAt.slice(0, 10)) < localDay,
+            ),
+            clusters,
+            effectiveDailyNew,
+            Math.max(0, effectiveDailyNew - admittedToday),
+          )
+        : [];
     for (const [bookId, ids] of Map.groupBy(
       admitted,
       (id) => byId.get(id)!.bookId,
@@ -150,7 +163,12 @@ export function createReviewService(
     );
     let busy = false;
     const due = candidates.flatMap((point) => {
-      if (point.status !== 'scheduled' || point.dueAt > nowIso) return [];
+      if (
+        point.status !== 'scheduled' ||
+        point.dueAt > nowIso ||
+        (point.postponedUntilAt !== null && point.postponedUntilAt > nowIso)
+      )
+        return [];
       const state: FsrsCardState = JSON.parse(point.state);
       if ((computeRetrievability(state, nowIso) ?? 1) > targetRetention)
         return [];
@@ -169,7 +187,7 @@ export function createReviewService(
     for (const group of groups) {
       // Deferred points can rejoin a truncated cluster. Keep due priority
       // and leave the overflow in the backlog under the five-point exception.
-      if (dailyNew === 5) {
+      if (effectiveDailyNew === 5) {
         let slots = summary.remainingNew - summary.newCount;
         group.points = group.points
           .filter((point) => {
@@ -220,7 +238,7 @@ export function createReviewService(
  JOIN review_items i ON i.knowledge_object_id=k.id AND i.book_id=k.book_id
  JOIN book_chapters ch ON ch.id=k.chapter_id AND ch.book_id=k.book_id AND ${ACTIVE_CHAPTER_SQL}
  WHERE b.deleted_at IS NULL AND b.reading_mode='cognitive' AND b.allow_outbound_content=1
- AND k.is_orphaned=0 AND k.status IN ('judged','scheduled')`,
+ AND k.is_orphaned=0 AND k.status IN ('judged','scheduled') AND ${visibleL2Sql('k')}`,
       )
       .all() as unknown as Array<{
       objectId: string;
@@ -353,6 +371,9 @@ export function createReviewService(
       const active = session(id);
       if (active.closedAt) sessionError(409, 'Review session is closed.');
       const { summary, first, busy } = queue(id);
+      if (summary.freezeState.vacationPausedAt !== null) {
+        return { question: null, summary };
+      }
       const notice = busy ? '这个点正在另一台设备上复习' : undefined;
       if (active.current || !first)
         return { question: active.current, summary, notice };

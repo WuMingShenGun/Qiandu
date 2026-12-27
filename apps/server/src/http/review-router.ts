@@ -1,12 +1,19 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  REVIEW_API_ROUTES,
   REVIEW_UPCOMING_LIMIT_CAP,
+  type PostponeReviewDueRequest,
+  type ResumeVacationRequest,
   type ReviewRating,
   type ReviewStage,
 } from '@qiandu/shared';
 import type { CapabilitiesService } from '../capabilities/capabilities-service.ts';
 import type { PrepRuntime } from '../cognitive/prep-pipeline.ts';
 import { sessionError } from '../cognitive/reading-progress-service.ts';
+import {
+  createReviewFreezeService,
+  MAX_SHIFT_DAYS,
+} from '../cognitive/review-freeze-service.ts';
 import { createReviewService } from '../cognitive/review-service.ts';
 import type { ApiResponseHelpers } from './api-router.ts';
 import { fields, parseLocalTime, validId } from './cognitive-session-input.ts';
@@ -62,6 +69,106 @@ function isRating(value: unknown): value is ReviewRating {
     ].some((v) => v === row.ratingSource)
   );
 }
+function allowFields(body: Record<string, unknown>, allowed: string[]) {
+  for (const key of Object.keys(body)) {
+    if (!allowed.includes(key)) sessionError(400, `Invalid field: ${key}.`);
+  }
+}
+
+function parseNote(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || value.length > 500) {
+    sessionError(400, 'Invalid note.');
+  }
+  return value;
+}
+
+function parseResumeVacation(
+  body: Record<string, unknown>,
+): ResumeVacationRequest {
+  fields(body, ['localDay', 'tzOffsetMinutes', 'clearSoftLanding', 'note']);
+  const { localDay, tzOffset } = parseLocalTime({
+    localDay: body.localDay,
+    tzOffset: body.tzOffsetMinutes,
+  });
+  if (localDay === undefined || tzOffset === undefined) {
+    sessionError(400, 'localDay and tzOffsetMinutes are required.');
+  }
+  if (
+    body.clearSoftLanding !== undefined &&
+    typeof body.clearSoftLanding !== 'boolean'
+  ) {
+    sessionError(400, 'Invalid clearSoftLanding.');
+  }
+  const note = parseNote(body.note);
+  return {
+    localDay,
+    tzOffsetMinutes: tzOffset,
+    ...(body.clearSoftLanding !== undefined && {
+      clearSoftLanding: body.clearSoftLanding,
+    }),
+    ...(note !== undefined && { note }),
+  };
+}
+
+function parsePostponeDue(
+  body: Record<string, unknown>,
+): PostponeReviewDueRequest {
+  fields(body, [
+    'scope',
+    'bookId',
+    'objectIds',
+    'days',
+    'localDay',
+    'tzOffsetMinutes',
+    'note',
+  ]);
+  const { scope, bookId, objectIds, days } = body;
+  if (scope !== 'book' && scope !== 'objects') {
+    sessionError(400, 'Invalid scope.');
+  }
+  if (!validId(bookId)) sessionError(400, 'Invalid bookId.');
+  if (
+    typeof days !== 'number' ||
+    !Number.isInteger(days) ||
+    days < 1 ||
+    days > MAX_SHIFT_DAYS
+  ) {
+    sessionError(
+      400,
+      `days must be an integer between 1 and ${MAX_SHIFT_DAYS}.`,
+    );
+  }
+  const { localDay, tzOffset } = parseLocalTime({
+    localDay: body.localDay,
+    tzOffset: body.tzOffsetMinutes,
+  });
+  if (localDay === undefined || tzOffset === undefined) {
+    sessionError(400, 'localDay and tzOffsetMinutes are required.');
+  }
+  if (scope === 'objects') {
+    if (
+      !Array.isArray(objectIds) ||
+      !objectIds.length ||
+      !objectIds.every(validId)
+    ) {
+      sessionError(400, 'objectIds must be a non-empty array of valid IDs.');
+    }
+  } else if (objectIds !== undefined) {
+    sessionError(400, 'objectIds is only allowed when scope is objects.');
+  }
+  const note = parseNote(body.note);
+  return {
+    scope,
+    bookId,
+    ...(scope === 'objects' && { objectIds: objectIds as readonly string[] }),
+    days,
+    localDay,
+    tzOffsetMinutes: tzOffset,
+    ...(note !== undefined && { note }),
+  };
+}
+
 export async function handleReviewRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -72,8 +179,15 @@ export async function handleReviewRequest(
   capabilities: CapabilitiesService,
   respond: ApiResponseHelpers,
 ) {
-  const summary = matchRoute(pathname, '/v1/review/summary');
-  const upcoming = matchRoute(pathname, '/v1/review/upcoming');
+  const summary = matchRoute(pathname, REVIEW_API_ROUTES.summary);
+  const upcoming = matchRoute(pathname, REVIEW_API_ROUTES.upcoming);
+  const vacationPause = matchRoute(pathname, REVIEW_API_ROUTES.vacationPause);
+  const vacationResume = matchRoute(pathname, REVIEW_API_ROUTES.vacationResume);
+  const vacationClearSoftLanding = matchRoute(
+    pathname,
+    REVIEW_API_ROUTES.vacationClearSoftLanding,
+  );
+  const postponeDue = matchRoute(pathname, REVIEW_API_ROUTES.postponeDue);
   const start = matchRoute(pathname, '/v1/review/sessions');
   const activeSession = matchRoute(pathname, '/v1/review/sessions/active');
   const next = matchRoute(pathname, '/v1/review/sessions/:sessionId/next');
@@ -99,6 +213,10 @@ export async function handleReviewRequest(
   if (
     !summary &&
     !upcoming &&
+    !vacationPause &&
+    !vacationResume &&
+    !vacationClearSoftLanding &&
+    !postponeDue &&
     !activeSession &&
     !start &&
     !next &&
@@ -124,11 +242,32 @@ export async function handleReviewRequest(
         : method !== 'POST'
   )
     sessionError(405, 'Unsupported review method.');
-  const service = createReviewService(runtime, capabilities);
   const send = (payload: unknown) => {
     respond.sendJson(res, 200, payload, { headOnly: method === 'HEAD' });
     return true;
   };
+  if (
+    vacationPause ||
+    vacationResume ||
+    vacationClearSoftLanding ||
+    postponeDue
+  ) {
+    const freezeService = createReviewFreezeService(runtime, capabilities);
+    const body = await readJsonBody(req);
+    if (vacationPause) {
+      allowFields(body, ['note']);
+      return send(freezeService.pauseVacation(parseNote(body.note)));
+    }
+    if (vacationResume) {
+      return send(freezeService.resumeVacation(parseResumeVacation(body)));
+    }
+    if (vacationClearSoftLanding) {
+      allowFields(body, []);
+      return send(freezeService.clearSoftLanding());
+    }
+    return send(freezeService.postponeDue(parsePostponeDue(body)));
+  }
+  const service = createReviewService(runtime, capabilities);
   if (summary) return send(service.summary());
   if (upcoming) return send(service.upcoming(parseUpcomingQuery(search)));
   if (activeSession) return send({ session: service.activeSession() });

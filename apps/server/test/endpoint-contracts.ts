@@ -588,6 +588,24 @@ group('cognitive-session-router.ts', [
     '400 404',
   ],
   [
+    'POST /v1/books/:bookId/graph/corrections',
+    'ApplyGraphCorrectionRequest',
+    '200 ApplyGraphCorrectionResponse',
+    '400 404 409 422',
+  ],
+  [
+    'POST /v1/books/:bookId/graph/corrections/:correctionId/resolve',
+    'ResolveMergeCorrectionRequest',
+    '200 ResolveMergeCorrectionResponse',
+    '400 404 409',
+  ],
+  [
+    'GET /v1/books/:bookId/graph/hidden',
+    'none',
+    '200 HiddenGraphItemsResponse',
+    '400 404',
+  ],
+  [
     'GET /v1/books/:bookId/progress',
     'none',
     '200 ReadingProgressResponse',
@@ -872,6 +890,30 @@ group('review-router.ts', [
     'none; query:limit,tzOffset',
     '200 ReviewUpcomingResponse',
     '400 401',
+  ],
+  [
+    'POST /v1/review/vacation/pause',
+    'PauseVacationRequest',
+    '200 PauseVacationResponse',
+    '400 401 409',
+  ],
+  [
+    'POST /v1/review/vacation/resume',
+    'ResumeVacationRequest',
+    '200 ResumeVacationResponse',
+    '400 401 409',
+  ],
+  [
+    'POST /v1/review/vacation/clear-soft-landing',
+    'none',
+    '200 ClearSoftLandingResponse',
+    '400 401',
+  ],
+  [
+    'POST /v1/review/postpone',
+    'PostponeReviewDueRequest',
+    '200 PostponeReviewDueResponse',
+    '400 401 404',
   ],
   [
     'GET /v1/review/sessions/active',

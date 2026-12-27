@@ -13,6 +13,10 @@ import type { QuoteAnchor } from './note-contracts.ts';
 export const REVIEW_API_ROUTES = {
   summary: '/v1/review/summary',
   upcoming: '/v1/review/upcoming',
+  vacationPause: '/v1/review/vacation/pause',
+  vacationResume: '/v1/review/vacation/resume',
+  vacationClearSoftLanding: '/v1/review/vacation/clear-soft-landing',
+  postponeDue: '/v1/review/postpone',
   sessions: '/v1/review/sessions',
   active: '/v1/review/sessions/active',
   session: '/v1/review/sessions/:sessionId',
@@ -50,6 +54,49 @@ export const buildReviewDeferRoute = (id: string) =>
 export const buildReviewCloseRoute = (id: string) =>
   `${sessionRoute(id)}/close`;
 
+export interface ReviewFreezeStateView {
+  readonly vacationPausedAt: string | null;
+  readonly backlogSoftLandingUntilDay: string | null;
+  readonly isSoftLandingActive: boolean;
+  readonly effectiveDailyNew: number;
+  readonly configuredDailyNew: number;
+}
+export interface PauseVacationRequest {
+  note?: string;
+}
+export interface PauseVacationResponse {
+  vacationPausedAt: string;
+  freezeState: ReviewFreezeStateView;
+}
+export interface ResumeVacationRequest {
+  localDay: string;
+  tzOffsetMinutes: number;
+  clearSoftLanding?: boolean;
+  note?: string;
+}
+export interface ResumeVacationResponse {
+  shiftedDays: number;
+  affectedItems: number;
+  backlogSoftLandingUntilDay: string | null;
+  freezeState: ReviewFreezeStateView;
+}
+export interface ClearSoftLandingResponse {
+  cleared: boolean;
+  freezeState: ReviewFreezeStateView;
+}
+export interface PostponeReviewDueRequest {
+  scope: 'book' | 'objects';
+  bookId: string;
+  objectIds?: readonly string[];
+  days: number;
+  localDay: string;
+  tzOffsetMinutes: number;
+  note?: string;
+}
+export interface PostponeReviewDueResponse {
+  postponedUntilAt: string;
+  affectedItems: number;
+}
 export interface ReviewQueueSummaryResponse {
   localDay: string;
   dueCount: number;
@@ -60,6 +107,7 @@ export interface ReviewQueueSummaryResponse {
   unauthorizedCount: number;
   remainingNew: number;
   remainingTotal: number;
+  freezeState: ReviewFreezeStateView;
 }
 export const REVIEW_UPCOMING_DEFAULT_LIMIT = 50;
 export const REVIEW_UPCOMING_LIMIT_CAP = 200;

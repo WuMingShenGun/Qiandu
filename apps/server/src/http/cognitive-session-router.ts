@@ -6,6 +6,11 @@ import {
   type ReadingProgressResponse,
 } from '@qiandu/shared';
 import { readBookTakeaways } from '../cognitive/book-takeaways-service.ts';
+import {
+  applyGraphCorrection,
+  readHiddenGraphItems,
+  resolveGraphCorrection,
+} from '../cognitive/graph-corrections-service.ts';
 import { readBookGraph } from '../cognitive/graph-service.ts';
 import { createLearningSessionService } from '../cognitive/learning-session-service.ts';
 import { createPreReadingService } from '../cognitive/pre-reading-service.ts';
@@ -22,6 +27,10 @@ import {
   parseUpdate,
   validId,
 } from './cognitive-session-input.ts';
+import {
+  parseApplyGraphCorrection,
+  parseResolveMergeCorrection,
+} from './graph-correction-input.ts';
 import { readJsonBody } from './json-body.ts';
 import { decodePathSegment } from './library-router.ts';
 
@@ -63,6 +72,12 @@ export async function handleCognitiveSessionRequest(
     pathname,
     COGNITIVE_SESSION_API_ROUTES.bookTakeaways,
   );
+  const graphCorrections = matchRoute(
+    pathname,
+    GRAPH_API_ROUTES.applyCorrection,
+  );
+  const graphResolve = matchRoute(pathname, GRAPH_API_ROUTES.resolveCorrection);
+  const graphHidden = matchRoute(pathname, GRAPH_API_ROUTES.hiddenNodes);
   const progress = matchRoute(pathname, COGNITIVE_SESSION_API_ROUTES.progress);
   const start = matchRoute(pathname, COGNITIVE_SESSION_API_ROUTES.sessions);
   const active = matchRoute(pathname, COGNITIVE_SESSION_API_ROUTES.active);
@@ -71,6 +86,9 @@ export async function handleCognitiveSessionRequest(
   if (
     !graph &&
     !takeaways &&
+    !graphCorrections &&
+    !graphResolve &&
+    !graphHidden &&
     !progress &&
     !start &&
     !active &&
@@ -91,6 +109,28 @@ export async function handleCognitiveSessionRequest(
   } else if (takeaways) {
     if (!read) unsupported();
     send(readBookTakeaways(context.db, takeaways[0]!));
+  } else if (graphHidden) {
+    if (!read) unsupported();
+    send(readHiddenGraphItems(context.db, graphHidden[0]!));
+  } else if (graphCorrections) {
+    if (method !== 'POST') unsupported();
+    send(
+      applyGraphCorrection(
+        context,
+        graphCorrections[0]!,
+        parseApplyGraphCorrection(await readJsonBody(req)),
+      ),
+    );
+  } else if (graphResolve) {
+    if (method !== 'POST') unsupported();
+    send(
+      resolveGraphCorrection(
+        context,
+        graphResolve[0]!,
+        graphResolve[1]!,
+        parseResolveMergeCorrection(await readJsonBody(req)),
+      ),
+    );
   } else if (progress) {
     const service = createReadingProgressService(context);
     let record: ReadingProgressResponse['progress'];
