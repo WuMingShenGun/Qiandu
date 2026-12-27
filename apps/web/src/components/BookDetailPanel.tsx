@@ -1,9 +1,11 @@
+import { useState } from 'react';
 import { AlertCircle, ArrowLeft, Loader2 } from 'lucide-react';
 import { buildBookReadHashUrl } from '../lib/hash-route.ts';
 import { BookChaptersAndPrepSection } from './book-detail/BookChaptersAndPrepSection.tsx';
 import { BookDetailHeaderSection } from './book-detail/BookDetailHeaderSection.tsx';
 import { BookEntryCardsSection } from './book-detail/BookEntryCardsSection.tsx';
 import { BookTakeawaysSection } from './book-detail/BookTakeawaysSection.tsx';
+import { BookSynthesisPanel } from './synthesis/BookSynthesisPanel.tsx';
 import { useBookDetailController } from './book-detail/useBookDetailController.ts';
 
 interface BookDetailPanelProps {
@@ -28,6 +30,7 @@ export function BookDetailView({
 }: Required<BookDetailPanelProps> & {
   readonly detail: ReturnType<typeof useBookDetailController>;
 }) {
+  const [takeawaysRefreshKey, setTakeawaysRefreshKey] = useState(0);
   if (detail.status === 'loading') {
     return (
       <div className="flex items-center gap-2 py-8 font-sans text-xs text-[var(--qiandu-muted)]">
@@ -87,7 +90,16 @@ export function BookDetailView({
         onChaptersUpdated={onChaptersUpdated}
         onBookUpdated={onReadingSettingsChanged}
       />
+      {state.book.readingMode === 'cognitive' && (
+        <BookSynthesisPanel
+          bookId={bookId}
+          readingMode={state.book.readingMode}
+          isOffline={isOffline || state.status === 'offline'}
+          onCompleted={() => setTakeawaysRefreshKey((k) => k + 1)}
+        />
+      )}
       <BookTakeawaysSection
+        key={`${bookId}:${takeawaysRefreshKey}`}
         bookId={bookId}
         chapters={state.status === 'ready' ? state.chapters : []}
         isOffline={isOffline || state.status === 'offline'}

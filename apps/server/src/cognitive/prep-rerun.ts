@@ -305,12 +305,22 @@ export function beginReconciliation(
     db.prepare('DELETE FROM questions WHERE chapter_id=?').run(id);
     removeEdges(db, bookId, [...remaining.keys()]);
   } else {
+    const startPage =
+      chapter.prepStartPhysicalPage ?? chapter.startPhysicalPage;
+    const endPage = chapter.prepEndPhysicalPage ?? chapter.endPhysicalPage;
     db.prepare(
       `WITH current AS (SELECT id FROM argument_clusters WHERE chapter_id=?),
-      downstream AS (SELECT ac.id FROM argument_clusters ac JOIN book_chapters ch ON ch.id=ac.chapter_id WHERE ch.book_id=? AND ch.chapter_index>?)
-      DELETE FROM knowledge_edges WHERE book_id=? AND layer='l1' AND (source_id IN current OR target_id IN current)
-      AND source_id NOT IN downstream AND target_id NOT IN downstream`,
-    ).run(id, bookId, chapter.chapterIndex, bookId);
+      other AS (SELECT id FROM argument_clusters WHERE book_id=? AND chapter_id!=?)
+      DELETE FROM knowledge_edges
+      WHERE book_id=? AND layer='l1'
+        AND (source_id IN current OR target_id IN current)
+        AND (
+          (source_id NOT IN other AND target_id NOT IN other)
+          OR (
+            CAST(json_extract(evidence_anchor_json, '$.physicalPage') AS INTEGER) BETWEEN ? AND ?
+          )
+        )`,
+    ).run(id, bookId, id, bookId, startPage, endPage);
   }
   function matchAll(
     candidates: readonly {

@@ -488,6 +488,27 @@ POST /v1/books/:bookId/reflective/entry-card/dismiss
   Errors   400 VALIDATION_ERROR, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT
 ~~~
 
+## [book-synthesis-router.ts](../apps/server/src/http/book-synthesis-router.ts)
+
+~~~text
+GET /v1/books/:bookId/syntheses
+  Request  none
+  Success  200 BookSynthesesListResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
+POST /v1/books/:bookId/syntheses
+  Request  CreateBookSynthesisRequest
+  Success  201 BookSynthesisResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 422 VALIDATION_ERROR, 503 MODEL_UNAVAILABLE
+POST /v1/books/:bookId/syntheses/:synthesisId/grade
+  Request  GradeBookSynthesisRequest
+  Success  200 sse:BookSynthesisStreamEvent
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 422 VALIDATION_ERROR, 503 MODEL_UNAVAILABLE
+POST /v1/books/:bookId/syntheses/:synthesisId/complete
+  Request  CompleteBookSynthesisRequest
+  Success  200 CompleteBookSynthesisResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
+~~~
+
 ## [cognitive-session-router.ts](../apps/server/src/http/cognitive-session-router.ts)
 
 ~~~text
