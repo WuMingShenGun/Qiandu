@@ -9,10 +9,23 @@ import type {
   NoteRecord,
 } from '@qiandu/shared';
 import { createOfflineCacheSession } from './offline-cache-session.ts';
+import type {
+  BookOfflinePackResponse,
+  OfflinePackPageBlock,
+  ReviewOfflineSnapshotResponse,
+  OfflineReplayAction,
+} from '@qiandu/shared';
 
 export const OFFLINE_CACHE_DB_NAME = 'qiandu_offline_readonly_v1';
-const OFFLINE_CACHE_DB_VERSION = 2;
-export const OFFLINE_CACHE_STORES = ['books', 'pages', 'notes'] as const;
+const OFFLINE_CACHE_DB_VERSION = 3;
+export const OFFLINE_CACHE_STORES = [
+  'books',
+  'pages',
+  'notes',
+  'page_blocks',
+  'review_snapshot',
+  'offline_action_queue',
+] as const;
 const OFFLINE_PAGES_BOOK_INDEX = 'by_bookId';
 
 export type IdbKey = string | number | readonly (string | number)[];
@@ -340,6 +353,26 @@ export function createOfflineCache(
         if (!db.objectStoreNames.contains('notes')) {
           db.createObjectStore('notes', { keyPath: 'bookId' });
         }
+        if (!db.objectStoreNames.contains('page_blocks')) {
+          db.createObjectStore('page_blocks', {
+            keyPath: ['bookId', 'physicalPage'],
+          });
+        }
+        if (!db.objectStoreNames.contains('review_snapshot')) {
+          db.createObjectStore('review_snapshot', { keyPath: 'bookId' });
+        }
+        if (!db.objectStoreNames.contains('offline_action_queue')) {
+          const queue = db.createObjectStore('offline_action_queue', {
+            keyPath: 'requestId',
+          });
+          queue.createIndex?.('by_queuedAtMs', 'queuedAtMs', { unique: false });
+        } else if (request.transaction) {
+          const queue = request.transaction.objectStore('offline_action_queue');
+          if (!queue.indexNames?.contains('by_queuedAtMs'))
+            queue.createIndex?.('by_queuedAtMs', 'queuedAtMs', {
+              unique: false,
+            });
+        }
       };
       request.onsuccess = () => {
         const db = request.result;
@@ -396,6 +429,161 @@ export function createOfflineCache(
   return {
     readonlyMode: true as const,
     mode: 'read_only' as const,
+
+    async cacheOfflinePack(pack: BookOfflinePackResponse): Promise<void> {
+      const db = await openDb();
+      if (!db) return;
+      const tx = db.transaction('page_blocks', 'readwrite');
+      const done = transactionDone(tx);
+      const blocks = tx.objectStore('page_blocks');
+      const packedAt = pack.packedAt;
+      const approximateBytes = new TextEncoder().encode(
+        JSON.stringify(pack),
+      ).byteLength;
+      for (const page of pack.pageBlocks) {
+        blocks.put({
+          bookId: pack.book.id,
+          ...page,
+          footnotes: pack.footnotes,
+          packedAt,
+          approximateBytes,
+        });
+      }
+      await done;
+      await this.cacheNotes(pack.book.id, pack.notes);
+    },
+
+    async getOfflinePackPages(bookId: string): Promise<
+      readonly (OfflinePackPageBlock & {
+        footnotes: Readonly<Record<string, string>>;
+        packedAt: string;
+        approximateBytes: number;
+      })[]
+    > {
+      const db = await openDb();
+      if (!db) return [];
+      const tx = db.transaction('page_blocks', 'readonly');
+      const all = await requestToPromise(
+        tx.objectStore('page_blocks').getAll(),
+      );
+      return (
+        all as Array<
+          { bookId: string } & OfflinePackPageBlock & {
+              footnotes: Readonly<Record<string, string>>;
+              packedAt: string;
+              approximateBytes: number;
+            }
+        >
+      ).filter((row) => row.bookId === bookId);
+    },
+
+    async clearOfflinePack(bookId: string): Promise<void> {
+      const db = await openDb();
+      if (!db) return;
+      const tx = db.transaction('page_blocks', 'readwrite');
+      const done = transactionDone(tx);
+      const store = tx.objectStore('page_blocks');
+      const rows = (await requestToPromise(store.getAll())) as Array<{
+        bookId: string;
+        physicalPage: number;
+      }>;
+      for (const row of rows)
+        if (row.bookId === bookId) store.delete([bookId, row.physicalPage]);
+      await done;
+    },
+
+    async cacheReviewSnapshot(
+      snapshot: ReviewOfflineSnapshotResponse,
+    ): Promise<void> {
+      const db = await openDb();
+      if (!db) return;
+      const tx = db.transaction('review_snapshot', 'readwrite');
+      const done = transactionDone(tx);
+      tx.objectStore('review_snapshot').put({
+        bookId: '__all__',
+        snapshot,
+        completedObjectIds: [],
+      });
+      await done;
+    },
+
+    async getReviewSnapshot(): Promise<{
+      snapshot: ReviewOfflineSnapshotResponse;
+      completedObjectIds: readonly string[];
+    } | null> {
+      const db = await openDb();
+      if (!db) return null;
+      const tx = db.transaction('review_snapshot', 'readonly');
+      return (
+        ((await requestToPromise(
+          tx.objectStore('review_snapshot').get('__all__'),
+        )) as
+          | {
+              snapshot: ReviewOfflineSnapshotResponse;
+              completedObjectIds: readonly string[];
+            }
+          | undefined) ?? null
+      );
+    },
+
+    async enqueueOfflineAction(
+      action: OfflineReplayAction,
+      queuedAtMs = Date.now(),
+    ): Promise<void> {
+      const db = await openDb();
+      if (!db) return;
+      const tx = db.transaction('offline_action_queue', 'readwrite');
+      const done = transactionDone(tx);
+      tx.objectStore('offline_action_queue').put({ ...action, queuedAtMs });
+      await done;
+    },
+
+    async listOfflineActions(): Promise<
+      readonly (OfflineReplayAction & { queuedAtMs: number })[]
+    > {
+      const db = await openDb();
+      if (!db) return [];
+      const tx = db.transaction('offline_action_queue', 'readonly');
+      const all = await requestToPromise(
+        tx.objectStore('offline_action_queue').getAll(),
+      );
+      return (all as Array<OfflineReplayAction & { queuedAtMs: number }>).sort(
+        (a, b) => a.queuedAtMs - b.queuedAtMs,
+      );
+    },
+
+    async deleteOfflineActions(requestIds: readonly string[]): Promise<void> {
+      const db = await openDb();
+      if (!db || requestIds.length === 0) return;
+      const tx = db.transaction('offline_action_queue', 'readwrite');
+      const done = transactionDone(tx);
+      const store = tx.objectStore('offline_action_queue');
+      for (const id of requestIds) store.delete(id);
+      await done;
+    },
+
+    async completeOfflineReview(objectId: string): Promise<void> {
+      const db = await openDb();
+      if (!db) return;
+      const tx = db.transaction('review_snapshot', 'readwrite');
+      const done = transactionDone(tx);
+      const store = tx.objectStore('review_snapshot');
+      const current = (await requestToPromise(store.get('__all__'))) as
+        | {
+            bookId: string;
+            snapshot: ReviewOfflineSnapshotResponse;
+            completedObjectIds: readonly string[];
+          }
+        | undefined;
+      if (current)
+        store.put({
+          ...current,
+          completedObjectIds: [
+            ...new Set([...current.completedObjectIds, objectId]),
+          ],
+        });
+      await done;
+    },
 
     async cacheBook(book: CachedBookMetadata): Promise<void> {
       const epoch = sessionBoundary.capture();

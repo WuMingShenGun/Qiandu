@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { libraryClient } from '../../lib/library-client.ts';
 import { OriginalPagePeekModal } from './OriginalPagePeekModal.tsx';
 import { ReflowReaderSurface } from './ReflowReaderSurface.tsx';
 import { TtsControlPill } from './TtsControlPill.tsx';
-import { useReflowPageBlocks } from './useReflowPageBlocks.ts';
+import {
+  resolveOfflineFootnoteText,
+  useReflowPageBlocks,
+} from './useReflowPageBlocks.ts';
 import type { useReaderWorkbenchController } from './useReaderWorkbenchController.ts';
 type Props = { controller: ReturnType<typeof useReaderWorkbenchController> };
 export function RenderModeToggle({ controller }: Props) {
@@ -40,6 +43,7 @@ export function RenderModeToggle({ controller }: Props) {
 export function ReaderReflowPane({ controller }: Props) {
   const {
     bookId,
+    offlineMode,
     currentPage,
     totalPages,
     viewport,
@@ -49,10 +53,19 @@ export function ReaderReflowPane({ controller }: Props) {
     bookMeta,
     tts,
   } = controller;
-  const { pages, ready, failed, retry } = useReflowPageBlocks(
+  const { pages, ready, failed, retry, offlineFootnotes } = useReflowPageBlocks(
     bookId,
     currentPage,
     totalPages,
+    undefined,
+    offlineMode,
+  );
+  const resolveFootnoteText = useCallback(
+    (logicalKey: string) =>
+      offlineMode
+        ? resolveOfflineFootnoteText(offlineFootnotes, logicalKey)
+        : readerDocument.resolveFootnoteText(logicalKey),
+    [offlineFootnotes, offlineMode, readerDocument],
   );
   const entry = useMemo(() => ({ targetPage: currentPage }), [currentPage]);
   const sentences = useMemo(
@@ -134,7 +147,7 @@ export function ReaderReflowPane({ controller }: Props) {
         ocrLayers={readerDocument.ocrLayerByPhysical}
         onSelectNote={annotations.handleSelectNoteFromPage}
         resolveAssetUrl={readerDocument.resolveAssetUrl}
-        resolveFootnoteText={readerDocument.resolveFootnoteText}
+        resolveFootnoteText={resolveFootnoteText}
       />
       <TtsControlPill controller={tts} />
     </div>

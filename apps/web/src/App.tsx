@@ -24,6 +24,7 @@ import { ImportWizardPanel } from './components/import-wizard/ImportWizardPanel.
 import { ModelSettingsPanel } from './components/model-settings/ModelSettingsPanel.tsx';
 import { OcrSettingsPanel } from './components/OcrSettingsPanel.tsx';
 import { OfflineCacheControlSection } from './components/OfflineCacheControlSection.tsx';
+import { OfflineReplayBootstrap } from './components/OfflineReplayBootstrap.tsx';
 import { authClient } from './lib/auth-client.ts';
 
 const ZenPdfReaderView = lazy(() =>
@@ -308,6 +309,7 @@ export function App() {
       bookId={readBookId ?? undefined}
       offline={isOffline}
     >
+      <OfflineReplayBootstrap />
       {reader ?? (
         <div className="qiandu-scroll-screen bg-[var(--qiandu-paper)] text-[var(--qiandu-ink)]">
           <AppTopBar

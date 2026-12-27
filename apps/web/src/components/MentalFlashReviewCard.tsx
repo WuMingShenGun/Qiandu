@@ -15,6 +15,7 @@ interface Props {
   results: readonly ReviewPointResult[];
   busy: boolean;
   mentalMode: boolean;
+  offlineMode?: boolean;
   variantSkippedByMastery?: boolean;
   onModeChange: (enabled: boolean) => void;
   onReveal: () => Promise<void>;
@@ -46,6 +47,7 @@ export function MentalFlashReviewCard({
   results,
   busy,
   mentalMode,
+  offlineMode = false,
   variantSkippedByMastery,
   onModeChange,
   onReveal,
@@ -83,15 +85,17 @@ export function MentalFlashReviewCard({
   if (stage === 'recall') {
     return (
       <section className="space-y-5 rounded-2xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-6">
-        <div className="flex justify-end">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => selectMode(false)}
-          >
-            改用打字
-          </button>
-        </div>
+        {!offlineMode && (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => selectMode(false)}
+            >
+              改用打字
+            </button>
+          </div>
+        )}
         <h2 className="text-xl font-semibold">{current.snapshot.stem}</h2>
         <p>先在脑中默想核心机制与要点。</p>
         <button

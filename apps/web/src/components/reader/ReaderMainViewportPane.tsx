@@ -159,6 +159,11 @@ export function ReaderMainViewportPane({
             message={readerDocument.errorMessage}
             onRetry={readerDocument.retryOnline}
           />
+        ) : offlineMode && controller.reflow ? (
+          <ReaderReflowPane
+            key={'offline-reflow-' + bookId}
+            controller={controller}
+          />
         ) : offlineMode ? (
           <OfflineTextPageView
             bookTitle={bookMeta?.title ?? '离线书籍'}

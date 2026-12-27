@@ -8,12 +8,14 @@ import {
   type ReviewPointResult,
 } from '@qiandu/shared';
 import { reviewClient } from '../lib/review-client.ts';
+import { offlineCache } from '../lib/offline-cache.ts';
 import { buildBookReadHashUrl } from '../lib/hash-route.ts';
 import { authClient } from '../lib/auth-client.ts';
 import { ReviewSessionFlow } from './ReviewSessionFlow.tsx';
 import { TermHint } from './shared/TermHint.tsx';
 import { ReviewQueueOverview } from './ReviewQueueOverview.tsx';
 import { ReviewSessionControls } from './ReviewSessionControls.tsx';
+import { OfflineMentalReview } from './OfflineMentalReview.tsx';
 import {
   applyReviewRatingChoice,
   resolveReviewRatings,
@@ -67,6 +69,14 @@ export function ReviewPage({
   }, []);
   useEffect(() => {
     if (isOffline) return;
+    if (window.isSecureContext) {
+      void fetch('/v1/review/offline-snapshot')
+        .then((response) => (response.ok ? response.json() : null))
+        .then(
+          (snapshot) => snapshot && offlineCache.cacheReviewSnapshot(snapshot),
+        )
+        .catch(() => undefined);
+    }
     const controller = new AbortController();
     let active = true;
     void Promise.all([
@@ -334,7 +344,7 @@ export function ReviewPage({
           onError={setError}
         />
       )}
-      {isOffline ? <p role="status">复习需要连接个人服务端。</p> : null}
+      {isOffline ? <OfflineMentalReview /> : null}
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert">{error}</p>}
       {summary &&
