@@ -6,6 +6,7 @@ import { DialogueButton } from '../dialogue/DialogueDrawerProvider.tsx';
 import { LibraryBig, Search, Settings, Upload, WifiOff, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ThemeCycleButton } from '../ThemeCycleButton.tsx';
+import { DevicePairingTrigger } from '../settings/DevicePairingModal.tsx';
 import { QianduBrandMark } from './EditorialArtwork.tsx';
 
 interface AppTopBarProps {
@@ -194,6 +195,12 @@ export function AppTopBar({
             </label>
           )}
 
+          {isBookshelf && !isOffline && (
+            <DevicePairingTrigger
+              label="扫码连接"
+              className="hidden shrink-0 items-center gap-1 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-2.5 py-1.5 font-sans text-xs font-medium text-[var(--qiandu-muted)] transition hover:bg-[var(--qiandu-wash)] hover:text-[var(--qiandu-accent)] sm:inline-flex"
+            />
+          )}
           <DialogueButton offline={isOffline} />
           <ThemeCycleButton
             className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-transparent text-[var(--qiandu-muted)] transition hover:bg-[var(--qiandu-wash)] hover:text-[var(--qiandu-accent)]"

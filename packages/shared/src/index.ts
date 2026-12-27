@@ -1,3 +1,4 @@
+export * from './auth-contracts.ts';
 export * from './review-contracts.ts';
 export * from './quiz-contracts.ts';
 export * from './graph-contracts.ts';

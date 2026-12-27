@@ -1,7 +1,13 @@
 import {
   API_ROUTES,
+  AUTH_PAIRING_API_ROUTES,
   COGNITIVE_API_ROUTES,
+  SYSTEM_TLS_API_ROUTES,
   type CognitiveRuntimeSettings,
+  type ConsumePairTokenRequest,
+  type CreatePairTokenRequest,
+  type CreatePairTokenResponse,
+  type SystemTlsStatusResponse,
   type UpdateCognitiveSettingsRequest,
   type AiEnabledSettingRequest,
   type AiEnabledSettingResponse,
@@ -321,6 +327,36 @@ export function createAuthClient(options?: AuthClientOptions) {
         PRIVACY_SETTINGS_API_ROUTES.privacySettings,
         { method: 'PATCH', body },
       );
+      capabilities.invalidate();
+      return result;
+    },
+
+    getTlsStatus(signal?: AbortSignal): Promise<SystemTlsStatusResponse> {
+      return requestJson<SystemTlsStatusResponse>(
+        SYSTEM_TLS_API_ROUTES.tlsStatus,
+        { signal },
+      );
+    },
+
+    createPairToken(
+      payload: CreatePairTokenRequest,
+      signal?: AbortSignal,
+    ): Promise<CreatePairTokenResponse> {
+      return requestJson<CreatePairTokenResponse>(
+        AUTH_PAIRING_API_ROUTES.pairToken,
+        { method: 'POST', body: payload, signal },
+      );
+    },
+
+    async consumePairToken(
+      payload: ConsumePairTokenRequest,
+      signal?: AbortSignal,
+    ): Promise<AuthActionResponse> {
+      const result = await requestJson<AuthActionResponse>(
+        AUTH_PAIRING_API_ROUTES.pairConsume,
+        { method: 'POST', body: payload, signal },
+      );
+      lastObservedAuth = null;
       capabilities.invalidate();
       return result;
     },

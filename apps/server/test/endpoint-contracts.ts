@@ -97,6 +97,18 @@ group('api-router.ts', [
     '200 AuthActionResponse',
     '400 401 403',
   ],
+  [
+    'POST /v1/auth/pair-token',
+    'CreatePairTokenRequest',
+    '200 CreatePairTokenResponse',
+    '400 401 403',
+  ],
+  [
+    'POST /v1/auth/pair-consume',
+    'ConsumePairTokenRequest',
+    '200 AuthActionResponse',
+    '400 401 403 429',
+  ],
 ]);
 group('settings-router.ts', [
   [

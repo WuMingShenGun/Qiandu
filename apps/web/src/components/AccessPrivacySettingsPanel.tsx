@@ -20,6 +20,7 @@ import { offlineCache, type OfflineCacheStats } from '../lib/offline-cache.ts';
 import { OfflineCacheControlSection } from './OfflineCacheControlSection.tsx';
 import { CognitiveSettingsSection } from './CognitiveSettingsSection.tsx';
 import { PrivacyReadingSettingsSection } from './PrivacyReadingSettingsSection.tsx';
+import { DevicePairingTrigger } from './settings/DevicePairingModal.tsx';
 
 interface AccessPrivacySettingsPanelProps {
   readonly authStatus: AuthStatusResponse;
@@ -219,17 +220,20 @@ export function AccessPrivacySettingsPanel({
           </span>
         </div>
 
-        {authStatus.authMode === 'password' && (
-          <button
-            type="button"
-            onClick={() => void handleLogout()}
-            disabled={busyAction !== null}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-3 py-1.5 text-xs font-medium text-[var(--qiandu-ink)] transition hover:bg-[var(--qiandu-wash)] disabled:opacity-50"
-          >
-            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-            退出登录
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          <DevicePairingTrigger />
+          {authStatus.authMode === 'password' && (
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              disabled={busyAction !== null}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-3 py-1.5 text-xs font-medium text-[var(--qiandu-ink)] transition hover:bg-[var(--qiandu-wash)] disabled:opacity-50"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              退出登录
+            </button>
+          )}
+        </div>
       </div>
 
       {noticeMessage && (

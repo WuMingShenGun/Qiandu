@@ -26,6 +26,11 @@ import {
   type HostUpdateAction,
   type HostUpdateState,
 } from './updater.ts';
+import {
+  createTrayController,
+  type DesktopTrayController,
+  type DesktopTrayHandle,
+} from './tray-adapter.ts';
 import type { MaterializedReplaceHelper } from './updater-replace.ts';
 
 const DEFAULT_READY_TIMEOUT_MS = 30_000;
@@ -43,6 +48,7 @@ const PROCESS_GROUP_EXIT_POLL_MS = 10;
 export interface DesktopWindow {
   loadURL(url: string): Promise<void> | void;
   show(): void;
+  hide?(): void;
   focus(): void;
   restore(): void;
   isMinimized(): boolean;
@@ -72,6 +78,7 @@ export interface DesktopHost {
   onWindowAllClosed(listener: () => void): void;
   onBeforeQuit(listener: (event: { preventDefault(): void }) => void): void;
   createMainWindow(): DesktopWindow;
+  createTray?(): DesktopTrayHandle;
   showMessageBox?(options: DesktopMessageBoxOptions): Promise<number>;
   openPath?(path: string): Promise<string> | string;
   setApplicationMenu?(template: readonly DesktopMenuItem[]): void;
@@ -622,6 +629,8 @@ class DesktopController implements DesktopAppController {
   private readonly forceKillWaitMs: number;
   private readonly logger: DesktopLogger;
   private updater: DesktopUpdater | null = null;
+  private tray: DesktopTrayController | null = null;
+  private explicitQuitting = false;
   private readonly backgroundTasks = new Set<Promise<void>>();
   private window: DesktopWindow | null = null;
   private appOrigin: string | null = null;
@@ -686,6 +695,18 @@ class DesktopController implements DesktopAppController {
     this.updater = updater;
   }
 
+  setTray(tray: DesktopTrayController): void {
+    this.tray = tray;
+  }
+
+  shouldKeepRunningInTray(): boolean {
+    return (
+      !this.explicitQuitting &&
+      !this.isStopping() &&
+      (this.tray?.isKeepInTrayEnabled() ?? false)
+    );
+  }
+
   trackBackgroundTask(promise: Promise<unknown>, label: string): void {
     const tracked = promise.then(
       () => undefined,
@@ -705,8 +726,16 @@ class DesktopController implements DesktopAppController {
     this.window = window;
     window.onWillNavigate((url) => this.handleWillNavigate(url));
     window.setWindowOpenHandler((url) => this.handleWindowOpen(url));
+    window.onClose?.((event) => {
+      if (this.shouldKeepRunningInTray()) {
+        event.preventDefault();
+        window.hide?.();
+      }
+    });
     window.onClosed(() => {
-      void this.quit();
+      if (!this.shouldKeepRunningInTray()) {
+        void this.quit();
+      }
     });
   }
 
@@ -1201,6 +1230,7 @@ class DesktopController implements DesktopAppController {
   }
 
   quit(): Promise<DesktopExitOutcome> {
+    this.explicitQuitting = true;
     if (this.quitPromise !== null) {
       return this.quitPromise;
     }
@@ -1241,6 +1271,14 @@ class DesktopController implements DesktopAppController {
       this.logger.info(
         `[desktop] exiting (backend code=${String(outcome.backendExitCode)}, signal=${String(outcome.backendSignal)}, forcedKill=${String(outcome.forcedKill)})`,
       );
+      try {
+        this.tray?.destroy();
+        this.tray = null;
+      } catch (error) {
+        this.logger.warn(
+          `[desktop] failed to destroy tray: ${describeError(error)}`,
+        );
+      }
       this.exited = true;
       try {
         this.host.exit(0);
@@ -1304,7 +1342,9 @@ export async function startDesktopApp(
   );
   host.onSecondInstance(() => controller.focusMainWindow());
   host.onWindowAllClosed(() => {
-    void controller.quit();
+    if (!controller.shouldKeepRunningInTray()) {
+      void controller.quit();
+    }
   });
   host.onBeforeQuit((event) => {
     if (!controller.hasExited()) {
@@ -1389,6 +1429,24 @@ export async function startDesktopApp(
   }
 
   applyMenu();
+  if (host.createTray) {
+    const trayHandle = host.createTray();
+    controller.setTray(
+      createTrayController({
+        tray: trayHandle,
+        dataDir: paths.dataDir,
+        onOpenMainWindow: () => controller.focusMainWindow(),
+        onQuitCompletely: () => {
+          void controller.quit();
+        },
+        onPersistError: (error) => {
+          logger.warn(
+            `[desktop] failed to persist tray preference: ${describeError(error)}`,
+          );
+        },
+      }),
+    );
+  }
   const window = host.createMainWindow();
   controller.attachWindow(window);
   await controller.presentLoadingPage();

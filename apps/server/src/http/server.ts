@@ -1522,8 +1522,8 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
       }
 
       if (options.authMode === 'none' && !isLoopbackHost(options.host)) {
-        logger.warn(
-          `[qiandu][SECURITY WARNING] AUTH_MODE=none is active while bound to non-loopback host "${options.host}". All API endpoints are accessible without authentication. Restrict access to a trusted private network or switch to QIANDU_AUTH_MODE=password.`,
+        throw new Error(
+          `[qiandu] Refusing to start with AUTH_MODE=none on non-loopback host "${options.host}". Set QIANDU_AUTH_MODE=password or bind to 127.0.0.1 / localhost.`,
         );
       }
 

@@ -3,8 +3,10 @@ import {
   BrowserWindow,
   dialog,
   Menu,
+  nativeImage,
   net,
   shell,
+  Tray,
   type MenuItemConstructorOptions,
 } from 'electron';
 import { resolve } from 'node:path';
@@ -14,7 +16,12 @@ import {
   type DesktopWindow,
 } from './coordinator.ts';
 import type { DesktopMenuItem } from './desktop-menu.ts';
+import type { DesktopTrayHandle, DesktopTrayMenuItem } from './tray-adapter.ts';
 import type { DesktopMessageBoxOptions } from './updater.ts';
+
+// Minimal 16x16 solid accent PNG icon (zero external asset path dependency).
+const TRAY_ICON_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGNk6On9z0AEYBxVSF+FAAAr1wH+m7nX6wAAAABJRU5ErkJggg==';
 
 let activeMainWindow: BrowserWindow | null = null;
 
@@ -34,6 +41,48 @@ function toElectronMenuTemplate(
     };
     return entry;
   });
+}
+
+function toElectronTrayMenuTemplate(
+  items: readonly DesktopTrayMenuItem[],
+): MenuItemConstructorOptions[] {
+  return items.map((item) => {
+    if (item.type === 'separator') {
+      return { type: 'separator' };
+    }
+    if (item.type === 'checkbox') {
+      return {
+        type: 'checkbox',
+        label: item.label ?? '',
+        checked: item.checked ?? false,
+        click: () => item.click?.(),
+      };
+    }
+    return {
+      type: 'normal',
+      label: item.label ?? '',
+      click: () => item.click?.(),
+    };
+  });
+}
+
+function createTrayAdapter(): DesktopTrayHandle {
+  const icon = nativeImage.createFromDataURL(TRAY_ICON_DATA_URL);
+  const tray = new Tray(icon);
+  return {
+    setContextMenu: (items) => {
+      tray.setContextMenu(
+        Menu.buildFromTemplate(toElectronTrayMenuTemplate(items)),
+      );
+    },
+    setToolTip: (tooltip) => tray.setToolTip(tooltip),
+    onClick: (listener) => {
+      tray.on('click', () => listener());
+    },
+    destroy: () => {
+      tray.destroy();
+    },
+  };
 }
 
 function createMainWindowAdapter(): DesktopWindow {
@@ -58,6 +107,7 @@ function createMainWindowAdapter(): DesktopWindow {
   return {
     loadURL: (url) => window.loadURL(url),
     show: () => window.show(),
+    hide: () => window.hide(),
     focus: () => window.focus(),
     restore: () => window.restore(),
     isMinimized: () => window.isMinimized(),
@@ -146,6 +196,7 @@ function createElectronHost(): DesktopHost {
       app.on('before-quit', (event) => listener(event));
     },
     createMainWindow: () => createMainWindowAdapter(),
+    createTray: () => createTrayAdapter(),
     showMessageBox: showMessageBoxAdapter,
     openPath: (target) => shell.openPath(target),
     setApplicationMenu: (template) => {
