@@ -1,8 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto';
-import type {
-  PreReadingStateResponse,
-  QuestionSnapshot,
-  SubmitPreReadingRequest,
+import {
+  assertAnswerMode,
+  type PreReadingStateResponse,
+  type QuestionSnapshot,
+  type SubmitPreReadingRequest,
 } from '@qiandu/shared';
 import { withImmediateTransaction } from '../db/database.ts';
 import { ACTIVE_CHAPTER_SQL } from './active-chapter-sql.ts';
@@ -212,7 +213,7 @@ export function createPreReadingService(context: SessionContext) {
           JSON.stringify(snapshot),
           question?.version ?? 1,
           text,
-          goalOnly ? 'goal' : skip ? 'skipped' : 'free_text',
+          assertAnswerMode(goalOnly ? 'goal' : skip ? 'skipped' : 'free_text'),
           index === 0 ? input.requestId : null,
           hash,
           now,

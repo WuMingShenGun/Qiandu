@@ -1,5 +1,6 @@
 import {
   currentPostStep,
+  normalizeAnswerMode,
   postReadingSteps,
   type ChapterConsolidationSummary,
   type ConsolidatedObject,
@@ -75,7 +76,7 @@ export function readPost(
       statuses[step] = 'skipped';
     else if (event)
       statuses[step] =
-        event.answer_mode === 'skipped'
+        normalizeAnswerMode(event.answer_mode) === 'skipped'
           ? 'skipped'
           : event.confirmed_at
             ? 'completed'
