@@ -44,6 +44,17 @@ export function useHostUpdateStatus(isOffline: boolean) {
   const [state, setState] = useState<HostUpdateState | null>(null);
   const [busy, setBusy] = useState(false);
   const phaseRef = useRef<HostUpdateState['phase']>('idle');
+  const mountedRef = useRef(true);
+  const actionAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      actionAbortRef.current?.abort();
+      actionAbortRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     phaseRef.current = state?.phase ?? 'idle';
@@ -104,9 +115,13 @@ export function useHostUpdateStatus(isOffline: boolean) {
   }, [isOffline]);
 
   const sendAction = useCallback((action: HostUpdateAction) => {
+    actionAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    actionAbortRef.current = ctrl;
     setBusy(true);
-    void postHostUpdateAction(action)
+    void postHostUpdateAction(action, ctrl.signal)
       .then((res) => {
+        if (!mountedRef.current || ctrl.signal.aborted) return;
         if (
           res.accepted &&
           (action === 'dismiss_error' || action === 'cancel')
@@ -114,8 +129,22 @@ export function useHostUpdateStatus(isOffline: boolean) {
           setState((prev) => (prev ? { ...prev, phase: 'idle' } : prev));
         }
       })
-      .catch(() => undefined)
-      .finally(() => setBusy(false));
+      .catch(async (error) => {
+        if (!mountedRef.current || ctrl.signal.aborted) return;
+        console.warn('[desktop-update] action failed:', action, error);
+        try {
+          const refreshed = await getHostUpdate(ctrl.signal);
+          if (!mountedRef.current || ctrl.signal.aborted) return;
+          phaseRef.current = refreshed.state.phase;
+          setState(refreshed.state);
+        } catch {
+          // Keep current view if status refresh also fails.
+        }
+      })
+      .finally(() => {
+        if (actionAbortRef.current === ctrl) actionAbortRef.current = null;
+        if (mountedRef.current && !ctrl.signal.aborted) setBusy(false);
+      });
   }, []);
 
   return { state, busy, sendAction };

@@ -35,7 +35,6 @@ interface BookRow {
   readonly title: string;
   readonly prep_status: string | null;
   readonly active_l2_denominator: number | null;
-  readonly prep_denominator_locked: number | null;
 }
 
 interface ChapterStateRow {
@@ -134,12 +133,9 @@ function loadBook(db: DatabaseSync, bookId: string): BookRow {
   const denominator = columns.has('active_l2_denominator')
     ? 'active_l2_denominator'
     : 'NULL AS active_l2_denominator';
-  const locked = columns.has('prep_denominator_locked')
-    ? 'prep_denominator_locked'
-    : 'NULL AS prep_denominator_locked';
   const row = db
     .prepare(
-      `SELECT id, title, ${prepStatus}, ${denominator}, ${locked} FROM books WHERE id = ?`,
+      `SELECT id, title, ${prepStatus}, ${denominator} FROM books WHERE id = ?`,
     )
     .get(bookId) as unknown as BookRow | undefined;
   if (!row) throw new Error(`Book not found: ${bookId}`);

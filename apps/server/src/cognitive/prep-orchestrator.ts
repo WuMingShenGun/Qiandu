@@ -658,7 +658,7 @@ export function createPrepOrchestrator(
           : '本书尚无已提取知识点的章节，无法只重跑结构与出题；请先完成备课或选择其他重跑方式。',
       );
     if (spec.strategy === 'clear_history')
-      clearPrepHistory(db, bookId, chapter);
+      clearPrepHistory(db, bookId, chapter, clock.toIsoString());
     if (
       spec.strategy === 'keep_history' ||
       spec.strategy === 'questions_only' ||
@@ -847,8 +847,9 @@ export function createPrepOrchestrator(
             throw error;
         }
       }
-    } catch {
+    } catch (error) {
       // Never break reading progress persistence due to background prep scheduling.
+      console.warn('[prep] failed to schedule chapter on entry:', error);
     }
   }
   function stopJob(id: string, requeue = false) {

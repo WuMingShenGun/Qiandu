@@ -407,7 +407,7 @@ POST /v1/books/:bookId/chapters/redetect
 POST /v1/books/:bookId/chapters/reclassify
   Request  optional-empty
   Success  200 ReclassifyChaptersResponse
-  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 499 TASK_FAILED
 GET /v1/jobs/:jobId
   Request  none
   Success  200 JobResponse

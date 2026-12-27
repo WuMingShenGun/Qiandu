@@ -35,6 +35,7 @@ import {
 } from './concurrency-queue.ts';
 import { ChatOnlyViolationError, ModelServiceError } from './errors.ts';
 import { executeHttpProtocolCall, UpstreamHttpError } from './http-adapters.ts';
+import { runWithPermit } from './stream-permit.ts';
 import {
   computeModelCallBudget,
   estimateMessagesTokens,
@@ -861,126 +862,207 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
       throw error;
     }
 
-    const scope = createCallAbortScope(
-      { timeoutMs, idleTimeoutMs, hardTimeoutMs },
-      signal,
-    );
-    let streamedText = '';
-    let streamedThought = '';
-    let emittedAnyDelta = false;
-
-    try {
-      let lastError: unknown = null;
-
-      const retryLimit = input.singleAttempt ? 0 : maxRetries;
-      for (let attempt = 0; attempt <= retryLimit; attempt += 1) {
-        if (scope.signal.aborted) {
-          throw (
-            scope.signal.reason ?? new DOMException('Aborted', 'AbortError')
-          );
-        }
+    return await runWithPermit(
+      permit,
+      async () => {
+        const scope = createCallAbortScope(
+          { timeoutMs, idleTimeoutMs, hardTimeoutMs },
+          signal,
+        );
+        let streamedText = '';
+        let streamedThought = '';
+        let emittedAnyDelta = false;
 
         try {
-          const handleStreamEvent = (event: GatewayStreamEvent): void => {
-            if (
-              event.type === 'text_delta' ||
-              event.type === 'thought_delta' ||
-              event.type === 'done' ||
-              event.type === 'error'
-            ) {
-              permit.touch();
-            }
-            if (event.type === 'text_delta') {
-              streamedText += event.text;
-              scope.resetIdleTimer();
-              if (onEvent) {
-                emittedAnyDelta = true;
-                onDeltaEmitted?.();
-                onEvent({
-                  type: 'text_delta',
-                  text: redactor.redactKnownSecrets(event.text),
-                });
-              }
-            } else if (event.type === 'thought_delta') {
-              streamedThought += event.text;
-              scope.resetIdleTimer();
-              if (onEvent) {
-                emittedAnyDelta = true;
-                onDeltaEmitted?.();
-                onEvent({
-                  type: 'thought_delta',
-                  text: redactor.redactKnownSecrets(event.text),
-                });
-              }
-            } else if (event.type === 'done' && onEvent) {
-              onEvent({
-                ...event,
-                execution,
-              });
-            }
-          };
+          let lastError: unknown = null;
 
-          const beforeSend = () => {
-            scope.signal.throwIfAborted();
-            if (request.bookId)
-              aiGate.assertBookAiAllowed(request.bookId, request.requestId);
-            input.onSend?.();
-          };
-          if (request.bookId)
-            aiGate.assertBookAiAllowed(request.bookId, request.requestId);
-          const result =
-            providerKind === 'acp'
-              ? await (() => {
-                  if (!options.acpExecutor) {
-                    throw new ModelServiceError({
-                      statusCode: 503,
-                      code: 'MODEL_UNAVAILABLE',
-                      category: 'model_unavailable',
-                      message: 'ACP executor is not configured on this server.',
-                      retryable: false,
-                      canSwitchModel: true,
-                      requestId: request.requestId,
+          const retryLimit = input.singleAttempt ? 0 : maxRetries;
+          for (let attempt = 0; attempt <= retryLimit; attempt += 1) {
+            if (scope.signal.aborted) {
+              throw (
+                scope.signal.reason ?? new DOMException('Aborted', 'AbortError')
+              );
+            }
+
+            try {
+              const handleStreamEvent = (event: GatewayStreamEvent): void => {
+                if (
+                  event.type === 'text_delta' ||
+                  event.type === 'thought_delta' ||
+                  event.type === 'done' ||
+                  event.type === 'error'
+                ) {
+                  permit.touch();
+                }
+                if (event.type === 'text_delta') {
+                  streamedText += event.text;
+                  scope.resetIdleTimer();
+                  if (onEvent) {
+                    emittedAnyDelta = true;
+                    onDeltaEmitted?.();
+                    onEvent({
+                      type: 'text_delta',
+                      text: redactor.redactKnownSecrets(event.text),
                     });
                   }
-                  // ACP session/prompt has no output-token cap or temperature
-                  // fields, so those options are intentionally absent from
-                  // AcpModelCallOptions instead of being silently dropped.
-                  return options.acpExecutor.execute({
-                    beforeSend,
-                    singleAttempt: input.singleAttempt,
-                    providerId,
-                    modelId,
-                    messages: request.messages,
-                    reasoningLevel: request.reasoningLevel,
-                    idleTimeoutMs,
-                    hardTimeoutMs,
-                    signal: scope.signal,
-                    onEvent: handleStreamEvent,
+                } else if (event.type === 'thought_delta') {
+                  streamedThought += event.text;
+                  scope.resetIdleTimer();
+                  if (onEvent) {
+                    emittedAnyDelta = true;
+                    onDeltaEmitted?.();
+                    onEvent({
+                      type: 'thought_delta',
+                      text: redactor.redactKnownSecrets(event.text),
+                    });
+                  }
+                } else if (event.type === 'done' && onEvent) {
+                  onEvent({
+                    ...event,
+                    execution,
                   });
-                })()
-              : await executeHttpProtocolCall({
-                  conversationId: input.conversationId,
-                  beforeSend,
-                  protocol: protocol!,
-                  taskType: request.taskType,
-                  baseUrl: candidate.resolvedBaseUrl!,
-                  apiKey: candidate.provider.apiKey,
-                  modelId,
-                  messages: request.messages,
-                  reasoningLevel: request.reasoningLevel,
-                  maxOutputTokens: budget.effectiveMaxOutputTokens,
-                  temperature: request.temperature,
-                  idleTimeoutMs,
-                  hardTimeoutMs,
-                  signal: scope.signal,
-                  redactor,
-                  onEvent: handleStreamEvent,
-                });
+                }
+              };
 
+              const beforeSend = () => {
+                scope.signal.throwIfAborted();
+                if (request.bookId)
+                  aiGate.assertBookAiAllowed(request.bookId, request.requestId);
+                input.onSend?.();
+              };
+              if (request.bookId)
+                aiGate.assertBookAiAllowed(request.bookId, request.requestId);
+              const result =
+                providerKind === 'acp'
+                  ? await (() => {
+                      if (!options.acpExecutor) {
+                        throw new ModelServiceError({
+                          statusCode: 503,
+                          code: 'MODEL_UNAVAILABLE',
+                          category: 'model_unavailable',
+                          message:
+                            'ACP executor is not configured on this server.',
+                          retryable: false,
+                          canSwitchModel: true,
+                          requestId: request.requestId,
+                        });
+                      }
+                      // ACP session/prompt has no output-token cap or temperature
+                      // fields, so those options are intentionally absent from
+                      // AcpModelCallOptions instead of being silently dropped.
+                      return options.acpExecutor.execute({
+                        beforeSend,
+                        singleAttempt: input.singleAttempt,
+                        providerId,
+                        modelId,
+                        messages: request.messages,
+                        reasoningLevel: request.reasoningLevel,
+                        idleTimeoutMs,
+                        hardTimeoutMs,
+                        signal: scope.signal,
+                        onEvent: handleStreamEvent,
+                      });
+                    })()
+                  : await executeHttpProtocolCall({
+                      conversationId: input.conversationId,
+                      beforeSend,
+                      protocol: protocol!,
+                      taskType: request.taskType,
+                      baseUrl: candidate.resolvedBaseUrl!,
+                      apiKey: candidate.provider.apiKey,
+                      modelId,
+                      messages: request.messages,
+                      reasoningLevel: request.reasoningLevel,
+                      maxOutputTokens: budget.effectiveMaxOutputTokens,
+                      temperature: request.temperature,
+                      idleTimeoutMs,
+                      hardTimeoutMs,
+                      signal: scope.signal,
+                      redactor,
+                      onEvent: handleStreamEvent,
+                    });
+
+              const latencyMs = Math.max(
+                0,
+                Math.round(performance.now() - attemptStartPerf),
+              );
+              recordUsageLog({
+                requestId: request.requestId,
+                bookId: request.bookId ?? null,
+                subTask: subTask ?? null,
+                providerId,
+                modelId,
+                protocol,
+                taskType: request.taskType,
+                status: 'succeeded',
+                latencyMs,
+                usage: result.usage,
+                errorCode: null,
+              });
+
+              return {
+                requestId: request.requestId,
+                text: redactor.redactKnownSecrets(result.text),
+                thought: redactor.redactKnownSecrets(result.thought),
+                usage: result.usage,
+                execution,
+                latencyMs,
+                idempotentReplay: false,
+              };
+            } catch (error) {
+              lastError = error;
+
+              if (scope.signal.aborted) {
+                throw error;
+              }
+
+              const retryable =
+                !emittedAnyDelta &&
+                error instanceof UpstreamHttpError &&
+                error.retryable;
+
+              if (retryable && attempt < retryLimit) {
+                const expDelay = Math.min(
+                  maxRetryDelayMs,
+                  baseRetryDelayMs * 2 ** attempt,
+                );
+                const delayMs =
+                  error.retryAfterMs !== undefined
+                    ? Math.min(maxRetryDelayMs, Math.max(0, error.retryAfterMs))
+                    : expDelay;
+                await sleepFn(delayMs, scope.signal);
+                continue;
+              }
+
+              throw error;
+            }
+          }
+
+          throw lastError ?? new Error('Model execution failed.');
+        } catch (error) {
           const latencyMs = Math.max(
             0,
             Math.round(performance.now() - attemptStartPerf),
           );
+          const timeoutKind = scope.timeoutKind();
+          const timeoutErrorCode =
+            timeoutKind === 'idle'
+              ? 'IDLE_TIMEOUT'
+              : timeoutKind === 'hard'
+                ? 'HARD_TIMEOUT'
+                : 'TIMEOUT';
+          const isCanceled = scope.isParentAborted() && !scope.isTimedOut();
+          const status: UsageLogStatus = isCanceled ? 'canceled' : 'failed';
+          const errorCode = isCanceled
+            ? 'CANCELED'
+            : timeoutKind !== null
+              ? timeoutErrorCode
+              : error instanceof UpstreamHttpError
+                ? error.errorCode
+                : error instanceof AcpJsonRpcError
+                  ? error.errorCode
+                  : 'UPSTREAM_ERROR';
+
           recordUsageLog({
             requestId: request.requestId,
             bookId: request.bookId ?? null,
@@ -989,114 +1071,41 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
             modelId,
             protocol,
             taskType: request.taskType,
-            status: 'succeeded',
+            status,
             latencyMs,
-            usage: result.usage,
-            errorCode: null,
+            usage: {
+              inputTokens: estimateMessagesTokens(request.messages),
+              outputTokens: estimateTextTokens(
+                `${streamedThought}${streamedText}`,
+              ),
+              cacheHitTokens: 0,
+              cacheWriteTokens: 0,
+              usageEstimated: true,
+            },
+            errorCode,
+            error,
           });
 
-          return {
-            requestId: request.requestId,
-            text: redactor.redactKnownSecrets(result.text),
-            thought: redactor.redactKnownSecrets(result.thought),
-            usage: result.usage,
-            execution,
-            latencyMs,
-            idempotentReplay: false,
-          };
-        } catch (error) {
-          lastError = error;
-
-          if (scope.signal.aborted) {
-            throw error;
+          if (timeoutKind !== null) {
+            const timeoutMessage =
+              timeoutKind === 'idle'
+                ? `Model call went idle for ${idleTimeoutMs}ms.`
+                : timeoutKind === 'hard'
+                  ? `Model call exceeded the hard timeout of ${hardTimeoutMs}ms.`
+                  : `Model call timed out after ${timeoutMs}ms.`;
+            throw new UpstreamHttpError({
+              message: timeoutMessage,
+              retryable: true,
+              errorCode: timeoutErrorCode,
+            });
           }
-
-          const retryable =
-            !emittedAnyDelta &&
-            error instanceof UpstreamHttpError &&
-            error.retryable;
-
-          if (retryable && attempt < retryLimit) {
-            const expDelay = Math.min(
-              maxRetryDelayMs,
-              baseRetryDelayMs * 2 ** attempt,
-            );
-            const delayMs =
-              error.retryAfterMs !== undefined
-                ? Math.min(maxRetryDelayMs, Math.max(0, error.retryAfterMs))
-                : expDelay;
-            await sleepFn(delayMs, scope.signal);
-            continue;
-          }
-
           throw error;
+        } finally {
+          scope.cleanup();
         }
-      }
-
-      throw lastError ?? new Error('Model execution failed.');
-    } catch (error) {
-      const latencyMs = Math.max(
-        0,
-        Math.round(performance.now() - attemptStartPerf),
-      );
-      const timeoutKind = scope.timeoutKind();
-      const timeoutErrorCode =
-        timeoutKind === 'idle'
-          ? 'IDLE_TIMEOUT'
-          : timeoutKind === 'hard'
-            ? 'HARD_TIMEOUT'
-            : 'TIMEOUT';
-      const isCanceled = scope.isParentAborted() && !scope.isTimedOut();
-      const status: UsageLogStatus = isCanceled ? 'canceled' : 'failed';
-      const errorCode = isCanceled
-        ? 'CANCELED'
-        : timeoutKind !== null
-          ? timeoutErrorCode
-          : error instanceof UpstreamHttpError
-            ? error.errorCode
-            : error instanceof AcpJsonRpcError
-              ? error.errorCode
-              : 'UPSTREAM_ERROR';
-
-      recordUsageLog({
-        requestId: request.requestId,
-        bookId: request.bookId ?? null,
-        subTask: subTask ?? null,
-        providerId,
-        modelId,
-        protocol,
-        taskType: request.taskType,
-        status,
-        latencyMs,
-        usage: {
-          inputTokens: estimateMessagesTokens(request.messages),
-          outputTokens: estimateTextTokens(`${streamedThought}${streamedText}`),
-          cacheHitTokens: 0,
-          cacheWriteTokens: 0,
-          usageEstimated: true,
-        },
-        errorCode,
-        error,
-      });
-
-      if (timeoutKind !== null) {
-        const timeoutMessage =
-          timeoutKind === 'idle'
-            ? `Model call went idle for ${idleTimeoutMs}ms.`
-            : timeoutKind === 'hard'
-              ? `Model call exceeded the hard timeout of ${hardTimeoutMs}ms.`
-              : `Model call timed out after ${timeoutMs}ms.`;
-        throw new UpstreamHttpError({
-          message: timeoutMessage,
-          retryable: true,
-          errorCode: timeoutErrorCode,
-        });
-      }
-      throw error;
-    } finally {
-      scope.cleanup();
-      permit.release();
-    }
+      },
+      signal,
+    );
   }
 
   async function invoke(

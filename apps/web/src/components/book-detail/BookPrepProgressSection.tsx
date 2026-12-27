@@ -150,12 +150,12 @@ export function BookPrepProgressSection({
       prepEnabledOverrides.get(chapterId) ??
       chapters.find((item) => item.id === chapterId)?.prepEnabled ??
       true;
-    setPrepEnabledOverridesState((current) => {
-      const next = new Map(current.bookId === id ? current.overrides : []);
-      next.set(chapterId, prepEnabled);
-      return { bookId: id, overrides: next };
-    });
     void submit(async (signal) => {
+      setPrepEnabledOverridesState((current) => {
+        const next = new Map(current.bookId === id ? current.overrides : []);
+        next.set(chapterId, prepEnabled);
+        return { bookId: id, overrides: next };
+      });
       try {
         const response = await prepClient.updateChapterPrepEnabled(
           id,
@@ -169,6 +169,11 @@ export function BookPrepProgressSection({
           next.set(chapterId, response.chapter);
           return { bookId: id, overrides: next };
         });
+        onChaptersUpdated?.(
+          chapters.map((item) =>
+            item.id === chapterId ? response.chapter : item,
+          ),
+        );
       } catch (err) {
         if (!signal.aborted) {
           setPrepEnabledOverridesState((current) => {
@@ -194,11 +199,15 @@ export function BookPrepProgressSection({
     });
   }
   function reclassifyChapters() {
-    setReclassifying(true);
     void submit(async (signal) => {
+      setReclassifying(true);
       try {
         const result = await libraryClient.reclassifyBookChapters(id, signal);
-        if (!signal.aborted) onChaptersUpdated?.(result.chapters);
+        if (!signal.aborted) {
+          setKindOverridesState({ bookId: id, overrides: new Map() });
+          setPrepEnabledOverridesState({ bookId: id, overrides: new Map() });
+          onChaptersUpdated?.(result.chapters);
+        }
       } finally {
         setReclassifying(false);
       }
@@ -208,11 +217,15 @@ export function BookPrepProgressSection({
     prep && languageHint(prep.chapters, prep.qaLanguage, prep.sourceLanguage);
   const questionsOnlyAvailable = !!prep?.chapters.some(
     (chapter) =>
-      chapter.sectionKind === 'content' && hasPreparedStructure(chapter),
+      chapter.sectionKind === 'content' &&
+      chapter.prepEnabled &&
+      hasPreparedStructure(chapter),
   );
   const stage2OnlyAvailable = !!prep?.chapters.some(
     (chapter) =>
-      chapter.sectionKind === 'content' && hasExtractedKnowledge(chapter),
+      chapter.sectionKind === 'content' &&
+      chapter.prepEnabled &&
+      hasExtractedKnowledge(chapter),
   );
   function rerun(chapterId: string | null, strategy: PrepRerunStrategy) {
     void submit((signal) =>

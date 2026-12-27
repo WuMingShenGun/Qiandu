@@ -100,7 +100,7 @@ export function PrepRerunDialog({
             {chapter ? `重跑「${chapter.title}」备课` : '重跑全书备课'}
           </Dialog.Title>
           <Dialog.Description className="leading-relaxed text-[var(--qiandu-muted)]">
-            仅重新出题会复用已有知识结构并只刷新题目；只重跑结构与出题会保留已提取的知识点与学习历史，只重新生成论点与回顾题；保留学习历史重跑会重新抽取知识对象并尽量接上已学部分；清空历史重跑会丢弃全部复习进度与学习记录，不可撤销。
+            仅重新出题会复用已有知识结构并只刷新题目；只重跑结构与出题会保留已提取的知识点与学习历史，只重新生成论点与回顾题；保留学习历史重跑会重新抽取知识点并尽量接上已学部分；清空历史重跑会丢弃全部复习进度与学习记录，不可撤销。
           </Dialog.Description>
           <fieldset className="space-y-2">
             <legend className="sr-only">重跑方式</legend>

@@ -988,6 +988,8 @@ export function createBookService(options: BookServiceOptions) {
         });
       }
       nextPrepStrategy = patch.prepStrategy;
+    } else if (nextMode !== 'cognitive') {
+      nextPrepStrategy = 'progressive';
     }
 
     let nextSubGenre: ReflectiveSubGenre = current.sub_genre;

@@ -537,3 +537,99 @@ it('emits structured Repair.reason codes for every failure category', async () =
     'qc_verdict_missing',
   ]);
 });
+
+it('propagates AbortError from repair calls instead of swallowing it as repairFailed', async () => {
+  const context = makeContext(3);
+  const ids = context.objects.map((o) => o.objectId);
+  await expect(
+    qualityGate({
+      existingQuestions: [],
+      prepMode: 'full',
+      reuseStructure: false,
+      input: {
+        clusters: [makeCluster('c1', ids, 'Cluster claim')],
+        edges: [],
+        questions: [makeQuestion('qc1', 'cluster_checkpoint', ids, 'c1')],
+      },
+      context,
+      resolve: resolveAnchor,
+      bookHash: 'book-hash',
+      chapterId: 'ch-1',
+      chapterTitle: 'Chapter 1',
+      remainingClusterBudget: 6,
+      review: passAllVerdicts,
+      repair: async () => {
+        throw new DOMException('aborted', 'AbortError');
+      },
+    }),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+
+  await expect(
+    qualityGate({
+      existingQuestions: [],
+      prepMode: 'full',
+      reuseStructure: false,
+      input: {
+        clusters: [makeCluster('c1', ids, 'Cluster claim')],
+        edges: [],
+        questions: [],
+      },
+      context,
+      resolve: resolveAnchor,
+      bookHash: 'book-hash',
+      chapterId: 'ch-1',
+      chapterTitle: 'Chapter 1',
+      remainingClusterBudget: 6,
+      review: async (questions) =>
+        questions.map((q) => ({
+          questionKey: q.questionKey,
+          answerableFromBook: q.questionType !== 'cluster_checkpoint',
+          noAnswerLeakage: true,
+          guessableBeforeReading: true,
+          textAnswerable: true,
+          reason: null,
+        })),
+      repair: async (failures) => {
+        if (failures.some((f) => f.questionType === 'single_checkpoint')) {
+          throw Object.assign(new Error('canceled'), { name: 'AbortError' });
+        }
+        return { clusters: [], edges: [], questions: [] };
+      },
+    }),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+});
+
+it('counts existing qualified cluster_checkpoint questions in usableClusters and excludes them from unusableClusters', async () => {
+  const context = makeContext(3);
+  const ids = context.objects.map((o) => o.objectId);
+  const existingCheckpoint = makeQuestion(
+    'existing-qc1',
+    'cluster_checkpoint',
+    ids,
+    'c1',
+  );
+  const result = await qualityGate({
+    existingQuestions: [existingCheckpoint],
+    prepMode: 'full',
+    reuseStructure: true,
+    input: {
+      clusters: [makeCluster('c1', ids, 'Existing cluster claim')],
+      edges: [],
+      questions: [
+        makeQuestion('warm', 'pre_reading', [ids[0]!]),
+        ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
+      ],
+    },
+    context,
+    resolve: resolveAnchor,
+    bookHash: 'book-hash',
+    chapterId: 'ch-1',
+    chapterTitle: 'Chapter 1',
+    remainingClusterBudget: 6,
+    review: passAllVerdicts,
+    repair: async () => ({ clusters: [], edges: [], questions: [] }),
+  });
+
+  expect(result.usableClusters.map((c) => c.clusterKey)).toEqual(['c1']);
+  expect(result.unusableClusters).toEqual([]);
+});

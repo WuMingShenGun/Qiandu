@@ -322,6 +322,13 @@ interface Repair extends Target {
   reason: RepairReason;
 }
 
+function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof Error || error instanceof DOMException) &&
+    error.name === 'AbortError'
+  );
+}
+
 export async function qualityGate(options: {
   existingQuestions: Generation['questions'];
   prepMode: PrepMode;
@@ -483,7 +490,8 @@ export async function qualityGate(options: {
         return verified?.ok ? [verified.question] : [];
       });
       await check(retryBatch, true);
-    } catch {
+    } catch (error) {
+      if (isAbortError(error)) throw error;
       repairFailed = true;
     }
   }
@@ -549,13 +557,14 @@ export async function qualityGate(options: {
           });
           await check(fallbackRetry, true, fallbackQcFailures);
         }
-      } catch {
+      } catch (error) {
+        if (isAbortError(error)) throw error;
         repairFailed = true;
       }
     }
   }
   const usableClusterKeys = new Set(
-    passed
+    [...existing, ...passed]
       .filter(
         (question) =>
           question.questionType === 'cluster_checkpoint' && question.clusterKey,

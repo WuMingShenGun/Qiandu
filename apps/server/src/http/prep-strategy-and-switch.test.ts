@@ -272,6 +272,19 @@ describe('D77 prep strategy, per-chapter prep_enabled switch and dynamic denomin
     expect(
       afterSwitch.chapters.map((ch) => ch.chapterPrepState.status),
     ).toEqual(['ready', 'ready', 'ready']);
+
+    // Switching from cognitive (full_book) to reflective resets derived prepStrategy to progressive.
+    const toReflective = await request(`/v1/books/${bookId}`, 'PATCH', {
+      readingMode: 'reflective',
+    });
+    expect(toReflective.status).toBe(200);
+    const updatedBook = (await toReflective.json()) as {
+      book: { readingMode: string; prepStrategy: string };
+    };
+    expect(updatedBook.book).toMatchObject({
+      readingMode: 'reflective',
+      prepStrategy: 'progressive',
+    });
   });
 
   it('validates PATCH prep-enabled, hides disabled chapter without deleting rows (D72a), never demotes judged objects, and re-enables with quota rebalance (Q13A)', async () => {
