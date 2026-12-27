@@ -4,9 +4,11 @@ import {
   DEFAULT_PREP_IDLE_TIMEOUT_SECONDS,
   PREP_HARD_TIMEOUT_RANGE,
   PREP_IDLE_TIMEOUT_RANGE,
+  tokenizeForFts,
   type ChapterSource,
 } from '@qiandu/shared';
 import { computeChapterPrepRanges } from '../library/section-classifier.ts';
+import { reinstallNoteIndexTriggers } from '../retrieval/local-index.ts';
 
 export interface DatabaseMigration {
   readonly version: number;
@@ -15,7 +17,7 @@ export interface DatabaseMigration {
   up(db: DatabaseSync, appliedAt?: string): void;
 }
 
-export const LATEST_SCHEMA_VERSION = 20;
+export const LATEST_SCHEMA_VERSION = 21;
 
 export const DEFAULT_MIGRATIONS: readonly DatabaseMigration[] = [
   {
@@ -1681,6 +1683,345 @@ export const DEFAULT_MIGRATIONS: readonly DatabaseMigration[] = [
           ON graph_corrections(book_id, action_type, review_status)
           WHERE revoked_at IS NULL;
       `);
+    },
+  },
+  {
+    version: 21,
+    name: 'region_notes_quiz_workshop_and_book_syntheses',
+    manageOwnTransaction: true,
+    up(db, appliedAt = new Date().toISOString()) {
+      if (db.isTransaction) {
+        throw new Error(
+          'CRITICAL_MIGRATION_ABORT: v21 must not enter inside an active transaction',
+        );
+      }
+
+      db.exec('PRAGMA foreign_keys = OFF;');
+      const fkOffRow = db.prepare('PRAGMA foreign_keys;').get() as
+        { foreign_keys: number } | undefined;
+      if (fkOffRow?.foreign_keys !== 0) {
+        db.exec('PRAGMA foreign_keys = ON;');
+        throw new Error(
+          'CRITICAL_MIGRATION_ABORT: PRAGMA foreign_keys failed to turn OFF (active outer transaction detected)',
+        );
+      }
+      db.exec('PRAGMA legacy_alter_table = OFF;');
+
+      let failed = false;
+      let migrationError: unknown;
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        // 1. Capture and drop all persistent & TEMP triggers attached to notes.
+        const persistentTriggers = db
+          .prepare(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'notes' AND sql IS NOT NULL",
+          )
+          .all() as Array<{ name: string; sql: string }>;
+        for (const trigger of persistentTriggers) {
+          db.exec(
+            `DROP TRIGGER IF EXISTS main."${trigger.name.replaceAll('"', '""')}";`,
+          );
+        }
+        const tempTriggers = db
+          .prepare(
+            "SELECT name FROM sqlite_temp_master WHERE type = 'trigger' AND tbl_name = 'notes'",
+          )
+          .all() as Array<{ name: string }>;
+        for (const trigger of tempTriggers) {
+          db.exec(
+            `DROP TRIGGER IF EXISTS temp."${trigger.name.replaceAll('"', '""')}";`,
+          );
+        }
+
+        // 2. Capture rowid invariants before rebuilding notes.
+        const beforeStats = db
+          .prepare(
+            'SELECT COUNT(*) AS cnt, MIN(rowid) AS min_id, MAX(rowid) AS max_id, SUM(rowid) AS sum_id FROM notes',
+          )
+          .get() as {
+          cnt: number;
+          min_id: number | null;
+          max_id: number | null;
+          sum_id: number | null;
+        };
+
+        // 3. Build notes_v21 preserving every v20 column/constraint and expanding anchor_kind for 'region'.
+        db.exec(`
+          CREATE TABLE notes_v21 (
+            id TEXT PRIMARY KEY,
+            book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+            type TEXT NOT NULL CHECK (type IN ('margin', 'insight')),
+            body TEXT NOT NULL DEFAULT '',
+            category TEXT CHECK (
+              category IS NULL OR category IN ('thought', 'question', 'disagree', 'connection')
+            ),
+            anchor_kind TEXT NOT NULL CHECK (anchor_kind IN ('quote', 'chapter', 'book', 'region')),
+            physical_page INTEGER,
+            printed_page TEXT,
+            layer_type TEXT CHECK (layer_type IS NULL OR layer_type IN ('native', 'ocr')),
+            start_offset INTEGER,
+            end_offset INTEGER,
+            quote TEXT,
+            context_before TEXT,
+            context_after TEXT,
+            chapter_id TEXT REFERENCES book_chapters(id) ON DELETE SET NULL,
+            anchor_status TEXT NOT NULL DEFAULT 'anchored'
+              CHECK (anchor_status IN ('anchored', 'needs_reanchor')),
+            deleted_at TEXT,
+            undo_token TEXT,
+            undo_expires_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            category_source TEXT CHECK (category_source IS NULL OR category_source IN ('manual', 'ai')),
+            last_ai_body_snapshot TEXT,
+            last_ai_processed_at TEXT,
+            region_box_json TEXT,
+            crop_image_path TEXT,
+            client_request_id TEXT UNIQUE,
+            CHECK (
+              anchor_kind != 'quote' OR (
+                physical_page IS NOT NULL AND physical_page >= 1 AND
+                printed_page IS NOT NULL AND
+                layer_type IS NOT NULL AND
+                start_offset IS NOT NULL AND start_offset >= 0 AND
+                end_offset IS NOT NULL AND end_offset > start_offset AND
+                quote IS NOT NULL AND length(quote) >= 1
+              )
+            ),
+            CHECK (
+              anchor_kind != 'region' OR (
+                physical_page IS NOT NULL AND physical_page >= 1 AND
+                region_box_json IS NOT NULL
+              )
+            )
+          ) STRICT;
+
+          INSERT INTO notes_v21 (
+            rowid, id, book_id, type, body, category, anchor_kind, physical_page,
+            printed_page, layer_type, start_offset, end_offset, quote, context_before,
+            context_after, chapter_id, anchor_status, deleted_at, undo_token,
+            undo_expires_at, created_at, updated_at, category_source,
+            last_ai_body_snapshot, last_ai_processed_at,
+            region_box_json, crop_image_path, client_request_id
+          )
+          SELECT
+            rowid, id, book_id, type, body, category, anchor_kind, physical_page,
+            printed_page, layer_type, start_offset, end_offset, quote, context_before,
+            context_after, chapter_id, anchor_status, deleted_at, undo_token,
+            undo_expires_at, created_at, updated_at, category_source,
+            last_ai_body_snapshot, last_ai_processed_at,
+            NULL, NULL, NULL
+          FROM notes;
+        `);
+
+        const afterStats = db
+          .prepare(
+            'SELECT COUNT(*) AS cnt, MIN(rowid) AS min_id, MAX(rowid) AS max_id, SUM(rowid) AS sum_id FROM notes_v21',
+          )
+          .get() as {
+          cnt: number;
+          min_id: number | null;
+          max_id: number | null;
+          sum_id: number | null;
+        };
+        if (
+          afterStats.cnt !== beforeStats.cnt ||
+          afterStats.min_id !== beforeStats.min_id ||
+          afterStats.max_id !== beforeStats.max_id ||
+          afterStats.sum_id !== beforeStats.sum_id
+        ) {
+          throw new Error(
+            `CRITICAL_MIGRATION_ABORT: notes rowid stats mismatch (before=${JSON.stringify(beforeStats)}, after=${JSON.stringify(afterStats)})`,
+          );
+        }
+
+        // 4. Swap table and restore the 3 persistent indexes + any persistent triggers.
+        db.exec(`
+          DROP TABLE notes;
+          ALTER TABLE notes_v21 RENAME TO notes;
+
+          CREATE INDEX IF NOT EXISTS idx_notes_book_page_offset
+            ON notes (book_id, physical_page, start_offset)
+            WHERE deleted_at IS NULL;
+
+          CREATE INDEX IF NOT EXISTS idx_notes_book_chapter
+            ON notes (book_id, chapter_id)
+            WHERE deleted_at IS NULL;
+
+          CREATE INDEX IF NOT EXISTS idx_notes_undo_expires_at
+            ON notes (undo_expires_at)
+            WHERE deleted_at IS NOT NULL;
+        `);
+        for (const trigger of persistentTriggers) {
+          db.exec(trigger.sql);
+        }
+
+        // 5. Reconcile standalone notes_fts without touching its table DDL or tokenizer.
+        const hasNotesFts = Boolean(
+          db
+            .prepare(
+              "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'notes_fts'",
+            )
+            .get(),
+        );
+        if (hasNotesFts) {
+          db.exec(
+            'DELETE FROM notes_fts WHERE note_id NOT IN (SELECT id FROM notes WHERE deleted_at IS NULL);',
+          );
+          const missingNotes = db
+            .prepare(
+              `SELECT id, book_id, body, quote FROM notes
+               WHERE deleted_at IS NULL AND id NOT IN (SELECT note_id FROM notes_fts)`,
+            )
+            .all() as Array<{
+            id: string;
+            book_id: string;
+            body: string;
+            quote: string | null;
+          }>;
+          if (missingNotes.length > 0) {
+            const insertFts = db.prepare(
+              'INSERT INTO notes_fts(note_id, book_id, body_tokens, quote_tokens) VALUES (?, ?, ?, ?)',
+            );
+            for (const note of missingNotes) {
+              insertFts.run(
+                note.id,
+                note.book_id,
+                tokenizeForFts(note.body),
+                tokenizeForFts(note.quote ?? ''),
+              );
+            }
+          }
+          db.exec(
+            "INSERT INTO notes_fts(notes_fts) VALUES('integrity-check');",
+          );
+        }
+
+        // 6. Add Wave 3 columns and tables in the same transaction.
+        db.exec(`
+          ALTER TABLE books ADD COLUMN page_offset INTEGER;
+          ALTER TABLE books ADD COLUMN crop_margins_json TEXT;
+
+          ALTER TABLE runtime_settings
+            ADD COLUMN interactive_idle_timeout_seconds INTEGER NOT NULL DEFAULT 90
+            CHECK (interactive_idle_timeout_seconds BETWEEN 15 AND 600);
+
+          CREATE TABLE book_syntheses (
+            id TEXT PRIMARY KEY,
+            book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+            scope_kind TEXT NOT NULL CHECK (scope_kind IN ('book', 'part')),
+            part_chapter_id TEXT REFERENCES book_chapters(id) ON DELETE SET NULL,
+            skeleton_json TEXT NOT NULL,
+            bridge_attempt_text TEXT,
+            bridge_feedback_md TEXT,
+            bridge_thought TEXT,
+            tension_items_json TEXT NOT NULL DEFAULT '[]',
+            saved_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL,
+            status TEXT NOT NULL CHECK (status IN ('active', 'completed')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          ) STRICT;
+
+          CREATE INDEX idx_book_syntheses_book ON book_syntheses(book_id, updated_at DESC);
+
+          CREATE TABLE quiz_sessions (
+            id TEXT PRIMARY KEY,
+            book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+            scope_kind TEXT NOT NULL CHECK (scope_kind IN ('read_chapters', 'selected_chapters', 'full_book', 'weak_and_questions')),
+            allowed_chapter_ids_json TEXT NOT NULL,
+            lenses_json TEXT NOT NULL,
+            item_count INTEGER NOT NULL CHECK (item_count BETWEEN 1 AND 15),
+            status TEXT NOT NULL CHECK (status IN ('generating', 'active', 'completed', 'failed')),
+            error_message TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          ) STRICT;
+
+          CREATE INDEX idx_quiz_sessions_book ON quiz_sessions(book_id, created_at DESC);
+
+          CREATE TABLE quiz_items (
+            id TEXT PRIMARY KEY,
+            quiz_session_id TEXT NOT NULL REFERENCES quiz_sessions(id) ON DELETE CASCADE,
+            book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+            item_index INTEGER NOT NULL,
+            lens TEXT NOT NULL CHECK (lens IN (
+              'fallacy_trap', 'boundary_failure', 'cross_chapter_bridge',
+              'case_diagnosis', 'personal_clash', 'core_skeleton'
+            )),
+            target_object_ids_json TEXT NOT NULL,
+            target_cluster_ids_json TEXT NOT NULL,
+            source_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL,
+            stem_json TEXT NOT NULL,
+            evidence_anchors_json TEXT NOT NULL,
+            user_stance TEXT CHECK (user_stance IS NULL OR user_stance IN ('valid', 'flawed')),
+            answer_text TEXT,
+            feedback_md TEXT,
+            thought TEXT,
+            grounded_verdict TEXT CHECK (grounded_verdict IS NULL OR grounded_verdict IN ('strong', 'partial', 'missed')),
+            reasoning_verdict TEXT CHECK (reasoning_verdict IS NULL OR reasoning_verdict IN ('coherent', 'flawed', 'unanswered')),
+            jump_cards_json TEXT NOT NULL DEFAULT '[]',
+            followup_messages_json TEXT NOT NULL DEFAULT '[]',
+            fsrs_synced_at TEXT,
+            saved_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL,
+            request_id TEXT UNIQUE,
+            created_at TEXT NOT NULL,
+            answered_at TEXT
+          ) STRICT;
+
+          CREATE INDEX idx_quiz_items_book_created ON quiz_items(book_id, created_at DESC);
+        `);
+
+        // 7. Verify whole-database FK integrity and record migration atomically.
+        const fkViolations = db.prepare('PRAGMA foreign_key_check;').all();
+        if (fkViolations.length > 0) {
+          throw new Error(
+            `Foreign key check failed after table rebuild: ${JSON.stringify(fkViolations.slice(0, 5))}`,
+          );
+        }
+
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+          ) STRICT;
+        `);
+        db.prepare(
+          'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+        ).run(21, 'region_notes_quiz_workshop_and_book_syntheses', appliedAt);
+        db.exec('PRAGMA user_version = 21;');
+        db.exec('COMMIT;');
+      } catch (err) {
+        failed = true;
+        migrationError = err;
+        if (db.isTransaction) {
+          db.exec('ROLLBACK;');
+        }
+      } finally {
+        db.exec('PRAGMA foreign_keys = ON;');
+      }
+
+      const fkOnRow = db.prepare('PRAGMA foreign_keys;').get() as
+        { foreign_keys: number } | undefined;
+      if (fkOnRow?.foreign_keys !== 1) {
+        throw new Error(
+          'CRITICAL_MIGRATION_ABORT: PRAGMA foreign_keys failed to restore ON',
+        );
+      }
+      if (failed) {
+        throw migrationError;
+      }
+
+      const hasNotesFtsAfterCommit = Boolean(
+        db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'notes_fts'",
+          )
+          .get(),
+      );
+      if (hasNotesFtsAfterCommit) {
+        reinstallNoteIndexTriggers(db);
+      }
     },
   },
 ];

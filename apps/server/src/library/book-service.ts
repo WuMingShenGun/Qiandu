@@ -483,6 +483,9 @@ export function createBookService(options: BookServiceOptions) {
       { table: 'chunk_embeddings', column: 'book_id', optional: true },
       { table: 'note_embeddings', column: 'book_id', optional: true },
       { table: 'chat_threads', column: 'book_id', optional: true },
+      { table: 'book_syntheses', column: 'book_id', optional: true },
+      { table: 'quiz_sessions', column: 'book_id', optional: true },
+      { table: 'quiz_items', column: 'book_id', optional: true },
       { table: 'book_chunks_fts', column: 'book_id', optional: true },
       { table: 'notes_fts', column: 'book_id', optional: true },
     ];
