@@ -1,6 +1,7 @@
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { BookGraphResponse } from '@qiandu/shared';
 import {
+  chapterLabel,
   isInteractiveNode,
   type GraphChapter,
   type LayoutNode,
@@ -10,6 +11,8 @@ type Props = {
   node: LayoutNode;
   graph: BookGraphResponse;
   chapter: GraphChapter | undefined;
+  merging: boolean;
+  disabled: boolean;
   selected: boolean;
   onSelect: (id: string) => void;
   onToggleExpand: (viewId: string) => void;
@@ -41,6 +44,8 @@ export function GraphNodeView({
   graph,
   chapter,
   selected,
+  merging,
+  disabled,
   onSelect,
   onToggleExpand,
   onActivate,
@@ -48,14 +53,15 @@ export function GraphNodeView({
   onKeyDown,
 }: Props) {
   const cluster = node.cluster;
-  // Stale coverage can include historical members missing from the visible tree.
-  const judged =
-    cluster &&
-    !cluster.stale &&
-    graph.mode === 'cognitive' &&
-    node.childCount > 0
-      ? Math.round(cluster.coverage * node.childCount)
-      : null;
+  const members = cluster
+    ? new Set([
+        ...cluster.childObjectIds,
+        ...cluster.childSnapshots.map((child) => child.id),
+      ]).size
+    : 0;
+  const title = Array.from(chapter?.title ?? '');
+  const shortTitle =
+    title.length > 9 ? title.slice(0, 8).join('') + '…' : chapter?.title;
   const object = node.object;
   const exempt = graph.mode === 'cognitive' && object?.exempt === true;
   const relearn = !exempt && graph.mode === 'cognitive' && object?.needsRelearn;
@@ -70,6 +76,7 @@ export function GraphNodeView({
   const read = chapter?.read === true;
   const className = [
     'graph-node',
+    disabled ? 'graph-node--blocked' : '',
     `graph-node--${node.kind}`,
     node.kind === 'object' || node.kind === 'cluster'
       ? `graph-node--${color}`
@@ -103,6 +110,7 @@ export function GraphNodeView({
       {cluster && graph.mode === 'cognitive' && (
         <span
           className="graph-coverage"
+          title="已判定的知识点数占该论点全部知识点数的比例"
           style={{
             background: `conic-gradient(var(--qiandu-sage) ${cluster.coverage * 100}%, var(--qiandu-border) 0)`,
           }}
@@ -121,37 +129,34 @@ export function GraphNodeView({
       )}
       {node.kind === 'chapter' && (
         <span className="graph-node-content">
-          <strong>{chapter?.title ?? node.id}</strong>
+          <strong>{chapter ? chapterLabel(chapter) : node.id}</strong>
           <small>
-            第 {Number(chapter?.chapterIndex ?? 0) + 1} 章 ·{' '}
-            {unprepared
-              ? chapter?.structureState === 'needs_ocr'
-                ? '待 OCR'
-                : '未备课'
-              : chapter?.read
-                ? '已读'
-                : '已备课'}
+            第 {Number(chapter?.chapterIndex ?? 0) + 1} 章
+            {!unprepared && (chapter?.read ? ' · 已读' : ' · 已备课')}
           </small>
         </span>
       )}
       {node.kind === 'isolated' && (
         <span className="graph-node-content">
           <strong>孤立知识点</strong>
-          <small>{node.childCount} 个 · 未归入论点</small>
+          <small title={chapter?.title}>
+            {node.childCount} 个 · {shortTitle ?? '未归入论点'}
+          </small>
         </span>
       )}
       {node.kind === 'cluster' && cluster && (
         <>
           <span className="graph-node-content">
             <strong>{cluster.claim}</strong>
-            <small>
-              {cluster.stale ? '结构待更新' : '论点'}
-              {unprepared ? ' · 未备课' : ''}
-              {judged !== null
-                ? ` · 已判定 ${judged}/${node.childCount} 个知识点`
-                : node.childCount
-                  ? ` · ${node.childCount} 个知识点`
-                  : ''}
+            <small title={chapter?.title}>
+              {graph.mode === 'cognitive' && members > 0 && (
+                <span title="已判定的知识点数 / 该论点全部知识点数">
+                  {Math.round(cluster.coverage * members)}/{members} 已判定
+                  ·{' '}
+                </span>
+              )}
+              {cluster.stale && '结构待更新 · '}
+              {shortTitle ?? '论点'}
             </small>
           </span>
           {graph.mode === 'cognitive' &&
@@ -169,7 +174,8 @@ export function GraphNodeView({
         <>
           <span className="graph-node-content">
             <strong>{object.statement}</strong>
-            <small>
+            <small title={chapter?.title}>
+              {node.sharedCount === 0 && shortTitle && shortTitle + ' · '}
               {unprepared
                 ? '未备课'
                 : graph.mode === 'reflective'
@@ -218,6 +224,7 @@ export function GraphNodeView({
       {interactive ? (
         <button
           type="button"
+          disabled={disabled}
           className={className}
           data-graph-node={node.id}
           data-graph-view-id={node.viewId}
@@ -247,7 +254,7 @@ export function GraphNodeView({
           {body}
         </div>
       )}
-      {node.expandable && (
+      {!merging && node.expandable && (
         <button
           type="button"
           className="graph-node-toggle"

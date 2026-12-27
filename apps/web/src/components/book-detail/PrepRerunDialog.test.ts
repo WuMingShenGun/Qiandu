@@ -35,3 +35,12 @@ it('exposes stage2_only as the fourth option with independent availability gatin
     stage2Disabled.find((o) => o.value === 'stage2_only')?.displayDescription,
   ).toContain('知识点');
 });
+
+it('warns that clearing history also removes graph corrections', () => {
+  const clear = resolvePrepRerunOptions({}).find(
+    (option) => option.value === 'clear_history',
+  );
+  expect(clear?.displayDescription).toContain(
+    '你在知识图谱中手动标记的不相关节点、删边与合并修正记录也将一并清除',
+  );
+});

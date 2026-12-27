@@ -2,11 +2,16 @@ import { useEffect, useMemo, useState } from 'react';
 import { buildBookGraphRoute, type BookGraphResponse } from '@qiandu/shared';
 import { capabilitiesClient } from '../lib/capabilities-client.ts';
 import { buildBookHashUrl } from '../lib/hash-route.ts';
+import { hasAvailableStructure } from '../lib/p3-entry-gates.ts';
 import { libraryClient } from '../lib/library-client.ts';
 import { AiUnavailableInlineCard } from './AiUnavailableInlineCard.tsx';
 import { GraphCanvas } from './graph/GraphCanvas.tsx';
+import { useGraphCorrections } from './graph/useGraphCorrections.ts';
+import { GraphMergeDialog, nodeTitle } from './graph/GraphMergeDialog.tsx';
+import type { CorrectionNode } from './graph/GraphCorrectionMenu.tsx';
+import { GraphHiddenPanel } from './graph/GraphHiddenPanel.tsx';
+import { GraphMergeConfirmBanner } from './graph/GraphMergeConfirmBanner.tsx';
 import { GraphDetails } from './graph/GraphDetails.tsx';
-import { TermHint } from './shared/TermHint.tsx';
 import {
   allExpanded,
   defaultExpanded,
@@ -23,6 +28,7 @@ export function GraphPage({
   isOffline?: boolean;
 }) {
   const [graph, setGraph] = useState<BookGraphResponse | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [gate, setGate] = useState<
     | { status: 'loading' }
     | { status: 'ready' }
@@ -71,7 +77,7 @@ export function GraphPage({
     }
     if (!isOffline) void load();
     return () => controller.abort();
-  }, [bookId, isOffline]);
+  }, [bookId, isOffline, attempt]);
   if (isOffline)
     return (
       <main className="graph-page">
@@ -96,6 +102,19 @@ export function GraphPage({
     return (
       <main className="graph-page">
         <p role="alert">图谱加载失败，请检查网络后重试。</p>
+        <button
+          className="graph-action"
+          type="button"
+          onClick={() => {
+            setGate({ status: 'loading' });
+            setAttempt((value) => value + 1);
+          }}
+        >
+          重试
+        </button>{' '}
+        <a className="graph-link" href={buildBookHashUrl(bookId)}>
+          返回书籍详情
+        </a>
       </main>
     );
   if (gate.status === 'loading')
@@ -110,14 +129,10 @@ export function GraphPage({
         <p>正在加载图谱…</p>
       </main>
     );
-  if (
-    graph.mode === 'reflective' &&
-    (!graph.chapters.length ||
-      graph.chapters.some((chapter) => chapter.structureState !== 'available'))
-  )
+  if (graph.mode === 'reflective' && !hasAvailableStructure(graph.chapters))
     return (
       <main className="graph-page">
-        <p role="status">请先生成全书结构，再查看知识图谱。</p>
+        <p role="status">请先生成全书结构，完成一章后即可查看知识图谱。</p>
         <a href={buildBookHashUrl(bookId)}>生成全书结构</a>
       </main>
     );
@@ -129,21 +144,39 @@ const percent = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 12,
 });
 
-export function GraphView({ graph }: { graph: BookGraphResponse }) {
+export function GraphView({ graph: initial }: { graph: BookGraphResponse }) {
+  const { graph, revision, correct, resolve, busy, notice, error, retry } =
+    useGraphCorrections(initial);
+  const [hiddenOpen, setHiddenOpen] = useState(false);
+  const [merge, setMerge] = useState<{
+    from: CorrectionNode;
+    to?: CorrectionNode;
+  } | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() =>
     defaultExpanded(graph),
   );
   const [showAllRelations, setShowAllRelations] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  function selectNode(id: string) {
+    if (!merge) {
+      setSelected(id);
+      return;
+    }
+    const pool = 'claim' in merge.from ? graph.clusters : graph.objects;
+    const to = pool.find((item) => item.id === id);
+    if (to && to.id !== merge.from.id && !to.isOrphaned)
+      setMerge({ from: merge.from, to });
+  }
   useEffect(() => {
-    if (!fullscreen) return;
+    if (!fullscreen && !merge) return;
     const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    if (fullscreen) document.body.style.overflow = 'hidden';
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
         event.preventDefault();
-        setFullscreen(false);
+        if (merge) setMerge(null);
+        else setFullscreen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -151,12 +184,14 @@ export function GraphView({ graph }: { graph: BookGraphResponse }) {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [fullscreen]);
+  }, [fullscreen, merge]);
   const selectedNode = useMemo(
     () =>
-      [...graph.clusters, ...graph.objects].find(
-        (item) => item.id === selected,
-      ) ?? null,
+      [
+        ...graph.clusters,
+        ...graph.objects,
+        ...(graph.disabledObjects ?? []),
+      ].find((item) => item.id === selected) ?? null,
     [graph, selected],
   );
   const selectedCluster =
@@ -224,29 +259,25 @@ export function GraphView({ graph }: { graph: BookGraphResponse }) {
         </div>
       </header>
       {graph.mode === 'cognitive' && (
-        <div className="graph-legend" aria-label="掌握度图例">
+        <div className="graph-legend" aria-label="回忆概率图例">
           <span>未评估</span>
-          <span>需复习 &lt; {percent.format(graph.redThreshold)}</span>
+          <span>
+            需复习 · 回忆概率 &lt; {percent.format(graph.redThreshold)}
+          </span>
           <span>
             接近阈值 {percent.format(graph.redThreshold)}–
             {percent.format(graph.targetRetention)}
           </span>
-          <span>掌握良好 &gt; {percent.format(graph.targetRetention)}</span>
+          <span>
+            掌握良好 · 回忆概率 &gt; {percent.format(graph.targetRetention)}
+            （目标保持率）
+          </span>
+          <span className="graph-legend-red">论点红点 · 含需复习的知识点</span>
+          <span className="graph-legend-yellow">
+            论点黄点 · 含接近阈值的知识点
+          </span>
           <span className="graph-legend-exempt">
             ⏳ 顺延豁免 · 暂停复习提醒
-          </span>
-        </div>
-      )}
-      {graph.chapters.some((ch) => ch.structureState !== 'available') && (
-        <div className="graph-missing">
-          <strong>未备课</strong>
-          <TermHint term="orphan" />
-          <span>
-            {
-              graph.chapters.filter((ch) => ch.structureState !== 'available')
-                .length
-            }{' '}
-            个章节尚无结构
           </span>
         </div>
       )}
@@ -262,6 +293,15 @@ export function GraphView({ graph }: { graph: BookGraphResponse }) {
           <div className="graph-toolbar">
             <strong>横向知识树</strong>
             <div className="graph-toolbar-actions">
+              <button
+                type="button"
+                className="graph-details-close"
+                disabled={!!merge}
+                aria-expanded={hiddenOpen}
+                onClick={() => setHiddenOpen(!hiddenOpen)}
+              >
+                已隐藏
+              </button>
               <button
                 type="button"
                 className="graph-relation-toggle"
@@ -280,13 +320,87 @@ export function GraphView({ graph }: { graph: BookGraphResponse }) {
               </button>
             </div>
           </div>
+          {error && (
+            <p role="alert" className="graph-notice">
+              {error}
+              {retry && (
+                <button type="button" className="graph-link" onClick={retry}>
+                  重试
+                </button>
+              )}
+            </p>
+          )}
+          {merge ? (
+            <div className="graph-notice" role="status">
+              请点选要与『{nodeTitle(merge.from)}』合并的同层节点（按 Esc 取消）{' '}
+              <button
+                type="button"
+                className="graph-link"
+                onClick={() => setMerge(null)}
+              >
+                取消
+              </button>
+              {merge.to && (
+                <GraphMergeDialog
+                  mode={graph.mode}
+                  from={merge.from}
+                  to={merge.to}
+                  onCancel={() => setMerge(null)}
+                  onCorrect={correct}
+                />
+              )}
+            </div>
+          ) : (
+            <>
+              {notice && (
+                <p role="status" className="graph-notice">
+                  {notice}
+                </p>
+              )}
+              <GraphMergeConfirmBanner
+                items={graph.pendingMergeConfirmations ?? []}
+                busy={busy}
+                onResolve={resolve}
+              />
+              {!!graph.disabledObjects?.length &&
+                graph.mode === 'cognitive' && (
+                  <details className="graph-panel graph-disabled">
+                    <summary>
+                      已停用复习（{graph.disabledObjects.length}）
+                    </summary>
+                    <ul>
+                      {graph.disabledObjects.map((item) => (
+                        <li key={item.id}>
+                          <button
+                            type="button"
+                            className="graph-link"
+                            onClick={() => setSelected(item.id)}
+                          >
+                            {item.statement}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+              {hiddenOpen && (
+                <GraphHiddenPanel
+                  key={revision}
+                  graph={graph}
+                  busy={busy}
+                  onCorrect={correct}
+                />
+              )}
+            </>
+          )}
           <GraphCanvas
+            mergeSource={merge?.from}
             graph={graph}
             expanded={expanded}
             selected={selected}
             showAllRelations={showAllRelations}
             fullscreen={fullscreen}
-            onSelect={setSelected}
+            onSelect={selectNode}
             onToggleExpand={toggleExpand}
             onExpandAll={() => setExpanded(allExpanded(graph))}
             onShowClustersOnly={() => setExpanded(defaultExpanded(graph))}
@@ -295,7 +409,14 @@ export function GraphView({ graph }: { graph: BookGraphResponse }) {
         </section>
         <GraphDetails
           graph={graph}
-          selected={selectedNode}
+          selected={merge ? null : selectedNode}
+          busy={busy}
+          onCorrect={correct}
+          onMerge={() => {
+            if (!selectedNode) return;
+            setHiddenOpen(false);
+            setMerge({ from: selectedNode });
+          }}
           expanded={selectedClusterExpanded}
           fullscreen={fullscreen}
           onClose={fullscreen ? closeOverlayDetails : undefined}

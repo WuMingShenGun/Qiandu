@@ -161,8 +161,11 @@ it('keeps unread structure, shared members, isolated points and directed evidenc
     read: false,
   });
   expect(data.clusters).toMatchObject([
-    { claim: 'one', childObjectIds: ['a'], coverage: 0 },
+    { claim: 'one', childObjectIds: ['a'], coverage: 0, cascadeChildCount: 2 },
     { claim: 'two', childObjectIds: ['a', 'b'], anchors: [anchor] },
+  ]);
+  expect(data.disabledObjects).toMatchObject([
+    { id: 'hidden', status: 'disabled' },
   ]);
   expect(data.objects.map((o) => o.id).sort()).toEqual(['a', 'alone', 'b']);
   expect(data.objects.every((o) => o.masteryColor === 'gray')).toBe(true);
@@ -298,6 +301,7 @@ it('recomputes mastery at read time, keeps paused judgments and restores history
   const initial = await graph();
   expect(initial.chapters[0]?.read).toBe(true);
   expect(initial.objects.find((o) => o.id === 'a')).toMatchObject({
+    reviewStability: after.stability,
     masteryScore: null,
     masteryColor: 'red',
     needsRelearn: true,
@@ -326,6 +330,10 @@ it('recomputes mastery at read time, keeps paused judgments and restores history
   db.exec("UPDATE books SET reading_mode='reflective'");
   const neutral = await graph();
   expect(neutral.mode).toBe('reflective');
+  expect(neutral.disabledObjects).toBeUndefined();
+  expect(
+    neutral.objects.every((item) => item.reviewStability === undefined),
+  ).toBe(true);
   expect(neutral.objects.find((o) => o.id === 'a')).toMatchObject({
     masteryScore: null,
     masteryColor: 'gray',

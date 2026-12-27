@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -8,6 +9,8 @@ import {
 } from 'react';
 import type { BookGraphResponse } from '@qiandu/shared';
 import {
+  allExpanded,
+  defaultExpanded,
   clipGraphLayout,
   fitGraphView,
   isInteractiveNode,
@@ -16,9 +19,19 @@ import {
   zoomGraphAt,
   type LayoutNode,
 } from './graph-layout.ts';
+import type { CorrectionNode } from './GraphCorrectionMenu.tsx';
 import { GraphNodeView } from './GraphNode.tsx';
 
+const MAX_ALWAYS_VISIBLE_EDGE_LABELS = 24;
+
+function mergeBlocked(node: LayoutNode, source?: CorrectionNode) {
+  if (!source) return false;
+  const candidate = 'claim' in source ? node.cluster : node.object;
+  return !candidate || candidate.id === source.id || candidate.isOrphaned;
+}
+
 type Props = {
+  mergeSource?: CorrectionNode | undefined;
   graph: BookGraphResponse;
   expanded: ReadonlySet<string>;
   selected: string | null;
@@ -32,6 +45,7 @@ type Props = {
 
 export function GraphCanvas({
   graph,
+  mergeSource,
   expanded,
   selected,
   showAllRelations,
@@ -57,10 +71,12 @@ export function GraphCanvas({
     originTx: number;
     originTy: number;
   } | null>(null);
-  const layout = useMemo(
-    () => layoutGraphTree(graph, { expanded }),
-    [graph, expanded],
-  );
+  const layout = useMemo(() => {
+    if (!mergeSource) return layoutGraphTree(graph, { expanded });
+    const branches =
+      'claim' in mergeSource ? defaultExpanded(graph) : allExpanded(graph);
+    return layoutGraphTree(graph, { expanded: branches });
+  }, [graph, expanded, mergeSource]);
   const layoutRef = useRef(layout);
   const pendingFitRef = useRef(false);
   const prevFullscreenRef = useRef(fullscreen);
@@ -181,21 +197,49 @@ export function GraphCanvas({
   function fit() {
     setView(fitGraphView(layout, size));
   }
-  function revealNode(node: LayoutNode) {
-    setView((current) => {
-      const left = node.x * current.scale + current.tx;
-      const top = node.y * current.scale + current.ty;
-      const right = (node.x + node.width) * current.scale + current.tx;
-      const bottom = (node.y + node.height) * current.scale + current.ty;
-      if (left >= 0 && top >= 0 && right <= size.width && bottom <= size.height)
-        return current;
-      return {
-        ...current,
-        tx: size.width / 2 - (node.x + node.width / 2) * current.scale,
-        ty: size.height / 2 - (node.y + node.height / 2) * current.scale,
-      };
+  const revealNode = useCallback(
+    (node: LayoutNode) => {
+      setView((current) => {
+        const left = node.x * current.scale + current.tx;
+        const top = node.y * current.scale + current.ty;
+        const right = (node.x + node.width) * current.scale + current.tx;
+        const bottom = (node.y + node.height) * current.scale + current.ty;
+        if (
+          left >= 0 &&
+          top >= 0 &&
+          right <= size.width &&
+          bottom <= size.height
+        )
+          return current;
+        return {
+          ...current,
+          tx: size.width / 2 - (node.x + node.width / 2) * current.scale,
+          ty: size.height / 2 - (node.y + node.height / 2) * current.scale,
+        };
+      });
+    },
+    [size],
+  );
+  useEffect(() => {
+    if (!mergeSource) return;
+    const frame = requestAnimationFrame(() => {
+      const visible = viewport.current?.querySelector<HTMLButtonElement>(
+        'button[data-graph-node]:not(:disabled)',
+      );
+      if (visible) {
+        visible.focus();
+        return;
+      }
+      const first = layout.nodes.find(
+        (node) => !mergeBlocked(node, mergeSource),
+      );
+      if (first) {
+        revealNode(first);
+        setPendingFocus(first.viewId);
+      }
     });
-  }
+    return () => cancelAnimationFrame(frame);
+  }, [mergeSource, layout, revealNode]);
   function moveFocus(viewId: string, direction: 1 | -1) {
     const index = layout.nodes.findIndex((node) => node.viewId === viewId);
     if (index < 0) return;
@@ -205,7 +249,8 @@ export function GraphCanvas({
       targetIndex += direction
     ) {
       const target = layout.nodes[targetIndex]!;
-      if (!isInteractiveNode(target)) continue;
+      if (!isInteractiveNode(target) || mergeBlocked(target, mergeSource))
+        continue;
       revealNode(target);
       setPendingFocus(target.viewId);
       return;
@@ -309,6 +354,8 @@ export function GraphCanvas({
               node.chapter ??
               (node.chapterId ? chapterById.get(node.chapterId) : undefined)
             }
+            merging={!!mergeSource}
+            disabled={mergeBlocked(node, mergeSource)}
             selected={selected === node.id}
             onSelect={onSelect}
             onToggleExpand={onToggleExpand}
@@ -319,7 +366,8 @@ export function GraphCanvas({
         ))}
         {relationPaths.length > 0 && (
           <svg
-            aria-hidden="true"
+            role="group"
+            aria-label="节点关系"
             className="graph-relations"
             width={layout.width}
             height={layout.height}
@@ -349,6 +397,8 @@ export function GraphCanvas({
             {relationPaths.map((relation) => (
               <g
                 key={relation.id}
+                role="img"
+                aria-label={relation.description}
                 data-graph-relation={relation.id}
                 data-edge-type={relation.edgeType}
               >
@@ -361,13 +411,16 @@ export function GraphCanvas({
                       : 'url(#graph-relation-arrow)'
                   }
                 />
-                <text
-                  className="graph-relation-label"
-                  x={relation.labelX}
-                  y={relation.labelY}
-                >
-                  {relation.label}
-                </text>
+                {(relationPaths.length <= MAX_ALWAYS_VISIBLE_EDGE_LABELS ||
+                  relation.highlighted) && (
+                  <text
+                    className="graph-relation-label"
+                    x={relation.labelX}
+                    y={relation.labelY}
+                  >
+                    {relation.label}
+                  </text>
+                )}
               </g>
             ))}
           </svg>
@@ -387,12 +440,16 @@ export function GraphCanvas({
         <button type="button" onClick={fit}>
           适应画布
         </button>
-        <button type="button" onClick={onShowClustersOnly}>
-          仅看论点
-        </button>
-        <button type="button" onClick={onExpandAll}>
-          全部展开
-        </button>
+        {!mergeSource && (
+          <>
+            <button type="button" onClick={onShowClustersOnly}>
+              仅看论点
+            </button>
+            <button type="button" onClick={onExpandAll}>
+              全部展开
+            </button>
+          </>
+        )}
         <span className="graph-zoom-value" data-graph-zoom>
           {Math.round(view.scale * 100)}%
         </span>

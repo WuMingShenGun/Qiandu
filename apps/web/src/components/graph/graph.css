@@ -59,10 +59,12 @@
   background: var(--qiandu-muted);
 }
 .graph-legend span:nth-child(2)::before,
+.graph-legend .graph-legend-red::before,
 .graph-risk--red {
   background: var(--qiandu-danger-text);
 }
 .graph-legend span:nth-child(3)::before,
+.graph-legend .graph-legend-yellow::before,
 .graph-risk--yellow {
   background: var(--qiandu-warn-text);
 }
@@ -72,15 +74,6 @@
 .graph-legend .graph-legend-exempt::before {
   border: 2px dashed var(--qiandu-graph-exempt);
   background: var(--qiandu-warn-bg);
-}
-.graph-missing {
-  border: 1px dashed var(--qiandu-muted);
-  padding: 0.8rem 1rem;
-  margin: 1rem 0;
-  display: flex;
-  gap: 1rem;
-  color: var(--qiandu-muted);
-  font-size: 0.85rem;
 }
 .graph-workspace {
   display: grid;
@@ -452,8 +445,7 @@ div.graph-node {
   background: var(--qiandu-wash);
 }
 .graph-page--fullscreen .graph-header,
-.graph-page--fullscreen .graph-legend,
-.graph-page--fullscreen .graph-missing {
+.graph-page--fullscreen .graph-legend {
   display: none;
 }
 .graph-workspace--fullscreen {
@@ -550,4 +542,82 @@ div.graph-node {
     height: 62vh;
     min-height: 400px;
   }
+}
+
+.graph-node--blocked {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.graph-menu {
+  position: relative;
+  margin-left: auto;
+}
+.graph-menu-actions {
+  position: absolute;
+  top: calc(100% + 0.25rem);
+  right: 0;
+  z-index: 3;
+  width: 10rem;
+  background: var(--qiandu-paper);
+  border: 1px solid var(--qiandu-border);
+  padding: 0.4rem;
+  box-shadow: var(--qiandu-shadow);
+  border-radius: 0.65rem;
+}
+.graph-menu-actions > div {
+  display: flex;
+  align-items: center;
+}
+.graph-menu-actions [data-correction-action] {
+  flex: 1;
+  text-align: left;
+  padding: 0.5rem;
+  font-size: 0.9rem;
+}
+.graph-menu-actions [data-correction-action]:hover {
+  background: var(--qiandu-wash);
+}
+.graph-delete-edge {
+  vertical-align: middle;
+  color: var(--qiandu-danger-text);
+  padding: 0.4rem;
+}
+.graph-notice,
+.graph-panel {
+  margin: 0 0 0.7rem;
+  padding: 0.6rem 0.85rem;
+  background: var(--qiandu-warn-bg);
+  border-radius: 0.6rem;
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+}
+.graph-panel {
+  max-height: 32vh;
+  overflow: auto;
+}
+.graph-hidden,
+.graph-disabled {
+  background: var(--qiandu-paper);
+  border: 1px solid var(--qiandu-border);
+}
+.graph-panel li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.45rem 0;
+  border-bottom: 1px solid var(--qiandu-border);
+}
+.graph-panel li > span {
+  flex: 1;
+}
+.graph-details {
+  overflow-wrap: anywhere;
+}
+.graph-page button:disabled {
+  cursor: not-allowed;
+}
+.graph-page button:focus-visible {
+  outline: 2px solid var(--qiandu-accent);
+  outline-offset: 2px;
 }

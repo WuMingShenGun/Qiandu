@@ -49,9 +49,35 @@ describe('P3 entry gates', () => {
     expect(graphEntryAvailable(book, capable, null, true)).toBe(false);
   });
 
-  it('shows reflective graph entry only after every chapter has structure', () => {
+  it('shows reflective graph entry as soon as one content chapter has structure', () => {
     const reflective = { ...book, readingMode: 'reflective' as const };
     expect(graphEntryAvailable(reflective, capable, graph, false)).toBe(true);
+    const pending = [
+      { structureState: 'missing' },
+      { structureState: 'needs_ocr' },
+    ];
+    expect(
+      graphEntryAvailable(
+        reflective,
+        capable,
+        { ...graph, chapters: [...pending, ...graph.chapters] },
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      graphEntryAvailable(
+        reflective,
+        capable,
+        {
+          ...graph,
+          chapters: [
+            ...pending,
+            { structureState: 'available', sectionKind: 'front_matter' },
+          ],
+        },
+        false,
+      ),
+    ).toBe(false);
     expect(
       graphEntryAvailable(
         reflective,

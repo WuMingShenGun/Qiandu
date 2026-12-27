@@ -104,5 +104,5 @@ export const termGlossary: TermGlossaryEntry[] = [
   },
 ];
 export function getTermGlossaryEntry(key: string) {
-  return termGlossary.find((entry) => entry.key === key);
+  return termGlossary.find((entry) => entry.key === key || entry.label === key);
 }
