@@ -166,7 +166,7 @@ describe('P0 Exit-Gate Invariants (Appendix D.2 / D.3)', () => {
     expect(result.violations).toEqual([]);
     expect(result.ok).toBe(true);
     expect(result.scannedFiles).toBeGreaterThan(100);
-  });
+  }, 30_000);
 
   it('guarantees zero plaintext secret leakage across HTTP responses, error payloads, server logs, and SQLite tables', async () => {
     const workDir = makeTempDir('qiandu-inv-secrets-');

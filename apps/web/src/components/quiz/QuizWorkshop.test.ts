@@ -107,4 +107,28 @@ describe('quiz workshop components', () => {
     expect(html).toContain('第 12 页');
     expect(html).toContain('已同步至复习进度');
   });
+
+  it('renders interactive saved-note link, live followup stream, and per-object sync checkboxes', () => {
+    const savedHtml = renderToStaticMarkup(
+      createElement(QuizVerdictCard, {
+        item: item({
+          savedNoteId: 'note-1',
+          targetObjectIds: ['obj-1', 'obj-2'],
+          weakObjectIds: ['obj-2'],
+        }),
+        followupBusy: true,
+        followupFeedback: '正在展开追问回应',
+        onFollowup: () => {},
+        onCancelFollowup: () => {},
+        onSync: () => {},
+        onSaveNote: () => {},
+      }),
+    );
+    expect(savedHtml).toContain('href="#/books/b/notes"');
+    expect(savedHtml).toContain('查看已存笔记');
+    expect(savedHtml).toContain('正在展开追问回应');
+    expect(savedHtml).toContain('取消追问');
+    expect(savedHtml).toContain('知识点 1');
+    expect(savedHtml).toContain('知识点 2（薄弱）');
+  });
 });

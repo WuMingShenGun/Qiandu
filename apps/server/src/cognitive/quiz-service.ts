@@ -12,7 +12,6 @@ import {
   type GradeQuizItemRequest,
   type JumpCard,
   type NoteAnchor,
-  type NoteRecord,
   type QuoteAnchor,
   type QuizFollowupMessage,
   type QuizFollowupStreamEvent,
@@ -987,6 +986,7 @@ export function createQuizService(
 
     // Sandbox invariant: ZERO writes to review_items or review_logs!
     const outcome = withImmediateTransaction(db, () => {
+      assertCognitiveBook(db, bookId);
       const current = loadItemRow(bookId, sessionId, itemId);
       if (current.answered_at !== null) {
         if (current.request_id === input.requestId) {
@@ -1177,6 +1177,7 @@ export function createQuizService(
 
     // Never mutates grounded_verdict, reasoning_verdict, stem_json, or review_items!
     const updatedItem = withImmediateTransaction(db, () => {
+      assertCognitiveBook(db, bookId);
       const current = loadItemRow(bookId, sessionId, itemId);
       const currentHistory = parseJson<QuizFollowupMessage[]>(
         current.followup_messages_json,
@@ -1343,7 +1344,7 @@ export function createQuizService(
       sessionError(409, 'Note service is unavailable.');
     }
 
-    const existingNoteId = withImmediateTransaction(db, () => {
+    const outcome = withImmediateTransaction(db, () => {
       const item = loadItemRow(bookId, sessionId, itemId);
       if (item.answered_at === null) {
         sessionError(409, 'Quiz item must be graded before saving as note.');
@@ -1356,25 +1357,8 @@ export function createQuizService(
           )
           .get(item.saved_note_id, bookId) as { id: string } | undefined;
         if (exists) {
-          return item.saved_note_id;
+          return { existingNoteId: item.saved_note_id };
         }
-      }
-      return null;
-    });
-
-    if (existingNoteId) {
-      const note: NoteRecord = noteService.getNote(existingNoteId);
-      return {
-        itemId,
-        alreadySaved: true,
-        note,
-      };
-    }
-
-    return withImmediateTransaction(db, () => {
-      const item = loadItemRow(bookId, sessionId, itemId);
-      if (item.answered_at === null) {
-        sessionError(409, 'Quiz item must be graded before saving as note.');
       }
 
       const stem = parseJson<StoredStem>(item.stem_json, {
@@ -1423,12 +1407,22 @@ export function createQuizService(
          WHERE id = ? AND quiz_session_id = ? AND book_id = ?`,
       ).run(note.id, itemId, sessionId, bookId);
 
+      return { existingNoteId: null, note };
+    });
+
+    if (outcome.existingNoteId !== null) {
       return {
         itemId,
-        alreadySaved: false,
-        note,
+        alreadySaved: true,
+        note: noteService.getNote(outcome.existingNoteId),
       };
-    });
+    }
+
+    return {
+      itemId,
+      alreadySaved: false,
+      note: outcome.note,
+    };
   }
 
   return {

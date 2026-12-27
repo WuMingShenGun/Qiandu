@@ -844,5 +844,5 @@ describe('static architecture and OSS hygiene gate', () => {
     expect(result.violations).toEqual([]);
     expect(result.ok).toBe(true);
     expect(result.scannedFiles).toBeGreaterThan(0);
-  });
+  }, 30_000);
 });

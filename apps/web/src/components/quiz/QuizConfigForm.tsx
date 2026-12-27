@@ -40,8 +40,8 @@ export function QuizConfigForm({
     'boundary_failure',
   ]);
   const [count, setCount] = useState(5);
-  const ready = chapters.filter(
-    (chapter) => chapter.prepEnabled && chapter.sectionKind === 'content',
+  const contentChapters = chapters.filter(
+    (chapter) => chapter.sectionKind === 'content',
   );
   return (
     <form
@@ -74,22 +74,40 @@ export function QuizConfigForm({
       {scope === 'selected_chapters' && (
         <fieldset className="ml-5 space-y-2">
           <legend>选择已备章节</legend>
-          {ready.map((chapter) => (
-            <label key={chapter.id} className="flex gap-2">
-              <input
-                type="checkbox"
-                checked={selected.includes(chapter.id)}
-                onChange={() =>
-                  setSelected((ids) =>
-                    ids.includes(chapter.id)
-                      ? ids.filter((id) => id !== chapter.id)
-                      : [...ids, chapter.id],
-                  )
-                }
-              />
-              {chapter.title}
-            </label>
-          ))}
+          {contentChapters.length === 0 ? (
+            <p className="text-xs text-[var(--qiandu-muted)]">暂无可选章节</p>
+          ) : (
+            contentChapters.map((chapter) => {
+              const disabledChapter = !chapter.prepEnabled;
+              return (
+                <label
+                  key={chapter.id}
+                  className={`flex gap-2 ${disabledChapter ? 'opacity-50' : ''}`}
+                >
+                  <input
+                    type="checkbox"
+                    disabled={disabledChapter}
+                    checked={!disabledChapter && selected.includes(chapter.id)}
+                    onChange={() =>
+                      setSelected((ids) =>
+                        ids.includes(chapter.id)
+                          ? ids.filter((id) => id !== chapter.id)
+                          : [...ids, chapter.id],
+                      )
+                    }
+                  />
+                  <span>
+                    {chapter.title}
+                    {disabledChapter && (
+                      <span className="ml-1 text-xs text-[var(--qiandu-muted)]">
+                        （尚未备课）
+                      </span>
+                    )}
+                  </span>
+                </label>
+              );
+            })
+          )}
         </fieldset>
       )}
       <fieldset className="grid gap-2 sm:grid-cols-2">

@@ -2,7 +2,9 @@ import {
   postReadingSteps,
   type PostReadingMode,
   type QuoteAnchor,
+  type ReadingMode,
 } from '@qiandu/shared';
+import { BookSynthesisPanel } from '../synthesis/BookSynthesisPanel.tsx';
 import { AnswerComposer } from '../shared/AnswerComposer.tsx';
 import { CitationBlock } from '../shared/CitationBlock.tsx';
 import { ModelReasoningSelectors } from '../shared/ModelReasoningSelectors.tsx';
@@ -57,12 +59,20 @@ export function PostReadingPanel({
   allowPaste,
   onJump,
   summaryOnly,
+  bookId,
+  readingMode,
+  isOffline = false,
+  isLastContentChapter = false,
 }: {
   setupRequired: boolean;
   post: PostController;
   allowPaste: boolean;
   onJump: (anchor: QuoteAnchor) => void;
   summaryOnly: boolean;
+  bookId?: string;
+  readingMode?: ReadingMode;
+  isOffline?: boolean;
+  isLastContentChapter?: boolean;
 }) {
   const { state, error, busy, step } = post;
   const problem = error && (
@@ -88,14 +98,28 @@ export function PostReadingPanel({
       {closingText}
     </p>
   );
+  const synthesisEntry =
+    bookId && readingMode === 'cognitive' && isLastContentChapter ? (
+      <BookSynthesisPanel
+        bookId={bookId}
+        readingMode={readingMode}
+        isOffline={isOffline}
+      />
+    ) : null;
   if (summaryOnly)
-    return <ChapterConsolidationCard summary={consolidation} onJump={onJump} />;
+    return (
+      <div className="space-y-4">
+        <ChapterConsolidationCard summary={consolidation} onJump={onJump} />
+        {synthesisEntry}
+      </div>
+    );
   if (current === 'consolidation')
     return (
-      <>
+      <div className="space-y-4">
         {closingNotice}
         <ChapterConsolidationCard summary={consolidation} onJump={onJump} />
-      </>
+        {synthesisEntry}
+      </div>
     );
   if (current === 'select_mode' || !mode)
     return (

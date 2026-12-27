@@ -265,12 +265,15 @@ export function createRegionCropService(options: {
       if (path.relativePath !== relativePath) return;
       const referenced = db
         .prepare(
-          'SELECT 1 FROM notes WHERE book_id=? AND crop_image_path=? AND deleted_at IS NULL LIMIT 1',
+          'SELECT 1 FROM notes WHERE book_id=? AND crop_image_path=? LIMIT 1',
         )
         .get(bookId, relativePath);
       if (!referenced) rmSync(path.absolutePath, { force: true });
-    } catch {
-      options.logger.warn('Unable to remove unused region crop for ' + bookId);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      options.logger.warn(
+        `Unable to remove unused region crop for ${bookId}: ${detail}`,
+      );
     }
   }
 

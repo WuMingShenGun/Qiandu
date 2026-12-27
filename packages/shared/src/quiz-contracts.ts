@@ -146,6 +146,7 @@ export type QuizGradeStreamEvent =
       readonly item: QuizItemView;
       readonly sessionStatus: QuizSessionStatus;
     }
+  | { readonly type: 'canceled'; readonly reason?: string }
   | { readonly type: 'error'; readonly error: ApiErrorBody };
 
 export interface FollowupQuizItemRequest {
@@ -164,6 +165,7 @@ export type QuizFollowupStreamEvent =
       readonly item: QuizItemView;
       readonly message: QuizFollowupMessage;
     }
+  | { readonly type: 'canceled'; readonly reason?: string }
   | { readonly type: 'error'; readonly error: ApiErrorBody };
 
 export interface SyncQuizItemFsrsRequest {

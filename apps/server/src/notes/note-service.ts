@@ -682,13 +682,36 @@ export function createNoteService({
       .get(id) as unknown as NoteRow;
   }
 
-  function purgeExpiredUndoRowsInTx(nowIso: string): number {
+  function cleanupUnusedCrops(
+    crops: readonly { readonly bookId: string; readonly path: string }[],
+  ): void {
+    if (!regions || !db.isOpen || crops.length === 0) return;
+    for (const crop of crops) {
+      regions.removeUnused(crop.bookId, crop.path);
+    }
+  }
+
+  function purgeExpiredUndoRowsInTx(nowIso: string): {
+    readonly count: number;
+    readonly crops: readonly {
+      readonly bookId: string;
+      readonly path: string;
+    }[];
+  } {
+    const crops = db
+      .prepare(
+        `SELECT book_id AS bookId, crop_image_path AS path
+         FROM notes
+         WHERE deleted_at IS NOT NULL AND undo_expires_at < ?
+           AND anchor_kind = 'region' AND crop_image_path IS NOT NULL`,
+      )
+      .all(nowIso) as unknown as Array<{ bookId: string; path: string }>;
     const res = db
       .prepare(
         `DELETE FROM notes WHERE deleted_at IS NOT NULL AND undo_expires_at < ?`,
       )
       .run(nowIso);
-    return Number(res.changes ?? 0);
+    return { count: Number(res.changes ?? 0), crops };
   }
 
   function relocateSingleQuoteRow(
@@ -916,16 +939,38 @@ export function createNoteService({
       : notes[0]!;
   }
   function verifyUndo(noteId: string, undoToken: string) {
-    const row = db
-      .prepare(
-        `SELECT n.*
-             FROM notes n
-             INNER JOIN books b ON b.id = n.book_id
-             WHERE n.id = ? AND n.deleted_at IS NOT NULL AND b.deleted_at IS NULL`,
-      )
-      .get(noteId) as unknown as NoteRow | undefined;
+    const check = withImmediateTransaction(db, () => {
+      const row = db
+        .prepare(
+          `SELECT n.*
+               FROM notes n
+               INNER JOIN books b ON b.id = n.book_id
+               WHERE n.id = ? AND n.deleted_at IS NOT NULL AND b.deleted_at IS NULL`,
+        )
+        .get(noteId) as unknown as NoteRow | undefined;
 
-    if (!row) {
+      if (!row) {
+        return { kind: 'missing' as const };
+      }
+
+      const nowMs = clock.now().getTime();
+      const expiresMs = row.undo_expires_at
+        ? new Date(row.undo_expires_at).getTime()
+        : 0;
+
+      if (nowMs > expiresMs) {
+        db.prepare(`DELETE FROM notes WHERE id = ?`).run(noteId);
+        return { kind: 'expired' as const, row };
+      }
+
+      if (!constantTimeTokenMatch(row.undo_token, undoToken)) {
+        return { kind: 'forbidden' as const };
+      }
+
+      return { kind: 'ok' as const, row };
+    });
+
+    if (check.kind === 'missing') {
       throw new NoteServiceError({
         statusCode: 404,
         code: 'NOT_FOUND',
@@ -934,12 +979,16 @@ export function createNoteService({
       });
     }
 
-    const nowMs = clock.now().getTime();
-    const expiresMs = row.undo_expires_at
-      ? new Date(row.undo_expires_at).getTime()
-      : 0;
-
-    if (nowMs > expiresMs) {
+    if (check.kind === 'expired') {
+      if (
+        check.row.anchor_kind === 'region' &&
+        check.row.crop_image_path &&
+        regions
+      ) {
+        cleanupUnusedCrops([
+          { bookId: check.row.book_id, path: check.row.crop_image_path },
+        ]);
+      }
       throw new NoteServiceError({
         statusCode: 409,
         code: 'SUBMISSION_CONFLICT',
@@ -949,7 +998,7 @@ export function createNoteService({
       });
     }
 
-    if (!constantTimeTokenMatch(row.undo_token, undoToken)) {
+    if (check.kind === 'forbidden') {
       throw new NoteServiceError({
         statusCode: 403,
         code: 'FORBIDDEN',
@@ -958,11 +1007,27 @@ export function createNoteService({
       });
     }
 
-    return row;
+    return check.row;
   }
   function undoDeleteNote(noteId: string, undoToken: string) {
+    verifyUndo(noteId, undoToken);
     return withImmediateTransaction(db, () => {
-      verifyUndo(noteId, undoToken);
+      const row = db
+        .prepare(
+          `SELECT n.*
+               FROM notes n
+               INNER JOIN books b ON b.id = n.book_id
+               WHERE n.id = ? AND n.deleted_at IS NOT NULL AND b.deleted_at IS NULL`,
+        )
+        .get(noteId) as unknown as NoteRow | undefined;
+      if (!row || !constantTimeTokenMatch(row.undo_token, undoToken)) {
+        throw new NoteServiceError({
+          statusCode: 404,
+          code: 'NOT_FOUND',
+          message: `Deleted note not found: ${noteId}`,
+          category: 'network',
+        });
+      }
       const nowIso = clock.toIsoString();
       db.prepare(
         `UPDATE notes SET deleted_at=NULL,undo_token=NULL,undo_expires_at=NULL,updated_at=? WHERE id=?`,
@@ -1024,14 +1089,16 @@ export function createNoteService({
     createNotesBatch,
 
     listNotes(query) {
-      return withImmediateTransaction(db, () => {
+      const { crops, result } = withImmediateTransaction(db, () => {
         const { bookId, noteKind, category, hasBody, anchorStatus, q } = query;
         if (bookId) requireBookExists(bookId);
-        purgeExpiredUndoRowsInTx(clock.toIsoString());
+        const purged = purgeExpiredUndoRowsInTx(clock.toIsoString());
         const hits = q
           ? searchLocalNotes(db, q, { bookId }, true).map((note) => note.id)
           : null;
-        if (hits?.length === 0) return { notes: [] };
+        if (hits?.length === 0) {
+          return { crops: purged.crops, result: { notes: [] } };
+        }
         const filters = ['n.deleted_at IS NULL', 'b.deleted_at IS NULL'];
         const args: (string | number)[] = [];
         if (bookId) {
@@ -1086,25 +1153,30 @@ export function createNoteService({
           chapterStartPage: number | null;
         })[];
         return {
-          notes: rows.map((row) => ({
-            ...rowToNoteRecord(row),
-            bookTitle: row.bookTitle,
-            chapterIndex: row.chapterIndex,
-            chapterTitle: row.chapterTitle,
-            chapterStartPage: row.chapterStartPage,
-            matchedSnippets: q
-              ? noteSearchSnippets(q, row.body, row.quote ?? '')
-              : [],
-          })),
+          crops: purged.crops,
+          result: {
+            notes: rows.map((row) => ({
+              ...rowToNoteRecord(row),
+              bookTitle: row.bookTitle,
+              chapterIndex: row.chapterIndex,
+              chapterTitle: row.chapterTitle,
+              chapterStartPage: row.chapterStartPage,
+              matchedSnippets: q
+                ? noteSearchSnippets(q, row.body, row.quote ?? '')
+                : [],
+            })),
+          },
         };
       });
+      cleanupUnusedCrops(crops);
+      return result;
     },
 
     listBookNotes(bookId) {
-      return withImmediateTransaction(db, () => {
+      const { crops, result } = withImmediateTransaction(db, () => {
         requireBookExists(bookId);
         const nowIso = clock.toIsoString();
-        purgeExpiredUndoRowsInTx(nowIso);
+        const purged = purgeExpiredUndoRowsInTx(nowIso);
         const { relocatedCount, needsReanchorCount } =
           runRelocationPass(bookId);
 
@@ -1122,12 +1194,17 @@ export function createNoteService({
           .all(bookId) as unknown as NoteRow[];
 
         return {
-          bookId,
-          notes: rows.map(rowToNoteRecord),
-          relocatedCount,
-          needsReanchorCount,
+          crops: purged.crops,
+          result: {
+            bookId,
+            notes: rows.map(rowToNoteRecord),
+            relocatedCount,
+            needsReanchorCount,
+          },
         };
       });
+      cleanupUnusedCrops(crops);
+      return result;
     },
 
     getNote(noteId) {
@@ -1226,7 +1303,7 @@ export function createNoteService({
     },
 
     deleteNote(noteId) {
-      const { row, result } = withImmediateTransaction(db, () => {
+      const { result } = withImmediateTransaction(db, () => {
         const row = requireNote(noteId);
         const nowIso = clock.toIsoString();
         const undoToken = randomBytes(16).toString('hex');
@@ -1247,12 +1324,6 @@ export function createNoteService({
         };
       });
       background?.cancel(noteId);
-      if (row.anchor_kind === 'region' && row.crop_image_path && regions) {
-        const path = row.crop_image_path;
-        queueMicrotask(() => {
-          if (db.isOpen) regions.removeUnused(row.book_id, path);
-        });
-      }
       return result;
     },
 
@@ -1280,9 +1351,11 @@ export function createNoteService({
     },
 
     purgeExpiredUndoRows() {
-      return withImmediateTransaction(db, () =>
+      const purged = withImmediateTransaction(db, () =>
         purgeExpiredUndoRowsInTx(clock.toIsoString()),
       );
+      cleanupUnusedCrops(purged.crops);
+      return purged.count;
     },
   };
 }

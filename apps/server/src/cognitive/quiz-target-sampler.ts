@@ -558,6 +558,7 @@ function findCrossChapterLinks(
        JOIN book_chunks c ON c.id = e.chunk_id AND c.book_id = e.book_id
        WHERE e.book_id = ?
          AND c.chapter_id IN (${placeholders})
+       ORDER BY e.chunk_id ASC
        LIMIT 160`,
     )
     .all(bookId, ...allowedChapterIds) as unknown as Array<{

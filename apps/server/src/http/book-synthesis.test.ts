@@ -386,7 +386,11 @@ describe('Book & Part Synthesis Workbench HTTP flow', () => {
     });
     expect(lockedRes.status).toBe(409);
 
-    // Reflective book -> 409
+    // Reflective book -> 409 on list, create, grade, and complete
+    const reflListRes = await fetch(
+      `${url}/v1/books/book-reflective/syntheses`,
+    );
+    expect(reflListRes.status).toBe(409);
     const reflRes = await fetch(`${url}/v1/books/book-reflective/syntheses`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -519,5 +523,44 @@ describe('Book & Part Synthesis Workbench HTTP flow', () => {
     const replayed = (await replayRes.json()) as CompleteBookSynthesisResponse;
     expect(replayed.noteId).toBe(completed.noteId);
     expect(replayed.takeawayEventId).toBe(completed.takeawayEventId);
+
+    // Re-grading a completed synthesis MUST return 409
+    const regradeRes = await fetch(
+      `${url}/v1/books/${bookId}/syntheses/${created.synthesis.id}/grade`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          requestId: 'req-synth-grade-after-complete',
+          bridgeAttemptText: '尝试重新批改。',
+          tensionAnswers: [{ questionKey: 'tq1', answerText: '尝试。' }],
+        }),
+      },
+    );
+    expect(regradeRes.status).toBe(409);
+
+    // Reflective book grade/complete MUST return 409
+    const reflGradeRes = await fetch(
+      `${url}/v1/books/book-reflective/syntheses/${created.synthesis.id}/grade`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          requestId: 'req-synth-refl-grade',
+          bridgeAttemptText: 'test',
+          tensionAnswers: [],
+        }),
+      },
+    );
+    expect(reflGradeRes.status).toBe(409);
+    const reflCompleteRes = await fetch(
+      `${url}/v1/books/book-reflective/syntheses/${created.synthesis.id}/complete`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      },
+    );
+    expect(reflCompleteRes.status).toBe(409);
   });
 });

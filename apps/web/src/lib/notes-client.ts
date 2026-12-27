@@ -262,14 +262,22 @@ export function createNotesClient(
         },
       );
       if (response.status === 401) capabilities.invalidate();
-      await readSseStream<GatewayStreamEvent>(
+      await readSseStream<
+        | GatewayStreamEvent
+        | { readonly type: 'canceled'; readonly reason?: string }
+      >(
         response,
         (event) => {
           if (event.type === 'text_delta') onText(event.text);
+          if (event.type === 'canceled')
+            throw new DOMException('Canceled', 'AbortError');
           if (event.type === 'error')
             throw new ApiClientError({ ...event, status: response.status });
         },
-        (event) => event.type === 'done' || event.type === 'error',
+        (event) =>
+          event.type === 'done' ||
+          event.type === 'canceled' ||
+          event.type === 'error',
       );
     },
     createNote(bookId, req, signal) {

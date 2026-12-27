@@ -29,6 +29,7 @@ import type { ApiResponseHelpers } from './api-router.ts';
 import { fields, validId } from './cognitive-session-input.ts';
 import { matchRoute } from './cognitive-session-router.ts';
 import { readJsonBody } from './json-body.ts';
+import { createRequestAbortScope } from './models-router.ts';
 
 function invalid(message = 'Invalid quiz request.'): never {
   return sessionError(400, message);
@@ -431,14 +432,7 @@ export async function handleQuizRequest(
 
   if (grade) {
     const input = parseGradeBody(await readJsonBody(req));
-    const controller = new AbortController();
-    res.once('close', () => {
-      if (!res.writableEnded) {
-        controller.abort(
-          new DOMException('Client disconnected.', 'AbortError'),
-        );
-      }
-    });
+    const scope = createRequestAbortScope(res);
     const writeEvent = (event: QuizGradeStreamEvent) => {
       if (res.destroyed) return;
       writeSseHeaders(res);
@@ -454,12 +448,17 @@ export async function handleQuizRequest(
         grade[2]!,
         input,
         {
-          signal: controller.signal,
+          signal: scope.signal,
           onEvent: (event) => {
-            if (!controller.signal.aborted && !res.destroyed) writeEvent(event);
+            if (!scope.signal.aborted && !res.destroyed) writeEvent(event);
           },
         },
       );
+      if (scope.signal.aborted) {
+        throw (
+          scope.signal.reason ?? new DOMException('Canceled.', 'AbortError')
+        );
+      }
       if (!res.destroyed) {
         writeEvent({
           type: 'verdict',
@@ -470,23 +469,23 @@ export async function handleQuizRequest(
       }
     } catch (error) {
       if (res.destroyed) return true;
-      if (!res.headersSent) throw error;
-      writeEvent({ type: 'error', error: streamErrorBody(error) });
-      res.end();
+      const canceled =
+        scope.signal.aborted ||
+        (error instanceof ModelServiceError && error.statusCode === 499) ||
+        (error instanceof Error && error.name === 'AbortError');
+      if (!res.headersSent && !canceled) throw error;
+      if (canceled) writeEvent({ type: 'canceled', reason: 'canceled' });
+      else writeEvent({ type: 'error', error: streamErrorBody(error) });
+      if (!res.destroyed) res.end();
+    } finally {
+      scope.cleanup();
     }
     return true;
   }
 
   if (followup) {
     const input = parseFollowupBody(await readJsonBody(req));
-    const controller = new AbortController();
-    res.once('close', () => {
-      if (!res.writableEnded) {
-        controller.abort(
-          new DOMException('Client disconnected.', 'AbortError'),
-        );
-      }
-    });
+    const scope = createRequestAbortScope(res);
     const writeEvent = (event: QuizFollowupStreamEvent) => {
       if (res.destroyed) return;
       writeSseHeaders(res);
@@ -502,12 +501,17 @@ export async function handleQuizRequest(
         followup[2]!,
         input,
         {
-          signal: controller.signal,
+          signal: scope.signal,
           onEvent: (event) => {
-            if (!controller.signal.aborted && !res.destroyed) writeEvent(event);
+            if (!scope.signal.aborted && !res.destroyed) writeEvent(event);
           },
         },
       );
+      if (scope.signal.aborted) {
+        throw (
+          scope.signal.reason ?? new DOMException('Canceled.', 'AbortError')
+        );
+      }
       if (!res.destroyed) {
         writeEvent({
           type: 'done',
@@ -518,9 +522,16 @@ export async function handleQuizRequest(
       }
     } catch (error) {
       if (res.destroyed) return true;
-      if (!res.headersSent) throw error;
-      writeEvent({ type: 'error', error: streamErrorBody(error) });
-      res.end();
+      const canceled =
+        scope.signal.aborted ||
+        (error instanceof ModelServiceError && error.statusCode === 499) ||
+        (error instanceof Error && error.name === 'AbortError');
+      if (!res.headersSent && !canceled) throw error;
+      if (canceled) writeEvent({ type: 'canceled', reason: 'canceled' });
+      else writeEvent({ type: 'error', error: streamErrorBody(error) });
+      if (!res.destroyed) res.end();
+    } finally {
+      scope.cleanup();
     }
     return true;
   }

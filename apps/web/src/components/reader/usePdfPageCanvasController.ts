@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CROP_HEADER_FOOTER_BAND,
+  CROP_OVERFLOW_EXEMPT_THRESHOLD,
   hasNonZeroMargins,
   resolveEffectivePageMargins,
+  type NormalizedPageMargins,
   type NoteRecord,
 } from '@qiandu/shared';
 import type { PdfPageCanvasProps } from './PdfPageCanvas.tsx';
@@ -23,6 +26,75 @@ import type { MeasuredNoteHighlight } from './PdfPageNoteOverlay.tsx';
 
 const EMPTY_NOTES: readonly NoteRecord[] = [];
 const EMPTY_RELOCATED: readonly RelocatedNote[] = [];
+
+export function detectTextContentCropOverflow(
+  items: readonly unknown[],
+  viewport: {
+    readonly width: number;
+    readonly height: number;
+    readonly convertToViewportPoint?: (
+      x: number,
+      y: number,
+    ) => readonly number[];
+  },
+  margins: NormalizedPageMargins,
+): boolean {
+  if (
+    !hasNonZeroMargins(margins) ||
+    !Number.isFinite(viewport.width) ||
+    viewport.width <= 0 ||
+    !Number.isFinite(viewport.height) ||
+    viewport.height <= 0
+  ) {
+    return false;
+  }
+  const tol = CROP_OVERFLOW_EXEMPT_THRESHOLD;
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as {
+      str?: unknown;
+      transform?: unknown;
+      width?: unknown;
+      height?: unknown;
+    };
+    if (typeof item.str !== 'string' || !item.str.trim()) continue;
+    if (!Array.isArray(item.transform) || item.transform.length < 6) continue;
+    const e = Number(item.transform[4]);
+    const f = Number(item.transform[5]);
+    const w = Math.max(0, Number(item.width ?? 0));
+    const h = Math.max(
+      0,
+      Number(item.height ?? Math.abs(Number(item.transform[3] ?? 0))),
+    );
+    if (!Number.isFinite(e) || !Number.isFinite(f)) continue;
+    const p1 = viewport.convertToViewportPoint
+      ? viewport.convertToViewportPoint(e, f)
+      : [e, viewport.height - f];
+    const p2 = viewport.convertToViewportPoint
+      ? viewport.convertToViewportPoint(e + w, f + h)
+      : [e + w, viewport.height - (f + h)];
+    const xMin = Math.min(p1[0]!, p2[0]!) / viewport.width;
+    const xMax = Math.max(p1[0]!, p2[0]!) / viewport.width;
+    const yMin = Math.min(p1[1]!, p2[1]!) / viewport.height;
+    const yMax = Math.max(p1[1]!, p2[1]!) / viewport.height;
+    // Ignore running headers/footers in the top/bottom noise band.
+    if (
+      yMax <= CROP_HEADER_FOOTER_BAND ||
+      yMin >= 1 - CROP_HEADER_FOOTER_BAND
+    ) {
+      continue;
+    }
+    if (
+      xMin < margins.left - tol ||
+      xMax > 1 - margins.right + tol ||
+      yMin < margins.top - tol ||
+      yMax > 1 - margins.bottom + tol
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function findHitNoteHighlight(
   highlights: readonly MeasuredNoteHighlight[],
@@ -60,6 +132,9 @@ export function usePdfPageCanvasController(props: PdfPageCanvasProps) {
   const highlightsRef = useRef<readonly MeasuredNoteHighlight[]>([]);
   const [fractions, setFractions] = useState(() => new Map<string, number>());
   const [controller] = useState(() => createPdfCanvasRenderController());
+  const [clientExemptedKey, setClientExemptedKey] = useState<string | null>(
+    null,
+  );
   const [measuredSize, setMeasuredSize] = useState<{
     readonly doc: PdfPageCanvasProps['pdfDocument'];
     readonly page: number;
@@ -72,17 +147,23 @@ export function usePdfPageCanvasController(props: PdfPageCanvasProps) {
     readonly error: string | null;
   } | null>(null);
 
-  const activeMargins = resolveEffectivePageMargins(
+  const pageIdentityKey = `${props.bookId}:${physicalPage}:${props.cropMargins?.computedAt ?? 'none'}`;
+  const isClientExempted = clientExemptedKey === pageIdentityKey;
+  const serverMargins = resolveEffectivePageMargins(
     props.cropMargins ?? null,
     Boolean(props.cropEnabled),
     physicalPage,
   );
-  const isCropped = hasNonZeroMargins(activeMargins);
-  const isCropExempted =
+  const serverExempted =
     Boolean(props.cropEnabled) &&
     Boolean(props.cropMargins) &&
     physicalPage !== 1 &&
     props.cropMargins!.exemptedPages.includes(physicalPage);
+  const isCropExempted = serverExempted || isClientExempted;
+  const activeMargins = isClientExempted
+    ? { top: 0, right: 0, bottom: 0, left: 0 }
+    : serverMargins;
+  const isCropped = hasNonZeroMargins(activeMargins);
   const visibleW = Math.max(0.3, 1 - activeMargins.left - activeMargins.right);
   const visibleH = Math.max(0.3, 1 - activeMargins.top - activeMargins.bottom);
   const clipTargetWidth = Math.max(
@@ -196,6 +277,12 @@ export function usePdfPageCanvasController(props: PdfPageCanvasProps) {
     }
 
     let cancelled = false;
+    const shouldCheckOverflow =
+      Boolean(props.cropEnabled) &&
+      physicalPage !== 1 &&
+      !serverExempted &&
+      !isClientExempted &&
+      hasNonZeroMargins(serverMargins);
 
     void controller
       .render({
@@ -217,6 +304,28 @@ export function usePdfPageCanvasController(props: PdfPageCanvasProps) {
           );
           onMeasuredAspectRatio?.(physicalPage, measuredRatio);
         },
+        onCheckCropOverflow: shouldCheckOverflow
+          ? ({ page, unscaledViewport }) => {
+              if (!page.getTextContent) return;
+              void page
+                .getTextContent()
+                .then((content) => {
+                  if (cancelled) return;
+                  if (
+                    detectTextContentCropOverflow(
+                      content.items,
+                      unscaledViewport,
+                      serverMargins,
+                    )
+                  ) {
+                    setClientExemptedKey(pageIdentityKey);
+                  }
+                })
+                .catch(() => {
+                  // Ignore non-fatal text-content inspection errors.
+                });
+            }
+          : undefined,
         createTextLayer: ({ page, container, viewport }) => {
           setLayerDimensions(container, viewport as PageViewport);
           return new TextLayer({
@@ -241,11 +350,16 @@ export function usePdfPageCanvasController(props: PdfPageCanvasProps) {
     };
   }, [
     controller,
+    isClientExempted,
     isInWindow,
     onMeasuredAspectRatio,
+    pageIdentityKey,
     pdfDocument,
     physicalPage,
+    props.cropEnabled,
     renderKey,
+    serverExempted,
+    serverMargins,
     targetWidth,
   ]);
 
