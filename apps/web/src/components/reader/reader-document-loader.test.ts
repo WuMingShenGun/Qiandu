@@ -18,6 +18,8 @@ function sampleDetail(): BookDetailResponse {
       fileSizeBytes: 2048,
       originalPdfPath: 'books/book_1.pdf',
       pageCount: 200,
+      pageOffset: null,
+      cropMargins: null,
       readingMode: 'cognitive',
       prepStrategy: 'progressive',
       cognitiveArchetype: 'general',

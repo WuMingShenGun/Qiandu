@@ -15,6 +15,7 @@ export * from './reader-url.ts';
 export * from './retrieval-domain.ts';
 export * from './retrieval-contracts.ts';
 export * from './reflective-domain.ts';
+export * from './pdf-crop-domain.ts';
 
 export { createManualClock, createSystemClock, type Clock } from './clock.ts';
 
@@ -65,6 +66,7 @@ export {
   buildBookChaptersReclassifyRoute,
   buildBookChaptersRedetectRoute,
   buildBookChaptersRoute,
+  buildBookCropMarginsRecomputeRoute,
   buildBookPagesRoute,
   buildBookPdfRoute,
   buildBookRestoreRoute,

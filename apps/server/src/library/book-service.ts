@@ -13,13 +13,17 @@ import { basename, extname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   COGNITIVE_ARCHETYPES,
+  MAX_PAGE_OFFSET,
+  MIN_PAGE_OFFSET,
   PREP_STRATEGIES,
   READING_MODES,
   REFLECTIVE_SUB_GENRES,
   SOFT_DELETE_RETENTION_MS,
   TEXT_LAYER_TYPES,
+  parseBookCropMarginsJson,
   type ApiErrorCode,
   type BookChapterSummary,
+  type BookCropMargins,
   type BookDetailResponse,
   type BookImportStatus,
   type BookPageLayer,
@@ -50,6 +54,7 @@ import type {
   SectionKind,
   SectionKindSource,
 } from './section-classifier.ts';
+import { computeBookCropMargins } from './pdf-crop-analyzer.ts';
 
 const PDF_MAGIC_BYTES = Buffer.from('%PDF-', 'ascii');
 const ALLOWED_PDF_MIME_TYPES = new Set([
@@ -95,6 +100,8 @@ interface BookRow {
   readonly allow_outbound_content: number;
   readonly reading_goal: string | null;
   readonly page_count: number;
+  readonly page_offset: number | null;
+  readonly crop_margins_json: string | null;
   readonly import_status: BookImportStatus;
   readonly deleted_at: string | null;
   readonly purge_after: string | null;
@@ -163,6 +170,7 @@ interface BookServiceOptions extends BookServiceHooks {
   readonly dataDir: DataDirLayout;
   readonly clock: Clock;
   readonly removeDirectory?: (dirPath: string) => void;
+  readonly pdfjsAssetsDir?: string;
 }
 
 function mapBookRow(row: BookRow): BookSummary {
@@ -181,6 +189,8 @@ function mapBookRow(row: BookRow): BookSummary {
     allowOutboundContent: row.allow_outbound_content === 1,
     readingGoal: row.reading_goal,
     pageCount: row.page_count,
+    pageOffset: row.page_offset ?? null,
+    cropMargins: parseBookCropMarginsJson(row.crop_margins_json),
     importStatus: row.import_status,
     deletedAt: row.deleted_at,
     purgeAfter: row.purge_after,
@@ -1069,6 +1079,26 @@ export function createBookService(options: BookServiceOptions) {
       }
     }
 
+    let nextPageOffset = current.page_offset ?? null;
+    if (patch.pageOffset !== undefined) {
+      if (patch.pageOffset === null) {
+        nextPageOffset = null;
+      } else if (
+        typeof patch.pageOffset === 'number' &&
+        Number.isInteger(patch.pageOffset) &&
+        patch.pageOffset >= MIN_PAGE_OFFSET &&
+        patch.pageOffset <= MAX_PAGE_OFFSET
+      ) {
+        nextPageOffset = patch.pageOffset;
+      } else {
+        throw new LibraryServiceError({
+          statusCode: 400,
+          code: 'VALIDATION_ERROR',
+          message: `Field "pageOffset" must be an integer between ${MIN_PAGE_OFFSET} and ${MAX_PAGE_OFFSET}, or null.`,
+        });
+      }
+    }
+
     const updatedAt = clock.toIsoString();
     db.prepare(
       `UPDATE books
@@ -1085,6 +1115,7 @@ export function createBookService(options: BookServiceOptions) {
            sub_genre = ?,
            allow_outbound_content = ?,
            reading_goal = ?,
+           page_offset = ?,
            updated_at = ?
        WHERE id = ?`,
     ).run(
@@ -1099,6 +1130,7 @@ export function createBookService(options: BookServiceOptions) {
       nextSubGenre,
       nextAllowOutbound ? 1 : 0,
       nextGoal,
+      nextPageOffset,
       updatedAt,
       bookId,
     );
@@ -1255,6 +1287,44 @@ export function createBookService(options: BookServiceOptions) {
     return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
   }
 
+  function saveBookCropMargins(
+    bookId: string,
+    cropMargins: BookCropMargins,
+  ): BookSummary {
+    getActiveBookRow(bookId);
+    const updatedAt = clock.toIsoString();
+    db.prepare(
+      `UPDATE books
+       SET crop_margins_json = ?,
+           updated_at = ?
+       WHERE id = ? AND deleted_at IS NULL`,
+    ).run(JSON.stringify(cropMargins), updatedAt, bookId);
+    return getBook(bookId);
+  }
+
+  async function recomputeBookCropMargins(
+    bookId: string,
+  ): Promise<BookCropMargins> {
+    const row = getActiveBookRow(bookId);
+    const pdfBytes = readActiveBookPdfBytes(bookId);
+    const computed = await computeBookCropMargins({
+      db,
+      bookId,
+      pdfBytes,
+      totalPages: row.page_count,
+      computedAt: clock.toIsoString(),
+      pdfjsAssetsDir: options.pdfjsAssetsDir,
+    });
+    // Re-check book is still active after async PDF extraction before persisting
+    const stillActive = db
+      .prepare('SELECT id FROM books WHERE id = ? AND deleted_at IS NULL')
+      .get(bookId);
+    if (stillActive) {
+      saveBookCropMargins(bookId, computed);
+    }
+    return computed;
+  }
+
   return {
     setHooks,
     uploadBook,
@@ -1266,6 +1336,8 @@ export function createBookService(options: BookServiceOptions) {
     getBookChapters,
     getPrepHapters,
     updateBookMetadata,
+    saveBookCropMargins,
+    recomputeBookCropMargins,
     softDeleteBook,
     restoreBook,
     purgeTrashBook,

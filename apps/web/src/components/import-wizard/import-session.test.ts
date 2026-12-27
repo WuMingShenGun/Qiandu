@@ -44,6 +44,8 @@ function makeBook(overrides: Partial<BookSummary> = {}): BookSummary {
     allowOutboundContent: true,
     readingGoal: null,
     pageCount: 10,
+    pageOffset: null,
+    cropMargins: null,
     importStatus: 'parsing',
     deletedAt: null,
     purgeAfter: null,

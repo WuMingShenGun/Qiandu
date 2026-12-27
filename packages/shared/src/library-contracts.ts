@@ -1,4 +1,5 @@
 import type { OcrWordBox } from './ocr-contracts.ts';
+import type { BookCropMargins } from './pdf-crop-domain.ts';
 
 export const READING_MODES = ['cognitive', 'reflective'] as const;
 export type ReadingMode = (typeof READING_MODES)[number];
@@ -92,6 +93,10 @@ export function buildBookChaptersReclassifyRoute(bookId: string): string {
   return `${buildBookChaptersRoute(bookId)}/reclassify`;
 }
 
+export function buildBookCropMarginsRecomputeRoute(bookId: string): string {
+  return `${buildBookRoute(bookId)}/crop-margins/recompute`;
+}
+
 export function buildBookRestoreRoute(bookId: string): string {
   return `${buildBookRoute(bookId)}/restore`;
 }
@@ -131,6 +136,8 @@ export interface BookSummary {
   readonly allowOutboundContent: boolean;
   readonly readingGoal: string | null;
   readonly pageCount: number;
+  readonly pageOffset: number | null;
+  readonly cropMargins: BookCropMargins | null;
   readonly importStatus: BookImportStatus;
   readonly deletedAt: string | null;
   readonly purgeAfter: string | null;
@@ -226,6 +233,7 @@ export interface UpdateBookMetadataRequest {
   readonly subGenre?: ReflectiveSubGenre;
   readonly allowOutboundContent?: boolean;
   readonly readingGoal?: string | null;
+  readonly pageOffset?: number | null;
 }
 
 export interface BookDetailResponse {
