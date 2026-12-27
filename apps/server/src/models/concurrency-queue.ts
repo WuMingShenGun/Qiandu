@@ -16,10 +16,20 @@ interface AcquireSlotOptions {
   readonly signal?: AbortSignal;
 }
 
+export interface SemaphorePermit {
+  release(): void;
+  readonly released: boolean;
+  readonly lastEventAt: number | null;
+  touch(): void;
+}
+
 export interface ConcurrencyQueueSnapshot {
   readonly activeByTaskType: Readonly<Partial<Record<GatewayTaskType, number>>>;
   readonly activeByProvider: Readonly<Record<string, number>>;
+  readonly backgroundActiveByProvider: Readonly<Record<string, number>>;
+  readonly reservedForegroundByProvider: Readonly<Record<string, number>>;
   readonly queued: number;
+  readonly queuedForeground: number;
 }
 
 type ReleaseFn = () => void;
@@ -32,11 +42,12 @@ interface QueuedWaiter {
   readonly providerLimit: number;
   readonly signal?: AbortSignal;
   readonly onAbort?: () => void;
-  readonly resolve: (release: ReleaseFn) => void;
+  readonly resolve: (permit: SemaphorePermit) => void;
   readonly reject: (reason: unknown) => void;
 }
 
 const FOREGROUND_SET = new Set<GatewayTaskType>(FOREGROUND_TASK_TYPES);
+const DEFAULT_FOREGROUND_DRAIN_TIMEOUT_MS = 5_000;
 
 function createAbortError(signal: AbortSignal): unknown {
   if (signal.reason !== undefined) {
@@ -58,8 +69,39 @@ export function createTwoLevelConcurrencyQueue(
 
   const activeByTaskType = new Map<GatewayTaskType, number>();
   const activeByProvider = new Map<string, number>();
+  const backgroundActiveByProvider = new Map<string, number>();
+  const knownProviderLimits = new Map<string, number>();
   const waiters: QueuedWaiter[] = [];
+  const foregroundDrainWaiters = new Set<() => void>();
   let seqCounter = 0;
+
+  function getQueuedForegroundCount(): number {
+    let count = 0;
+    for (const waiter of waiters) {
+      if (waiter.priority > 0) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  function notifyForegroundDrainedIfEmpty(): void {
+    if (foregroundDrainWaiters.size === 0 || getQueuedForegroundCount() > 0) {
+      return;
+    }
+    const callbacks = Array.from(foregroundDrainWaiters);
+    foregroundDrainWaiters.clear();
+    for (const notify of callbacks) {
+      notify();
+    }
+  }
+
+  function recordProviderLimit(
+    providerId: string,
+    providerLimit: number,
+  ): void {
+    knownProviderLimits.set(providerId, Math.max(1, providerLimit));
+  }
 
   function getTaskTypeLimit(taskType: GatewayTaskType): number {
     const custom = taskTypeLimits[taskType];
@@ -71,10 +113,18 @@ export function createTwoLevelConcurrencyQueue(
     return activeTask < getTaskTypeLimit(taskType);
   }
 
-  function hasProviderSlot(providerId: string, providerLimit: number): boolean {
+  function hasProviderSlot(
+    taskType: GatewayTaskType,
+    providerId: string,
+    providerLimit: number,
+  ): boolean {
     const activeProv = activeByProvider.get(providerId) ?? 0;
     const effectiveProviderLimit = Math.max(1, providerLimit);
-    return activeProv < effectiveProviderLimit;
+    if (isForegroundTaskType(taskType)) {
+      return activeProv < effectiveProviderLimit;
+    }
+    const maxForBackground = Math.max(1, effectiveProviderLimit - 1);
+    return activeProv < maxForBackground;
   }
 
   function canAcquire(
@@ -83,47 +133,77 @@ export function createTwoLevelConcurrencyQueue(
     providerLimit: number,
   ): boolean {
     return (
-      hasTaskTypeSlot(taskType) && hasProviderSlot(providerId, providerLimit)
+      hasTaskTypeSlot(taskType) &&
+      hasProviderSlot(taskType, providerId, providerLimit)
     );
   }
 
-  function grantSlots(
+  function grantPermit(
     taskType: GatewayTaskType,
     providerId: string,
-  ): ReleaseFn {
+  ): SemaphorePermit {
+    const isBackground = !isForegroundTaskType(taskType);
     activeByTaskType.set(taskType, (activeByTaskType.get(taskType) ?? 0) + 1);
     activeByProvider.set(
       providerId,
       (activeByProvider.get(providerId) ?? 0) + 1,
     );
+    if (isBackground) {
+      backgroundActiveByProvider.set(
+        providerId,
+        (backgroundActiveByProvider.get(providerId) ?? 0) + 1,
+      );
+    }
 
     let released = false;
-    return () => {
-      if (released) {
-        return;
-      }
-      released = true;
+    let lastEventAt: number | null = null;
+    return {
+      get released() {
+        return released;
+      },
+      get lastEventAt() {
+        return lastEventAt;
+      },
+      touch() {
+        lastEventAt = Date.now();
+      },
+      release() {
+        if (released) {
+          return;
+        }
+        released = true;
 
-      const nextTask = (activeByTaskType.get(taskType) ?? 1) - 1;
-      if (nextTask <= 0) {
-        activeByTaskType.delete(taskType);
-      } else {
-        activeByTaskType.set(taskType, nextTask);
-      }
+        const nextTask = (activeByTaskType.get(taskType) ?? 1) - 1;
+        if (nextTask <= 0) {
+          activeByTaskType.delete(taskType);
+        } else {
+          activeByTaskType.set(taskType, nextTask);
+        }
 
-      const nextProv = (activeByProvider.get(providerId) ?? 1) - 1;
-      if (nextProv <= 0) {
-        activeByProvider.delete(providerId);
-      } else {
-        activeByProvider.set(providerId, nextProv);
-      }
+        const nextProv = (activeByProvider.get(providerId) ?? 1) - 1;
+        if (nextProv <= 0) {
+          activeByProvider.delete(providerId);
+        } else {
+          activeByProvider.set(providerId, nextProv);
+        }
 
-      drain();
+        if (isBackground) {
+          const nextBg = (backgroundActiveByProvider.get(providerId) ?? 1) - 1;
+          if (nextBg <= 0) {
+            backgroundActiveByProvider.delete(providerId);
+          } else {
+            backgroundActiveByProvider.set(providerId, nextBg);
+          }
+        }
+
+        drain();
+      },
     };
   }
 
   function drain(): void {
     if (waiters.length === 0) {
+      notifyForegroundDrainedIfEmpty();
       return;
     }
 
@@ -142,27 +222,32 @@ export function createTwoLevelConcurrencyQueue(
           if (waiter.signal && waiter.onAbort) {
             waiter.signal.removeEventListener('abort', waiter.onAbort);
           }
-          const release = grantSlots(waiter.taskType, waiter.providerId);
-          waiter.resolve(release);
+          const permit = grantPermit(waiter.taskType, waiter.providerId);
+          waiter.resolve(permit);
           progressed = true;
           break;
         }
       }
     }
+    notifyForegroundDrainedIfEmpty();
   }
 
-  function acquire(acquireOptions: AcquireSlotOptions): Promise<ReleaseFn> {
+  function acquirePermit(
+    acquireOptions: AcquireSlotOptions,
+  ): Promise<SemaphorePermit> {
     const { taskType, providerId, providerLimit, signal } = acquireOptions;
 
     if (signal?.aborted) {
       return Promise.reject(createAbortError(signal));
     }
 
+    recordProviderLimit(providerId, providerLimit);
+
     if (
       waiters.length === 0 &&
       canAcquire(taskType, providerId, providerLimit)
     ) {
-      return Promise.resolve(grantSlots(taskType, providerId));
+      return Promise.resolve(grantPermit(taskType, providerId));
     }
 
     // A higher/equal-priority waiter only blocks an incoming task on a resource that the waiter is actually eligible to contend for (no head-of-line blocking when a waiter is stalled solely on its own taskType or another provider's limit).
@@ -173,7 +258,7 @@ export function createTwoLevelConcurrencyQueue(
       }
       const contendsTaskType =
         w.taskType === taskType &&
-        hasProviderSlot(w.providerId, w.providerLimit);
+        hasProviderSlot(w.taskType, w.providerId, w.providerLimit);
       const contendsProvider =
         w.providerId === providerId && hasTaskTypeSlot(w.taskType);
       return contendsTaskType || contendsProvider;
@@ -182,10 +267,10 @@ export function createTwoLevelConcurrencyQueue(
       !hasBlockingHigherOrEqualWaiter &&
       canAcquire(taskType, providerId, providerLimit)
     ) {
-      return Promise.resolve(grantSlots(taskType, providerId));
+      return Promise.resolve(grantPermit(taskType, providerId));
     }
 
-    return new Promise<ReleaseFn>((resolve, reject) => {
+    return new Promise<SemaphorePermit>((resolve, reject) => {
       const seq = seqCounter;
       seqCounter += 1;
 
@@ -218,6 +303,12 @@ export function createTwoLevelConcurrencyQueue(
     });
   }
 
+  function acquire(acquireOptions: AcquireSlotOptions): Promise<ReleaseFn> {
+    return acquirePermit(acquireOptions).then(
+      (permit) => () => permit.release(),
+    );
+  }
+
   function getSnapshot(): ConcurrencyQueueSnapshot {
     const taskObj: Partial<Record<GatewayTaskType, number>> = {};
     for (const [k, v] of activeByTaskType.entries()) {
@@ -227,15 +318,66 @@ export function createTwoLevelConcurrencyQueue(
     for (const [k, v] of activeByProvider.entries()) {
       provObj[k] = v;
     }
+    const bgProvObj: Record<string, number> = {};
+    for (const [k, v] of backgroundActiveByProvider.entries()) {
+      bgProvObj[k] = v;
+    }
+    const reservedObj: Record<string, number> = {};
+    for (const [k, limit] of knownProviderLimits.entries()) {
+      reservedObj[k] = limit >= 2 ? 1 : 0;
+    }
+    const queuedForeground = getQueuedForegroundCount();
     return {
       activeByTaskType: taskObj,
       activeByProvider: provObj,
+      backgroundActiveByProvider: bgProvObj,
+      reservedForegroundByProvider: reservedObj,
       queued: waiters.length,
+      queuedForeground,
     };
+  }
+
+  function waitForForegroundDrain(
+    signal?: AbortSignal,
+    timeoutMs = DEFAULT_FOREGROUND_DRAIN_TIMEOUT_MS,
+  ): Promise<void> {
+    if (signal?.aborted) {
+      return Promise.reject(createAbortError(signal));
+    }
+    if (getQueuedForegroundCount() === 0) {
+      return Promise.resolve();
+    }
+
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const finish = (error?: unknown): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        foregroundDrainWaiters.delete(onDrained);
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        if (error !== undefined) {
+          reject(error);
+        } else {
+          resolve();
+        }
+      };
+      const onDrained = (): void => finish();
+      const onAbort = (): void => {
+        finish(signal ? createAbortError(signal) : undefined);
+      };
+      const timer = setTimeout(() => finish(), Math.max(0, timeoutMs));
+      foregroundDrainWaiters.add(onDrained);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
   }
 
   return {
     acquire,
+    acquirePermit,
+    waitForForegroundDrain,
     getSnapshot,
   };
 }

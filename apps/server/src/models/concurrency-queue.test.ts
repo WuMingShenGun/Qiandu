@@ -207,4 +207,244 @@ describe('two-level concurrency queue with foreground preemption', () => {
     expect(queue.getSnapshot().queued).toBe(0);
     expect(queue.getSnapshot().activeByProvider['prov-a'] ?? 0).toBe(0);
   });
+
+  it('issues idempotent SemaphorePermit handles with touch/lastEventAt tracking and enriched snapshot counters', async () => {
+    const queue = createTwoLevelConcurrencyQueue({ defaultTaskTypeLimit: 6 });
+
+    const bgPermit = await queue.acquirePermit({
+      taskType: 'prep',
+      providerId: 'prov-s',
+      providerLimit: 3,
+    });
+    expect(bgPermit.released).toBe(false);
+    expect(bgPermit.lastEventAt).toBeNull();
+    bgPermit.touch();
+    expect(typeof bgPermit.lastEventAt).toBe('number');
+    const touchedAt = bgPermit.lastEventAt!;
+    expect(touchedAt).toBeGreaterThan(0);
+
+    const fgPermit = await queue.acquirePermit({
+      taskType: 'chat',
+      providerId: 'prov-s',
+      providerLimit: 3,
+    });
+
+    expect(queue.getSnapshot()).toEqual({
+      activeByTaskType: { prep: 1, chat: 1 },
+      activeByProvider: { 'prov-s': 2 },
+      backgroundActiveByProvider: { 'prov-s': 1 },
+      reservedForegroundByProvider: { 'prov-s': 1 },
+      queued: 0,
+      queuedForeground: 0,
+    });
+
+    bgPermit.release();
+    bgPermit.release();
+    expect(bgPermit.released).toBe(true);
+    expect(queue.getSnapshot().activeByProvider['prov-s']).toBe(1);
+    expect(queue.getSnapshot().backgroundActiveByProvider).toEqual({});
+
+    fgPermit.release();
+    expect(fgPermit.released).toBe(true);
+    expect(queue.getSnapshot().activeByProvider).toEqual({});
+    expect(queue.getSnapshot().reservedForegroundByProvider['prov-s']).toBe(1);
+  });
+
+  it('reserves 1 foreground slot when providerLimit=3 so background caps at 2 while foreground acquires immediately', async () => {
+    const queue = createTwoLevelConcurrencyQueue({ defaultTaskTypeLimit: 6 });
+
+    const bg1 = await queue.acquirePermit({
+      taskType: 'prep',
+      providerId: 'prov-3',
+      providerLimit: 3,
+    });
+    const bg2 = await queue.acquirePermit({
+      taskType: 'parse',
+      providerId: 'prov-3',
+      providerLimit: 3,
+    });
+
+    // 3rd background request must queue to preserve the reserved foreground slot.
+    let bg3Started = false;
+    const bg3Promise = queue
+      .acquirePermit({
+        taskType: 'research',
+        providerId: 'prov-3',
+        providerLimit: 3,
+      })
+      .then((permit) => {
+        bg3Started = true;
+        return permit;
+      });
+
+    expect(queue.getSnapshot().activeByProvider['prov-3']).toBe(2);
+    expect(queue.getSnapshot().backgroundActiveByProvider['prov-3']).toBe(2);
+    expect(queue.getSnapshot().reservedForegroundByProvider['prov-3']).toBe(1);
+    expect(queue.getSnapshot().queued).toBe(1);
+    expect(bg3Started).toBe(false);
+
+    // Foreground request acquires the 3rd slot immediately even while bg3 is queued.
+    const fg1 = await queue.acquirePermit({
+      taskType: 'chat',
+      providerId: 'prov-3',
+      providerLimit: 3,
+    });
+    expect(queue.getSnapshot().activeByProvider['prov-3']).toBe(3);
+    expect(queue.getSnapshot().queued).toBe(1);
+    expect(bg3Started).toBe(false);
+
+    // A 2nd foreground request queues; when bg1 releases, foreground MUST acquire before bg3!
+    const order: string[] = [];
+    const fg2Promise = queue
+      .acquirePermit({
+        taskType: 'learn',
+        providerId: 'prov-3',
+        providerLimit: 3,
+      })
+      .then((permit) => {
+        order.push('fg2');
+        return permit;
+      });
+    const bg3Observed = bg3Promise.then((permit) => {
+      order.push('bg3');
+      return permit;
+    });
+    expect(queue.getSnapshot().queuedForeground).toBe(1);
+
+    bg1.release();
+    const fg2 = await fg2Promise;
+    expect(order).toEqual(['fg2']);
+    expect(bg3Started).toBe(false);
+
+    // Even after fg1 releases (active=2: bg2 + fg2), bg3 still waits for the reserved slot.
+    fg1.release();
+    expect(queue.getSnapshot().activeByProvider['prov-3']).toBe(2);
+    expect(bg3Started).toBe(false);
+
+    // Once fg2 releases (active=1: bg2), bg3 can take the 2nd background slot.
+    fg2.release();
+    const bg3 = await bg3Observed;
+    expect(order).toEqual(['fg2', 'bg3']);
+
+    bg2.release();
+    bg3.release();
+    expect(queue.getSnapshot().activeByProvider).toEqual({});
+    expect(queue.getSnapshot().queued).toBe(0);
+    expect(queue.getSnapshot().queuedForeground).toBe(0);
+  });
+
+  it('reserves 1 foreground slot when providerLimit=2 so one background and one foreground run together while a second background queues', async () => {
+    const queue = createTwoLevelConcurrencyQueue({ defaultTaskTypeLimit: 6 });
+
+    const bg1 = await queue.acquirePermit({
+      taskType: 'prep',
+      providerId: 'prov-2',
+      providerLimit: 2,
+    });
+    let bg2Started = false;
+    const bg2Promise = queue
+      .acquirePermit({
+        taskType: 'prep',
+        providerId: 'prov-2',
+        providerLimit: 2,
+      })
+      .then((permit) => {
+        bg2Started = true;
+        return permit;
+      });
+
+    expect(queue.getSnapshot().queued).toBe(1);
+    expect(queue.getSnapshot().reservedForegroundByProvider['prov-2']).toBe(1);
+    expect(bg2Started).toBe(false);
+
+    // Foreground acquires the reserved 2nd slot immediately.
+    const fg1 = await queue.acquirePermit({
+      taskType: 'chat',
+      providerId: 'prov-2',
+      providerLimit: 2,
+    });
+    expect(queue.getSnapshot().activeByProvider['prov-2']).toBe(2);
+    expect(queue.getSnapshot().backgroundActiveByProvider['prov-2']).toBe(1);
+    expect(bg2Started).toBe(false);
+
+    // If bg1 finishes while fg1 is active, active drops to 1 and the remaining slot stays reserved for foreground.
+    bg1.release();
+    expect(queue.getSnapshot().activeByProvider['prov-2']).toBe(1);
+    expect(queue.getSnapshot().backgroundActiveByProvider).toEqual({});
+    expect(bg2Started).toBe(false);
+
+    // When fg1 finishes, active drops to 0 and bg2 finally runs.
+    fg1.release();
+    const bg2 = await bg2Promise;
+    expect(bg2Started).toBe(true);
+    bg2.release();
+    expect(queue.getSnapshot().activeByProvider).toEqual({});
+  });
+
+  it('suspends waitForForegroundDrain while foreground waits, resolves on drain or timeout, and rejects on caller abort', async () => {
+    const queue = createTwoLevelConcurrencyQueue({ defaultTaskTypeLimit: 6 });
+
+    // No foreground queued -> resolves immediately.
+    await expect(queue.waitForForegroundDrain()).resolves.toBeUndefined();
+
+    const bg = await queue.acquirePermit({
+      taskType: 'prep',
+      providerId: 'prov-1',
+      providerLimit: 1,
+    });
+    const fgPromise = queue.acquirePermit({
+      taskType: 'chat',
+      providerId: 'prov-1',
+      providerLimit: 1,
+    });
+    expect(queue.getSnapshot().queuedForeground).toBe(1);
+
+    let drained = false;
+    const drainPromise = queue.waitForForegroundDrain().then(() => {
+      drained = true;
+    });
+
+    const callerCtrl = new AbortController();
+    const abortedDrain = queue.waitForForegroundDrain(callerCtrl.signal);
+    const timeoutDrain = queue.waitForForegroundDrain(undefined, 25);
+
+    await Promise.resolve();
+    expect(drained).toBe(false);
+
+    callerCtrl.abort(new Error('prep canceled'));
+    await expect(abortedDrain).rejects.toThrow(/prep canceled/i);
+
+    await expect(timeoutDrain).resolves.toBeUndefined();
+    expect(drained).toBe(false);
+
+    // Releasing bg grants the slot to foreground -> queuedForeground drops to 0 -> drain resolves.
+    bg.release();
+    const fg = await fgPromise;
+    await drainPromise;
+    expect(drained).toBe(true);
+    fg.release();
+
+    // Also resolves if the sole queued foreground waiter aborts while background holds the slot.
+    const bg2 = await queue.acquirePermit({
+      taskType: 'prep',
+      providerId: 'prov-1',
+      providerLimit: 1,
+    });
+    const fgAbortCtrl = new AbortController();
+    const fg2 = queue.acquirePermit({
+      taskType: 'chat',
+      providerId: 'prov-1',
+      providerLimit: 1,
+      signal: fgAbortCtrl.signal,
+    });
+    let drainedOnFgAbort = false;
+    const drainOnFgAbort = queue.waitForForegroundDrain().then(() => {
+      drainedOnFgAbort = true;
+    });
+    fgAbortCtrl.abort(new Error('fg left'));
+    await expect(fg2).rejects.toThrow(/fg left/i);
+    await drainOnFgAbort;
+    expect(drainedOnFgAbort).toBe(true);
+    bg2.release();
+  });
 });
