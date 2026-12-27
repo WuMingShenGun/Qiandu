@@ -57,7 +57,7 @@ describe('VacationBufferBar', () => {
       configuredDailyNew: 10,
     });
     expect(html).toContain('归来缓冲期（至 2026-12-28）');
-    expect(html).toContain('暂停新知识点入队，优先清理积压复习');
+    expect(html).toContain('暂停新知识点入队，优先清理待安排复习');
     expect(html).toContain('立即恢复每日新知');
     expect(html).toContain('按书顺延到期');
     for (const term of forbiddenTerms) expect(html).not.toContain(term);

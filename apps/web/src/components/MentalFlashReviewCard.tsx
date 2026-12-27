@@ -80,13 +80,6 @@ export function MentalFlashReviewCard({
     return () => window.removeEventListener('keydown', handleKey);
   }, [mentalMode, stage, busy, onReveal]);
 
-  if (stage === 'recall' && !mentalMode) {
-    return (
-      <button type="button" onClick={() => selectMode(true)}>
-        切换到默想快刷
-      </button>
-    );
-  }
   if (stage === 'recall') {
     return (
       <section className="space-y-5 rounded-2xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-6">
@@ -136,12 +129,12 @@ export function MentalFlashReviewCard({
           <p>{point.statement}</p>
           {current.snapshot.answerPoints
             .filter((answer) => answer.objectId === point.objectId)
-            .map((answer) => (
-              <p key={answer.text}>{answer.text}</p>
+            .map((answer, index) => (
+              <p key={`${point.objectId}-answer-${index}`}>{answer.text}</p>
             ))}
           {point.anchors.map((anchor, index) => (
             <CitationBlock
-              key={point.objectId + '-' + index}
+              key={`${point.objectId}-${anchor.physicalPage}-${anchor.startOffset}-${anchor.endOffset}-${index}`}
               anchor={anchor}
               onJumpToAnchor={() => onJumpToAnchor(anchor)}
             />
@@ -161,7 +154,7 @@ export function MentalFlashReviewCard({
       {detailsOpen &&
         current.snapshot.evidenceAnchors.map((anchor, index) => (
           <CitationBlock
-            key={index}
+            key={`evidence-${anchor.physicalPage}-${anchor.startOffset}-${anchor.endOffset}-${index}`}
             anchor={anchor}
             onJumpToAnchor={() => onJumpToAnchor(anchor)}
           />

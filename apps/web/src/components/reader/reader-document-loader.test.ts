@@ -244,7 +244,11 @@ describe('reader-document-loader parallel open, cleanup, and HTTP error isolatio
         expect(authRequiredCalled).toBe(true);
       } else {
         expect(authRequiredCalled).toBe(false);
-        expect(errorMsg).toBe('请求失败，请稍后重试');
+        expect(errorMsg).toBe(
+          status === 500
+            ? '服务暂时不可用，请稍后重试'
+            : '请求失败，请稍后重试',
+        );
       }
     }
   });

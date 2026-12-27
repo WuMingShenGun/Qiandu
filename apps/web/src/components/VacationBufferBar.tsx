@@ -173,7 +173,7 @@ export function VacationBufferBar({
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-sm text-amber-950">
             <p>
               归来缓冲期（至 {freezeState.backlogSoftLandingUntilDay}
-              ）：暂停新知识点入队，优先清理积压复习
+              ）：暂停新知识点入队，优先清理待安排复习
             </p>
             <button
               type="button"

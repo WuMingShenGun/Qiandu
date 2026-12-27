@@ -539,7 +539,7 @@ for (const [width, height] of [
               expect(service.getNote(note.id)?.body).toBe('first submitted');
               expect(
                 await browser.evaluate(
-                  `document.querySelector('[role="alert"]')?.innerText.includes('500') && !document.body.innerText.includes('离线只读')`,
+                  `document.querySelector('[role="alert"]')?.innerText.includes('服务暂时不可用') && !document.body.innerText.includes('离线只读')`,
                 ),
               ).toBe(true);
             } else if (editing) {
@@ -735,14 +735,14 @@ for (const [width, height] of [
                 );
                 await browser.waitFor(
                   'reader patch error',
-                  `document.querySelector('[data-reader-toast]')?.innerText.includes('500')`,
+                  `document.querySelector('[data-reader-toast]')?.innerText.includes('服务暂时不可用')`,
                 );
                 await browser.evaluate(
                   `document.querySelector('[aria-label="关闭提示"]').click();window.rejectDelete=true;${highlightButton}.click()`,
                 );
                 await browser.waitFor(
                   'reader delete error',
-                  `document.querySelector('[data-reader-toast]')?.innerText.includes('500') && ${highlightButton}`,
+                  `document.querySelector('[data-reader-toast]')?.innerText.includes('服务暂时不可用') && ${highlightButton}`,
                 );
                 expect(await browser.evaluate(snapshotCount)).toBe(reads);
                 expect(await browser.evaluate(cachedBody)).toBe(
@@ -811,7 +811,7 @@ for (const [width, height] of [
                   await browser.evaluate(`${undo}.click()`);
                   await browser.waitFor(
                     'reader undo expired',
-                    `window.undoResponseStatus===409 && document.body.innerText.includes('5-second undo window has expired')`,
+                    `window.undoResponseStatus===409 && document.body.innerText.includes('5 秒撤销窗口已过期')`,
                   );
                 }
                 service.listNotes({ bookId: 'book_lifecycle' });
@@ -1491,7 +1491,7 @@ for (const [width, height] of [
                 );
                 await browser.waitFor(
                   'HTTP error exits local offline',
-                  `document.querySelector('[role="alert"]')?.innerText.includes('500') && !document.body.innerText.includes('离线只读')`,
+                  `document.querySelector('[role="alert"]')?.innerText.includes('服务暂时不可用') && !document.body.innerText.includes('离线只读')`,
                 );
               }
             }
@@ -1561,7 +1561,7 @@ for (const [width, height] of [
               );
               await browser.waitFor(
                 'same page HTTP recovery',
-                `document.querySelector('[role="alert"]')?.innerText.includes('500') && !document.body.innerText.includes('离线只读')`,
+                `document.querySelector('[role="alert"]')?.innerText.includes('服务暂时不可用') && !document.body.innerText.includes('离线只读')`,
               );
               await browser.evaluate('window.holdPatch=false;releasePatch()');
             }
@@ -1758,7 +1758,7 @@ for (const [width, height] of [
             );
             await browser.waitFor(
               'real 409 expiry message',
-              `window.undoResponseStatus===409 && document.querySelector('[role="alert"]')?.innerText.includes('5-second undo window has expired')`,
+              `window.undoResponseStatus===409 && document.querySelector('[role="alert"]')?.innerText.includes('5 秒撤销窗口已过期')`,
             );
             expect(
               service
@@ -1840,7 +1840,7 @@ for (const [width, height] of [
             );
             await browser.waitFor(
               'HTTP write failure is shown',
-              `document.querySelector('[role="alert"]')?.innerText.includes('500') && !document.body.innerText.includes('离线只读')`,
+              `document.querySelector('[role="alert"]')?.innerText.includes('服务暂时不可用') && !document.body.innerText.includes('离线只读')`,
             );
             expect(service.getNote(note.id)?.body).toBe(
               `newest route ${width}`,

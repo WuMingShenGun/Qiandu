@@ -12,6 +12,7 @@ import {
   AiUnavailableInlineCard,
   needsModelSetup,
 } from '../AiUnavailableInlineCard.tsx';
+import { TermHint } from '../shared/TermHint.tsx';
 import { PostReadingPanel } from './PostReadingPanel.tsx';
 import type { PostController } from './usePostReading.ts';
 import { CheckpointPanel } from './CheckpointPanel.tsx';
@@ -199,6 +200,16 @@ function Stages({
             读后
           </button>
         )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {items.length > 0 && (
+            <span className="inline-flex items-center gap-0.5 text-xs text-[var(--qiandu-muted)]">
+              论点 <TermHint term="argument" />
+            </span>
+          )}
+          <span className="inline-flex items-center gap-0.5 text-xs text-[var(--qiandu-muted)]">
+            回顾 <TermHint term="review" />
+          </span>
+        </div>
         {hasConsolidation && (
           <button
             type="button"

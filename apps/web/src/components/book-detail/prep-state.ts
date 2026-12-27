@@ -56,7 +56,7 @@ export function chapterBadge(
     case 'ready':
       return '已备课';
     case 'partial_available':
-      return `部分可用 (${state.usableClusters}/${state.totalClusters})`;
+      return `部分可用（${state.usableClusters}/${state.totalClusters} 个论点已就绪）`;
     case 'needs_ocr':
       return '需先 OCR';
     case 'failed':

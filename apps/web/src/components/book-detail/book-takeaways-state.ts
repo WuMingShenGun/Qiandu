@@ -83,19 +83,13 @@ export function useBookTakeaways(bookId: string, isOffline: boolean) {
           setFetched({ bookId, status: 'offline', data: null, error: null });
           return;
         }
-        const { userMessage } = formatApiErrorMessage(
+        const userMessage =
           failure instanceof ApiClientError
-            ? {
-                code: failure.code,
-                reason: failure.reason,
-                status: failure.status,
-                rawMessage: failure.message,
-              }
-            : {
+            ? failure.userMessage
+            : formatApiErrorMessage({
                 rawMessage: failure instanceof Error ? failure.message : null,
                 fallback: '无法加载收获清单，请稍后重试。',
-              },
-        );
+              }).userMessage;
         setFetched({ bookId, status: 'error', data: null, error: userMessage });
       });
     return () => controller.abort();

@@ -7,7 +7,26 @@ import {
   type ApplyGraphCorrectionRequest,
   type ResolveMergeCorrectionRequest,
 } from '@qiandu/shared';
+import { ApiClientError } from '../../lib/auth-client.ts';
 import { libraryClient } from '../../lib/library-client.ts';
+import { isGenuineNetworkError } from '../../lib/network-error.ts';
+
+export function resolveGraphCorrectionErrorMessage(
+  postError: unknown,
+  saved: boolean,
+  refreshFailed: boolean,
+): string {
+  if (refreshFailed) {
+    if (saved) return '修改已保存，图谱刷新失败。';
+    if (postError instanceof ApiClientError)
+      return `${postError.userMessage}；图谱刷新失败，请重试后核对结果。`;
+    return '图谱刷新失败，请重试后核对结果。';
+  }
+  if (postError instanceof ApiClientError) return postError.userMessage;
+  if (isGenuineNetworkError(postError))
+    return '未能确认操作结果，请核对已刷新的图谱。';
+  return '未能确认操作结果，请核对已刷新的图谱。';
+}
 
 const messages: Record<ApplyGraphCorrectionRequest['kind'], string> = {
   hide_node: '已隐藏节点，可在「已隐藏」中恢复。',
@@ -43,6 +62,7 @@ export function useGraphCorrections(initial: BookGraphResponse) {
     setNotice('');
     // A lost POST response may still mean the write committed. Re-read before allowing another edit.
     let saved = false;
+    let postError: unknown = null;
     if (change) {
       try {
         await libraryClient.requestJson(change.url, {
@@ -51,8 +71,9 @@ export function useGraphCorrections(initial: BookGraphResponse) {
           signal,
         });
         saved = true;
-      } catch {
+      } catch (failure) {
         if (signal.aborted) return;
+        postError = failure;
       }
     }
     try {
@@ -66,16 +87,13 @@ export function useGraphCorrections(initial: BookGraphResponse) {
       setRefreshFailed(false);
       if (change) {
         if (saved) setNotice(change.message);
-        else setError('未能确认操作结果，请核对已刷新的图谱。');
+        else
+          setError(resolveGraphCorrectionErrorMessage(postError, saved, false));
       }
     } catch {
       if (signal.aborted) return;
       setRefreshFailed(true);
-      setError(
-        saved
-          ? '修改已保存，图谱刷新失败。'
-          : '图谱刷新失败，请重试后核对结果。',
-      );
+      setError(resolveGraphCorrectionErrorMessage(postError, saved, true));
     } finally {
       active.current = null;
       if (!signal.aborted) setPending(false);

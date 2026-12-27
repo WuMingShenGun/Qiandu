@@ -5,6 +5,7 @@ import { buildBookHashUrl } from '../lib/hash-route.ts';
 import { hasAvailableStructure } from '../lib/p3-entry-gates.ts';
 import { libraryClient } from '../lib/library-client.ts';
 import { AiUnavailableInlineCard } from './AiUnavailableInlineCard.tsx';
+import { TermHint } from './shared/TermHint.tsx';
 import { GraphCanvas } from './graph/GraphCanvas.tsx';
 import { useGraphCorrections } from './graph/useGraphCorrections.ts';
 import { GraphMergeDialog, nodeTitle } from './graph/GraphMergeDialog.tsx';
@@ -254,7 +255,9 @@ export function GraphView({ graph: initial }: { graph: BookGraphResponse }) {
           <h1>知识图谱</h1>
           <p>
             {graph.mode === 'reflective' ? '阅读体悟' : '认知理解'} ·{' '}
-            {graph.clusters.length} 个论点 · {graph.objects.length} 个知识点
+            {graph.clusters.length} 个论点 · {graph.objects.length} 个知识点 ·
+            孤立知识点 <TermHint term="orphan" /> · 覆盖率{' '}
+            <TermHint term="coverage" />
           </p>
         </div>
       </header>
@@ -262,7 +265,8 @@ export function GraphView({ graph: initial }: { graph: BookGraphResponse }) {
         <div className="graph-legend" aria-label="回忆概率图例">
           <span>未评估</span>
           <span>
-            需复习 · 回忆概率 &lt; {percent.format(graph.redThreshold)}
+            需复习 · 回忆概率 <TermHint term="retrieval-probability" /> &lt;{' '}
+            {percent.format(graph.redThreshold)}
           </span>
           <span>
             接近阈值 {percent.format(graph.redThreshold)}–

@@ -11,7 +11,7 @@ interface Props {
   currentQuestionOpen: boolean;
   busy: boolean;
   tzOffset: number;
-  onRefresh: () => void;
+  onRefresh: () => void | Promise<void>;
   onError: (message: string) => void;
 }
 

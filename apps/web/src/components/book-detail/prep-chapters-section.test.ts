@@ -210,3 +210,65 @@ it('renders prepEnabled checkboxes with aria-labels and labels unchecked chapter
     disabledHtml.match(/<input[^>]*type="checkbox"[^>]*disabled=""/g) ?? [],
   ).toHaveLength(3);
 });
+
+it('shows friendly Chinese copy and collapsible technical details for unknown chapter prep errors', () => {
+  const prep: BookPrepResponse = {
+    bookId: 'book',
+    prepStatus: 'failed',
+    prepStrategy: 'progressive',
+    prepDenominatorLocked: false,
+    activeL2Denominator: 0,
+    sourceLanguage: 'en',
+    qaLanguage: 'zh',
+    latestPrepJob: null,
+    chapters: [
+      {
+        chapterId: 'first',
+        chapterIndex: 2,
+        title: '第一章',
+        sectionKind: 'content',
+        kindSource: 'ai',
+        kindConfidence: 0.9,
+        kindDisagreement: false,
+        prepEnabled: true,
+        prepStartPhysicalPage: 1,
+        prepEndPhysicalPage: 1,
+        preparedAt: null,
+        qaLanguageUsed: null,
+        orphanedObjectCount: 0,
+        staleClusterCount: 0,
+        evaluatedObjectCount: 0,
+        orphanedObjects: [],
+        prepMode: 'full',
+        chapterPrepState: {
+          status: 'failed',
+          totalClusters: 0,
+          usableClusters: 0,
+          errorCode: 'WEIRD_UPSTREAM_ERR',
+        },
+        unitCount: 0,
+        objectCount: 0,
+        clusterCount: 0,
+        questionCount: 0,
+      },
+    ],
+  };
+  const html = renderToStaticMarkup(
+    createElement(PrepChapterListSection, {
+      bookId: 'book',
+      chapters,
+      prep,
+      kindOverrides: new Map(),
+      blocked: null,
+      disabled: false,
+      pending: false,
+      onChapterSectionKindChange: () => undefined,
+      onRerun: () => undefined,
+      onJump: () => undefined,
+    }),
+  );
+  expect(html).toContain('备课失败，可重试');
+  expect(html).toContain('<summary');
+  expect(html).toContain('查看技术详情');
+  expect(html).toContain('<code class="text-[11px]">WEIRD_UPSTREAM_ERR</code>');
+});

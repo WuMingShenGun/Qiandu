@@ -4,6 +4,7 @@ import {
   type PrepRerunStrategy,
   type SectionKind,
 } from '@qiandu/shared';
+import { formatApiErrorMessage } from '../../lib/error-messages.ts';
 import { buildBookReadHashUrl } from '../../lib/hash-route.ts';
 import {
   SECTION_KIND_SOURCE_LABELS,
@@ -13,6 +14,7 @@ import {
   mergeChapterClassification,
 } from '../../lib/section-kind.ts';
 import { SectionKindSelect } from '../shared/SectionKindSelect.tsx';
+import { TermHint } from '../shared/TermHint.tsx';
 import { PrepRerunDialog } from './PrepRerunDialog.tsx';
 import { RedetectChaptersDialog } from './RedetectChaptersDialog.tsx';
 import {
@@ -84,8 +86,9 @@ export function PrepChapterListSection({
   return (
     <section className="space-y-3 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-4 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-serif text-sm font-bold text-[var(--qiandu-ink)]">
+        <h2 className="flex items-center gap-1 font-serif text-sm font-bold text-[var(--qiandu-ink)]">
           目录与章节
+          <TermHint term="chapter-group" />
         </h2>
         {onRedetectChapters && (
           <RedetectChaptersDialog
@@ -193,13 +196,28 @@ export function PrepChapterListSection({
                 </div>
                 {prepEnabled &&
                   info?.chapterPrepState.status === 'failed' &&
-                  info.chapterPrepState.errorCode && (
-                    <p className="text-[var(--qiandu-warn-text)]">
-                      {info.chapterPrepState.errorCode === 'TIMEOUT'
-                        ? '模型响应超时'
-                        : '备课失败（' + info.chapterPrepState.errorCode + '）'}
-                    </p>
-                  )}
+                  info.chapterPrepState.errorCode &&
+                  (() => {
+                    const formatted = formatApiErrorMessage({
+                      code: info.chapterPrepState.errorCode,
+                      fallback: '备课失败，可重试',
+                    });
+                    return (
+                      <div className="space-y-1 text-[var(--qiandu-warn-text)]">
+                        <p>{formatted.userMessage}</p>
+                        {formatted.rawDetail && (
+                          <details>
+                            <summary className="cursor-pointer text-[11px] text-[var(--qiandu-muted)]">
+                              查看技术详情
+                            </summary>
+                            <code className="text-[11px]">
+                              {formatted.rawDetail}
+                            </code>
+                          </details>
+                        )}
+                      </div>
+                    );
+                  })()}
                 {prepEnabled && info && info.staleClusterCount > 0 && (
                   <p>{info.staleClusterCount} 个论点引用已变更，暂停出题。</p>
                 )}

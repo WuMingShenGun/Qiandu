@@ -261,7 +261,7 @@ export function AccessPrivacySettingsPanel({
               aria-hidden="true"
             />
             <div>
-              <h3 className="text-sm font-medium">全局 AI 总开关与能力表</h3>
+              <h3 className="text-sm font-medium">全局 AI 总开关与可用功能</h3>
               <p className="text-xs text-[var(--qiandu-muted)]">
                 关闭后所有 AI 能力立即降级为 ai_off，阅读与本地笔记不受影响。
               </p>

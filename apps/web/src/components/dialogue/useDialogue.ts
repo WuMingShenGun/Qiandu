@@ -27,7 +27,7 @@ import type { Destination } from './DialogueDrawerProvider.tsx';
 
 const newId = () =>
   Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
-function describe(error: unknown) {
+export function describeDialogueError(error: unknown) {
   if (
     error instanceof ApiClientError &&
     error.reason &&
@@ -37,7 +37,7 @@ function describe(error: unknown) {
   if (
     error instanceof ApiClientError &&
     error.status === 400 &&
-    error.message.includes('Reasoning level')
+    error.rawMessage.includes('Reasoning level')
   )
     return '所选模型不支持该思考档，请更换后重试。';
   return error instanceof Error ? error.message : '请求失败，请重试。';
@@ -190,7 +190,7 @@ export function useDialogue(
     try {
       await work(controller.signal);
     } catch (failure) {
-      if (!controller.signal.aborted) setError(describe(failure));
+      if (!controller.signal.aborted) setError(describeDialogueError(failure));
     } finally {
       if (active.current === controller) {
         active.current = null;
@@ -459,6 +459,9 @@ export function useDialogue(
     const prefillDraft =
       next.kind === 'free_chat' ? (next.prefillDraft?.trim() ?? '') : '';
     if (prefillDraft) {
+      const hadActive = !!active.current;
+      abortActive();
+      if (hadActive) setBusy(null);
       if (kind !== 'free_chat') {
         const preservedDraft = draft;
         resetConversation(next);
@@ -561,7 +564,7 @@ export function useDialogue(
         if (controller.signal.aborted || seq !== listSeq.current) return;
         filterRef.current = previous;
         setThreadFilterValue(previous);
-        setError(describe(failure));
+        setError(describeDialogueError(failure));
       });
   }
   function refreshCapabilities() {

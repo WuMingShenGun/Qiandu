@@ -55,15 +55,27 @@ export function applyReviewRatingChoice(
   fallback: readonly ReviewRating[],
   rating: ReviewRating,
   finalRating: ReviewRating['finalRating'],
+  mentalFlash = false,
 ): ReviewRating[] {
+  const verdict: ReviewRating['verdict'] = mentalFlash
+    ? finalRating === 'again'
+      ? 'missed'
+      : finalRating === 'hard'
+        ? 'partial'
+        : 'hit'
+    : rating.verdict;
+  const ratingSource: ReviewRating['ratingSource'] = mentalFlash
+    ? 'user_self_rated'
+    : getReviewRatingSource(finalRating, rating.suggestedRating);
   return [
     ...(existing.length ? existing : fallback).filter(
       (item) => item.objectId !== rating.objectId,
     ),
     {
       ...rating,
+      verdict,
       finalRating,
-      ratingSource: getReviewRatingSource(finalRating, rating.suggestedRating),
+      ratingSource,
     },
   ];
 }

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { ReviewRating, ReviewSession } from '@qiandu/shared';
 import {
   reviewRatingLabels,
@@ -83,7 +84,9 @@ export function ReviewSessionFlow({
   return (
     <BookPageJumpProvider bookId={current.bookId}>
       <section className="space-y-5 rounded-2xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-6">
-        <p className="font-medium">{current.snapshot.stem}</p>
+        {!(session.stage === 'recall' && mentalMode) && (
+          <p className="font-medium">{current.snapshot.stem}</p>
+        )}
         {session.stage === 'recall' && (
           <>
             {mentalMode && (
@@ -343,4 +346,3 @@ export function ReviewSessionFlow({
     </BookPageJumpProvider>
   );
 }
-import { useState } from 'react';

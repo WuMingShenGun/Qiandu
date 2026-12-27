@@ -1346,4 +1346,43 @@ describe('D80 graph corrections server & tiered rerun replay', () => {
       ).status,
     ).toBe(400);
   });
+
+  it('rejects confirming a needs_confirm merge when a candidate node is already hidden', async () => {
+    seedObject('ko-p', 0, [makeAnchor(1, 0, 100)]);
+    seedObject('ko-s', 1, [makeAnchor(1, 100, 200)]);
+    const pendingId = 'gc-pending-hidden';
+    db.prepare(
+      `INSERT INTO graph_corrections(
+        id, book_id, target_layer, target_id, secondary_id, action_type,
+        anchor_fingerprint_json, statement_snapshot, payload_json,
+        review_status, created_at
+      ) VALUES (?, ?, 'l2', 'ko-p', 'ko-s', 'merge_node', '{}', 'snap', ?, 'needs_confirm', '2026-01-01T00:00:00.000Z')`,
+    ).run(
+      pendingId,
+      BOOK_ID,
+      JSON.stringify({
+        candidatePrimaryId: 'ko-p',
+        candidateSecondaryId: 'ko-s',
+        reason: 'low_overlap',
+      }),
+    );
+
+    await applyCorrection({
+      kind: 'hide_node',
+      targetLayer: 'l2',
+      targetId: 'ko-s',
+    });
+
+    const response = await fetch(
+      url + buildResolveGraphCorrectionRoute(BOOK_ID, pendingId),
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ decision: 'confirm' }),
+      },
+    );
+    expect(response.status).toBe(409);
+    const body = (await response.json()) as { error: { code: string } };
+    expect(body.error.code).toBe('SUBMISSION_CONFLICT');
+  });
 });
