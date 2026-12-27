@@ -82,6 +82,50 @@ describe('section classifier rules', () => {
     });
   });
 
+  it.each([
+    ['第三章 参考文献', 'back_matter'],
+    ['第 5 章 致谢', 'back_matter'],
+    ['附录 A 索引', 'back_matter'],
+    ['5. 注释', 'back_matter'],
+    ['Part IV References', 'back_matter'],
+    ['Appendix B: Chronology', 'back_matter'],
+    ['二、译者序', 'front_matter'],
+    ['Chapter 12 Notes', 'back_matter'],
+    ['推荐序言', 'front_matter'],
+    ['版权页', 'front_matter'],
+    ['书名页', 'front_matter'],
+    ['注释表', 'back_matter'],
+    ['Indexes', 'back_matter'],
+    ['Index of Names', 'back_matter'],
+    ['参考文献（第 1–3 章）', 'back_matter'],
+    ['References: Selected Works', 'back_matter'],
+    ['Notes 1', 'back_matter'],
+  ])('classifies prefixed or delimited aux title %s as %s', (title, kind) => {
+    expect(classifySectionKind({ title })).toMatchObject({ kind });
+    expect(classifySectionKind({ title }).confidence).toBeGreaterThan(0.5);
+  });
+
+  it.each([
+    '如何阅读参考文献',
+    '参考文献在正文中的引用方式',
+    '索引结构的设计',
+    '注释与参考文献的区别',
+    '致谢与反思',
+    '前言写作方法',
+    'Indexing Algorithms',
+    'References to the Author',
+    'Notes on Chapter 3',
+    'Appendix On References',
+    '一般参考文献',
+    'Chapter 3: The References',
+    'A Guide to References',
+  ])('keeps ambiguous or prose title %s as content', (title) => {
+    expect(classifySectionKind({ title })).toEqual({
+      kind: 'content',
+      confidence: 0.5,
+    });
+  });
+
   it('uses short-page publication features when the title is not decisive', () => {
     const copyrightText =
       'ISBN 978-7-5426-1234-5\n图书在版编目（CIP）数据\n开本：787×1092 1/16\n印次：2021年3月第3次印刷\n定价：68.00元\n© 2020 作者';

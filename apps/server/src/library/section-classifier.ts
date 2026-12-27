@@ -68,31 +68,76 @@ const TOC_TITLE_PATTERN =
   /^(?:目\s*录(?:\s|$|[:：、.·\-—(（])|contents(?:\s|$|[:：.·\-—(（])|table\s+of\s+contents\b)/i;
 
 const FRONT_MATTER_TITLE_PATTERNS: readonly RegExp[] = [
-  /^(?:推荐序|推荐序言|推荐语|推荐前言|名人推荐)/,
-  /^(?:译者(?:序|序言|前言|说明|的话)|译序|翻译说明)/,
-  /^(?:出版说明|出版者说明|出版前言|编者说明|编辑说明|编辑部说明|再版说明)/,
-  /^(?:内容简介|内容提要|内容概述|作品简介|图书简介|作者简介|关于本书|本书简介)/,
-  /^(?:版权|版权页|版权信息|版权声明|著作权页?)/,
-  /^(?:封面|封皮|封底|书名|书名页|题名页|扉页|内封|前封面|后封面)/,
-  /^(?:translator(?:'s|’s)?\s+(?:preface|note|introduction|foreword)|note\s+on\s+the\s+translation|translation\s+(?:preface|note))\b/i,
-  /^(?:publisher(?:'s|’s)?\s+(?:note|preface|foreword|acknowledg(?:e)?ments?)|note\s+from\s+the\s+publisher|editor(?:'s|’s)?\s+note|editorial\s+note)\b/i,
-  /^(?:about\s+(?:the\s+|this\s+)?book|book\s+description|about\s+the\s+author|blurb)\b/i,
-  /^(?:copyright|imprint|colophon|legal\s+notice)\b/i,
-  /^(?:cover|front\s+cover|back\s+cover|title\s+page|half[\s-]?title(?:\s+page)?|front\s+matter)\b/i,
+  /(?:推荐序言|推荐序|推荐语|推荐前言|名人推荐)/,
+  /(?:译者(?:序言|序|前言|说明|的话)|译序|翻译说明)/,
+  /(?:出版说明|出版者说明|出版前言|编者说明|编辑说明|编辑部说明|再版说明)/,
+  /(?:内容简介|内容提要|内容概述|作品简介|图书简介|作者简介|关于本书|本书简介)/,
+  /(?:版权页|版权信息|版权声明|著作权页?|版权)/,
+  /(?:封面|封皮|封底|书名页|书名|题名页|扉页|内封|前封面|后封面)/,
+  /(?:translator(?:'s|’s)?\s+(?:preface|note|introduction|foreword)|note\s+on\s+the\s+translation|translation\s+(?:preface|note))/i,
+  /(?:publisher(?:'s|’s)?\s+(?:note|preface|foreword|acknowledg(?:e)?ments?)|note\s+from\s+the\s+publisher|editor(?:'s|’s)?\s+note|editorial\s+note)/i,
+  /(?:about\s+(?:the\s+|this\s+)?book|book\s+description|about\s+the\s+author|blurb)/i,
+  /(?:copyright|imprint|colophon|legal\s+notice)/i,
+  /(?:cover|front\s+cover|back\s+cover|title\s+page|half[\s-]?title(?:\s+page)?|front\s+matter)/i,
 ];
 
 const BACK_MATTER_TITLE_PATTERNS: readonly RegExp[] = [
-  /^(?:致谢|鸣谢|谢辞|谢词)/,
-  /^(?:acknowledg(?:e)?ments?|thanks|credits)\b/i,
-  /^(?:年表|大事年表|编年史表|生平年表|纪年表|年谱)/,
-  /^(?:chronology|timeline|chronological\s+table)\b/i,
-  /^(?:参考文献|参考数据|参考书目|引用文献|引用书目|书目|文献目录|主要参考文献)/,
-  /^(?:references|bibliography|works\s+cited|selected\s+bibliography|further\s+reading|sources)\b/i,
-  /^(?:尾注|注释|注释表|注解|注文|脚注|章末注释|附注)/,
-  /^(?:notes|endnotes|footnotes|annotations)\b/i,
-  /^(?:索引|主题索引|人名索引|地名索引|书后索引)/,
-  /^(?:index|indexes|indices|index\s+of\s+names)\b/i,
+  /(?:致谢|鸣谢|谢辞|谢词)/,
+  /(?:acknowledg(?:e)?ments?|thanks|credits)/i,
+  /(?:年表|大事年表|编年史表|生平年表|纪年表|年谱)/,
+  /(?:chronology|timeline|chronological\s+table)/i,
+  /(?:参考文献|参考数据|参考书目|引用文献|引用书目|书目|文献目录|主要参考文献)/,
+  /(?:references|bibliography|works\s+cited|selected\s+bibliography|further\s+reading|sources)/i,
+  /(?:尾注|注释表|注释|注解|注文|脚注|章末注释|附注)/,
+  /(?:notes|endnotes|footnotes|annotations)/i,
+  /(?:索引|主题索引|人名索引|地名索引|书后索引)/,
+  /(?:index\s+of\s+names|indexes|indices|index)/i,
 ];
+
+const AUX_PREFIX_TOKEN_PATTERN =
+  /^(?:[\s:：、.·—–\-/()（）【】[\]「」]+|第\s*(?:\d+|[一二三四五六七八九十百千零〇两]+|[ivxlcdm]+)\s*(?:章|节|部分|篇|卷)|附录(?:\s*(?:\d+|[一二三四五六七八九十百千零〇两]+|[ivxlcdm]+|[a-z](?![a-z])))?|(?:part|chapter|section)\s+(?:\d+|[ivxlcdm]+|[a-z])(?![a-z])(?=[\s:：、.·—–\-/()（）【】[\]「」])|appendix(?:\s+(?:\d+|[ivxlcdm]+|[a-z])(?![a-z]))?(?=[\s:：、.·—–\-/()（）【】[\]「」])|(?:\d+(?:\.\d+)*|[一二三四五六七八九十百千零〇两]+)(?=[\s:：、.·—–\-/()（）【】[\]「」])|(?:[ivxlcdm]+|[a-z])(?=\s*[:：、.·—–\-/]))/i;
+
+const AUX_TITLE_SUFFIX_PATTERN =
+  /^(?:$|\s*[：:、.·—–\-（(【[「]|\s+(?:\d+|[ivxlcdm]+|[一二三四五六七八九十百千零〇两]+)$)/i;
+
+function isValidAuxTitlePrefix(prefix: string): boolean {
+  if (!prefix) return true;
+  let offset = 0;
+  while (offset < prefix.length) {
+    const match = AUX_PREFIX_TOKEN_PATTERN.exec(prefix.slice(offset));
+    if (!match || match[0].length === 0) return false;
+    offset += match[0].length;
+  }
+  return true;
+}
+
+function matchesAuxTitleKeyword(
+  title: string,
+  keywordPattern: RegExp,
+): boolean {
+  const flags = keywordPattern.flags.includes('i') ? 'gi' : 'g';
+  const globalPattern = new RegExp(keywordPattern.source, flags);
+  for (const match of title.matchAll(globalPattern)) {
+    const index = match.index;
+    const matched = match[0];
+    if (
+      index > 0 &&
+      /[a-z0-9]/i.test(matched[0] ?? '') &&
+      /[a-z0-9]/i.test(title[index - 1] ?? '')
+    ) {
+      continue;
+    }
+    const prefix = title.slice(0, index);
+    const suffix = title.slice(index + matched.length);
+    if (
+      isValidAuxTitlePrefix(prefix) &&
+      AUX_TITLE_SUFFIX_PATTERN.test(suffix)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 const CONTENT_TITLE_PATTERNS: readonly RegExp[] = [
   /^(?:前言|序|序言|序章|自序|原序|代序|新序|再版序|中文版序|作者序|引言|引子|导言|导论|绪论|开篇|后记|跋|结语|尾声|结论)(?=\s|$|[:：、.·\-—(（])/,
@@ -201,9 +246,17 @@ export function classifySectionKind(input: {
   const title = normalizeTitle(input.title);
   if (TOC_TITLE_PATTERN.test(title))
     return { kind: 'toc', confidence: TITLE_RULE_CONFIDENCE };
-  if (FRONT_MATTER_TITLE_PATTERNS.some((pattern) => pattern.test(title)))
+  if (
+    FRONT_MATTER_TITLE_PATTERNS.some((pattern) =>
+      matchesAuxTitleKeyword(title, pattern),
+    )
+  )
     return { kind: 'front_matter', confidence: TITLE_RULE_CONFIDENCE };
-  if (BACK_MATTER_TITLE_PATTERNS.some((pattern) => pattern.test(title)))
+  if (
+    BACK_MATTER_TITLE_PATTERNS.some((pattern) =>
+      matchesAuxTitleKeyword(title, pattern),
+    )
+  )
     return { kind: 'back_matter', confidence: TITLE_RULE_CONFIDENCE };
   if (CONTENT_TITLE_PATTERNS.some((pattern) => pattern.test(title)))
     return { kind: 'content', confidence: CONTENT_TITLE_CONFIDENCE };
