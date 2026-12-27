@@ -753,6 +753,56 @@ export function createLibraryRouter(deps: LibraryRouterDeps) {
         }
         return true;
       }
+
+      if (routeShape === '/v1/books/:bookId/chapters/reclassify') {
+        if (method !== 'POST') {
+          sendMethodNotAllowed(res, method, pathname, headOnly);
+          return true;
+        }
+        const parseQueue = deps.getParseJobQueue();
+        if (parseQueue === null) {
+          respond.sendError(
+            res,
+            503,
+            {
+              error: {
+                code: 'INTERNAL_ERROR',
+                category: 'network',
+                message: 'Parse job queue is not initialized.',
+                retryable: true,
+              },
+            },
+            { headOnly },
+          );
+          return true;
+        }
+        const hasBody =
+          Number(req.headers['content-length']) > 0 ||
+          Boolean(req.headers['transfer-encoding']);
+        if (hasBody && Object.keys(await readJsonBody(req)).length > 0) {
+          throw new LibraryServiceError({
+            statusCode: 400,
+            code: 'VALIDATION_ERROR',
+            message: 'Reclassify chapters accepts no request fields.',
+          });
+        }
+        const controller = new AbortController();
+        const onClose = () => {
+          if (!res.writableEnded) {
+            controller.abort();
+          }
+        };
+        res.once('close', onClose);
+        try {
+          const result = await parseQueue.reclassifyBookChapters(bookId, {
+            signal: controller.signal,
+          });
+          respond.sendJson(res, 200, result);
+        } finally {
+          res.off('close', onClose);
+        }
+        return true;
+      }
     }
 
     if (isJobsRoute) {

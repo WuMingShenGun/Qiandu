@@ -10,6 +10,7 @@ import {
 } from '@qiandu/shared';
 import { prepAnswer } from '../../test/prep-model.ts';
 import { openDatabase } from '../db/database.ts';
+import { createTwoLevelConcurrencyQueue } from '../models/concurrency-queue.ts';
 import { ModelServiceError } from '../models/errors.ts';
 import type { ModelGatewayService } from '../models/gateway-service.ts';
 import { initializeDataDir } from '../storage/data-dir.ts';
@@ -43,7 +44,7 @@ function setupPipeline() {
     INSERT INTO chapter_prep_states (chapter_id, book_id, status, updated_at)
     VALUES ('chapter-1', 'book-1', 'queued', '2026-01-01T00:00:00.000Z');
   `);
-  async function run(gateway: ModelGatewayService) {
+  async function run(gateway: ModelGatewayService, signal?: AbortSignal) {
     await runPipeline({
       db,
       clock,
@@ -72,7 +73,7 @@ function setupPipeline() {
       prepMode: 'full',
       incremental: true,
       queue: createExtractionQueue(db),
-      signal: new AbortController().signal,
+      signal: signal ?? new AbortController().signal,
       progress: () => {},
       mutate: (update) => update(),
     });
@@ -130,6 +131,15 @@ function makeGateway(
         idempotentReplay: false,
       };
     },
+    getConcurrencySnapshot: () => ({
+      activeByTaskType: {},
+      activeByProvider: {},
+      backgroundActiveByProvider: {},
+      reservedForegroundByProvider: {},
+      queued: 0,
+      queuedForeground: 0,
+    }),
+    waitForForegroundDrain: async () => undefined,
   } as unknown as ModelGatewayService;
 }
 
@@ -200,4 +210,167 @@ it('stops after one IDLE_TIMEOUT retry', async () => {
       )
       .get('chapter-1'),
   ).toEqual({ status: 'failed', error_code: 'TIMEOUT' });
+});
+
+it('yields between atomic prep steps so a queued foreground chat request preempts at maxConcurrency=1', async () => {
+  const { run } = setupPipeline();
+  const queue = createTwoLevelConcurrencyQueue({ defaultTaskTypeLimit: 6 });
+  const events: string[] = [];
+  const subTasks: string[] = [];
+  const drainWaitCalls: number[] = [];
+  const fgPromises: Promise<void>[] = [];
+  let releaseFg1!: () => void;
+  let releaseFg2!: () => void;
+  const fg1Gate = new Promise<void>((resolve) => {
+    releaseFg1 = resolve;
+  });
+  const fg2Gate = new Promise<void>((resolve) => {
+    releaseFg2 = resolve;
+  });
+
+  const gateway = {
+    getConcurrencySnapshot: () => queue.getSnapshot(),
+    waitForForegroundDrain: (signal?: AbortSignal) => {
+      drainWaitCalls.push(queue.getSnapshot().queuedForeground);
+      return queue.waitForForegroundDrain(signal);
+    },
+    invoke: async (
+      request: {
+        readonly requestId: string;
+        readonly messages: readonly { readonly content: unknown }[];
+      },
+      options?: { readonly signal?: AbortSignal; readonly subTask?: string },
+    ) => {
+      const prompt = String(request.messages[0]?.content ?? '');
+      const task = prompt.match(/Task (prep-[a-z-]+)/)?.[1] ?? 'unknown';
+      const subTask = options?.subTask ?? task;
+      subTasks.push(subTask);
+      const permit = await queue.acquirePermit({
+        taskType: 'prep',
+        providerId: 'prov-1',
+        providerLimit: 1,
+        signal: options?.signal,
+      });
+      try {
+        events.push(`prep-start:${task}`);
+        if (fgPromises.length === 0) {
+          // Queue two foreground chat requests while step 1 holds the single slot so step 1->2
+          // exercises both immediate preemption (fg1) and explicit waitForForegroundDrain (fg2).
+          fgPromises.push(
+            queue
+              .acquirePermit({
+                taskType: 'chat',
+                providerId: 'prov-1',
+                providerLimit: 1,
+              })
+              .then(async (fgPermit) => {
+                events.push('chat-fg1-start');
+                await fg1Gate;
+                events.push('chat-fg1-end');
+                fgPermit.release();
+              }),
+            queue
+              .acquirePermit({
+                taskType: 'chat',
+                providerId: 'prov-1',
+                providerLimit: 1,
+              })
+              .then(async (fgPermit) => {
+                events.push('chat-fg2-start');
+                await fg2Gate;
+                events.push('chat-fg2-end');
+                fgPermit.release();
+              }),
+          );
+          expect(queue.getSnapshot().queuedForeground).toBe(2);
+          setImmediate(() => {
+            releaseFg1();
+            setImmediate(() => releaseFg2());
+          });
+        }
+        return {
+          requestId: request.requestId,
+          text: JSON.stringify(prepAnswer(prompt)),
+          thought: '',
+          usage: {
+            inputTokens: 1,
+            outputTokens: 1,
+            cacheHitTokens: 0,
+            cacheWriteTokens: 0,
+            usageEstimated: true,
+          },
+          latencyMs: 1,
+          idempotentReplay: false,
+        };
+      } finally {
+        events.push(`prep-end:${task}`);
+        permit.release();
+      }
+    },
+  } as unknown as ModelGatewayService;
+
+  await run(gateway);
+  expect(fgPromises).toHaveLength(2);
+  await Promise.all(fgPromises);
+
+  const firstStepEnd = events.indexOf('prep-end:prep-extract-chapter');
+  const fg1Start = events.indexOf('chat-fg1-start');
+  const fg1End = events.indexOf('chat-fg1-end');
+  const fg2Start = events.indexOf('chat-fg2-start');
+  const fg2End = events.indexOf('chat-fg2-end');
+  const secondStepStart = events.indexOf('prep-start:prep-structure');
+
+  expect(drainWaitCalls.length).toBeGreaterThanOrEqual(1);
+  expect(firstStepEnd).toBeGreaterThanOrEqual(0);
+  expect(fg1Start).toBeGreaterThan(firstStepEnd);
+  expect(fg1End).toBeGreaterThan(fg1Start);
+  expect(fg2Start).toBeGreaterThan(fg1End);
+  expect(fg2End).toBeGreaterThan(fg2Start);
+  expect(secondStepStart).toBeGreaterThan(fg2End);
+  expect(subTasks.length).toBeGreaterThanOrEqual(2);
+  expect(subTasks[0]).toContain('prep-extract-chapter');
+  expect(subTasks).toContain('prep-structure');
+  expect(queue.getSnapshot().activeByProvider).toEqual({});
+  expect(queue.getSnapshot().queued).toBe(0);
+});
+
+it('rejects immediately when aborted while yielding for foreground traffic', async () => {
+  const { db, run } = setupPipeline();
+  const queue = createTwoLevelConcurrencyQueue({ defaultTaskTypeLimit: 6 });
+  const abortCtrl = new AbortController();
+  const bgHolder = await queue.acquirePermit({
+    taskType: 'prep',
+    providerId: 'prov-1',
+    providerLimit: 1,
+  });
+  const fgWaiter = queue.acquirePermit({
+    taskType: 'chat',
+    providerId: 'prov-1',
+    providerLimit: 1,
+  });
+
+  let invokeCalled = false;
+  const gateway = {
+    getConcurrencySnapshot: () => queue.getSnapshot(),
+    waitForForegroundDrain: (signal?: AbortSignal) => {
+      setImmediate(() => abortCtrl.abort(new Error('job canceled')));
+      return queue.waitForForegroundDrain(signal);
+    },
+    invoke: async () => {
+      invokeCalled = true;
+      throw new Error('should not invoke while aborted');
+    },
+  } as unknown as ModelGatewayService;
+
+  await expect(run(gateway, abortCtrl.signal)).rejects.toThrow('job canceled');
+  expect(invokeCalled).toBe(false);
+  expect(
+    db
+      .prepare('SELECT status FROM chapter_prep_states WHERE chapter_id=?')
+      .get('chapter-1'),
+  ).toEqual({ status: 'extracting' });
+
+  bgHolder.release();
+  const fg = await fgWaiter;
+  fg.release();
 });

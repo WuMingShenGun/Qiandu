@@ -117,6 +117,10 @@ import {
   type SecretRedactor,
 } from '../secrets/redaction.ts';
 import { initializeDataDir, type DataDirLayout } from '../storage/data-dir.ts';
+import {
+  createHostUpdateStore,
+  type HostUpdateStore,
+} from '../system/host-update-store.ts';
 import { createAcpRouter } from './acp-router.ts';
 import { createApiRouter } from './api-router.ts';
 import { isLoopbackHost } from './host-safety.ts';
@@ -146,6 +150,11 @@ export type QianduServerOptions = Pick<
   readonly httpCloseGraceMs?: number;
   readonly clock?: Clock;
   readonly migrations?: readonly DatabaseMigration[];
+  readonly migrationHooks?: {
+    beforeMigrations?(info: { fromVersion: number; toVersion: number }): void;
+    afterMigrations?(info: { fromVersion: number; toVersion: number }): void;
+  };
+  readonly hostUpdateStore?: HostUpdateStore;
   readonly masterKey?: string;
   readonly ownerUsername?: string;
   readonly ownerPassword?: string;
@@ -216,6 +225,7 @@ export interface QianduServer {
   getWebSearchService(): WebSearchService | null;
   getAcpProcessManager(): AcpProcessManager | null;
   getCapabilityCatalogService(): CapabilityCatalogService | null;
+  getHostUpdateStore(): HostUpdateStore;
   sweepIdleAcpProcesses(): Promise<string[]>;
   purgeExpiredBooks(): PurgeExpiredBooksResponse;
 }
@@ -447,6 +457,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     options.httpCloseGraceMs ?? DEFAULT_HTTP_CLOSE_GRACE_MS,
   );
   const webDistRoot = resolve(options.webDistDir);
+  const hostUpdateStore = options.hostUpdateStore ?? createHostUpdateStore();
   const rawLogger = options.logger ?? DEFAULT_LOGGER;
   const redactor = createSecretRedactor(options.extraRedactedSecrets);
 
@@ -751,6 +762,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     getSseHub: () => sseHub,
     getOcrConfigService: () => ocrConfigService,
     getNoteService: () => noteService,
+    getHostUpdateStore: () => hostUpdateStore,
     maxUploadBytes: options.maxUploadBytes,
     handleModelsRoute,
     handleAcpRoute,
@@ -903,6 +915,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         dataDir,
         clock,
         migrations: options.migrations,
+        hooks: options.migrationHooks,
       });
 
       authService = createAuthService({
@@ -1358,6 +1371,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     getNoteService: () => noteService,
     getAcpProcessManager: () => acpProcessManager,
     getCapabilityCatalogService: () => capabilityCatalogService,
+    getHostUpdateStore: () => hostUpdateStore,
     sweepIdleAcpProcesses: async () => {
       if (acpProcessManager === null) {
         return [];

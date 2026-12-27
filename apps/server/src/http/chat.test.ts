@@ -3204,6 +3204,75 @@ describe('reflective HTTP boundary regressions', () => {
     ).toBe(404);
   });
 
+  it('releases the gateway provider slot to zero after an SSE client disconnects mid-stream', async () => {
+    const hold = holdRequest<ServerResponse, string>();
+    let upstreamClosed = false;
+    const { server, url, thread } = await loopback((response) => {
+      const controller = new AbortController();
+      response.on('close', () => {
+        if (!response.writableEnded) {
+          upstreamClosed = true;
+          controller.abort();
+        }
+      });
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.write(textFrame);
+      void hold.handle(response, controller.signal).then(
+        (tail) => {
+          if (!response.destroyed) response.end(tail);
+        },
+        () => undefined,
+      );
+    });
+
+    const clientController = new AbortController();
+    const responsePromise = fetch(
+      `${url}/v1/chat/threads/${thread.id}/messages`,
+      {
+        method: 'POST',
+        headers,
+        signal: clientController.signal,
+        body: JSON.stringify({
+          requestId: 'client-disconnect-slot-release',
+          content: '慢流断连测试',
+          model: 'local-model',
+        }),
+      },
+    );
+
+    await hold.started;
+    const response = await responsePromise;
+    expect(response.headers.get('content-type')).toContain('text/event-stream');
+    const reader = response.body!.getReader();
+    const firstChunk = await reader.read();
+    expect(firstChunk.done).toBe(false);
+
+    const gateway = server.getGatewayService()!;
+    expect(
+      Object.values(gateway.getConcurrencySnapshot().activeByProvider).reduce(
+        (sum, count) => sum + count,
+        0,
+      ),
+    ).toBe(1);
+
+    clientController.abort();
+    await reader.cancel().catch(() => undefined);
+    await hold.canceled;
+    expect(upstreamClosed).toBe(true);
+
+    // Wait briefly for server res.once('close') -> gateway finally -> permit.release().
+    const deadline = Date.now() + 1000;
+    while (
+      Object.keys(gateway.getConcurrencySnapshot().activeByProvider).length >
+        0 &&
+      Date.now() < deadline
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(gateway.getConcurrencySnapshot().activeByProvider).toEqual({});
+    expect(gateway.getConcurrencySnapshot().queued).toBe(0);
+  });
+
   it('generates 1-2 web search queries via fast tier, deduplicates parallel results, emits SSE web_search, persists metadata and keeps book/note retrieval on original question', async () => {
     const context = await fixture(0);
     const { request, db, reopen } = context;

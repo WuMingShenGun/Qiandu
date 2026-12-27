@@ -31,6 +31,7 @@ import type {
 import {
   createTwoLevelConcurrencyQueue,
   type ConcurrencyQueueSnapshot,
+  type SemaphorePermit,
 } from './concurrency-queue.ts';
 import { ChatOnlyViolationError, ModelServiceError } from './errors.ts';
 import { executeHttpProtocolCall, UpstreamHttpError } from './http-adapters.ts';
@@ -824,9 +825,9 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
       maxOutput: candidate.model.maxOutput,
       requestedMaxOutputTokens: request.maxOutputTokens,
     });
-    let releaseSlots: () => void;
+    let permit: SemaphorePermit;
     try {
-      releaseSlots = await queue.acquire({
+      permit = await queue.acquirePermit({
         taskType: request.taskType,
         providerId,
         providerLimit: candidate.provider.summary.maxConcurrency,
@@ -881,6 +882,14 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
 
         try {
           const handleStreamEvent = (event: GatewayStreamEvent): void => {
+            if (
+              event.type === 'text_delta' ||
+              event.type === 'thought_delta' ||
+              event.type === 'done' ||
+              event.type === 'error'
+            ) {
+              permit.touch();
+            }
             if (event.type === 'text_delta') {
               streamedText += event.text;
               scope.resetIdleTimer();
@@ -1086,7 +1095,7 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
       throw error;
     } finally {
       scope.cleanup();
-      releaseSlots();
+      permit.release();
     }
   }
 
@@ -1468,6 +1477,17 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
     return queue.getSnapshot();
   }
 
+  function getConcurrencySnapshot(): ConcurrencyQueueSnapshot {
+    return queue.getSnapshot();
+  }
+
+  function waitForForegroundDrain(
+    signal?: AbortSignal,
+    timeoutMs?: number,
+  ): Promise<void> {
+    return queue.waitForForegroundDrain(signal, timeoutMs);
+  }
+
   return {
     resolver,
     validateModelSelection,
@@ -1476,6 +1496,8 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
     invoke,
     listUsageLogs,
     getQueueSnapshot,
+    getConcurrencySnapshot,
+    waitForForegroundDrain,
   };
 }
 

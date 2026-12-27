@@ -173,6 +173,15 @@ function readPrepCallSettings(db: DatabaseSync): {
   };
 }
 
+async function yieldForForeground(
+  gateway: ModelGatewayService,
+  signal: AbortSignal,
+): Promise<void> {
+  if (gateway.getConcurrencySnapshot().queuedForeground > 0) {
+    await gateway.waitForForegroundDrain(signal);
+  }
+}
+
 async function invokePrepModel(
   gateway: ModelGatewayService,
   request: Parameters<ModelGatewayService['invoke']>[0],
@@ -185,8 +194,12 @@ async function invokePrepModel(
 ) {
   for (let attempt = 0; ; attempt += 1) {
     options.signal.throwIfAborted();
+    await yieldForForeground(gateway, options.signal);
+    options.signal.throwIfAborted();
     try {
-      return await gateway.invoke(request, options);
+      const response = await gateway.invoke(request, options);
+      await yieldForForeground(gateway, options.signal);
+      return response;
     } catch (error) {
       if (
         attempt === 0 &&

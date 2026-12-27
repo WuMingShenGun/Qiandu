@@ -1,5 +1,6 @@
 export * from './review-contracts.ts';
 export * from './graph-contracts.ts';
+export * from './host-update-contracts.ts';
 export * from './cognitive-contracts.ts';
 export * from './cognitive-checkpoint-contracts.ts';
 export * from './cognitive-post-contracts.ts';
@@ -59,6 +60,7 @@ export {
   SECTION_KIND_SOURCES,
   SOFT_DELETE_RETENTION_MS,
   TEXT_LAYER_TYPES,
+  buildBookChaptersReclassifyRoute,
   buildBookChaptersRedetectRoute,
   buildBookChaptersRoute,
   buildBookPagesRoute,
@@ -92,6 +94,7 @@ export {
   type ClearTrashResponse,
   type PurgeExpiredBooksResponse,
   type ReadingMode,
+  type ReclassifyChaptersResponse,
   type RedetectChaptersRequest,
   type RedetectChaptersResponse,
   type ReflectiveSubGenre,

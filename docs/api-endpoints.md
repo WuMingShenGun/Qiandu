@@ -72,6 +72,19 @@ PATCH /v1/settings/privacy
   Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED
 ~~~
 
+## [host-update-router.ts](../apps/server/src/http/host-update-router.ts)
+
+~~~text
+GET /v1/system/host-update
+  Request  none
+  Success  200 HostUpdateResponse
+  Errors   401 UNAUTHORIZED
+POST /v1/system/host-update/action
+  Request  HostUpdateActionRequest
+  Success  200/202 HostUpdateActionResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED
+~~~
+
 ## [embedding-router.ts](../apps/server/src/http/embedding-router.ts)
 
 ~~~text
@@ -390,6 +403,10 @@ GET /v1/books/:bookId/chapters
 POST /v1/books/:bookId/chapters/redetect
   Request  RedetectChaptersRequest
   Success  200 RedetectChaptersResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT
+POST /v1/books/:bookId/chapters/reclassify
+  Request  optional-empty
+  Success  200 ReclassifyChaptersResponse
   Errors   400 VALIDATION_ERROR, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT
 GET /v1/jobs/:jobId
   Request  none

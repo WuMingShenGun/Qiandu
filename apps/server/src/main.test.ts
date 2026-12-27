@@ -1,4 +1,4 @@
-import { fork, type ChildProcess } from 'node:child_process';
+import { fork, spawn, type ChildProcess } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import {
   Agent as HttpAgent,
@@ -8,9 +8,15 @@ import {
 import { connect, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { API_ROUTES, type HealthResponse } from '@qiandu/shared';
+import {
+  API_ROUTES,
+  type HealthResponse,
+  type HostUpdateActionResponse,
+  type HostUpdateResponse,
+} from '@qiandu/shared';
 import { LATEST_SCHEMA_VERSION } from './db/migrations.ts';
 
 const tempDirs: string[] = [];
@@ -374,4 +380,254 @@ describe('server entrypoint IPC runtime coordination', () => {
       await catalogStub.close();
     }
   }, 15000);
+
+  it('syncs qiandu:host-update state from parent, emits qiandu:host-update-action back, and drops invalid IPC messages', async () => {
+    const appRoot = makeTempDir('qiandu-main-host-update-');
+    cpSync(
+      resolve(import.meta.dirname, '../prompts'),
+      join(appRoot, 'prompts'),
+      { recursive: true },
+    );
+    const webRoot = join(appRoot, 'apps', 'web', 'dist');
+    mkdirSync(webRoot, { recursive: true });
+    writeFileSync(
+      join(webRoot, 'index.html'),
+      '<!doctype html><html><body>Qiandu Host Update IPC</body></html>',
+    );
+
+    const catalogStub = await startCatalogStub();
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (key.startsWith('QIANDU_')) delete env[key];
+    }
+    Object.assign(env, {
+      QIANDU_APP_ROOT: appRoot,
+      QIANDU_PORT: '0',
+      QIANDU_AUTH_MODE: 'none',
+      QIANDU_LOG_LEVEL: 'info',
+      QIANDU_PI_CATALOG_REGISTRY_URL: catalogStub.url,
+    });
+
+    const child = fork(resolve(import.meta.dirname, 'main.ts'), [], {
+      env,
+      execArgv: [],
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    });
+    let stdout = '';
+    let stderr = '';
+    const lifecycleEvents: Array<Record<string, unknown>> = [];
+    const actionEvents: Array<Record<string, unknown>> = [];
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr?.on('data', (chunk: string) => {
+      stderr += chunk;
+    });
+    child.on('message', (message: unknown) => {
+      if (typeof message === 'object' && message !== null) {
+        const rec = message as Record<string, unknown>;
+        if (rec.channel === 'qiandu:lifecycle') {
+          lifecycleEvents.push(rec);
+        } else if (rec.channel === 'qiandu:host-update-action') {
+          actionEvents.push(rec);
+        }
+      }
+    });
+    const output = () => `--- stdout ---\n${stdout}\n--- stderr ---\n${stderr}`;
+
+    try {
+      const ready = await waitForIpcType(child, 'qiandu:ready', output, 15000);
+      const url = String(ready.url);
+
+      // Fresh database ran migrations and emitted migrating -> migration_done heartbeats.
+      expect(lifecycleEvents.map((e) => e.status)).toEqual([
+        'migrating',
+        'migration_done',
+      ]);
+      expect(lifecycleEvents[0]?.fromVersion).toBe(0);
+      expect(lifecycleEvents[0]?.toVersion).toBe(LATEST_SCHEMA_VERSION);
+      expect(lifecycleEvents[1]?.fromVersion).toBe(0);
+      expect(lifecycleEvents[1]?.toVersion).toBe(LATEST_SCHEMA_VERSION);
+
+      // Push valid state over IPC.
+      child.send({
+        channel: 'qiandu:host-update',
+        state: {
+          phase: 'downloading',
+          version: '0.3.0',
+          downloadedBytes: 500,
+          totalBytes: 1000,
+          percent: 50,
+          message: '正在下载更新包…',
+          releasePageUrl: null,
+          updatedAt: '2026-12-26T08:00:00.000Z',
+        },
+      });
+
+      // Push invalid channel and invalid phase — both must be ignored without overwriting state.
+      child.send({
+        channel: 'qiandu:unknown',
+        state: { phase: 'staged' },
+      });
+      child.send({
+        channel: 'qiandu:host-update',
+        state: { phase: 'corrupt_phase', version: '9.9.9' },
+      });
+
+      await waitForCondition(
+        () =>
+          stderr.includes('invalid') ||
+          stderr.includes('ignoring') ||
+          stdout.includes('ignoring'),
+        1500,
+      );
+
+      const getRes = await fetch(`${url}${API_ROUTES.systemHostUpdate}`);
+      expect(getRes.status).toBe(200);
+      const body = (await getRes.json()) as HostUpdateResponse;
+      expect(body.state).toMatchObject({
+        phase: 'downloading',
+        version: '0.3.0',
+        downloadedBytes: 500,
+        totalBytes: 1000,
+        percent: 50,
+        message: '正在下载更新包…',
+      });
+
+      // POST action triggers child -> parent IPC message.
+      const actRes = await fetch(`${url}${API_ROUTES.systemHostUpdateAction}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'cancel' }),
+      });
+      expect(actRes.status).toBe(202);
+      const actBody = (await actRes.json()) as HostUpdateActionResponse;
+      expect(actBody).toEqual({ accepted: true });
+
+      await waitForCondition(() => actionEvents.length > 0, 2000);
+      expect(actionEvents).toEqual([
+        { channel: 'qiandu:host-update-action', action: 'cancel' },
+      ]);
+
+      child.send({ type: 'qiandu:shutdown' });
+      const exit = await waitForClose(child, 8000);
+      expect(exit.code).toBe(0);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGKILL');
+      }
+      await catalogStub.close();
+    }
+  }, 20000);
+
+  it('exits within 500ms and releases SQLite lock when parent process is killed with SIGKILL', async () => {
+    const appRoot = makeTempDir('qiandu-main-orphan-');
+    cpSync(
+      resolve(import.meta.dirname, '../prompts'),
+      join(appRoot, 'prompts'),
+      { recursive: true },
+    );
+    const webRoot = join(appRoot, 'apps', 'web', 'dist');
+    mkdirSync(webRoot, { recursive: true });
+    writeFileSync(
+      join(webRoot, 'index.html'),
+      '<!doctype html><html><body>Qiandu Orphan Test</body></html>',
+    );
+    const dataDir = join(appRoot, 'data');
+    const serverMainPath = resolve(import.meta.dirname, 'main.ts');
+    const parentScriptPath = join(appRoot, 'parent-wrapper.mjs');
+    writeFileSync(
+      parentScriptPath,
+      [
+        "import { fork } from 'node:child_process';",
+        `const child = fork(${JSON.stringify(serverMainPath)}, [], {`,
+        '  env: process.env,',
+        "  stdio: ['ignore', 'ignore', 'ignore', 'ipc'],",
+        '});',
+        "child.on('message', (msg) => {",
+        "  if (msg && msg.type === 'qiandu:ready') {",
+        "    process.stdout.write(JSON.stringify({ childPid: child.pid, url: msg.url }) + '\\n');",
+        '  }',
+        '});',
+        'setInterval(() => {}, 10000);',
+      ].join('\n'),
+    );
+
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (key.startsWith('QIANDU_')) delete env[key];
+    }
+    Object.assign(env, {
+      QIANDU_APP_ROOT: appRoot,
+      QIANDU_DATA_DIR: dataDir,
+      QIANDU_PORT: '0',
+      QIANDU_AUTH_MODE: 'none',
+      QIANDU_LOG_LEVEL: 'error',
+    });
+
+    const parent = spawn(process.execPath, [parentScriptPath], {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let parentStdout = '';
+    let childPid: number | null = null;
+    parent.stdout?.setEncoding('utf8');
+    parent.stdout?.on('data', (chunk: string) => {
+      parentStdout += chunk;
+    });
+
+    const isAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    try {
+      await waitForCondition(() => parentStdout.includes('\n'), 15000);
+      const line = parentStdout.trim().split('\n')[0] ?? '';
+      const info = JSON.parse(line) as { childPid: number; url: string };
+      childPid = info.childPid;
+      expect(childPid).toBeGreaterThan(0);
+      expect(isAlive(childPid)).toBe(true);
+
+      const parentClosed = new Promise<void>((resolveClose) => {
+        parent.once('close', () => resolveClose());
+      });
+      const killedAt = Date.now();
+      parent.kill('SIGKILL');
+      await parentClosed;
+
+      // Child must observe ipc:disconnect, close SQLite, and exit within 500ms.
+      await waitForCondition(() => !isAlive(childPid!), 500);
+      const elapsedMs = Date.now() - killedAt;
+      expect(isAlive(childPid)).toBe(false);
+      expect(elapsedMs).toBeLessThanOrEqual(500);
+
+      // SQLite database must be immediately writable by a new connection.
+      const dbPath = join(dataDir, 'db', 'qiandu.sqlite');
+      const verifyDb = new DatabaseSync(dbPath, { timeout: 100 });
+      try {
+        verifyDb.exec('BEGIN IMMEDIATE;');
+        verifyDb.exec('ROLLBACK;');
+      } finally {
+        verifyDb.close();
+      }
+    } finally {
+      if (parent.exitCode === null && parent.signalCode === null) {
+        parent.kill('SIGKILL');
+      }
+      if (childPid !== null && isAlive(childPid)) {
+        try {
+          process.kill(childPid, 'SIGKILL');
+        } catch {
+          // Already exited.
+        }
+      }
+    }
+  }, 20000);
 });
