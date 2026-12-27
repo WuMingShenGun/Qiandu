@@ -116,6 +116,7 @@ export function createCognitiveSettingsService(db: DatabaseSync, clock: Clock) {
       prep_reasoning_level AS prepReasoningLevel,
       allow_answer_paste AS allowAnswerPaste,timezone,
       daily_new AS dailyNew,daily_total AS dailyTotal,per_book_ratio AS perBookRatio,target_retention AS targetRetention,
+      vacation_paused_at AS vacationPausedAt,backlog_soft_landing_until_day AS backlogSoftLandingUntilDay,
       updated_at AS updatedAt FROM runtime_settings WHERE id=1`,
       )
       .get() as Omit<CognitiveRuntimeSettings, 'allowAnswerPaste'> & {

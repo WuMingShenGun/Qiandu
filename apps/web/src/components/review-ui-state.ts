@@ -1,4 +1,10 @@
-import type { ReviewUpcomingBucket, ReviewUpcomingItem } from '@qiandu/shared';
+import {
+  getReviewRatingSource,
+  type ReviewCoverage,
+  type ReviewRating,
+  type ReviewUpcomingBucket,
+  type ReviewUpcomingItem,
+} from '@qiandu/shared';
 
 export const reviewRatingLabels = {
   again: '重来',
@@ -42,4 +48,37 @@ export function reviewResultStatement(
       ?.find((point) => point.objectId === result.objectId)
       ?.statement.trim();
   return statement || '知识点';
+}
+
+export function applyReviewRatingChoice(
+  existing: readonly ReviewRating[],
+  fallback: readonly ReviewRating[],
+  rating: ReviewRating,
+  finalRating: ReviewRating['finalRating'],
+): ReviewRating[] {
+  return [
+    ...(existing.length ? existing : fallback).filter(
+      (item) => item.objectId !== rating.objectId,
+    ),
+    {
+      ...rating,
+      finalRating,
+      ratingSource: getReviewRatingSource(finalRating, rating.suggestedRating),
+    },
+  ];
+}
+
+export function resolveReviewRatings(
+  coverage: readonly Pick<ReviewCoverage, 'objectId'>[],
+  selectedRatings: readonly ReviewRating[],
+  savedRatings: readonly ReviewRating[],
+): ReviewRating[] {
+  return coverage.map((point) => {
+    const selected = selectedRatings.find(
+      (item) => item.objectId === point.objectId,
+    );
+    const saved = savedRatings.find((item) => item.objectId === point.objectId);
+    if (!selected && !saved) throw new Error('Review ratings are incomplete.');
+    return selected ?? saved!;
+  });
 }

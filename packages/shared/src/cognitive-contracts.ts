@@ -188,11 +188,16 @@ export interface CognitiveRuntimeSettings {
   readonly dailyTotal: number;
   readonly perBookRatio: number;
   readonly targetRetention: number;
+  readonly vacationPausedAt: string | null;
+  readonly backlogSoftLandingUntilDay: string | null;
   readonly updatedAt: string;
 }
 
 export type UpdateCognitiveSettingsRequest = Partial<
-  Omit<CognitiveRuntimeSettings, 'updatedAt'>
+  Omit<
+    CognitiveRuntimeSettings,
+    'updatedAt' | 'vacationPausedAt' | 'backlogSoftLandingUntilDay'
+  >
 >;
 
 interface BookRecordIdentity {
