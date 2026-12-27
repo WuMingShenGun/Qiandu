@@ -22,7 +22,7 @@ import {
   reasonText,
 } from './checkpoint-ui-state.ts';
 import type { ChapterCheckpoints } from './useChapterCheckpoints.ts';
-import type { useCognitiveSession } from './useCognitiveSession.ts';
+import type { useCompanionLearning } from './useCognitiveSession.ts';
 
 const pill =
   'inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--qiandu-border)] px-2.5 py-1.5 text-xs text-[var(--qiandu-muted)] aria-pressed:border-[var(--qiandu-accent)] aria-pressed:bg-[var(--qiandu-tint)] aria-pressed:text-[var(--qiandu-accent)]';
@@ -68,7 +68,7 @@ export function CompanionTabPanel({
   onJump,
   onClose,
 }: {
-  learning: ReturnType<typeof useCognitiveSession>;
+  learning: ReturnType<typeof useCompanionLearning>;
   controller: ChapterCheckpoints;
   post: PostController;
   onJump: (anchor: QuoteAnchor, firstLine?: boolean) => void;

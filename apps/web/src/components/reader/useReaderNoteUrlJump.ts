@@ -121,7 +121,11 @@ export function useReaderNoteUrlJump(options: {
   const applied = useRef<string | null>(null);
   const follow = useEffectEvent(() => {
     const { chapters, jump, select, message, container } = options;
-    if (!page || (!noteId && !range)) return;
+    if (!page) return;
+    if (!noteId && !range) {
+      if (repeat && page <= layers.totalPages) jump(page, false);
+      return;
+    }
     if (noteId && !note) {
       jump(sourceChapterStart(chapters, page), false);
       message('当前书中找不到这条笔记');

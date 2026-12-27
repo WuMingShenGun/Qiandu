@@ -36,6 +36,7 @@ export function useReaderWorkbenchNotes({
   requestedPage,
   requestedNoteId,
   requestedRange,
+  inspecting,
   jumpToPhysicalPage,
 }: {
   readonly bookId: string;
@@ -59,6 +60,7 @@ export function useReaderWorkbenchNotes({
   readonly liveNotesLoaded: boolean;
   readonly requestedPage?: number | null;
   readonly requestedNoteId?: string | null;
+  readonly inspecting: boolean;
   readonly requestedRange?: BookReadRange | null;
   readonly jumpToPhysicalPage: (
     physicalPage: number,
@@ -115,6 +117,7 @@ export function useReaderWorkbenchNotes({
     noteId: requestedNoteId,
     range: requestedRange,
     loaded:
+      inspecting &&
       !loading &&
       !offlineMode &&
       layersLoaded &&

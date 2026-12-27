@@ -52,12 +52,14 @@ export function useReaderPageNavigation(
     totalPages,
   }: ReaderLayers,
   container: RefObject<HTMLDivElement | null>,
-  jump: (page: number) => void,
+  jump: (page: number, userInitiated?: boolean) => void,
+  inspecting: boolean,
 ) {
   const [destination, setDestination] = useState<{
     target: QuoteAnchor;
     firstLine: boolean;
   } | null>(null);
+  if (!inspecting && destination) setDestination(null);
   const printedPages = useMemo<readonly PrintedPageEntry[]>(
     () =>
       (pagesMeta.length ? pagesMeta : visitedOfflinePages).map((page) => ({
@@ -143,7 +145,7 @@ export function useReaderPageNavigation(
     handleJumpByInput,
     jumpToAnchor: useCallback(
       (anchor: QuoteAnchor, firstLine = false) => {
-        jump(anchor.physicalPage);
+        jump(anchor.physicalPage, false);
         setDestination({ target: anchor, firstLine });
       },
       [jump],

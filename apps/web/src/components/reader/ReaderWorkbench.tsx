@@ -1,5 +1,9 @@
+import { ReaderCanvasContent } from './ReaderCanvasContent.tsx';
+import { BackJumpPill } from './BackJumpPill.tsx';
+import { useBackJumpOrigin } from './useBackJumpOrigin.ts';
+import { ChapterSyncBanner } from './ChapterSyncBanner.tsx';
+import { useReaderCompanion } from './useReaderCompanion.ts';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { ReaderPdfPages } from './ReaderPdfPages.tsx';
 import { DEFAULT_READER_ZOOM } from '../../lib/reading-position.ts';
 import {
   useCognitiveSession,
@@ -11,27 +15,14 @@ import {
   useReaderPageNavigation,
 } from './useReaderPageNavigation.ts';
 import { CompanionTabPanel } from './CompanionTabPanel.tsx';
-import { ClusterTrackContext } from './OuterClusterTrack.tsx';
-import { useChapterCheckpoints } from './useChapterCheckpoints.ts';
 import { useClusterNavigation } from './useClusterNavigation.ts';
 import { useReaderPanels } from './useReaderPanels.ts';
-import { NoteDeleteDialog } from './NoteDeleteDialog.tsx';
-import { OfflineTextPageView } from './OfflineTextPageView.tsx';
-import { ReaderChapterDrawer } from './ReaderChapterDrawer.tsx';
-import { ReaderSelectionToolbar } from './ReaderSelectionToolbar.tsx';
 import { ReaderSidebar } from './ReaderSidebar.tsx';
-import {
-  ReaderErrorFallback,
-  ReaderLoadingState,
-  ReaderCanvas,
-} from './ReaderStatusViews.tsx';
-import { ReaderToastBar } from './ReaderToastBar.tsx';
+import { ReaderCanvas } from './ReaderStatusViews.tsx';
 import { ReaderZenHud } from './ReaderZenHud.tsx';
 import { useReaderDocument } from './useReaderDocument.ts';
 import { useReaderWorkbenchNotes } from './useReaderWorkbenchNotes.ts';
 import { useReaderViewportSync } from './useReaderViewportSync.ts';
-import { usePostReading } from './usePostReading.ts';
-import { ReflectiveEntryCard } from './ReflectiveEntryCard.tsx';
 import { SharedDialoguePanel } from '../dialogue/SharedDialoguePanel.tsx';
 import { ReaderCueOverlays } from './ReaderCueOverlays.tsx';
 import { resolveSidebarTab } from './checkpoint-ui-state.ts';
@@ -60,6 +51,15 @@ export function ReaderWorkbench({
       Math.min(Math.max(1, prev), Math.max(1, maxPages)),
     );
   }, []);
+  const readerDocument = useReaderDocument({
+    bookId,
+    isOffline,
+    currentPage,
+    onClampCurrentPage: clampCurrentPage,
+    onOfflineDetected,
+    onRetryOnline,
+    onAuthRequired,
+  });
   const {
     bookMeta,
     capabilities,
@@ -72,7 +72,6 @@ export function ReaderWorkbench({
     pdfDocument,
     totalPages,
     offlineMode,
-    offlineLookup,
     visitedOfflinePages,
     notes,
     liveNotesLoaded,
@@ -80,17 +79,7 @@ export function ReaderWorkbench({
     setNotes,
     cachedNotes,
     loading,
-    errorMessage,
-    retryOnline,
-  } = useReaderDocument({
-    bookId,
-    isOffline,
-    currentPage,
-    onClampCurrentPage: clampCurrentPage,
-    onOfflineDetected,
-    onRetryOnline,
-    onAuthRequired,
-  });
+  } = readerDocument;
   const {
     sidebarOpen,
     chaptersOpen,
@@ -121,66 +110,42 @@ export function ReaderWorkbench({
     totalPages,
   };
   const getPrintedPageLabel = usePageLabel(layers);
-  const learning = useCognitiveSession({
+  const inspection = useBackJumpOrigin(bookId, totalPages);
+  const session = useCognitiveSession({
     bookId,
     progress: initial.progress,
     chapters,
     currentPage,
-    online: !!bookMeta && !!pdfDocument && !offlineMode && !loading,
-    cognitive: bookMeta?.readingMode === 'cognitive',
+    online:
+      !!bookMeta &&
+      !!pdfDocument &&
+      !offlineMode &&
+      !loading &&
+      !inspection.hidden,
+    inspecting: inspection.inspecting,
   });
-  const activeChapter = learning.chapter;
-  const checkpoints = useChapterCheckpoints({
+  const activeChapter = session.chapter;
+  const { learning, checkpoints, post, banner, panelRef } = useReaderCompanion({
     bookId,
+    chapters,
     capabilities,
     page: currentPage,
-    sessionId: learning.session?.id,
+    viewport: session,
+    startupDraft: initial.hasUnsentDraft,
+    viewportChapterId: inspection.origin
+      ? inspection.origin.chapterId
+      : (activeChapter?.id ?? null),
+    inspecting: inspection.inspecting,
+    progress: initial.progress,
     onRecover: openCompanionSidebar,
-    chapterId:
-      !loading && !offlineMode && bookMeta?.readingMode === 'cognitive'
-        ? activeChapter?.id
-        : undefined,
+    enabled: !loading && !offlineMode && bookMeta?.readingMode === 'cognitive',
     allowed: !!bookMeta?.allowOutboundContent,
   });
-  const post = usePostReading(
-    checkpoints,
-    initial.progress,
-    learning.session?.id,
-    openCompanionSidebar,
-  );
 
   const jumpRef = useRef<(page: number, userInitiated?: boolean) => void>(
     () => undefined,
   );
-  const {
-    activeSelection,
-    activeNoteId,
-    focusEditorNoteId,
-    clearFocusEditorRequest,
-    rebindingNoteId,
-    startRebind,
-    cancelRebind,
-    pendingDeleteNote,
-    requestDeleteNote,
-    confirmDeleteNote,
-    cancelDeleteNote,
-    toast,
-    dismissToast,
-    busyAction,
-    handleHighlight,
-    handleAnnotate,
-    handleCopy,
-    handleConfirmRebind,
-    handleUpdateNote,
-    handleCreateChapterThought,
-    handleUndoDelete,
-    handleSelectNoteFromPage,
-    notesByPhysicalPage,
-    clientNeedsReanchorIds,
-    measuredRatios,
-    handleMeasuredAspectRatio,
-    failedTargetId,
-  } = useReaderWorkbenchNotes({
+  const annotations = useReaderWorkbenchNotes({
     bookId,
     refreshNoteAi:
       sidebarOpen &&
@@ -203,9 +168,25 @@ export function ReaderWorkbench({
     requestedPage,
     requestedNoteId,
     requestedRange,
+    inspecting: inspection.inspecting,
     jumpToPhysicalPage: (page, userInitiated) =>
       jumpRef.current(page, userInitiated),
   });
+  const {
+    activeNoteId,
+    focusEditorNoteId,
+    clearFocusEditorRequest,
+    rebindingNoteId,
+    startRebind,
+    cancelRebind,
+    pendingDeleteNote,
+    requestDeleteNote,
+    handleUpdateNote,
+    handleCreateChapterThought,
+    clientNeedsReanchorIds,
+    measuredRatios,
+    failedTargetId,
+  } = annotations;
 
   const closeSidebar = useCallback(() => {
     if (pendingDeleteNote !== null || rebindingNoteId !== null) {
@@ -214,18 +195,15 @@ export function ReaderWorkbench({
     closeSidebarDirect();
   }, [pendingDeleteNote, rebindingNoteId, closeSidebarDirect]);
 
-  const {
-    containerWidth,
-    viewportWidth,
-    jumpToPhysicalPage,
-    changeZoom,
-    entryCard,
-  } = useReaderViewportSync({
+  const viewport = useReaderViewportSync({
+    inspection,
+    viewportChapterId: activeChapter?.id ?? null,
+    sourceRequested: !!(requestedNoteId || requestedRange),
     bookId,
     requestedPage,
     reflective: bookMeta?.readingMode === 'reflective',
     hasBookMeta: bookMeta !== null && pdfDocument !== null,
-    onPosition: learning.sync.schedule,
+    onPosition: session.sync.schedule,
     scrollContainerRef,
     currentPage,
     setCurrentPage,
@@ -244,12 +222,18 @@ export function ReaderWorkbench({
     onCloseSidebar: closeSidebar,
     onUnpinHud: unpinHud,
   });
+  const { jumpToPhysicalPage, changeZoom } = viewport;
   useLayoutEffect(() => {
     jumpRef.current = jumpToPhysicalPage;
   }, [jumpToPhysicalPage]);
 
   const { printedPages, handleJumpByInput, jumpToAnchor } =
-    useReaderPageNavigation(layers, scrollContainerRef, jumpToPhysicalPage);
+    useReaderPageNavigation(
+      layers,
+      scrollContainerRef,
+      jumpToPhysicalPage,
+      inspection.inspecting,
+    );
   const { tracks, openCompanion, reason } = useClusterNavigation({
     chapters,
     jumpToPhysicalPage,
@@ -259,7 +243,7 @@ export function ReaderWorkbench({
     rebindingNoteId,
     sidebarOpen,
     activeTab: effectiveTab,
-    chapterId: activeChapter?.id ?? null,
+    chapterId: checkpoints.chapterId ?? null,
     session: learning.session,
     postMode: !!post.state?.mode,
     setActiveTab,
@@ -326,98 +310,35 @@ export function ReaderWorkbench({
             onCancelRebind={cancelRebind}
           />
 
-          {bookMeta && (
-            <ReflectiveEntryCard
-              key={bookId}
-              bookId={bookId}
-              readingMode={bookMeta.readingMode}
-              offline={offlineMode}
-              {...entryCard}
-              authorized={bookMeta.allowOutboundContent}
-            />
-          )}
-          {loading ? (
-            <ReaderLoadingState />
-          ) : errorMessage && !bookMeta ? (
-            <ReaderErrorFallback message={errorMessage} onRetry={retryOnline} />
-          ) : offlineMode ? (
-            <OfflineTextPageView
-              bookTitle={bookMeta?.title ?? '离线书籍'}
-              physicalPage={currentPage}
-              totalPages={totalPages}
-              zoom={zoom}
-              lookup={offlineLookup}
-              visitedPages={visitedOfflinePages}
-              onSelectPage={jumpToPhysicalPage}
-              onRetryOnline={retryOnline}
-            />
-          ) : (
-            <ClusterTrackContext.Provider value={tracks}>
-              <ReaderPdfPages
-                capability={capabilities?.features.prep}
-                chapters={chapters}
-                currentPage={currentPage}
-                totalPages={totalPages}
-                containerWidth={containerWidth}
-                viewportWidth={viewportWidth}
-                pdfDocument={pdfDocument}
-                nativeLayerByPhysical={nativeLayerByPhysical}
-                ocrLayerByPhysical={ocrLayerByPhysical}
-                measuredRatios={measuredRatios}
-                getPrintedPageLabel={getPrintedPageLabel}
-                zoom={zoom}
-                layersLoaded={layersLoaded}
-                notesByPhysicalPage={notesByPhysicalPage}
-                activeNoteId={activeNoteId}
-                rebindingNoteId={rebindingNoteId}
-                handleMeasuredAspectRatio={handleMeasuredAspectRatio}
-                handleSelectNoteFromPage={handleSelectNoteFromPage}
-                handleCreateChapterThought={handleCreateChapterThought}
-                bookId={bookId}
-                readingMode={bookMeta?.readingMode ?? 'cognitive'}
-                onOpenReflectiveDialogue={onOpenReflectiveDialogue}
-                postReading={tracks.postReading}
-              />
-            </ClusterTrackContext.Provider>
-          )}
-          <ReaderSelectionToolbar
+          <ReaderCanvasContent
             bookId={bookId}
-            capability={capabilities?.features.prep}
-            selection={activeSelection}
-            isOffline={offlineMode}
-            isRebinding={rebindingNoteId !== null}
-            busy={busyAction}
-            onHighlight={handleHighlight}
-            onAnnotate={handleAnnotate}
-            onCopy={handleCopy}
-            onConfirmRebind={handleConfirmRebind}
-            onCancelRebind={cancelRebind}
-          />
-          <ReaderChapterDrawer
-            open={chaptersOpen}
-            onOpenChange={setChaptersOpen}
-            bookTitle={bookMeta?.title ?? ''}
-            readingMode={readingMode}
-            allowOutboundContent={bookMeta?.allowOutboundContent ?? false}
-            chapters={chapters}
-            activeChapterId={activeChapter?.id ?? null}
-            currentPhysicalPage={currentPage}
-            totalPages={totalPages}
-            onSelectPhysicalPage={jumpToPhysicalPage}
-          />
-          <NoteDeleteDialog
-            note={pendingDeleteNote}
-            busy={busyAction}
-            onCancel={cancelDeleteNote}
-            onConfirm={confirmDeleteNote}
-          />
-          <ReaderToastBar
-            toast={toast}
-            busyUndo={busyAction}
-            onUndoDelete={handleUndoDelete}
-            onDismiss={dismissToast}
+            document={readerDocument}
+            annotations={annotations}
+            viewport={viewport}
+            tracks={tracks}
+            currentPage={currentPage}
+            zoom={zoom}
+            getPrintedPageLabel={getPrintedPageLabel}
+            chaptersOpen={chaptersOpen}
+            setChaptersOpen={setChaptersOpen}
+            activeChapter={activeChapter}
+            onOpenReflectiveDialogue={onOpenReflectiveDialogue}
           />
         </div>
+        {inspection.origin && (
+          <BackJumpPill
+            physicalPage={inspection.origin.physicalPage}
+            onReturn={() => {
+              const { origin } = inspection;
+              if (origin)
+                jumpToPhysicalPage(
+                  origin.physicalPage,
+                  true,
+                  origin.scrollRatio,
+                );
+            }}
+          />
+        )}
         <div className="pointer-events-none absolute inset-0 z-20">{hud}</div>
       </div>
       <ReaderSidebar
@@ -427,16 +348,20 @@ export function ReaderWorkbench({
         onChangeTab={setActiveTab}
         hasTodo={!reason && checkpoints.hasTodo}
         cognitiveSection={
-          <CompanionTabPanel
-            controller={checkpoints}
-            post={post}
-            learning={learning}
-            onClose={closeSidebarDirect}
-            onJump={(anchor, firstLine) => {
-              if (!firstLine) closeSidebarDirect();
-              jumpToAnchor(anchor, firstLine);
-            }}
-          />
+          <div className="contents" ref={panelRef}>
+            <ChapterSyncBanner {...banner} />
+            <CompanionTabPanel
+              controller={checkpoints}
+              post={post}
+              learning={learning}
+              onClose={closeSidebarDirect}
+              onJump={(anchor, firstLine) => {
+                inspection.begin();
+                if (!firstLine) closeSidebarDirect();
+                jumpToAnchor(anchor, firstLine);
+              }}
+            />
+          </div>
         }
         dialogueSection={(onModalOpenChange) => (
           <SharedDialoguePanel
