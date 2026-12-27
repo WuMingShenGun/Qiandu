@@ -20,6 +20,7 @@ import {
   extractReaderSelection,
   readCurrentSelection,
   scheduleSelectionRetry,
+  shouldClearSelectionOnScroll,
   type ExtractedReaderSelection,
 } from './reader-selection.ts';
 import type { ReaderToastState } from './ReaderToastBar.tsx';
@@ -143,8 +144,16 @@ export function useReaderNotesController({
   const toastTimerRef = useRef<number | null>(null);
   const toastSeqRef = useRef(0);
   const retryCleanupRef = useRef<(() => void) | null>(null);
+  const selectionScrollOriginRef = useRef<{
+    readonly top: number;
+    readonly left: number;
+  } | null>(null);
   const saveSeqByNoteRef = useRef<Map<string, number>>(new Map());
   const deletedNoteIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    selectionScrollOriginRef.current = null;
+  }, [bookId]);
 
   useEffect(() => {
     if (offlineMode || !refreshNoteAi) return;
@@ -276,6 +285,7 @@ export function useReaderNotesController({
   }, []);
 
   const clearBrowserSelection = useCallback(() => {
+    selectionScrollOriginRef.current = null;
     setActiveSelection(null);
     try {
       window.getSelection()?.removeAllRanges();
@@ -287,6 +297,7 @@ export function useReaderNotesController({
   const captureCurrentSelection = useCallback(() => {
     const container = scrollContainerRef.current;
     if (!container) {
+      selectionScrollOriginRef.current = null;
       setActiveSelection(null);
       return false;
     }
@@ -304,6 +315,10 @@ export function useReaderNotesController({
         sel.getRangeAt(0).getBoundingClientRect(),
         { width: window.innerWidth, height: window.innerHeight },
       );
+      selectionScrollOriginRef.current = {
+        top: container.scrollTop,
+        left: container.scrollLeft,
+      };
       setActiveSelection({
         copyText: text,
         rawText: text,
@@ -320,9 +335,14 @@ export function useReaderNotesController({
       getPrintedPage: getPrintedPageLabel,
     });
     if (extracted) {
+      selectionScrollOriginRef.current = {
+        top: container.scrollTop,
+        left: container.scrollLeft,
+      };
       setActiveSelection(extracted);
       return true;
     }
+    selectionScrollOriginRef.current = null;
     setActiveSelection(null);
     return false;
   }, [
@@ -359,6 +379,7 @@ export function useReaderNotesController({
           if (text) {
             captureCurrentSelection();
           } else {
+            selectionScrollOriginRef.current = null;
             setActiveSelection(null);
           }
         },
@@ -389,11 +410,21 @@ export function useReaderNotesController({
     const handleSelectionChange = () => {
       const current = readCurrentSelection();
       if (!current) {
+        selectionScrollOriginRef.current = null;
         setActiveSelection(null);
       }
     };
 
     const handleScroll = () => {
+      if (
+        !shouldClearSelectionOnScroll(selectionScrollOriginRef.current, {
+          top: container.scrollTop,
+          left: container.scrollLeft,
+        })
+      ) {
+        return;
+      }
+      selectionScrollOriginRef.current = null;
       setActiveSelection((prev) => (prev ? null : prev));
     };
 

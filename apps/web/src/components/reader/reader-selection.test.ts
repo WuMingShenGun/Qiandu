@@ -9,6 +9,7 @@ import {
   locateSelectionOffsetsInCanonical,
   readCurrentSelection,
   scheduleSelectionRetry,
+  shouldClearSelectionOnScroll,
   tryResolveOcrWordBoxOffsets,
 } from './reader-selection.ts';
 
@@ -245,5 +246,37 @@ describe('tryResolveOcrWordBoxOffsets — Element boundary handling', () => {
       (globalThis as unknown as { Element: unknown }).Element = origElement;
       (globalThis as unknown as { Node: unknown }).Node = origNode;
     }
+  });
+});
+
+describe('shouldClearSelectionOnScroll', () => {
+  it('ignores scroll events when no selection scroll origin is recorded', () => {
+    expect(shouldClearSelectionOnScroll(null, { top: 1085, left: 0 })).toBe(
+      false,
+    );
+  });
+
+  it('ignores stale queued scroll events at the same scroll position', () => {
+    expect(
+      shouldClearSelectionOnScroll(
+        { top: 1085, left: 0 },
+        { top: 1085, left: 0 },
+      ),
+    ).toBe(false);
+  });
+
+  it('clears the selection when vertical or horizontal scroll offset changes', () => {
+    expect(
+      shouldClearSelectionOnScroll(
+        { top: 1085, left: 0 },
+        { top: 1120, left: 0 },
+      ),
+    ).toBe(true);
+    expect(
+      shouldClearSelectionOnScroll(
+        { top: 1085, left: 0 },
+        { top: 1085, left: 24 },
+      ),
+    ).toBe(true);
   });
 });

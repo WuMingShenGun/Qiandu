@@ -14,6 +14,21 @@ import {
   type TextLayerType,
 } from '@qiandu/shared';
 
+interface ScrollOffset {
+  readonly top: number;
+  readonly left: number;
+}
+
+export function shouldClearSelectionOnScroll(
+  origin: ScrollOffset | null,
+  current: ScrollOffset,
+): boolean {
+  if (!origin) {
+    return false;
+  }
+  return origin.top !== current.top || origin.left !== current.left;
+}
+
 type GetSelectionFn = () => Selection | null;
 
 interface ToolbarAnchorRect {
