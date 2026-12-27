@@ -1,0 +1,110 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import type { QuizItemView } from '@qiandu/shared';
+import { QuizConfigForm } from './QuizConfigForm.tsx';
+import { QuizActiveCard } from './QuizActiveCard.tsx';
+import { QuizVerdictCard } from './QuizVerdictCard.tsx';
+const item = (overrides: Partial<QuizItemView> = {}) =>
+  ({
+    id: 'q',
+    quizSessionId: 's',
+    bookId: 'b',
+    itemIndex: 1,
+    lens: 'fallacy_trap',
+    targetObjectIds: [],
+    targetClusterIds: [],
+    sourceNoteId: null,
+    stem: { title: '题目', prompt: '论证', requiresStanceChoice: true },
+    revealedKey: null,
+    evidenceAnchors: [],
+    userStance: null,
+    answerText: null,
+    feedbackMd: null,
+    thought: null,
+    groundedVerdict: 'strong',
+    reasoningVerdict: 'coherent',
+    matchedObjectIds: [],
+    weakObjectIds: [],
+    followupPrompt: null,
+    jumpCards: [
+      {
+        id: 'j',
+        marker: '原文',
+        kind: 'book_chunk',
+        bookId: 'b',
+        bookTitle: '书',
+        chapterId: null,
+        chapterTitle: null,
+        physicalPage: 12,
+        printedPage: '12',
+        excerpt: '原理段落',
+        targetHashUrl: '#/books/b/read?page=12',
+      },
+    ],
+    followupMessages: [],
+    fsrsSyncedAt: null,
+    savedNoteId: null,
+    createdAt: '2026-01-01',
+    answeredAt: '2026-01-01',
+    ...overrides,
+  }) as QuizItemView;
+describe('quiz workshop components', () => {
+  it('renders scopes and lenses with disabled-note guidance', () => {
+    const html = renderToStaticMarkup(
+      createElement(QuizConfigForm, {
+        chapters: [],
+        allowAiReadNotes: false,
+        onCreate: () => {},
+      }),
+    );
+    for (const text of [
+      '已读章节（推荐 · 零后文剧透）',
+      '自选章节',
+      '全书已备章节',
+      '专攻薄弱知识点与疑问批注',
+      '伪命题排雷',
+      '边界失效推演',
+      '跨章机制搭桥',
+      '具体情境诊断',
+      '个人批注交锋',
+      '核心骨架重构',
+      '需在访问与隐私设置中开启允许 AI 参考笔记',
+    ])
+      expect(html).toContain(text);
+    expect(html).toContain('disabled=');
+  });
+  it('shows stance controls only for fallacy trap', () => {
+    const html = renderToStaticMarkup(
+      createElement(QuizActiveCard, {
+        item: item(),
+        onSubmit: () => {},
+        onCancel: () => {},
+      }),
+    );
+    const normal = renderToStaticMarkup(
+      createElement(QuizActiveCard, {
+        item: item({ lens: 'case_diagnosis' }),
+        onSubmit: () => {},
+        onCancel: () => {},
+      }),
+    );
+    expect(html).toContain('推论成立');
+    expect(html).toContain('存在隐蔽漏洞');
+    expect(normal).not.toContain('推论成立');
+  });
+  it('renders dual verdicts, source jump and synced lock', () => {
+    const html = renderToStaticMarkup(
+      createElement(QuizVerdictCard, {
+        item: item({ fsrsSyncedAt: '2026-01-01' }),
+        onFollowup: () => {},
+        onSync: () => {},
+        onSaveNote: () => {},
+      }),
+    );
+    expect(html).toContain('原书原理锚定');
+    expect(html).toContain('推演逻辑自洽');
+    expect(html).toContain('第 12 页');
+    expect(html).toContain('已同步至复习进度');
+  });
+});
