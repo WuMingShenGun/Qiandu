@@ -6,6 +6,7 @@ import {
   buildReviewEvidenceRoute,
   buildReviewGradeRoute,
   buildReviewKeywordsRoute,
+  buildReviewMentalRevealRoute,
   buildReviewNextRoute,
   buildReviewRatingRoute,
   buildReviewSessionRoute,
@@ -80,6 +81,13 @@ export const reviewClient = {
       undefined,
       'POST',
       { requestId, leaseToken, answerText },
+    ),
+  mentalReveal: (id: string, requestId: string, leaseToken: string) =>
+    cognitiveRequest<ReviewSessionResponse>(
+      buildReviewMentalRevealRoute(id),
+      undefined,
+      'POST',
+      { requestId, leaseToken },
     ),
   keywords: (
     id: string,

@@ -193,6 +193,7 @@ export async function handleReviewRequest(
   const next = matchRoute(pathname, '/v1/review/sessions/:sessionId/next');
   const submit = matchRoute(pathname, '/v1/review/sessions/:sessionId/submit');
   const grade = matchRoute(pathname, '/v1/review/sessions/:sessionId/grade');
+  const mentalReveal = matchRoute(pathname, REVIEW_API_ROUTES.mentalReveal);
   const keywords = matchRoute(
     pathname,
     '/v1/review/sessions/:sessionId/keywords',
@@ -224,6 +225,7 @@ export async function handleReviewRequest(
     !close &&
     !submit &&
     !grade &&
+    !mentalReveal &&
     !keywords &&
     !evidence &&
     !rating &&
@@ -277,6 +279,7 @@ export async function handleReviewRequest(
     'requestId',
     ...(defer ||
     submit ||
+    mentalReveal ||
     draft ||
     grade ||
     keywords ||
@@ -307,6 +310,11 @@ export async function handleReviewRequest(
     });
     if ('statusCode' in result) sessionError(409, result.message);
     return send(result);
+  }
+  if (mentalReveal) {
+    const { leaseToken } = body;
+    if (!validId(leaseToken)) sessionError(400, 'Invalid review lease.');
+    return send(service.mentalReveal(mentalReveal[0]!, leaseToken));
   }
   if (grade) {
     const { leaseToken, answerText, requestId } = body;
