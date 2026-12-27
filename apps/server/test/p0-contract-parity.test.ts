@@ -39,6 +39,7 @@ import {
   buildWebSearchTestRoute,
   REFLECTIVE_PREP_API_ROUTES,
   REVIEW_API_ROUTES,
+  QUIZ_API_ROUTES,
   STRUCTURE_ANCHOR_INVALID,
   buildBookStructureRoute,
   buildInferSubGenreRoute,
@@ -172,6 +173,7 @@ const SHARED_ROUTE_OBJECTS: Readonly<
   REFLECTIVE_PREP_API_ROUTES,
   CHAT_API_ROUTES,
   REVIEW_API_ROUTES,
+  QUIZ_API_ROUTES,
 };
 
 const STANDARD_HTTP_METHODS = [
@@ -1766,6 +1768,7 @@ describe('P0 + P1 + P2 + P3 API & Error Contract 1-to-1 parity', () => {
       ...Object.values(COGNITIVE_CHECKPOINT_API_ROUTES),
       ...Object.values(COGNITIVE_POST_API_ROUTES),
       ...Object.values(REVIEW_API_ROUTES),
+      ...Object.values(QUIZ_API_ROUTES),
       buildReadingProgressRoute(':bookId'),
       buildLearningSessionsRoute(':bookId'),
       buildActiveSessionRoute(':bookId'),

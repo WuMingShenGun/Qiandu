@@ -827,3 +827,36 @@ POST /v1/review/sessions/:sessionId/close
   Success  200 CloseReviewResponse
   Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 403 FORBIDDEN, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 503 MODEL_UNAVAILABLE
 ~~~
+
+## [quiz-router.ts](../apps/server/src/http/quiz-router.ts)
+
+~~~text
+GET /v1/books/:bookId/quizzes
+  Request  none
+  Success  200 QuizSessionListResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT
+POST /v1/books/:bookId/quizzes
+  Request  CreateQuizSessionRequest
+  Success  201 QuizSessionDetailResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 403 FORBIDDEN, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 422 QUALITY_GATE_FAILED, 503 MODEL_UNAVAILABLE
+GET /v1/books/:bookId/quizzes/:sessionId
+  Request  none
+  Success  200 QuizSessionDetailResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT
+POST /v1/books/:bookId/quizzes/:sessionId/items/:itemId/grade
+  Request  GradeQuizItemRequest
+  Success  200 sse:QuizGradeStreamEvent
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 403 FORBIDDEN, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 422 QUALITY_GATE_FAILED, 503 MODEL_UNAVAILABLE
+POST /v1/books/:bookId/quizzes/:sessionId/items/:itemId/followup
+  Request  FollowupQuizItemRequest
+  Success  200 sse:QuizFollowupStreamEvent
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 403 FORBIDDEN, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 503 MODEL_UNAVAILABLE
+POST /v1/books/:bookId/quizzes/:sessionId/items/:itemId/sync-fsrs
+  Request  SyncQuizItemFsrsRequest
+  Success  200 SyncQuizItemFsrsResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 422 VALIDATION_ERROR
+POST /v1/books/:bookId/quizzes/:sessionId/items/:itemId/save-note
+  Request  {}
+  Success  200 SaveQuizItemNoteResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT
+~~~

@@ -1033,6 +1033,51 @@ group('review-router.ts', [
   ],
 ]);
 
+group('quiz-router.ts', [
+  [
+    'GET /v1/books/:bookId/quizzes',
+    'none',
+    '200 QuizSessionListResponse',
+    '400 401 404 409',
+  ],
+  [
+    'POST /v1/books/:bookId/quizzes',
+    'CreateQuizSessionRequest',
+    '201 QuizSessionDetailResponse',
+    '400 401 403 404 409 422:QUALITY_GATE_FAILED 503',
+  ],
+  [
+    'GET /v1/books/:bookId/quizzes/:sessionId',
+    'none',
+    '200 QuizSessionDetailResponse',
+    '400 401 404 409',
+  ],
+  [
+    'POST /v1/books/:bookId/quizzes/:sessionId/items/:itemId/grade',
+    'GradeQuizItemRequest',
+    '200 sse:QuizGradeStreamEvent',
+    '400 401 403 404 409 422:QUALITY_GATE_FAILED 503',
+  ],
+  [
+    'POST /v1/books/:bookId/quizzes/:sessionId/items/:itemId/followup',
+    'FollowupQuizItemRequest',
+    '200 sse:QuizFollowupStreamEvent',
+    '400 401 403 404 409 503',
+  ],
+  [
+    'POST /v1/books/:bookId/quizzes/:sessionId/items/:itemId/sync-fsrs',
+    'SyncQuizItemFsrsRequest',
+    '200 SyncQuizItemFsrsResponse',
+    '400 401 404 409 422',
+  ],
+  [
+    'POST /v1/books/:bookId/quizzes/:sessionId/items/:itemId/save-note',
+    '{}',
+    '200 SaveQuizItemNoteResponse',
+    '400 401 404 409',
+  ],
+]);
+
 export const ENDPOINT_CONTRACTS: readonly EndpointContract[] = contracts;
 
 // P3 graph and review endpoints are live.
