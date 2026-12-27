@@ -1,15 +1,5 @@
 import { Loader2 } from 'lucide-react';
-import { ChapterEndActions } from './ChapterEndActions.tsx';
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type MouseEvent as ReactMouseEvent,
-} from 'react';
+import { memo, type CSSProperties } from 'react';
 import type {
   BookChapterSummary,
   BookPageLayer,
@@ -17,30 +7,15 @@ import type {
   NoteRecord,
   ReflectiveDialogueContext,
 } from '@qiandu/shared';
-import {
-  computePdfStageMetrics,
-  createPdfCanvasRenderController,
-} from './pdf-page-render-controller.ts';
-import {
-  PdfPageNoteOverlay,
-  type MeasuredNoteHighlight,
-} from './PdfPageNoteOverlay.tsx';
+import { ChapterEndActions } from './ChapterEndActions.tsx';
+import { PdfPageMarginTracks } from './PdfPageMarginTracks.tsx';
+import { PdfPageNoteOverlay } from './PdfPageNoteOverlay.tsx';
 import { PdfPageOcrLayer } from './PdfPageOcrLayer.tsx';
-import { OuterClusterTrack } from './OuterClusterTrack.tsx';
-import {
-  TextLayer,
-  setLayerDimensions,
-  type PDFDocumentProxy,
-  type PageViewport,
-} from './pdfjs-runtime.ts';
-import {
-  arePageNoteListsEqual,
-  buildMarginTrackTicks,
-  relocatePageNotes,
-  type RelocatedNote,
-} from './reader-note-relocation.ts';
+import type { PDFDocumentProxy } from './pdfjs-runtime.ts';
+import { arePageNoteListsEqual } from './reader-note-relocation.ts';
+import { usePdfPageCanvasController } from './usePdfPageCanvasController.ts';
 
-interface PdfPageCanvasProps {
+export interface PdfPageCanvasProps {
   readonly capability?: FeatureCapability;
   readonly pdfDocument: PDFDocumentProxy;
   readonly physicalPage: number;
@@ -69,10 +44,7 @@ interface PdfPageCanvasProps {
   readonly onPostReading?: (chapterId: string) => void;
 }
 
-const EMPTY_NOTES: readonly NoteRecord[] = [];
-const EMPTY_RELOCATED: readonly RelocatedNote[] = [];
-
-function arePdfPageCanvasPropsEqual(
+export function arePdfPageCanvasPropsEqual(
   prev: PdfPageCanvasProps,
   next: PdfPageCanvasProps,
 ): boolean {
@@ -101,246 +73,39 @@ function arePdfPageCanvasPropsEqual(
   );
 }
 
-export const PdfPageCanvas = memo(function PdfPageCanvas({
-  capability,
-  pdfDocument,
-  physicalPage,
-  printedPage,
-  isInWindow,
-  zoom,
-  basePageWidth,
-  aspectRatio,
-  nativeLayer,
-  ocrLayer,
-  layersLoaded = true,
-  notes = EMPTY_NOTES,
-  activeNoteId = null,
-  isRebinding = false,
-  endingChapter = null,
-  onMeasuredAspectRatio,
-  onSelectNote,
-  onOpenChapterThought,
-  bookId,
-  onOpenReflectiveDialogue,
-  onPostReading,
-}: PdfPageCanvasProps) {
-  const stageRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const textLayerRef = useRef<HTMLDivElement | null>(null);
-  const measuredHighlightsRef = useRef<readonly MeasuredNoteHighlight[]>([]);
-  const [measuredFractions, setMeasuredFractions] = useState<
-    ReadonlyMap<string, number>
-  >(() => new Map());
-  const [controller] = useState(() => createPdfCanvasRenderController());
-  const [measuredSize, setMeasuredSize] = useState<{
-    readonly doc: PDFDocumentProxy;
-    readonly page: number;
-    readonly width: number;
-    readonly height: number;
-  } | null>(null);
-  const [renderStatus, setRenderStatus] = useState<{
-    readonly key: string;
-    readonly status: 'done' | 'error';
-    readonly error: string | null;
-  } | null>(null);
-
-  const targetWidth = Math.max(240, Math.round(basePageWidth * (zoom / 100)));
-  const renderKey = `${physicalPage}:${targetWidth}`;
-
-  const activeMeasuredSize =
-    measuredSize &&
-    measuredSize.doc === pdfDocument &&
-    measuredSize.page === physicalPage
-      ? { width: measuredSize.width, height: measuredSize.height }
-      : null;
-
-  const { stageWidth, stageHeight, totalScaleFactor } = computePdfStageMetrics({
-    targetWidth,
-    fallbackAspectRatio: aspectRatio,
-    measuredUnscaledSize: activeMeasuredSize,
-  });
-
-  // Mandatory pre-render relocation for EVERY quote note on this page (once layers have finished loading).
-  const relocatedNotes = useMemo(
-    () =>
-      layersLoaded
-        ? relocatePageNotes(notes, {
-            physicalPage,
-            nativeCanonicalText: nativeLayer?.canonicalText,
-            ocrCanonicalText: ocrLayer?.canonicalText,
-          })
-        : EMPTY_RELOCATED,
-    [
-      layersLoaded,
-      nativeLayer?.canonicalText,
-      notes,
-      ocrLayer?.canonicalText,
-      physicalPage,
-    ],
-  );
-
-  const fallbackCanonicalLength = Math.max(
-    nativeLayer?.canonicalText.length ?? 0,
-    ocrLayer?.canonicalText.length ?? 0,
-  );
-
-  const marginTicks = useMemo(
-    () =>
-      buildMarginTrackTicks(
-        relocatedNotes,
-        stageHeight,
-        fallbackCanonicalLength,
-        0.03,
-        measuredFractions,
-      ),
-    [fallbackCanonicalLength, measuredFractions, relocatedNotes, stageHeight],
-  );
-
-  const handleMeasuredHighlights = useCallback(
-    (entries: readonly MeasuredNoteHighlight[]) => {
-      measuredHighlightsRef.current = entries;
-      setMeasuredFractions((prev) => {
-        if (prev.size === entries.length) {
-          let identical = true;
-          for (const entry of entries) {
-            const oldVal = prev.get(entry.noteId);
-            if (
-              oldVal === undefined ||
-              Math.abs(oldVal - entry.verticalFraction) > 0.002
-            ) {
-              identical = false;
-              break;
-            }
-          }
-          if (identical) return prev;
-        }
-        const next = new Map<string, number>();
-        for (const entry of entries) {
-          next.set(entry.noteId, entry.verticalFraction);
-        }
-        return next;
-      });
-    },
-    [],
-  );
-
-  const handleStageClick = useCallback(
-    (event: ReactMouseEvent<HTMLDivElement>) => {
-      if (!onSelectNote || isRebinding) return;
-      const sel = window.getSelection();
-      if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
-        return;
-      }
-      const stageEl = stageRef.current;
-      if (!stageEl) return;
-      const stageRect = stageEl.getBoundingClientRect();
-      const x = event.clientX - stageRect.left;
-      const y = event.clientY - stageRect.top;
-      const pad = 3;
-
-      for (const entry of measuredHighlightsRef.current) {
-        const hit = entry.rects.some(
-          (r) =>
-            x >= r.left - pad &&
-            x <= r.left + r.width + pad &&
-            y >= r.top - pad &&
-            y <= r.top + r.height + pad,
-        );
-        if (hit) {
-          onSelectNote(entry.noteId);
-          return;
-        }
-      }
-    },
-    [isRebinding, onSelectNote],
-  );
-
-  // Always evict decoded page resources on unmount or document/page identity change.
-  useEffect(() => {
-    return () => {
-      void controller.evict();
-    };
-  }, [controller, pdfDocument, physicalPage]);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    const textLayerDiv = textLayerRef.current;
-
-    if (!isInWindow) {
-      void controller.evict({ canvas, textLayerDiv });
-      return;
-    }
-
-    let cancelled = false;
-
-    void controller
-      .render({
-        pdfDocument,
-        physicalPage,
-        targetWidth,
-        canvas,
-        textLayerDiv,
-        onMeasured: ({ width, height, aspectRatio: measuredRatio }) => {
-          if (cancelled) {
-            return;
-          }
-          setMeasuredSize((prev) =>
-            prev &&
-            prev.doc === pdfDocument &&
-            prev.page === physicalPage &&
-            Math.abs(prev.width - width) < 0.5 &&
-            Math.abs(prev.height - height) < 0.5
-              ? prev
-              : { doc: pdfDocument, page: physicalPage, width, height },
-          );
-          onMeasuredAspectRatio?.(physicalPage, measuredRatio);
-        },
-        createTextLayer: ({ page, container, viewport }) => {
-          setLayerDimensions(container, viewport as PageViewport);
-          return new TextLayer({
-            textContentSource: page.streamTextContent(),
-            container,
-            viewport: viewport as PageViewport,
-          });
-        },
-      })
-      .then((outcome) => {
-        if (cancelled || outcome.status === 'cancelled') {
-          return;
-        }
-        if (outcome.status === 'done') {
-          setRenderStatus({ key: renderKey, status: 'done', error: null });
-        } else {
-          setRenderStatus({
-            key: renderKey,
-            status: 'error',
-            error: outcome.error,
-          });
-        }
-      });
-
-    return () => {
-      cancelled = true;
-      controller.cancelActive();
-    };
-  }, [
-    controller,
-    isInWindow,
-    onMeasuredAspectRatio,
-    pdfDocument,
+export const PdfPageCanvas = memo(function PdfPageCanvas(
+  props: PdfPageCanvasProps,
+) {
+  const {
     physicalPage,
-    renderKey,
-    targetWidth,
-  ]);
-
-  const rendering = isInWindow && renderStatus?.key !== renderKey;
-  const renderError =
-    isInWindow && renderStatus?.key === renderKey ? renderStatus.error : null;
+    printedPage,
+    isInWindow,
+    nativeLayer,
+    ocrLayer,
+    activeNoteId = null,
+    endingChapter = null,
+    onSelectNote,
+    onOpenChapterThought,
+  } = props;
+  const {
+    stageRef,
+    canvasRef,
+    textLayerRef,
+    stageWidth,
+    stageHeight,
+    totalScaleFactor,
+    relocatedNotes,
+    marginTicks,
+    handleMeasuredHighlights,
+    handleStageClick,
+    rendering,
+    renderError,
+    renderRevision,
+  } = usePdfPageCanvasController(props);
   const showOcrLayer =
     isInWindow &&
     !nativeLayer?.hasNativeText &&
     Boolean(ocrLayer?.wordBoxes && ocrLayer.wordBoxes.length > 0);
-  const renderRevision = `${renderStatus?.key ?? 'pending'}:${renderStatus?.status ?? 'pending'}`;
 
   return (
     <article
@@ -419,64 +184,17 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
           </div>
         )}
 
-        {/* Right-margin dual thin tracks (inner: interactive annotation ticks; outer: P1 checkpoint brackets) */}
-        <aside
-          aria-label={`第 ${printedPage} 页页边双轨道`}
-          className="ml-2 hidden shrink-0 items-stretch gap-2 sm:flex"
-        >
-          <div
-            data-margin-track="inner"
-            aria-label="页边笔记轨道"
-            className="pointer-events-auto relative w-6 overflow-clip border-r border-dashed border-[var(--qiandu-border)]/50"
-          >
-            {marginTicks.map((tick) => {
-              const firstNoteId = tick.noteIds[0]!;
-              const isActive =
-                activeNoteId !== null && tick.noteIds.includes(activeNoteId);
-              return (
-                <button
-                  key={tick.noteIds.join(',')}
-                  type="button"
-                  data-margin-tick={firstNoteId}
-                  data-margin-tick-count={tick.count}
-                  title={
-                    tick.count > 1
-                      ? `此处有 ${tick.count} 条批注，点击查看`
-                      : '点击查看此条批注'
-                  }
-                  aria-label={
-                    tick.count > 1
-                      ? `第 ${printedPage} 页此处有 ${tick.count} 条批注`
-                      : `第 ${printedPage} 页批注标记`
-                  }
-                  onClick={() => onSelectNote?.(firstNoteId)}
-                  style={{ top: `${tick.verticalFraction * 100}%` }}
-                  className="group absolute left-0 flex -translate-y-1/2 items-center gap-0.5 py-1 focus-visible:outline-2"
-                >
-                  <span
-                    className={`block h-5 w-[3px] rounded-full transition ${
-                      isActive
-                        ? 'bg-[var(--qiandu-accent)] scale-y-110'
-                        : 'bg-[var(--qiandu-accent)]/65 group-hover:bg-[var(--qiandu-accent)]'
-                    }`}
-                  />
-                  {tick.count > 1 && (
-                    <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--qiandu-tint)] px-1 font-sans text-[10px] font-semibold text-[var(--qiandu-accent)] tabular-nums">
-                      {tick.count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-          <OuterClusterTrack
-            page={physicalPage}
-            stageRef={stageRef}
-            nativeLayer={nativeLayer}
-            ocrLayer={ocrLayer}
-            revision={renderRevision}
-          />
-        </aside>
+        <PdfPageMarginTracks
+          printedPage={printedPage}
+          marginTicks={marginTicks}
+          activeNoteId={activeNoteId}
+          onSelectNote={onSelectNote}
+          page={physicalPage}
+          stageRef={stageRef}
+          nativeLayer={nativeLayer}
+          ocrLayer={ocrLayer}
+          revision={renderRevision}
+        />
       </div>
 
       <div className="mt-2 font-serif text-[11px] tracking-wider text-[var(--qiandu-muted)] tabular-nums">
@@ -485,12 +203,12 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
 
       {endingChapter && onOpenChapterThought && (
         <ChapterEndActions
-          capability={capability}
+          capability={props.capability}
           endingChapter={endingChapter}
-          bookId={bookId}
-          onPostReading={onPostReading}
+          bookId={props.bookId}
+          onPostReading={props.onPostReading}
           onOpenChapterThought={onOpenChapterThought}
-          onOpenReflectiveDialogue={onOpenReflectiveDialogue}
+          onOpenReflectiveDialogue={props.onOpenReflectiveDialogue}
         />
       )}
     </article>
