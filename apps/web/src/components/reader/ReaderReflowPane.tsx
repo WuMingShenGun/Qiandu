@@ -126,7 +126,7 @@ export function ReaderReflowPane({ controller }: Props) {
       )}
       <ReflowReaderSurface
         pages={pages}
-        zoom={zoom}
+        zoom={zoom / 100}
         jump={ready ? (viewport.reflowJump ?? entry) : undefined}
         notesByPage={annotations.notesByPhysicalPage}
         nativeLayers={readerDocument.nativeLayerByPhysical}

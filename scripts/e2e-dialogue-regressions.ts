@@ -138,6 +138,7 @@ await withSmokeServer('dialogue', async (server, url, resources) => {
   const browser = await CdpBrowser.launch({ width: 1280, height: 800 });
   resources.defer(() => browser.close());
   const helpers = `const one=selector=>document.querySelector(selector), all=selector=>[...document.querySelectorAll(selector)], openSidebar=one('aside[aria-label="阅读侧栏"][data-state="open"]'), host=one('aside[aria-label="阅读侧栏"][data-state="open"] [data-dialogue-host]')||one('[data-dialogue-drawer]'), drawer=host&&host.getClientRects().length>0?host:null, canvas=one('.qiandu-zen-workbench'), label=name=>one('[aria-label="'+name+'"]'), button=name=>all('button').find(node=>node.innerText.trim()===name), has=text=>drawer?.innerText.includes(text);
+    const pageInput = one('[data-mobile-reader-hud] input[aria-label="阅读进度"]') ?? label('输入印刷页码跳转');
     function fill(node,value){Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node),'value').set.call(node,value);for(const type of ['input','change'])node.dispatchEvent(new Event(type,{bubbles:true}));}`;
   const evaluate = <Result = void>(code: string) =>
     browser.evaluate<Result>(`(()=>{${helpers}${code}})()`);
@@ -217,7 +218,7 @@ await withSmokeServer('dialogue', async (server, url, resources) => {
     await wait('!canvas');
     await evaluate(`location.hash='#/books/${bookId}/read?page=${page}'`);
     await wait(
-      `canvas && label('输入印刷页码跳转')?.value==='${page}' && one('[data-physical-page="${page}"] .textLayer span')`,
+      `canvas && pageInput?.value==='${page}' && one('[data-physical-page="${page}"] .textLayer span')`,
     );
   };
   const open = async () => {
@@ -249,7 +250,7 @@ await withSmokeServer('dialogue', async (server, url, resources) => {
   };
   const geometry = () =>
     evaluate<{ page: number; ratio: number; hud: number; top: number }>(
-      `const boxes=all('[data-physical-page]').map(node=>({page:Number(node.dataset.physicalPage),rect:node.getBoundingClientRect(),height:(node.querySelector('.qiandu-pdf-stage,[data-page-placeholder]')||node).getBoundingClientRect().height}));const reference=canvas.getBoundingClientRect().top+56;const hit=boxes.find(box=>box.rect.top<=reference&&box.rect.top+box.height>reference)||boxes.find(box=>box.rect.top>reference);return {page:hit.page,ratio:Math.max(0,(reference-hit.rect.top)/hit.height),hud:Number(label('输入印刷页码跳转').value),top:canvas.scrollTop}`,
+      `const boxes=all('[data-physical-page]').map(node=>({page:Number(node.dataset.physicalPage),rect:node.getBoundingClientRect(),height:(node.querySelector('.qiandu-pdf-stage,[data-page-placeholder]')||node).getBoundingClientRect().height}));const reference=canvas.getBoundingClientRect().top+56;const hit=boxes.find(box=>box.rect.top<=reference&&box.rect.top+box.height>reference)||boxes.find(box=>box.rect.top>reference);return {page:hit.page,ratio:Math.max(0,(reference-hit.rect.top)/hit.height),hud:Number(pageInput.value),top:canvas.scrollTop}`,
     );
   const failures: string[] = [];
   const check = (condition: unknown, description: string) => {
@@ -367,7 +368,7 @@ await withSmokeServer('dialogue', async (server, url, resources) => {
     await wait('!canvas');
     await evaluate(`location.hash='#/books/${longBook}/read'`);
     await wait(
-      `canvas && label('输入印刷页码跳转')?.value==='9' && one('[data-physical-page="9"] .textLayer span')`,
+      `canvas && pageInput?.value==='9' && one('[data-physical-page="9"] .textLayer span')`,
     );
     const restored = await geometry();
     check(
@@ -414,7 +415,7 @@ await withSmokeServer('dialogue', async (server, url, resources) => {
           await wait('!canvas');
         } else {
           await click(`label('上一页')`);
-          await wait(`label('输入印刷页码跳转').value==='2'`);
+          await wait(`pageInput.value==='2'`);
         }
         await history(id);
         const edited = destination === 'model';
@@ -564,7 +565,7 @@ await withSmokeServer('dialogue', async (server, url, resources) => {
         await focused('canvas');
         const before = await geometry();
         await key('PageDown');
-        await wait(`Number(label('输入印刷页码跳转').value)>${before.hud}`);
+        await wait(`Number(pageInput.value)>${before.hud}`);
         await evaluate(`drawer.focus()`);
         await focused('drawer');
       }
@@ -616,7 +617,7 @@ await withSmokeServer('dialogue', async (server, url, resources) => {
       if (width === 1280) {
         await focused('canvas');
         await key('PageDown');
-        await wait(`label('输入印刷页码跳转').value==='2'`);
+        await wait(`pageInput.value==='2'`);
         await close();
         await open();
         await evaluate(`fill(label('对话输入'),'Mouse send completed')`);

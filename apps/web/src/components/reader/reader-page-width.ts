@@ -1,3 +1,5 @@
+import { MOBILE_VIEWPORT_MAX_WIDTH } from '../../lib/use-responsive-layout.ts';
+
 const MIN_AUTO_BASE_PAGE_WIDTH = 280;
 const MAX_AUTO_BASE_PAGE_WIDTH = 760;
 
@@ -10,7 +12,6 @@ const MAX_AUTO_BASE_PAGE_WIDTH = 760;
 // - sm (640px <= viewport < 768px): px-6 (48) + ml-2 (8) + inner track (24)
 //   = 80px, plus slack
 // - mobile (viewport < 640px): px-3 (24px), plus slack
-const DESKTOP_VIEWPORT_MIN = 768;
 const SMALL_VIEWPORT_MIN = 640;
 const DESKTOP_MARGIN_RESERVE = 160;
 const SMALL_MARGIN_RESERVE = 108;
@@ -29,7 +30,7 @@ export function computeAutoBasePageWidth(
   const width = Number.isNaN(containerWidth) ? 0 : containerWidth;
   const viewport = Number.isNaN(viewportWidth) ? width : viewportWidth;
   const marginReserve =
-    viewport >= DESKTOP_VIEWPORT_MIN
+    viewport >= MOBILE_VIEWPORT_MAX_WIDTH
       ? DESKTOP_MARGIN_RESERVE
       : viewport >= SMALL_VIEWPORT_MIN
         ? SMALL_MARGIN_RESERVE

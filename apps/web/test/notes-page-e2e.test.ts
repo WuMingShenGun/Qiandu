@@ -19,6 +19,8 @@ function browserAvailable() {
   }
 }
 
+const pageInput =
+  '[aria-label="输入印刷页码跳转"], [data-mobile-reader-hud] [aria-label="阅读进度"]';
 const controls = `
 const networkFetch = window.fetch.bind(window);
 window.fetch = async (input, init) => {
@@ -273,14 +275,14 @@ it.skipIf(!browserAvailable())(
         );
         await reader.waitFor(
           'missing note chapter fallback',
-          `document.body.innerText.includes('当前书中找不到这条笔记') && document.querySelector('[aria-label="输入印刷页码跳转"]')?.value === '2' && !document.querySelector('[data-source-pulse]')`,
+          `document.body.innerText.includes('当前书中找不到这条笔记') && document.querySelector('${pageInput}')?.value === '2' && !document.querySelector('[data-source-pulse]')`,
         );
         await reader.evaluate(
           `location.hash = '#/books/book_e2enotes/read?page=1&noteId=${note.id}'`,
         );
         await reader.waitFor(
           'stale linked page fallback',
-          `document.body.innerText.includes('原文位置已失效') && document.querySelector('[aria-label="输入印刷页码跳转"]')?.value === '2'`,
+          `document.body.innerText.includes('原文位置已失效') && document.querySelector('${pageInput}')?.value === '2'`,
         );
         await reader.evaluate(
           `location.hash = '#/books/book_othernotes/read?page=1&noteId=${foreignNote.id}'`,
@@ -313,7 +315,7 @@ it.skipIf(!browserAvailable())(
         );
         await reader.waitFor(
           'plain page cancels highlight',
-          `document.querySelector('[aria-label="输入印刷页码跳转"]')?.value === '1' && !document.querySelector('[data-source-pulse]')`,
+          `document.querySelector('${pageInput}')?.value === '1' && !document.querySelector('[data-source-pulse]')`,
         );
         reader.assertZeroErrors('copied reader URL');
         await reader.close();
@@ -358,7 +360,7 @@ it.skipIf(!browserAvailable())(
       );
       await browser.waitFor(
         'chapter start',
-        `document.querySelector('[aria-label="输入印刷页码跳转"]')?.value === '2'`,
+        `document.querySelector('${pageInput}')?.value === '2'`,
       );
       expect(
         await browser.evaluate(

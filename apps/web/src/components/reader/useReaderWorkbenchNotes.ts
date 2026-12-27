@@ -68,6 +68,7 @@ export function useReaderWorkbenchNotes({
   >['jumpToPhysicalPage'];
 }) {
   const {
+    captureCurrentSelection,
     activeSelection,
     activeNoteId,
     focusEditorNoteId,
@@ -136,6 +137,7 @@ export function useReaderWorkbenchNotes({
   });
   return {
     showToast,
+    captureCurrentSelection,
     activeSelection,
     activeNoteId,
     focusEditorNoteId,

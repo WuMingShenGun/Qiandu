@@ -895,6 +895,7 @@ export function useReaderNotesController({
   }, []);
 
   return {
+    captureCurrentSelection,
     activeSelection,
     activeNoteId,
     setActiveNoteId,

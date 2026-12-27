@@ -1,3 +1,5 @@
+import { useResponsiveLayout } from '../lib/use-responsive-layout.ts';
+import { GraphOutlineAccordion } from './graph/GraphOutlineAccordion.tsx';
 import { useEffect, useMemo, useState } from 'react';
 import { buildBookGraphRoute, type BookGraphResponse } from '@qiandu/shared';
 import { capabilitiesClient } from '../lib/capabilities-client.ts';
@@ -148,6 +150,8 @@ const percent = new Intl.NumberFormat('en-US', {
 export function GraphView({ graph: initial }: { graph: BookGraphResponse }) {
   const { graph, revision, correct, resolve, busy, notice, error, retry } =
     useGraphCorrections(initial);
+  const { isMobileLayout } = useResponsiveLayout();
+  const [canvas, setCanvas] = useState(false);
   const [hiddenOpen, setHiddenOpen] = useState(false);
   const [merge, setMerge] = useState<{
     from: CorrectionNode;
@@ -159,7 +163,12 @@ export function GraphView({ graph: initial }: { graph: BookGraphResponse }) {
   );
   const [showAllRelations, setShowAllRelations] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
-  function selectNode(id: string) {
+  const outline = isMobileLayout && !canvas && !fullscreen;
+  function startMerge(from: CorrectionNode) {
+    setHiddenOpen(false);
+    setMerge({ from });
+  }
+  function selectNode(id: string | null) {
     if (!merge) {
       setSelected(id);
       return;
@@ -197,6 +206,9 @@ export function GraphView({ graph: initial }: { graph: BookGraphResponse }) {
   );
   const selectedCluster =
     selectedNode && 'claim' in selectedNode ? selectedNode : null;
+  const parent = selectedCluster
+    ? viewIds.chapter(selectedCluster.chapterId)
+    : undefined;
   const selectedClusterExpanded =
     selectedCluster !== null && isClusterExpanded(expanded, selectedCluster);
   function closeOverlayDetails() {
@@ -217,27 +229,14 @@ export function GraphView({ graph: initial }: { graph: BookGraphResponse }) {
       restore();
     }
   }
-  function toggleExpand(viewId: string) {
+  function toggleExpand(viewId: string, parent?: string) {
     setExpanded((current) => {
       const next = new Set(current);
-      if (next.has(viewId)) next.delete(viewId);
-      else next.add(viewId);
-      return next;
-    });
-  }
-  function toggleClusterExpand(clusterId: string) {
-    const cluster = graph.clusters.find((item) => item.id === clusterId);
-    setExpanded((current) => {
-      const next = new Set(current);
-      const viewId = viewIds.cluster(clusterId);
-      const chapterViewId = cluster ? viewIds.chapter(cluster.chapterId) : null;
-      const open =
-        next.has(viewId) && (chapterViewId === null || next.has(chapterViewId));
-      if (open) {
+      if (next.has(viewId) && (!parent || next.has(parent)))
         next.delete(viewId);
-      } else {
+      else {
         next.add(viewId);
-        if (chapterViewId) next.add(chapterViewId);
+        if (parent) next.add(parent);
       }
       return next;
     });
@@ -295,7 +294,18 @@ export function GraphView({ graph: initial }: { graph: BookGraphResponse }) {
       >
         <section className="graph-main" aria-label="图谱">
           <div className="graph-toolbar">
-            <strong>横向知识树</strong>
+            {isMobileLayout && !fullscreen ? (
+              <button
+                type="button"
+                data-graph-mode-toggle="true"
+                className="graph-action min-h-11"
+                onClick={() => setCanvas(!canvas)}
+              >
+                {outline ? '切换自由画布' : '切换大纲'}
+              </button>
+            ) : (
+              <strong>横向知识树</strong>
+            )}
             <div className="graph-toolbar-actions">
               <button
                 type="button"
@@ -306,22 +316,26 @@ export function GraphView({ graph: initial }: { graph: BookGraphResponse }) {
               >
                 已隐藏
               </button>
-              <button
-                type="button"
-                className="graph-relation-toggle"
-                aria-pressed={showAllRelations}
-                onClick={() => setShowAllRelations((value) => !value)}
-              >
-                显示全部关系线
-              </button>
-              <button
-                type="button"
-                className="graph-relation-toggle graph-fullscreen-toggle"
-                aria-pressed={fullscreen}
-                onClick={() => setFullscreen((value) => !value)}
-              >
-                {fullscreen ? '退出全屏' : '全屏'}
-              </button>
+              {!outline && (
+                <>
+                  <button
+                    type="button"
+                    className="graph-relation-toggle"
+                    aria-pressed={showAllRelations}
+                    onClick={() => setShowAllRelations((value) => !value)}
+                  >
+                    显示全部关系线
+                  </button>
+                  <button
+                    type="button"
+                    className="graph-relation-toggle graph-fullscreen-toggle"
+                    aria-pressed={fullscreen}
+                    onClick={() => setFullscreen((value) => !value)}
+                  >
+                    {fullscreen ? '退出全屏' : '全屏'}
+                  </button>
+                </>
+              )}
             </div>
           </div>
           {error && (
@@ -397,36 +411,49 @@ export function GraphView({ graph: initial }: { graph: BookGraphResponse }) {
               )}
             </>
           )}
-          <GraphCanvas
-            mergeSource={merge?.from}
-            graph={graph}
-            expanded={expanded}
-            selected={selected}
-            showAllRelations={showAllRelations}
-            fullscreen={fullscreen}
-            onSelect={selectNode}
-            onToggleExpand={toggleExpand}
-            onExpandAll={() => setExpanded(allExpanded(graph))}
-            onShowClustersOnly={() => setExpanded(defaultExpanded(graph))}
-          />
+          {outline ? (
+            <GraphOutlineAccordion
+              graph={graph}
+              selected={merge ? null : selectedNode}
+              busy={busy}
+              onCorrect={correct}
+              onMerge={startMerge}
+              onSelect={selectNode}
+              mergeSource={merge?.from}
+            />
+          ) : (
+            <GraphCanvas
+              mergeSource={merge?.from}
+              graph={graph}
+              expanded={expanded}
+              selected={selected}
+              showAllRelations={showAllRelations}
+              fullscreen={fullscreen}
+              onSelect={selectNode}
+              onToggleExpand={toggleExpand}
+              onExpandAll={() => setExpanded(allExpanded(graph))}
+              onShowClustersOnly={() => setExpanded(defaultExpanded(graph))}
+            />
+          )}
           {graph.clusters.length === 0 && <p>暂无论点</p>}
         </section>
-        <GraphDetails
-          graph={graph}
-          selected={merge ? null : selectedNode}
-          busy={busy}
-          onCorrect={correct}
-          onMerge={() => {
-            if (!selectedNode) return;
-            setHiddenOpen(false);
-            setMerge({ from: selectedNode });
-          }}
-          expanded={selectedClusterExpanded}
-          fullscreen={fullscreen}
-          onClose={fullscreen ? closeOverlayDetails : undefined}
-          onSelect={setSelected}
-          onExpand={(clusterId) => toggleClusterExpand(clusterId)}
-        />
+        {(!outline ||
+          graph.disabledObjects?.some((item) => item.id === selected)) && (
+          <GraphDetails
+            graph={graph}
+            selected={merge ? null : selectedNode}
+            busy={busy}
+            onCorrect={correct}
+            onMerge={() => {
+              if (selectedNode) startMerge(selectedNode);
+            }}
+            expanded={selectedClusterExpanded}
+            fullscreen={fullscreen}
+            onClose={fullscreen ? closeOverlayDetails : undefined}
+            onSelect={setSelected}
+            onExpand={(id) => toggleExpand(viewIds.cluster(id), parent)}
+          />
+        )}
       </div>
     </main>
   );
