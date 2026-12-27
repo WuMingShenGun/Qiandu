@@ -47,11 +47,26 @@ export interface ChapterAnchor {
   readonly chapterId: string;
 }
 
+export interface NormalizedRegionBox {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
+export interface RegionAnchor {
+  readonly kind: 'region';
+  readonly physicalPage: number;
+  readonly chapterId?: string | null;
+  readonly regionBox: NormalizedRegionBox;
+}
+
 interface BookAnchor {
   readonly kind: 'book';
 }
 
-export type NoteAnchor = QuoteAnchor | ChapterAnchor | BookAnchor;
+export type NoteAnchor =
+  QuoteAnchor | ChapterAnchor | BookAnchor | RegionAnchor;
 
 // ─── NoteRecord ───────────────────────────────────────────────────────────────
 
@@ -65,6 +80,8 @@ export interface NoteRecord {
   readonly categorySource?: NoteCategorySource | null;
   readonly aiDraft?: NoteAiDraftRecord | null;
   readonly anchor: NoteAnchor;
+  readonly regionBox?: NormalizedRegionBox | null;
+  readonly cropImageUrl?: string | null;
   readonly anchorStatus: AnchorStatus;
   readonly relocationStage?: RelocationStage;
   readonly createdAt: string;
@@ -78,7 +95,9 @@ export interface CreateNoteRequest {
   readonly type: 'margin';
   readonly body?: string;
   readonly category?: NoteCategory | null;
-  readonly anchor: QuoteAnchor | ChapterAnchor;
+  readonly anchor: QuoteAnchor | ChapterAnchor | RegionAnchor;
+  readonly clientRequestId?: string;
+  readonly cropImagePath?: string;
 }
 
 export interface CreateNotesBatchRequest {
@@ -130,6 +149,9 @@ export const NOTE_API_ROUTES = {
   note: '/v1/notes/:noteId',
   noteReanchor: '/v1/notes/:noteId/reanchor',
   noteUndoDelete: '/v1/notes/:noteId/undo-delete',
+  cropRegionImage: '/v1/books/:bookId/pages/:physicalPage/region-crop',
+  getCropImage: '/v1/books/:bookId/crops/:cropFile',
+  queryRegionVisual: '/v1/books/:bookId/region-visual-query',
 } as const;
 
 export function buildBookNotesRoute(bookId: string): string {

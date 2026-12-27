@@ -1831,6 +1831,9 @@ describe('P0 + P1 + P2 + P3 API & Error Contract 1-to-1 parity', () => {
       buildNoteRoute(':noteId'),
       buildNoteReanchorRoute(':noteId'),
       buildNoteUndoDeleteRoute(':noteId'),
+      '/v1/books/:bookId/pages/:physicalPage/region-crop',
+      '/v1/books/:bookId/crops/:cropFile',
+      '/v1/books/:bookId/region-visual-query',
     ];
 
     expect(new Set(expectedSharedRoutes.map(normalizeRouteShape))).toEqual(

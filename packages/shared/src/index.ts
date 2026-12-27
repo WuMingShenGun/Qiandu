@@ -242,6 +242,8 @@ export {
   type NoteRecord,
   type NoteType,
   type QuoteAnchor,
+  type RegionAnchor,
+  type NormalizedRegionBox,
   type ReanchorNoteRequest,
   type RelocationStage,
   type UndoDeleteNoteRequest,

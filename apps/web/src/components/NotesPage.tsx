@@ -21,6 +21,8 @@ import { buildBookReadHashUrl } from '../lib/hash-route.ts';
 import { isGenuineNetworkError } from '../lib/network-error.ts';
 import type { CachedReadOnlyNote } from '../lib/offline-cache.ts';
 import { ReaderNoteCard } from './reader/ReaderNoteCard.tsx';
+import { NoteSourceLink } from './notes/NoteSourceLink.tsx';
+import { CachedNoteEntry } from './notes/CachedNoteEntry.tsx';
 import { NoteDeleteDialog } from './reader/NoteDeleteDialog.tsx';
 import { HighlightedText, NotesPageFilters } from './notes-page-filters.tsx';
 import { noteWrites, useNotesPageActions } from './useNotesPageActions.ts';
@@ -329,43 +331,14 @@ function NotesList({
                 {entries[0]?.bookTitle}
               </h2>
               {entries.map(({ bookId: id, bookTitle, note }) => (
-                <article
+                <CachedNoteEntry
                   key={note.id}
-                  className="space-y-2 rounded-xl border bg-[var(--qiandu-paper)] p-3"
-                >
-                  <p className="text-xs text-[var(--qiandu-muted)]">
-                    {bookTitle} ·{' '}
-                    {note.printedPage
-                      ? `第 ${note.printedPage} 页`
-                      : note.chapterId
-                        ? '本章想法'
-                        : '全书体悟'}{' '}
-                    {note.anchorStatus === 'needs_reanchor'
-                      ? '· 待重新定位'
-                      : ''}
-                  </p>
-                  {note.quote && (
-                    <blockquote className="border-l-2 pl-3 text-sm">
-                      <HighlightedText
-                        text={note.quote}
-                        query={query.q ?? ''}
-                      />
-                    </blockquote>
-                  )}
-                  {note.body && (
-                    <p className="whitespace-pre-wrap text-sm">
-                      <HighlightedText text={note.body} query={query.q ?? ''} />
-                    </p>
-                  )}
-                  {note.physicalPage && (
-                    <button
-                      onClick={() => jump(id, note.physicalPage!, note.id)}
-                      className="text-xs text-[var(--qiandu-accent)]"
-                    >
-                      打开缓存原文页
-                    </button>
-                  )}
-                </article>
+                  bookId={id}
+                  bookTitle={bookTitle}
+                  note={note}
+                  query={query.q ?? ''}
+                  onJump={jump}
+                />
               ))}
             </section>
           ))
@@ -389,32 +362,22 @@ function NotesList({
             )}
             {entries.map((note) => (
               <div key={note.id} className="space-y-1">
-                <div className="flex flex-wrap gap-3 text-xs">
-                  <a
-                    href={buildBookReadHashUrl(
-                      note.bookId,
-                      sourcePage(note),
-                      note.id,
-                    )}
-                    className="text-[var(--qiandu-accent)]"
-                  >
-                    {note.bookTitle} ·{' '}
-                    {note.anchor.kind === 'quote'
-                      ? `第 ${note.anchor.physicalPage} 页`
-                      : (note.chapterTitle ?? '全书体悟')}{' '}
-                    · 回到原文
-                  </a>
-                  <button
-                    onClick={() =>
-                      void copyLink(note).catch(() =>
-                        setError('无法复制链接，请使用原文链接的复制地址功能'),
-                      )
-                    }
-                    className="underline"
-                  >
-                    复制定位链接
-                  </button>
-                </div>
+                <NoteSourceLink
+                  note={note}
+                  title={note.bookTitle}
+                  chapterTitle={note.chapterTitle}
+                  page={sourcePage(note)}
+                  href={buildBookReadHashUrl(
+                    note.bookId,
+                    sourcePage(note),
+                    note.id,
+                  )}
+                  onCopy={() =>
+                    void copyLink(note).catch(() =>
+                      setError('无法复制链接，请使用原文链接的复制地址功能'),
+                    )
+                  }
+                />
                 <ul>
                   <ReaderNoteCard
                     note={note}

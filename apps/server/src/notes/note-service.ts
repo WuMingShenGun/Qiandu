@@ -22,6 +22,7 @@ import {
   type NoteCategorySource,
   type NoteRecord,
   type NoteType,
+  type RegionAnchor,
   type QuoteAnchor,
   type ReanchorNoteRequest,
   type RelocationStage,
@@ -164,7 +165,7 @@ export function validateQuoteAnchorPayload(raw: unknown): QuoteAnchor {
 
 function validateMarginAnchorPayload(
   raw: unknown,
-): QuoteAnchor | ChapterAnchor {
+): QuoteAnchor | ChapterAnchor | RegionAnchor {
   if (!isPlainRecord(raw)) {
     throw validationError('Field "anchor" must be an object.');
   }
@@ -181,8 +182,66 @@ function validateMarginAnchorPayload(
     }
     return { kind: 'chapter', chapterId: chapterId.trim() };
   }
+  if (kind === 'region') {
+    const physicalPage = raw['physicalPage'];
+    const box = raw['regionBox'];
+    if (
+      typeof physicalPage !== 'number' ||
+      !Number.isInteger(physicalPage) ||
+      physicalPage < 1
+    ) {
+      throw validationError(
+        'Field "anchor.physicalPage" must be an integer >= 1.',
+      );
+    }
+    if (!isPlainRecord(box))
+      throw validationError('Field "anchor.regionBox" must be an object.');
+    const { x, y, w, h } = box;
+    if (
+      [x, y, w, h].some(
+        (value) => typeof value !== 'number' || !Number.isFinite(value),
+      ) ||
+      (x as number) < 0 ||
+      (x as number) >= 1 ||
+      (y as number) < 0 ||
+      (y as number) >= 1 ||
+      (w as number) < 0.01 ||
+      (w as number) > 1 ||
+      (h as number) < 0.01 ||
+      (h as number) > 1 ||
+      (x as number) + (w as number) > 1.0001 ||
+      (y as number) + (h as number) > 1.0001
+    ) {
+      throw validationError(
+        'Field "anchor.regionBox" is outside the original page bounds.',
+      );
+    }
+    const chapterId = raw['chapterId'];
+    if (
+      chapterId !== undefined &&
+      chapterId !== null &&
+      typeof chapterId !== 'string'
+    ) {
+      throw validationError(
+        'Field "anchor.chapterId" must be a string or null.',
+      );
+    }
+    return {
+      kind: 'region',
+      physicalPage,
+      regionBox: {
+        x: x as number,
+        y: y as number,
+        w: w as number,
+        h: h as number,
+      },
+      ...(chapterId !== undefined
+        ? { chapterId: chapterId as string | null }
+        : {}),
+    };
+  }
   throw validationError(
-    'Field "anchor.kind" for margin notes must be "quote" or "chapter".',
+    'Field "anchor.kind" for margin notes must be "quote", "chapter", or "region".',
   );
 }
 
@@ -218,6 +277,24 @@ export function validateCreateNotePayload(
   }
 
   const anchor = validateMarginAnchorPayload(raw['anchor']);
+  const clientRequestId = raw['clientRequestId'];
+  const cropImagePath = raw['cropImagePath'];
+  if (
+    clientRequestId !== undefined &&
+    (typeof clientRequestId !== 'string' || clientRequestId.length > 128)
+  ) {
+    throw validationError(
+      'Field "clientRequestId" must be a string of at most 128 characters.',
+    );
+  }
+  if (
+    cropImagePath !== undefined &&
+    (typeof cropImagePath !== 'string' || cropImagePath.length > 1024)
+  ) {
+    throw validationError(
+      'Field "cropImagePath" must be a valid relative path.',
+    );
+  }
 
   return {
     bookId,
@@ -225,6 +302,8 @@ export function validateCreateNotePayload(
     ...(body !== undefined ? { body } : {}),
     ...(category !== undefined ? { category } : {}),
     anchor,
+    ...(typeof clientRequestId === 'string' ? { clientRequestId } : {}),
+    ...(typeof cropImagePath === 'string' ? { cropImagePath } : {}),
   };
 }
 
@@ -291,7 +370,9 @@ interface NoteRow {
   readonly vision_used?: number;
   readonly draft_created_at?: string;
   readonly draft_updated_at?: string;
-  readonly anchor_kind: 'quote' | 'chapter' | 'book';
+  readonly anchor_kind: 'quote' | 'chapter' | 'book' | 'region';
+  readonly region_box_json?: string | null;
+  readonly crop_image_path?: string | null;
   readonly physical_page: number | null;
   readonly printed_page: string | null;
   readonly layer_type: TextLayerType | null;
@@ -327,6 +408,16 @@ function rowToNoteRecord(
     };
   } else if (row.anchor_kind === 'chapter' && row.chapter_id !== null) {
     anchor = { kind: 'chapter', chapterId: row.chapter_id };
+  } else if (row.anchor_kind === 'region' && row.physical_page !== null) {
+    const regionBox = row.region_box_json
+      ? JSON.parse(row.region_box_json)
+      : null;
+    anchor = {
+      kind: 'region',
+      physicalPage: row.physical_page,
+      regionBox,
+      ...(row.chapter_id ? { chapterId: row.chapter_id } : {}),
+    } as RegionAnchor;
   } else {
     // Degrade cleanly if book_chapters was re-parsed and ON DELETE SET NULL cleared chapter_id
     anchor = { kind: 'book' };
@@ -354,6 +445,13 @@ function rowToNoteRecord(
         }
       : null,
     anchor,
+    regionBox: row.region_box_json ? JSON.parse(row.region_box_json) : null,
+    cropImageUrl: row.crop_image_path
+      ? '/v1/books/' +
+        encodeURIComponent(row.book_id) +
+        '/crops/' +
+        encodeURIComponent(row.crop_image_path.split('/').at(-1) ?? '')
+      : null,
     anchorStatus: row.anchor_status,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -548,6 +646,47 @@ export function createNoteService({
         nowIso,
       );
     } else {
+      if (anchor.kind === 'region') {
+        const page = db
+          .prepare(
+            'SELECT 1 FROM book_pages WHERE book_id=? AND physical_page=?',
+          )
+          .get(bookId, anchor.physicalPage);
+        if (!page)
+          throw new NoteServiceError({
+            statusCode: 422,
+            code: 'VALIDATION_ERROR',
+            message: 'Region page does not belong to this book.',
+            category: 'network',
+          });
+        const cropPath =
+          'cropImagePath' in req ? (req.cropImagePath ?? null) : null;
+        db.prepare(
+          'INSERT INTO notes (id,book_id,type,body,category,category_source,anchor_kind,physical_page,chapter_id,region_box_json,crop_image_path,client_request_id,anchor_status,created_at,updated_at) VALUES (?,?,' +
+            "'margin'" +
+            ',?,?,?,' +
+            "'region'" +
+            ',?,?,?,?,?,' +
+            "'anchored'" +
+            ',?,?)',
+        ).run(
+          id,
+          bookId,
+          body,
+          category,
+          category ? 'manual' : null,
+          anchor.physicalPage,
+          anchor.chapterId ?? null,
+          JSON.stringify(anchor.regionBox),
+          cropPath,
+          'clientRequestId' in req ? (req.clientRequestId ?? null) : null,
+          nowIso,
+          nowIso,
+        );
+        return db
+          .prepare('SELECT * FROM notes WHERE id=?')
+          .get(id) as unknown as NoteRow;
+      }
       const chapterAnchor = anchor as ChapterAnchor;
       requireChapterBelongsToBook(chapterAnchor.chapterId, bookId);
 
