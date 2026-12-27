@@ -10,6 +10,7 @@ import {
 import { withImmediateTransaction } from '../db/database.ts';
 import { ACTIVE_CHAPTER_SQL } from './active-chapter-sql.ts';
 import { rebalanceBookQuota } from './book-quota.ts';
+import { clearGraphCorrectionsForScope } from './graph-corrections-service.ts';
 
 export interface PrepJobSpec {
   prepMode: PrepMode;
@@ -69,18 +70,20 @@ export function clearPrepHistory(
       .prepare('SELECT id FROM knowledge_objects WHERE chapter_id=?')
       .all(chapter.id)
       .map((row) => String(row.id));
+    const clusters = db
+      .prepare('SELECT id FROM argument_clusters WHERE chapter_id=?')
+      .all(chapter.id)
+      .map((row) => String(row.id));
     invalidateDependents(db, chapter, objects);
     if (objects.length)
       db.prepare(
         `DELETE FROM questions WHERE book_id=? AND EXISTS (SELECT 1 FROM json_each(coverage_object_ids_json)
         WHERE value IN (SELECT value FROM json_each(?)))`,
       ).run(bookId, JSON.stringify(objects));
-    removeEdges(db, bookId, [
+    removeEdges(db, bookId, [...objects, ...clusters]);
+    clearGraphCorrectionsForScope(db, bookId, chapter, [
       ...objects,
-      ...db
-        .prepare('SELECT id FROM argument_clusters WHERE chapter_id=?')
-        .all(chapter.id)
-        .map((row) => String(row.id)),
+      ...clusters,
     ]);
     db.prepare(
       `DELETE FROM review_items WHERE book_id=? AND knowledge_object_id IN (SELECT id FROM knowledge_objects WHERE chapter_id=?)`,
@@ -95,6 +98,7 @@ export function clearPrepHistory(
       `${escapedPrefix}%`,
     );
   } else {
+    clearGraphCorrectionsForScope(db, bookId);
     for (const table of ['review_logs', 'review_items', 'knowledge_edges'])
       db.prepare(`DELETE FROM ${table} WHERE book_id=?`).run(bookId);
     db.prepare(
