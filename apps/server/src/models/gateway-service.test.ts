@@ -1577,4 +1577,208 @@ describe('unified HTTP model gateway service', () => {
       fixture.database.close();
     }
   });
+
+  it('persists bookId, subTask and redacted/truncated errorDetailRedacted without affecting idempotency', async () => {
+    let callCount = 0;
+    const rawSk = 'sk-test-abcdefghijklmnop';
+    const rawBearer = 'xyz123456';
+    const stub = await startStub((req, res) => {
+      callCount += 1;
+      if (callCount === 1) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 5, completion_tokens: 3 },
+          }),
+        );
+        return;
+      }
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          error: {
+            message: `bad key ${rawSk}; Authorization: Bearer ${rawBearer}; upstream rejected`,
+            code: `ERR_${'C'.repeat(150)}`,
+          },
+        }),
+      );
+    });
+
+    const fixture = makeGatewayFixture({ maxRetries: 0 });
+    try {
+      const now = fixture.clock.toIsoString();
+      const insertBook = fixture.database.db.prepare(
+        `INSERT INTO books (id, file_hash, title, original_filename, file_size_bytes, original_pdf_path, reading_mode, allow_outbound_content, page_count, import_status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 100, ?, 'cognitive', 1, 10, 'readable', ?, ?)`,
+      );
+      insertBook.run(
+        'book-a',
+        'hash-a',
+        'Book A',
+        'a.pdf',
+        'books/a.pdf',
+        now,
+        now,
+      );
+      insertBook.run(
+        'book-b',
+        'hash-b',
+        'Book B',
+        'b.pdf',
+        'books/b.pdf',
+        now,
+        now,
+      );
+
+      fixture.catalog.createProvider({
+        id: 'prov-detail',
+        displayName: 'Detail Provider',
+        defaultProtocol: 'openai-chat',
+        baseUrl: stub.url,
+        apiKey: rawSk,
+      });
+      fixture.catalog.createModel({
+        providerId: 'prov-detail',
+        modelId: 'detail-model',
+        protocol: 'openai-chat',
+        contextWindow: 128_000,
+        maxOutput: 4_096,
+        inputModalities: ['text'],
+        reasoningLevels: ['low', 'medium', 'high'],
+        enabled: true,
+      });
+
+      const okRes = await fixture.gateway.invoke(
+        {
+          requestId: 'detail-ok-1',
+          bookId: 'book-a',
+          model: 'detail-model',
+          taskType: 'prep',
+          messages: [{ role: 'user', content: 'hello' }],
+        },
+        { subTask: 'prep-extract:chunk-1' },
+      );
+      expect(okRes.text).toBe('ok');
+
+      // Replaying the same requestId with a different subTask must remain an idempotent replay.
+      const replayRes = await fixture.gateway.invoke(
+        {
+          requestId: 'detail-ok-1',
+          bookId: 'book-a',
+          model: 'detail-model',
+          taskType: 'prep',
+          messages: [{ role: 'user', content: 'hello' }],
+        },
+        { subTask: 'prep-extract:chunk-2' },
+      );
+      expect(replayRes.idempotentReplay).toBe(true);
+      expect(callCount).toBe(1);
+
+      await expect(
+        fixture.gateway.invoke(
+          {
+            requestId: 'detail-err-1',
+            bookId: 'book-b',
+            model: 'detail-model',
+            taskType: 'prep',
+            messages: [{ role: 'user', content: 'fail me' }],
+          },
+          { subTask: 'prep-questions' },
+        ),
+      ).rejects.toThrow();
+
+      const allLogs = fixture.gateway.listUsageLogs();
+      expect(allLogs).toHaveLength(2);
+
+      const bookALogs = fixture.gateway.listUsageLogs({ bookId: 'book-a' });
+      expect(bookALogs).toHaveLength(1);
+      expect(bookALogs[0]).toMatchObject({
+        requestId: 'detail-ok-1',
+        bookId: 'book-a',
+        subTask: 'prep-extract:chunk-1',
+        status: 'succeeded',
+        errorDetailRedacted: null,
+      });
+
+      const bookBLogs = fixture.gateway.listUsageLogs({ bookId: 'book-b' });
+      expect(bookBLogs).toHaveLength(1);
+      const errLog = bookBLogs[0]!;
+      expect(errLog.requestId).toBe('detail-err-1');
+      expect(errLog.bookId).toBe('book-b');
+      expect(errLog.subTask).toBe('prep-questions');
+      expect(errLog.status).toBe('failed');
+      expect(errLog.errorCode?.length).toBeLessThanOrEqual(120);
+      expect(errLog.errorDetailRedacted).toBeTruthy();
+      expect(errLog.errorDetailRedacted).toContain('[REDACTED]');
+      expect(errLog.errorDetailRedacted).not.toContain(rawSk);
+      expect(errLog.errorDetailRedacted).not.toContain(rawBearer);
+
+      // Verify 1000-char truncation via a long ACP executor error containing secrets.
+      const longGateway = createModelGatewayService({
+        db: fixture.database.db,
+        catalogService: fixture.catalog,
+        clock: fixture.clock,
+        redactor: fixture.redactor,
+        maxRetries: 0,
+        acpExecutor: {
+          async execute() {
+            throw new Error(
+              `ACP failed ${rawSk}; Authorization: Bearer ${rawBearer}; ${'x'.repeat(1200)}`,
+            );
+          },
+        },
+      });
+      fixture.database.db
+        .prepare(
+          `INSERT INTO model_providers (id, kind, display_name, created_at, updated_at)
+           VALUES ('acp-detail', 'acp', 'ACP Detail', ?, ?)`,
+        )
+        .run(now, now);
+      fixture.database.db
+        .prepare(
+          `INSERT INTO acp_provider_configs (provider_id, driver, command, auth_home, updated_at)
+           VALUES ('acp-detail', 'agy', 'unused', '/unused', ?)`,
+        )
+        .run(now);
+      fixture.database.db.exec(
+        "UPDATE acp_provider_configs SET auth_status = 'logged_in' WHERE provider_id = 'acp-detail'",
+      );
+      fixture.catalog.createModel({
+        providerId: 'acp-detail',
+        modelId: 'acp-detail-model',
+        contextWindow: 128_000,
+        maxOutput: 4_096,
+        inputModalities: ['text'],
+        reasoningLevels: ['low', 'medium', 'high'],
+        enabled: true,
+      });
+      await expect(
+        longGateway.invoke(
+          {
+            requestId: 'detail-long-err',
+            bookId: 'book-a',
+            model: 'acp-detail-model',
+            providerId: 'acp-detail',
+            taskType: 'prep',
+            messages: [{ role: 'user', content: 'boom' }],
+          },
+          { subTask: 'prep-extract:chunk-9' },
+        ),
+      ).rejects.toThrow();
+
+      const acpErrLog = fixture.gateway
+        .listUsageLogs({ bookId: 'book-a' })
+        .find((l) => l.requestId === 'detail-long-err');
+      expect(acpErrLog).toBeDefined();
+      expect(acpErrLog!.subTask).toBe('prep-extract:chunk-9');
+      expect(acpErrLog!.errorDetailRedacted).toBeTruthy();
+      expect(acpErrLog!.errorDetailRedacted!.length).toBe(1000);
+      expect(acpErrLog!.errorDetailRedacted).toContain('[REDACTED]');
+      expect(acpErrLog!.errorDetailRedacted).not.toContain(rawSk);
+      expect(acpErrLog!.errorDetailRedacted).not.toContain(rawBearer);
+    } finally {
+      fixture.database.close();
+    }
+  });
 });

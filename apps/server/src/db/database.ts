@@ -25,6 +25,10 @@ interface OpenDatabaseOptions {
   readonly clock: Clock;
   readonly migrations?: readonly DatabaseMigration[];
   readonly dbFileName?: string;
+  readonly hooks?: {
+    beforeMigrations?(info: { fromVersion: number; toVersion: number }): void;
+    afterMigrations?(info: { fromVersion: number; toVersion: number }): void;
+  };
 }
 
 export interface QianduDatabase {
@@ -162,7 +166,19 @@ export function openDatabase(options: OpenDatabaseOptions): QianduDatabase {
       (migration) => migration.version > currentVersion,
     );
 
+    const initialVersion = currentVersion;
     const snapshotPaths: string[] = [];
+
+    if (pendingMigrations.length > 0 && options.hooks?.beforeMigrations) {
+      try {
+        options.hooks.beforeMigrations({
+          fromVersion: initialVersion,
+          toVersion: targetVersion,
+        });
+      } catch {
+        // Lifecycle hooks must not abort migrations.
+      }
+    }
 
     if (existedBeforeOpen && pendingMigrations.length > 0) {
       const snapshotLocation = allocateSnapshotLocation(
@@ -187,15 +203,69 @@ export function openDatabase(options: OpenDatabaseOptions): QianduDatabase {
       const insertMigration = db.prepare(
         'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
       );
+      const selectMigration = db.prepare(
+        'SELECT version FROM schema_migrations WHERE version = ?',
+      );
+
+      const assertForeignKeysEnabled = (migration: DatabaseMigration): void => {
+        const fkRow = db.prepare('PRAGMA foreign_keys').get() as
+          { foreign_keys: number } | undefined;
+        if (fkRow?.foreign_keys !== 1) {
+          throw new Error(
+            `CRITICAL_MIGRATION_ABORT: PRAGMA foreign_keys is ${String(fkRow?.foreign_keys)} (expected 1) after migration ${migration.version} (${migration.name}).`,
+          );
+        }
+      };
 
       for (const migration of pendingMigrations) {
-        withImmediateTransaction(db, () => {
+        if (migration.manageOwnTransaction) {
           const appliedAt = options.clock.toIsoString();
-          migration.up(db, appliedAt);
-          insertMigration.run(migration.version, migration.name, appliedAt);
-          db.exec(`PRAGMA user_version = ${migration.version};`);
-        });
+          let migrationError: unknown;
+          let failed = false;
+          try {
+            migration.up(db, appliedAt);
+          } catch (error) {
+            failed = true;
+            migrationError = error;
+            if (db.isTransaction) {
+              db.exec('ROLLBACK;');
+            }
+          }
+          assertForeignKeysEnabled(migration);
+          if (failed) {
+            throw migrationError;
+          }
+          const recorded = selectMigration.get(migration.version) as
+            { version: number } | undefined;
+          const pragmaRow = db.prepare('PRAGMA user_version').get() as
+            { user_version: number } | undefined;
+          const userVersion = pragmaRow?.user_version ?? 0;
+          if (!recorded || userVersion < migration.version) {
+            throw new Error(
+              `Self-managed migration ${migration.version} (${migration.name}) must record version in schema_migrations and set PRAGMA user_version >= ${migration.version} (got row=${Boolean(recorded)}, user_version=${userVersion}).`,
+            );
+          }
+        } else {
+          withImmediateTransaction(db, () => {
+            const appliedAt = options.clock.toIsoString();
+            migration.up(db, appliedAt);
+            insertMigration.run(migration.version, migration.name, appliedAt);
+            db.exec(`PRAGMA user_version = ${migration.version};`);
+          });
+          assertForeignKeysEnabled(migration);
+        }
         currentVersion = migration.version;
+      }
+
+      if (options.hooks?.afterMigrations) {
+        try {
+          options.hooks.afterMigrations({
+            fromVersion: initialVersion,
+            toVersion: currentVersion,
+          });
+        } catch {
+          // Lifecycle hooks must not abort migrations.
+        }
       }
     }
 
