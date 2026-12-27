@@ -120,6 +120,15 @@ group('settings-router.ts', [
     '400 401',
   ],
 ]);
+group('host-update-router.ts', [
+  ['GET /v1/system/host-update', 'none', '200 HostUpdateResponse', '401'],
+  [
+    'POST /v1/system/host-update/action',
+    'HostUpdateActionRequest',
+    '200/202 HostUpdateActionResponse',
+    '400 401',
+  ],
+]);
 group('embedding-router.ts', [
   ['GET /v1/settings/embedding', 'none', '200 EmbeddingSettingsRecord', '401'],
   [

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { BookshelfBookCard } from './BookshelfBookCard.tsx';
+import { DesktopUpdateStatusLine } from './DesktopUpdateStatusLine.tsx';
 import {
   BookshelfHeroCard,
   type BookshelfDisplayBook,
@@ -80,6 +81,7 @@ export function BookshelfView({
 
   return (
     <main className="mx-auto w-full max-w-[1140px] px-4 pt-7 pb-20 sm:px-6 sm:pt-9">
+      <DesktopUpdateStatusLine isOffline={isOffline} />
       {offlineMode && (
         <div
           role="status"

@@ -1,5 +1,6 @@
 export * from './review-contracts.ts';
 export * from './graph-contracts.ts';
+export * from './host-update-contracts.ts';
 export * from './cognitive-contracts.ts';
 export * from './cognitive-checkpoint-contracts.ts';
 export * from './cognitive-post-contracts.ts';

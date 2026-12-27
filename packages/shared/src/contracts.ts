@@ -80,6 +80,8 @@ export const API_ROUTES = {
   authSessions: '/v1/auth/sessions',
   authChangePassword: '/v1/auth/change-password',
   settingsAiEnabled: '/v1/settings/ai-enabled',
+  systemHostUpdate: '/v1/system/host-update',
+  systemHostUpdateAction: '/v1/system/host-update/action',
 } as const;
 
 export interface HealthResponse {

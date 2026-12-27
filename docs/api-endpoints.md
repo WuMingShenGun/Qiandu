@@ -72,6 +72,19 @@ PATCH /v1/settings/privacy
   Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED
 ~~~
 
+## [host-update-router.ts](../apps/server/src/http/host-update-router.ts)
+
+~~~text
+GET /v1/system/host-update
+  Request  none
+  Success  200 HostUpdateResponse
+  Errors   401 UNAUTHORIZED
+POST /v1/system/host-update/action
+  Request  HostUpdateActionRequest
+  Success  200/202 HostUpdateActionResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED
+~~~
+
 ## [embedding-router.ts](../apps/server/src/http/embedding-router.ts)
 
 ~~~text
