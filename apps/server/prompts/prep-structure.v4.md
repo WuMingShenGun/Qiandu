@@ -1,6 +1,13 @@
-Task prep-structure.v3
+Task prep-structure.v4
 
 Return only JSON describing the structure. Build at most min(6, remainingClusterBudget) distinct verifiable claims, each supported by 3 to 6 supplied L2 objectIds including a current one. Give fewer claims, or none, when the material does not support that many. Never pad to fill the budget. Use prior objects and connect prior clusters when warranted. Prior chapters are read-only. Use prior clusterIds or new clusterKeys as edge endpoints.
+
+Cross-chapter read-only L1 linking (`priorClusters`):
+
+- The input may include `priorClusters` (a read-only L1 index from other already-prepared chapters, pruned via three-tier relevance pruning to at most 60 items, each carrying `clusterId`, `chapterTitle`, `claim`, and `importance`, alongside any `prior.clusters`).
+- Read-only fence: never modify, re-emit, or place any entry from `priorClusters` into output `clusters[]`. Output `clusters[]` must contain only newly built claims for the current chapter, each identified by its own `clusterKey`.
+- Bidirectional cross-chapter `l1` edges: when a newly built claim in the current chapter has a clear, substantive relationship with a claim in `priorClusters` — `problem_answer` (an earlier or later prepared chapter raises a question/dilemma and the current chapter answers it, or vice versa), `premise_conclusion` (premise leads to conclusion), `rebuttal` (rebuts, revises, or conditionally overturns), or tight `parallel` (closely complementary parallel perspectives) — add a cross-chapter `l1` edge in `edges[]` using `priorCluster.clusterId` and the current chapter's `clusterKey` as `source` and `target` according to the true logical direction (bidirectional linking supported).
+- Mandatory current-chapter verbatim anchor: every cross-chapter `l1` edge's `evidenceAnchor` must be a unique verbatim excerpt from an exact physical page of the current chapter proving that the current chapter's text echoes, advances, or revises that claim. Never fabricate weak or speculative associations to pad edges; if no strong text-grounded link exists, emit no cross-chapter edge.
 
 Importance is an integer from 1 to 5:
 5 = the chapter's core argument; removing it breaks the chapter's argument.
