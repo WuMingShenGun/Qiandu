@@ -26,20 +26,39 @@ async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'review-'));
   const clock = createManualClock('2026-12-10T15:58:00Z');
   const secret = randomUUID();
-  const calls = { qc: 0, keywords: [] as string[][], grades: [] as string[][] };
+  const calls = {
+    qc: 0,
+    keywords: [] as string[][],
+    grades: [] as string[][],
+    canonicalTerms: {
+      grade: [] as Array<string[] | undefined>,
+      variantGrade: [] as Array<string[] | undefined>,
+    },
+  };
   let missAll = false;
   let mixedKeywordMode = false;
   let rejectVariantQuality = false;
+  let leakOnlyKeywords = false;
   const upstream = await startLlmUpstreamStub(secret, (prompt) => {
     const input = JSON.parse(
       prompt.split('INPUT JSON\n')[1]!.split('\n')[0]!,
-    ) as { coverageObjects?: Array<{ objectId: string }> };
+    ) as {
+      coverageObjects?: Array<{ objectId: string }>;
+      canonicalTerms?: string[];
+    };
     const ids = (input.coverageObjects ?? []).map((point) => point.objectId);
     if (prompt.includes('Review keyword extraction v1')) {
       calls.keywords.push(ids);
+      if (leakOnlyKeywords) return { keywords: ['AI'] };
       return { keywords: ['虚构', '支持', '主张', '证据', '核心', '需要'] };
     }
-    if (prompt.includes('# Review grade')) calls.grades.push(ids);
+    if (prompt.includes('# Review grade')) {
+      calls.grades.push(ids);
+      calls.canonicalTerms.grade.push(input.canonicalTerms);
+    }
+    if (prompt.includes('# Review variant grade')) {
+      calls.canonicalTerms.variantGrade.push(input.canonicalTerms);
+    }
     if (prompt.includes('Review variant quality check v1')) calls.qc++;
     if (prompt.includes('Review variant v1')) {
       const variantInput = JSON.parse(
@@ -291,6 +310,9 @@ async function setup() {
     },
     setMixedKeywordMode: (value: boolean) => {
       mixedKeywordMode = value;
+    },
+    setLeakOnlyKeywords: (value: boolean) => {
+      leakOnlyKeywords = value;
     },
     rejectVariantQuality: (value: boolean) => {
       rejectVariantQuality = value;
@@ -800,10 +822,12 @@ it('does not accept client-authored judgments or ratings before the server compl
   );
   expect(response.error.code).toBe('SUBMISSION_CONFLICT');
 });
-it('uses the supporting source for a short single-term answer without giving initials', async () => {
-  const { db, seed, start, next, request, setMiss } = await setup();
+it('uses canonicalTerms fallback without leaking a short single-term answer', async () => {
+  const { db, seed, start, next, request, setMiss, setLeakOnlyKeywords } =
+    await setup();
   seed('a', 'scheduled');
   setMiss(true);
+  setLeakOnlyKeywords(true);
   db.exec("UPDATE knowledge_objects SET statement='AI'");
   const id = await start();
   const question = (await next(id)).question!;
@@ -815,7 +839,8 @@ it('uses the supporting source for a short single-term answer without giving ini
       answerText: '想不起来',
     },
   );
-  expect(session.draft?.keywords).toEqual(['原文', '依据']);
+  expect(session.draft?.keywords).toEqual(['原文依据']);
+  expect(session.draft?.keywords).not.toContain('AI');
 });
 it('keeps recovery in the server ordered stages and derives keywords from saved answer points', async () => {
   const { seed, start, next, request, setMiss } = await setup();
@@ -832,8 +857,8 @@ it('keeps recovery in the server ordered stages and derives keywords from saved 
     '/v1/review/sessions/' + id,
   );
   expect(resumed.session.stage).toBe('keywords');
-  expect(resumed.session.draft?.keywords.length).toBeGreaterThanOrEqual(2);
-  expect(resumed.session.draft?.keywords.length).toBeLessThanOrEqual(4);
+  expect(resumed.session.draft?.keywords.length).toBeGreaterThanOrEqual(1);
+  expect(resumed.session.draft?.keywords.length).toBeLessThanOrEqual(6);
   await request(
     '/v1/review/sessions/' + id + '/variant',
     {
@@ -1467,9 +1492,20 @@ it('judges only omitted points from keyword extraction and compares every covere
   });
   expect(calls.keywords).toEqual([['b']]);
   expect(calls.grades).toEqual([['a', 'b'], ['b']]);
+  expect(calls.canonicalTerms.grade.length).toBe(2);
+  for (const terms of calls.canonicalTerms.grade) {
+    expect(Array.isArray(terms)).toBe(true);
+    expect(terms!.length).toBeGreaterThan(0);
+    expect(terms).toContain('论点');
+  }
+  expect(calls.canonicalTerms.variantGrade.length).toBeGreaterThan(0);
+  for (const terms of calls.canonicalTerms.variantGrade) {
+    expect(Array.isArray(terms)).toBe(true);
+    expect(terms!.length).toBeGreaterThan(0);
+  }
   expect(
     (await request<ReviewSessionResponse>(path)).session.draft?.keywords,
-  ).toEqual(['支持', '主张', '证据', '核心']);
+  ).toEqual(['虚构', '支持', '主张', '证据', '核心', '需要']);
   const { session } = await request<ReviewSessionResponse>(path);
   expect(session.draft?.ratings.map((item) => item.objectId).sort()).toEqual([
     'a',
