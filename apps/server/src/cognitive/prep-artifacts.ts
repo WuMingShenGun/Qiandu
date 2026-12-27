@@ -5,6 +5,7 @@ import {
   type BookChapterSummary,
   type BookPrepResponse,
   type BookQaLanguage,
+  type PreReadingMapView,
   type QuoteAnchor,
   type PrepMode,
   type StructureNode,
@@ -27,6 +28,7 @@ import type {
   qualityGate,
 } from './prep-quality-gate.ts';
 import type { Extraction, Generation } from './prep-schemas.ts';
+import { promptVersionOf } from './prompt-registry.ts';
 import { beginReconciliation, countChapterClusters } from './prep-rerun.ts';
 
 function writeEdge(
@@ -579,8 +581,26 @@ export function storeQualityResult(
     : result.repairFailed
       ? QC_REPAIR_FAILED
       : null;
+  const preReadingQuestions = result.questions.filter(
+    (question) => question.questionType === 'pre_reading',
+  );
+  const preReadingMapJson =
+    preReadingQuestions.length > 0 || result.stance !== null
+      ? JSON.stringify({
+          schemaVer: 1,
+          promptVersion: promptVersionOf('prep-questions'),
+          generatedAt: now,
+          questions: preReadingQuestions.map((question) => ({
+            questionKey: question.questionKey,
+            stem: question.stem,
+            whyItMatters: null,
+            evidenceAnchors: question.evidenceAnchors,
+          })),
+          stance: result.stance,
+        } satisfies PreReadingMapView)
+      : null;
   db.prepare(
-    `UPDATE chapter_prep_states SET prep_mode=?,total_clusters=?,usable_clusters=?,status=?,error_code=?,prepared_at=?,updated_at=?,qa_language_used=? WHERE chapter_id=?`,
+    `UPDATE chapter_prep_states SET prep_mode=?,total_clusters=?,usable_clusters=?,status=?,error_code=?,prepared_at=?,updated_at=?,qa_language_used=?,pre_reading_map_json=coalesce(?,pre_reading_map_json) WHERE chapter_id=?`,
   ).run(
     prepMode === 'full' && reuseStructure && result.incomplete && !preserveFull
       ? 'structure_only'
@@ -592,6 +612,7 @@ export function storeQualityResult(
     now,
     now,
     qaLanguage,
+    preReadingMapJson,
     id,
   );
 }

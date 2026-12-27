@@ -304,6 +304,37 @@ function preReadingState(
           preReadingStatus === 'completed' ? '反复阅读' : undefined,
       },
     ],
+    map: {
+      schemaVer: 1,
+      promptVersion: 'prep-questions.v4',
+      generatedAt: '2026-12-26T00:00:00.000Z',
+      questions: [
+        {
+          questionKey: 'warm',
+          stem: '怎样记得更牢？',
+          whyItMatters: null,
+          evidenceAnchors: [anchor],
+        },
+      ],
+      stance: {
+        questionKey: 'stance-1',
+        stem: '哪种方式更有效？',
+        options: [
+          { key: 'A', label: '反复阅读' },
+          { key: 'B', label: '自我测验' },
+          { key: 'C', label: '暂无直觉' },
+        ],
+      },
+    },
+    stanceAnswer:
+      preReadingStatus === 'completed'
+        ? {
+            stanceKey: 'A',
+            reason: '平时都这么学',
+            answeredAt: '2026-12-26T01:00:00.000Z',
+          }
+        : null,
+    reclaimExempt: preReadingStatus !== 'completed',
   };
 }
 
@@ -347,100 +378,47 @@ describe('pre-reading anti-spoiler', () => {
     },
   );
 
-  it('keeps the guess draft visible without revealing source evidence', () => {
+  it('renders the zero-typing stance card without revealing source evidence or required textareas', () => {
     const html = renderToStaticMarkup(
       createElement(PreReadingPanel, {
-        learning: preReadingLearning('not_started', {
-          guesses: { warm: '反复阅读' },
-        }),
+        learning: preReadingLearning('not_started'),
       }),
     );
-    expect(html).toContain('反复阅读');
-    expect(html).toContain('提交猜测');
+    expect(html).toContain('role="radiogroup"');
+    expect(html).toContain('暂无直觉');
+    expect(html).toContain('开始阅读');
+    expect(html).not.toContain('提交猜测');
+    expect(html).not.toContain('<textarea');
     expect(html).not.toContain('查看原文依据');
     expect(html).not.toContain(evidenceQuote);
   });
 
-  it('shows the submitted guess after completion without source evidence', () => {
+  it('shows the submitted stance after completion without source evidence', () => {
     const html = renderToStaticMarkup(
       createElement(PreReadingPanel, {
         learning: preReadingLearning('completed'),
       }),
     );
-    expect(html).toContain('我的猜测');
-    expect(html).toContain('反复阅读');
+    expect(html).toContain('我的读前直觉：A · 平时都这么学');
     expect(html).not.toContain('查看原文依据');
     expect(html).not.toContain(evidenceQuote);
     expect(html).not.toContain('定位原文');
   });
 
-  it('renders independent submit buttons per unanswered question and hides skip after any submission', () => {
-    const twoQuestions = (firstAnswer?: string, secondAnswer?: string) => [
-      {
-        questionId: 'warm-1',
-        stem: '怎样记得更牢？',
-        coverageObjectIds: ['o1'],
-        evidenceAnchors: [anchor],
-        existingAnswer: firstAnswer,
-      },
-      {
-        questionId: 'warm-2',
-        stem: '为什么间隔有效？',
-        coverageObjectIds: ['o1'],
-        evidenceAnchors: [anchor],
-        existingAnswer: secondAnswer,
-      },
-    ];
-    const base = preReadingLearning('not_started');
-
-    const freshHtml = renderToStaticMarkup(
-      createElement(PreReadingPanel, {
-        learning: {
-          ...base,
-          state: { ...base.state!, questions: twoQuestions() },
-        },
-      }),
-    );
-    expect(freshHtml.match(/提交猜测/g)).toHaveLength(2);
-    expect(freshHtml).toContain('>跳过<');
-
-    const partialHtml = renderToStaticMarkup(
-      createElement(PreReadingPanel, {
-        learning: {
-          ...base,
-          state: {
-            ...base.state!,
-            preReadingStatus: 'completed',
-            questions: twoQuestions('第一题猜测'),
-          },
-          draft: { guesses: { 'warm-2': '第二题草稿' } },
-        },
-      }),
-    );
-    expect(partialHtml).toContain('我的猜测');
-    expect(partialHtml).toContain('第一题猜测');
-    expect(partialHtml).not.toContain('aria-label="预问 1"');
-    expect(partialHtml).toContain('aria-label="预问 2"');
-    expect(partialHtml).toContain('第二题草稿');
-    expect(partialHtml.match(/提交猜测/g)).toHaveLength(1);
-    expect(partialHtml).not.toContain('>跳过<');
-    expect(partialHtml).not.toContain(evidenceQuote);
-
+  it('shows graceful fallback notice when skipped and degrades cleanly when map is null', () => {
+    const base = preReadingLearning('skipped');
     const skippedHtml = renderToStaticMarkup(
       createElement(PreReadingPanel, {
         learning: {
           ...base,
-          state: {
-            ...base.state!,
-            preReadingStatus: 'skipped',
-            questions: twoQuestions(),
-          },
+          state: { ...base.state!, map: null },
         },
       }),
     );
-    expect(skippedHtml).toContain('已跳过读前，仍可补答。');
-    expect(skippedHtml.match(/提交猜测/g)).toHaveLength(2);
-    expect(skippedHtml).not.toContain('>跳过<');
+    expect(skippedHtml).toContain('已跳过读前，仍可随时记录直觉。');
+    expect(skippedHtml).toContain('本章暂无读前设问，可直接开始阅读');
+    expect(skippedHtml).toContain('开始阅读');
+    expect(skippedHtml).not.toContain(evidenceQuote);
   });
 });
 
@@ -479,6 +457,17 @@ const reclaimState: PostReadingStateResponse = {
     draftAnswerText: '',
   },
   reclaim: {
+    required: true,
+    autoSkipped: false,
+    stance: null,
+    questions: [
+      {
+        questionId: 'warm',
+        stem: '怎样记得更牢？',
+        answerText: '反复阅读',
+        evidenceAnchors: [anchor],
+      },
+    ],
     hasPreReadingGuesses: true,
     guesses: [
       {

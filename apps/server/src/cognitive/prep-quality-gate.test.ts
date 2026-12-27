@@ -135,6 +135,7 @@ it('keeps all selected clusters and edges even when every cluster_checkpoint fai
       makeQuestion('qc2', 'cluster_checkpoint', ids, 'c2'),
       ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
     ],
+    stance: null,
   };
 
   const result = await qualityGate({
@@ -158,7 +159,12 @@ it('keeps all selected clusters and edges even when every cluster_checkpoint fai
         reason:
           q.questionType === 'cluster_checkpoint' ? 'unsupported claim' : null,
       })),
-    repair: async () => ({ clusters: [], edges: [], questions: [] }),
+    repair: async () => ({
+      clusters: [],
+      edges: [],
+      questions: [],
+      stance: null,
+    }),
   });
 
   expect(result.clusters).toHaveLength(2);
@@ -198,6 +204,7 @@ it('reports usableClusters=2 and unusableClusters=1 when 2 of 3 clusters have pa
       makeQuestion('qc3', 'cluster_checkpoint', ids, 'c3'),
       ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
     ],
+    stance: null,
   };
 
   const result = await qualityGate({
@@ -220,7 +227,12 @@ it('reports usableClusters=2 and unusableClusters=1 when 2 of 3 clusters have pa
         textAnswerable: true,
         reason: q.questionKey === 'qc3' ? 'bad question' : null,
       })),
-    repair: async () => ({ clusters: [], edges: [], questions: [] }),
+    repair: async () => ({
+      clusters: [],
+      edges: [],
+      questions: [],
+      stance: null,
+    }),
   });
 
   expect(result.clusters).toHaveLength(3);
@@ -239,6 +251,7 @@ it('does not throw when repair throws and zero questions passed', async () => {
   const input: Generation = {
     clusters: [makeCluster('c1', ids, 'Claim one')],
     edges: [],
+    stance: null,
     questions: [
       makeQuestion('warm', 'pre_reading', [ids[0]!]),
       makeQuestion('qc1', 'cluster_checkpoint', ids, 'c1'),
@@ -294,6 +307,7 @@ it('rejects 2/6 coverage with coverage_below_minimum and accepts 3/6 coverage', 
     input: {
       clusters: [makeCluster('c1', ids, 'Six-child claim')],
       edges: [],
+      stance: null,
       questions: [
         makeQuestion('warm', 'pre_reading', [ids[0]!]),
         makeQuestion('qc_short', 'cluster_checkpoint', ids.slice(0, 2), 'c1'),
@@ -317,6 +331,7 @@ it('rejects 2/6 coverage with coverage_below_minimum and accepts 3/6 coverage', 
       return {
         clusters: [],
         edges: [],
+        stance: null,
         questions: [
           makeQuestion('qc_short', 'cluster_checkpoint', ids.slice(0, 3), 'c1'),
         ],
@@ -357,6 +372,7 @@ it('generates fallback single_checkpoint targets when all clusters fail QC and a
     input: {
       clusters: [makeCluster('c1', ids, 'Unqualified cluster claim')],
       edges: [],
+      stance: null,
       questions: [
         makeQuestion('warm', 'pre_reading', [ids[0]!]),
         makeQuestion('qc1', 'cluster_checkpoint', ids, 'c1'),
@@ -390,6 +406,7 @@ it('generates fallback single_checkpoint targets when all clusters fail QC and a
       return {
         clusters: [],
         edges: [],
+        stance: null,
         questions: failures.map((f) =>
           makeQuestion(
             f.questionKey,
@@ -442,6 +459,7 @@ it('does not generate fallback single_checkpoint when active L2 < 3 (excluding d
     input: {
       clusters: [],
       edges: [],
+      stance: null,
       questions: [
         makeQuestion('warm', 'pre_reading', ['o1']),
         makeQuestion('v0', 'variant', ['o1']),
@@ -457,7 +475,7 @@ it('does not generate fallback single_checkpoint when active L2 < 3 (excluding d
     review: passAllVerdicts,
     repair: async (failures) => {
       repairedTypes.push(...failures.map((f) => f.questionType));
-      return { clusters: [], edges: [], questions: [] };
+      return { clusters: [], edges: [], questions: [], stance: null };
     },
   });
 
@@ -479,8 +497,9 @@ it('emits structured Repair.reason codes for every failure category', async () =
     input: {
       clusters: [makeCluster('c1', ids, 'Six-child claim')],
       edges: [],
+      stance: null,
       questions: [
-        // pre_reading_meta_narrative
+        // pre_reading_meta_narrative: dropped silently without entering repair
         makeQuestion('warm', 'pre_reading', [ids[0]!], null, {
           stem: '本章作者提出了怎样的观点？',
         }),
@@ -522,7 +541,7 @@ it('emits structured Repair.reason codes for every failure category', async () =
       for (const failure of failures) {
         seenCodes.add(failure.reason.code);
       }
-      return { clusters: [], edges: [], questions: [] };
+      return { clusters: [], edges: [], questions: [], stance: null };
     },
   });
 
@@ -532,7 +551,6 @@ it('emits structured Repair.reason codes for every failure category', async () =
     'invalid_evidence_anchor',
     'invalid_stem',
     'missing_question',
-    'pre_reading_meta_narrative',
     'qc_verdict_failed',
     'qc_verdict_missing',
   ]);
@@ -549,6 +567,7 @@ it('propagates AbortError from repair calls instead of swallowing it as repairFa
       input: {
         clusters: [makeCluster('c1', ids, 'Cluster claim')],
         edges: [],
+        stance: null,
         questions: [makeQuestion('qc1', 'cluster_checkpoint', ids, 'c1')],
       },
       context,
@@ -572,6 +591,7 @@ it('propagates AbortError from repair calls instead of swallowing it as repairFa
       input: {
         clusters: [makeCluster('c1', ids, 'Cluster claim')],
         edges: [],
+        stance: null,
         questions: [],
       },
       context,
@@ -593,7 +613,7 @@ it('propagates AbortError from repair calls instead of swallowing it as repairFa
         if (failures.some((f) => f.questionType === 'single_checkpoint')) {
           throw Object.assign(new Error('canceled'), { name: 'AbortError' });
         }
-        return { clusters: [], edges: [], questions: [] };
+        return { clusters: [], edges: [], questions: [], stance: null };
       },
     }),
   ).rejects.toMatchObject({ name: 'AbortError' });
@@ -615,6 +635,7 @@ it('counts existing qualified cluster_checkpoint questions in usableClusters and
     input: {
       clusters: [makeCluster('c1', ids, 'Existing cluster claim')],
       edges: [],
+      stance: null,
       questions: [
         makeQuestion('warm', 'pre_reading', [ids[0]!]),
         ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
@@ -627,9 +648,121 @@ it('counts existing qualified cluster_checkpoint questions in usableClusters and
     chapterTitle: 'Chapter 1',
     remainingClusterBudget: 6,
     review: passAllVerdicts,
-    repair: async () => ({ clusters: [], edges: [], questions: [] }),
+    repair: async () => ({
+      clusters: [],
+      edges: [],
+      questions: [],
+      stance: null,
+    }),
   });
 
   expect(result.usableClusters.map((c) => c.clusterKey)).toEqual(['c1']);
   expect(result.unusableClusters).toEqual([]);
+});
+
+it('caps pre_reading at 4, keeps passing stance, and drops failing stance without repair', async () => {
+  const context = makeContext(3);
+  const ids = context.objects.map((o) => o.objectId);
+  const stance = {
+    questionKey: 'stance-1',
+    stem: '哪种学习方式更牢靠？',
+    options: [
+      { key: 'A' as const, label: '反复阅读' },
+      { key: 'B' as const, label: '主动回想' },
+      { key: 'C' as const, label: '暂无直觉' },
+    ],
+  };
+  let repairs = 0;
+  const passing = await qualityGate({
+    existingQuestions: [],
+    prepMode: 'full',
+    reuseStructure: false,
+    input: {
+      clusters: [makeCluster('c1', ids, 'Claim')],
+      edges: [],
+      stance,
+      questions: [
+        ...Array.from({ length: 5 }, (_, i) =>
+          makeQuestion(`pr-${i}`, 'pre_reading', [ids[0]!]),
+        ),
+        makeQuestion('qc1', 'cluster_checkpoint', ids, 'c1'),
+        ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
+      ],
+    },
+    context,
+    resolve: resolveAnchor,
+    bookHash: 'book-hash',
+    chapterId: 'ch-1',
+    chapterTitle: 'Chapter 1',
+    remainingClusterBudget: 6,
+    review: async (questions, _retry, reviewedStance) => [
+      ...questions.map((q) => ({
+        questionKey: q.questionKey,
+        answerableFromBook: true,
+        noAnswerLeakage: true,
+        guessableBeforeReading: true,
+        textAnswerable: true,
+        reason: null,
+      })),
+      ...(reviewedStance
+        ? [
+            {
+              questionKey: reviewedStance.questionKey,
+              answerableFromBook: true,
+              noAnswerLeakage: true,
+              guessableBeforeReading: true,
+              textAnswerable: true,
+              reason: null,
+            },
+          ]
+        : []),
+    ],
+    repair: async () => {
+      repairs++;
+      return { clusters: [], edges: [], questions: [], stance: null };
+    },
+  });
+  expect(repairs).toBe(0);
+  expect(
+    passing.questions.filter((q) => q.questionType === 'pre_reading'),
+  ).toHaveLength(4);
+  expect(passing.stance).toEqual(stance);
+  expect(passing.incomplete).toBe(false);
+
+  const failing = await qualityGate({
+    existingQuestions: [],
+    prepMode: 'full',
+    reuseStructure: false,
+    input: {
+      clusters: [makeCluster('c1', ids, 'Claim')],
+      edges: [],
+      stance,
+      questions: [
+        makeQuestion('qc1', 'cluster_checkpoint', ids, 'c1'),
+        ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
+      ],
+    },
+    context,
+    resolve: resolveAnchor,
+    bookHash: 'book-hash',
+    chapterId: 'ch-1',
+    chapterTitle: 'Chapter 1',
+    remainingClusterBudget: 6,
+    review: async (questions) =>
+      questions.map((q) => ({
+        questionKey: q.questionKey,
+        answerableFromBook: true,
+        noAnswerLeakage: true,
+        guessableBeforeReading: true,
+        textAnswerable: true,
+        reason: null,
+      })),
+    repair: async () => {
+      repairs++;
+      return { clusters: [], edges: [], questions: [], stance: null };
+    },
+  });
+  expect(repairs).toBe(0);
+  expect(failing.stance).toBeNull();
+  expect(failing.incomplete).toBe(false);
 });

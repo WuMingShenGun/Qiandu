@@ -15,6 +15,7 @@ export const MIN_OBJECT_IMPORTANCE = 2;
 const MAX_CLUSTER_CHILDREN = 6;
 const MIN_CLUSTER_CHILDREN = 3;
 const MIN_OBJECTS_FOR_SINGLE_CHECKPOINT = 3;
+const MAX_PRE_READING_QUESTIONS = 4;
 export const MAX_CLUSTERS_PER_CHAPTER = 6;
 
 export interface ClusterKnowledgeObject {
@@ -156,15 +157,6 @@ function targets(
   const current = context.objects.map((object) => object.objectId);
   const required: Target[] = [];
   const optional: Target[] = [];
-  const warmup: Target = {
-    questionType: 'pre_reading',
-    clusterKey: null,
-    objectIds: current,
-  };
-  if (current.length) {
-    required.push(warmup);
-    optional.push(warmup);
-  }
   for (const cluster of clusters)
     required.push({
       questionType: 'cluster_checkpoint',
@@ -340,7 +332,11 @@ export async function qualityGate(options: {
   chapterId: string;
   chapterTitle: string;
   remainingClusterBudget: number;
-  review: (questions: Question[], retry: boolean) => Promise<Verdicts>;
+  review: (
+    questions: Question[],
+    retry: boolean,
+    stance?: Generation['stance'],
+  ) => Promise<Verdicts>;
   repair: (failures: Repair[]) => Promise<Generation>;
 }) {
   const { input, resolve, review, repair } = options;
@@ -390,6 +386,32 @@ export async function qualityGate(options: {
   const passed: Question[] = [];
   const failures: Repair[] = [];
   const batch: Question[] = [];
+  const preReadingTarget: Target = {
+    questionType: 'pre_reading',
+    clusterKey: null,
+    objectIds: [],
+  };
+  // 读前题与 stance 走独立通道：可降级，失败直接丢弃、不触发 repair，以免多付一次模型往返或把章节标为 partial_available。
+  // 增量补题（existing 已有 pre_reading）时不再追加重复的读前题，保留既有记录。
+  const hasExistingPreReading = existing.some(
+    (question) => question.questionType === 'pre_reading',
+  );
+  const preReadingCandidates =
+    structureOnly || hasExistingPreReading
+      ? []
+      : input.questions
+          .filter(
+            (question) =>
+              question.questionType === 'pre_reading' &&
+              question.clusterKey == null,
+          )
+          .slice(0, MAX_PRE_READING_QUESTIONS);
+  for (const candidate of preReadingCandidates) {
+    if (!candidate.questionKey || selected.has(candidate.questionKey)) continue;
+    selected.set(candidate.questionKey, preReadingTarget);
+    const verified = verifyQuestionWithReason(candidate, resolve);
+    if (verified.ok) batch.push(verified.question);
+  }
   for (const [index, target] of [...required, ...optional].entries()) {
     const candidate = input.questions.find(
       (question) =>
@@ -430,28 +452,31 @@ export async function qualityGate(options: {
       });
   }
 
+  const stanceCandidate = structureOnly ? null : (input.stance ?? null);
+  let passedStance: Generation['stance'] = null;
   async function check(
     questions: Question[],
     retry: boolean,
     outFailures: Repair[] = failures,
+    stanceToReview: Generation['stance'] = null,
   ) {
-    if (!questions.length) return;
-    const verdicts = await review(questions, retry);
+    if (!questions.length && !stanceToReview) return;
+    const verdicts = await review(questions, retry, stanceToReview);
     for (const question of questions) {
       const { questionKey } = question;
       const matches = verdicts.filter(
         (verdict) => verdict.questionKey === questionKey,
       );
       const verdict = matches.length === 1 ? matches[0] : undefined;
+      const isPreReading = question.questionType === 'pre_reading';
       const hardPass = Boolean(
         verdict?.answerableFromBook &&
         verdict.noAnswerLeakage &&
-        (question.questionType !== 'pre_reading' ||
-          verdict.guessableBeforeReading === true),
+        (!isPreReading || verdict.guessableBeforeReading === true),
       );
       if (verdict && hardPass && (verdict.textAnswerable || retry))
         passed.push(question);
-      else if (!retry)
+      else if (!retry && !isPreReading)
         outFailures.push({
           ...selected.get(questionKey)!,
           questionKey,
@@ -466,9 +491,22 @@ export async function qualityGate(options: {
               },
         });
     }
+    if (stanceToReview) {
+      const stanceMatches = verdicts.filter(
+        (verdict) => verdict.questionKey === stanceToReview.questionKey,
+      );
+      const stanceVerdict =
+        stanceMatches.length === 1 ? stanceMatches[0] : undefined;
+      if (
+        stanceVerdict?.answerableFromBook &&
+        stanceVerdict.noAnswerLeakage &&
+        stanceVerdict.guessableBeforeReading
+      )
+        passedStance = stanceToReview;
+    }
   }
   let repairFailed = false;
-  await check(batch, false);
+  await check(batch, false, failures, stanceCandidate);
   if (failures.length) {
     try {
       const regenerated = await repair(failures);
@@ -613,6 +651,7 @@ export async function qualityGate(options: {
     totalClusters: clusters.length + (structureOnly ? rejectedAnchors : 0),
     edges,
     questions,
+    stance: passedStance,
     incomplete,
     repairFailed,
     invalidStructureAnchors: structureOnly && rejectedAnchors > 0,

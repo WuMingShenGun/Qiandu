@@ -120,7 +120,7 @@ export function PostReadingPanel({
   const steps: readonly string[] = postReadingSteps[mode];
   const pending = !!state.freeRecall.pendingVerdict;
   const needsModel = setupRequired && current !== 'reclaim' && !pending;
-  const empty = current === 'reclaim' && !reclaim.hasPreReadingGuesses;
+  const empty = current === 'reclaim' && reclaim.autoSkipped;
   const answerText =
     post.draft?.answerText ??
     (current === 'free_recall' ? '' : state[current].draftAnswerText);
@@ -228,9 +228,20 @@ export function PostReadingPanel({
             </div>
           )}
           {empty ? (
-            <p>本章没有留下读前猜想，可以直接查看沉淀。</p>
+            <p>本章没有留下读前直觉或猜想，可以直接查看沉淀。</p>
           ) : (
             <>
+              {reclaim.stance && (
+                <article className="space-y-2 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-3">
+                  {reclaim.stance.stem && (
+                    <SafeMarkdown>{reclaim.stance.stem}</SafeMarkdown>
+                  )}
+                  <p className="text-sm">
+                    <strong>读前直觉 · {reclaim.stance.stanceKey}</strong>
+                    {reclaim.stance.reason ? ` · ${reclaim.stance.reason}` : ''}
+                  </p>
+                </article>
+              )}
               {reclaim.guesses.map((guess) => (
                 <article key={guess.questionId} className="space-y-2">
                   <SafeMarkdown>{guess.stem}</SafeMarkdown>
@@ -255,7 +266,20 @@ export function PostReadingPanel({
                   </div>
                 </article>
               ))}
-              <p>哪些猜想可以保留？哪些需要修正？还想补充什么？</p>
+              {!reclaim.guesses.length &&
+                reclaim.questions.map((question) => (
+                  <article
+                    key={
+                      'questionKey' in question
+                        ? question.questionKey
+                        : question.questionId
+                    }
+                    className="space-y-1 text-sm"
+                  >
+                    <SafeMarkdown>{question.stem}</SafeMarkdown>
+                  </article>
+                ))}
+              <p>哪些想法可以保留？哪些需要修正？还想补充什么？</p>
             </>
           )}
         </>

@@ -9,6 +9,11 @@ import type {
   PreviewCheckpointAdjustResponse,
   SubmitCheckpointRequest,
 } from './cognitive-checkpoint-contracts.ts';
+import type {
+  PreReadingMapQuestionView,
+  PreReadingStanceKey,
+  PreReadingStanceView,
+} from './cognitive-session-contracts.ts';
 import type { QuoteAnchor } from './note-contracts.ts';
 
 const base = '/v1/books/:bookId/chapters/:chapterId/post-reading';
@@ -97,6 +102,19 @@ interface ExplainTurn {
 export interface PendingRecallVerdict extends PendingCheckpointVerdict {
   misconceptionObjectIds: readonly string[];
 }
+interface PreReadingGuessView {
+  questionId: string;
+  stem: string;
+  answerText: string;
+  evidenceAnchors: readonly QuoteAnchor[];
+}
+interface PreReadingReclaimStanceView extends Pick<
+  PreReadingStanceView,
+  'stem' | 'options'
+> {
+  stanceKey: PreReadingStanceKey;
+  reason: string;
+}
 export interface PostReadingStateResponse {
   bookId: string;
   chapterId: string;
@@ -123,13 +141,12 @@ export interface PostReadingStateResponse {
     draftAnswerText: string;
   };
   reclaim: {
+    required: boolean;
+    autoSkipped: boolean;
+    stance: PreReadingReclaimStanceView | null;
+    questions: readonly (PreReadingMapQuestionView | PreReadingGuessView)[];
     hasPreReadingGuesses: boolean;
-    guesses: readonly {
-      questionId: string;
-      stem: string;
-      answerText: string;
-      evidenceAnchors: readonly QuoteAnchor[];
-    }[];
+    guesses: readonly PreReadingGuessView[];
     draftAnswerText: string;
   };
   consolidation: ChapterConsolidationSummary;

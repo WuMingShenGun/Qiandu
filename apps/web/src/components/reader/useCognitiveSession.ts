@@ -279,7 +279,7 @@ function useProgressSync(
 
 type PreReadingAction = Pick<
   SubmitPreReadingRequest,
-  'action' | 'answers' | 'chapterGoal' | 'useBookGoal'
+  'action' | 'answers' | 'stance' | 'chapterGoal' | 'useBookGoal'
 >;
 
 const stageLabels = new Map([
@@ -484,7 +484,7 @@ export function useCompanionLearning({
   function submit(input: PreReadingAction) {
     return run(async (signal, valid) => {
       if (!chapterId) return;
-      const goalOnly = input.action === 'submit' && !input.answers;
+      const goalOnly = input.action === 'submit' && !input.answers?.length;
       const active = goalOnly
         ? session?.chapterId === chapterId
           ? session
@@ -532,6 +532,15 @@ export function useCompanionLearning({
           const existing = previous[chapterId];
           if (!existing) return previous;
           if (input.action === 'skip') return { ...previous, [chapterId]: {} };
+          if (input.action === 'stance')
+            return {
+              ...previous,
+              [chapterId]: {
+                ...(!goalSubmitted && existing.goal !== undefined
+                  ? { goal: existing.goal }
+                  : {}),
+              },
+            };
           const nextGuesses = Object.fromEntries(
             Object.entries(existing.guesses ?? {}).filter(
               ([id]) => !submittedIds.has(id),
