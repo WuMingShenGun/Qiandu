@@ -6,6 +6,8 @@ import {
   buildBookCropMarginsRecomputeRoute,
   buildBookPagesRoute,
   buildBookPageBlocksRoute,
+  buildBookMediaAssetsRoute,
+  type BookMediaAssetsResponse,
   type GetBookPageBlocksResponse,
   buildBookRestoreRoute,
   buildBookTrashRoute,
@@ -79,6 +81,39 @@ export function getImportWizardSteps(
     'parse_progress',
     'reading_goal',
   ];
+}
+
+export function validateClientBookFile(file: {
+  readonly name: string;
+  readonly type?: string;
+  readonly size: number;
+}): string | null {
+  if (file.size <= 0) {
+    return '所选文件为空，请选择有效的 PDF 或 EPUB 文件。';
+  }
+  const lowerName = file.name.trim().toLowerCase();
+  const hasPdfExt = lowerName.endsWith('.pdf');
+  const hasEpubExt = lowerName.endsWith('.epub');
+  const normalizedType = file.type?.split(';')[0]?.trim().toLowerCase() ?? '';
+
+  if (hasPdfExt) {
+    const allowedPdf =
+      normalizedType === '' ||
+      normalizedType === 'application/pdf' ||
+      normalizedType === 'application/x-pdf' ||
+      normalizedType === 'application/octet-stream';
+    return allowedPdf ? null : 'PDF 文件 MIME 类型异常，请重新选择。';
+  }
+  if (hasEpubExt) {
+    const allowedEpub =
+      normalizedType === '' ||
+      normalizedType === 'application/epub+zip' ||
+      normalizedType === 'application/zip' ||
+      normalizedType === 'application/x-zip-compressed' ||
+      normalizedType === 'application/octet-stream';
+    return allowedEpub ? null : 'EPUB 文件 MIME 类型异常，请重新选择。';
+  }
+  return '潜读仅支持 PDF（.pdf）或 EPUB（.epub）文件，请重新选择。';
 }
 
 export function validateClientPdfFile(file: {
@@ -291,6 +326,17 @@ export function createLibraryClient(options?: LibraryClientOptions) {
     ) {
       return requestJson<GetBookPageBlocksResponse>(
         buildBookPageBlocksRoute(bookId, { from, to }),
+        { signal },
+      );
+    },
+
+    getBookMediaAssets(
+      bookId: string,
+      range?: { readonly from?: number; readonly to?: number },
+      signal?: AbortSignal,
+    ): Promise<BookMediaAssetsResponse> {
+      return requestJson<BookMediaAssetsResponse>(
+        buildBookMediaAssetsRoute(bookId, range),
         { signal },
       );
     },

@@ -150,6 +150,7 @@ export const LIBRARY_API_ROUTES = {
   bookPageBlocks: '/v1/books/:id/page-blocks',
   bookMediaAssets: '/v1/books/:id/media-assets',
   bookMediaAssetFile: '/v1/books/:id/media-assets/:assetId/file',
+  bookEpubReparseSpine: '/v1/books/:id/epub/reparse-spine',
   jobs: '/v1/jobs',
 } as const;
 
@@ -202,6 +203,10 @@ export function buildBookMediaAssetFileRoute(
   assetId: string,
 ): string {
   return `${buildBookRoute(bookId)}/media-assets/${encodeURIComponent(assetId)}/file`;
+}
+
+export function buildBookEpubReparseSpineRoute(bookId: string): string {
+  return `${buildBookRoute(bookId)}/epub/reparse-spine`;
 }
 
 export function buildBookChaptersRoute(bookId: string): string {
@@ -419,6 +424,24 @@ export interface BookMediaAssetsResponse {
   readonly bookId: string;
   readonly images: readonly BookImageAssetSummary[];
   readonly footnotes: readonly BookFootnoteAssetSummary[];
+}
+
+export interface ReparseEpubSpineRequest {
+  readonly spineItemId: string;
+  readonly targetPageChars?: number;
+}
+
+export interface ReparseEpubSpineResponse {
+  readonly bookId: string;
+  readonly spineItemId: string;
+  readonly oldSpineStartPage: number;
+  readonly oldSpineEndPage: number;
+  readonly oldSpinePageCount: number;
+  readonly newSpinePageCount: number;
+  readonly delta: number;
+  readonly bookPageCount: number;
+  readonly reanchoredNotesCount: number;
+  readonly needsReanchorCount: number;
 }
 
 export interface BookChaptersResponse {

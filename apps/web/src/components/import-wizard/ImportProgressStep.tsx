@@ -3,7 +3,7 @@ import type { AsyncJobType, ParseJobSummary, ParseStage } from '@qiandu/shared';
 
 const JOB_TYPE_LABELS: Readonly<Record<AsyncJobType, string>> = {
   pdf_parse: '解析 PDF',
-  epub_parse: '解析电子书',
+  epub_parse: '解析电子书 (EPUB)',
   ocr: 'OCR 识别',
   prep: '章节备课',
   qc: '质量检查',
@@ -16,6 +16,14 @@ const STAGE_LABELS: Readonly<Record<ParseStage, string>> = {
   prep: '章节备课',
   qc: '质量检查',
 };
+
+function getStageLabel(job: ParseJobSummary | null): string {
+  if (!job) return '排队中';
+  if (job.jobType === 'epub_parse' && job.stage === 'parse') {
+    return '按章节提取重排正文与媒体资源';
+  }
+  return STAGE_LABELS[job.stage];
+}
 
 interface ImportProgressStepProps {
   readonly bookTitle: string;
@@ -67,9 +75,7 @@ export function ImportProgressStep({
       <dl className="grid grid-cols-3 gap-2 text-xs">
         <div className="rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-2.5 py-2">
           <dt className="text-[var(--qiandu-muted)]">当前阶段</dt>
-          <dd className="mt-0.5 font-medium">
-            {job ? STAGE_LABELS[job.stage] : '排队中'}
-          </dd>
+          <dd className="mt-0.5 font-medium">{getStageLabel(job)}</dd>
         </div>
         <div className="rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-2.5 py-2">
           <dt className="text-[var(--qiandu-muted)]">任务状态</dt>
@@ -111,7 +117,7 @@ export function ImportProgressStep({
               onClick={onReset}
               className="rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-3 py-1.5 text-xs text-[var(--qiandu-ink)] disabled:opacity-50"
             >
-              重新选择 PDF
+              重新选择书籍
             </button>
             <button
               type="button"

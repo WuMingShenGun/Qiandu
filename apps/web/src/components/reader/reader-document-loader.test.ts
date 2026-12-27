@@ -243,7 +243,7 @@ describe('reader-document-loader parallel open, cleanup, and HTTP error isolatio
 
       expect(offlineFallbackCalled).toBe(false);
       expect(offlineDetectedCalled).toBe(false);
-      expect(taskDestroyCalls).toBe(1);
+      expect(taskDestroyCalls).toBe(0);
       if (status === 401) {
         expect(authRequiredCalled).toBe(true);
       } else {
@@ -448,5 +448,97 @@ describe('reader-document-loader parallel open, cleanup, and HTTP error isolatio
     expect(ocrCount).toBe(1);
     expect(liveNotesCount).toBe(1);
     expect(capabilitiesLoaded).toBe(true);
+  });
+
+  it('skips pdfjs openPdfDocument completely for EPUB books and prefetches media-assets', async () => {
+    const epubDetail = sampleDetail();
+    const detail: BookDetailResponse = {
+      ...epubDetail,
+      book: {
+        ...epubDetail.book,
+        fileFormat: 'epub',
+        preferredRenderMode: 'reflow',
+        originalFilename: 'book.epub',
+        originalPdfPath: 'books/book_1/original.epub',
+        pageCount: 7,
+      },
+    };
+    let openPdfCalls = 0;
+    let readyPdfDoc: unknown = 'unset';
+    let readyNumPages = 0;
+    let mediaAssetsLoaded = 0;
+
+    const handle = loadReaderDocument({
+      bookId: 'book_1',
+      isOffline: false,
+      signal: new AbortController().signal,
+      deps: {
+        getBookDetail: async () => detail,
+        getBookPages: async (_id, layer) => ({
+          bookId: 'book_1',
+          layerType: layer,
+          pages: [],
+        }),
+        getBookChapters: async () => ({ bookId: 'book_1', chapters: [] }),
+        getBookMediaAssets: async () => ({
+          bookId: 'book_1',
+          images: [
+            {
+              id: 'asset_1',
+              assetKind: 'image',
+              logicalKey: 'OEBPS/images/fig.png',
+              physicalPage: 2,
+              mimeType: 'image/png',
+              width: 100,
+              height: 50,
+              altOrCaption: '图 1',
+              fileUrl: '/v1/books/book_1/media-assets/asset_1/file',
+            },
+          ],
+          footnotes: [
+            {
+              id: 'fn_1',
+              assetKind: 'footnote',
+              logicalKey: 's1#fn1',
+              physicalPage: 2,
+              footnoteText: '脚注正文',
+            },
+          ],
+        }),
+        openPdfDocument: () => {
+          openPdfCalls += 1;
+          throw new Error('pdfjs must NEVER be called for EPUB books!');
+        },
+        getCachedBook: async () => null,
+        listVisitedPages: async () => [],
+        getCachedNotes: async () => [],
+        cacheBook: async () => undefined,
+        isOnline: () => true,
+      },
+      callbacks: {
+        onOnlineReady: ({ pdfDocument, numPages }) => {
+          readyPdfDoc = pdfDocument;
+          readyNumPages = numPages;
+        },
+        onPagesLoaded: () => undefined,
+        onChaptersLoaded: () => undefined,
+        onNotesLoaded: () => undefined,
+        onMediaAssetsLoaded: (assets) => {
+          mediaAssetsLoaded = assets.images.length + assets.footnotes.length;
+        },
+        onOfflineFallback: () => undefined,
+        onError: (msg) => {
+          throw new Error(`Unexpected error: ${msg}`);
+        },
+      },
+    });
+
+    await handle.done;
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(openPdfCalls).toBe(0);
+    expect(readyPdfDoc).toBeNull();
+    expect(readyNumPages).toBe(7);
+    expect(mediaAssetsLoaded).toBe(2);
   });
 });

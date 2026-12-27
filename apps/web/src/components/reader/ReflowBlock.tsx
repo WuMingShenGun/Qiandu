@@ -49,17 +49,44 @@ function renderRun(
   { text, pieces, sentences = [] }: TextRun,
   itemIndex?: number,
 ) {
+  const footnotes =
+    itemIndex === undefined &&
+    (block.kind === 'paragraph' || block.kind === 'blockquote')
+      ? (block.footnoteRefs ?? [])
+      : [];
   const ranges = marks.filter((m) => m.itemIndex === itemIndex);
   const cuts = new Set([0, text.length]);
   for (const range of [...pieces, ...sentences, ...ranges]) {
     cuts.add(range.renderedStart);
     cuts.add(range.renderedEnd);
   }
+  for (const ref of footnotes) {
+    if (ref.renderedOffset >= 0 && ref.renderedOffset <= text.length) {
+      cuts.add(ref.renderedOffset);
+    }
+  }
   const offsets = [...cuts].sort((a, b) => a - b);
   const content: ReactNode[] = [];
   let sentenceIndex = 0,
     pieceIndex = 0;
   let children: ReactNode[] = [];
+  const renderedFootnoteKeys = new Set<string>();
+  const pushFootnotesAt = (target: ReactNode[], pos: number) => {
+    for (const ref of footnotes) {
+      const uniqueKey = `${ref.logicalKey}@${ref.renderedOffset}`;
+      if (ref.renderedOffset === pos && !renderedFootnoteKeys.has(uniqueKey)) {
+        renderedFootnoteKeys.add(uniqueKey);
+        target.push(
+          <FootnotePreviewPopover
+            key={`fn-${uniqueKey}`}
+            logicalKey={ref.logicalKey}
+            label={ref.label}
+            text={resolveFootnoteText?.(ref.logicalKey) ?? null}
+          />,
+        );
+      }
+    }
+  };
   for (const [i, start] of offsets.entries()) {
     const end = offsets[i + 1];
     if (end === undefined) break;
@@ -81,6 +108,7 @@ function renderRun(
         />,
       );
     }
+    pushFootnotesAt(run, start);
     const value = text.slice(start, end);
     const active = ranges.filter(
       (m) => m.renderedStart <= start && start < m.renderedEnd,
@@ -89,10 +117,10 @@ function renderRun(
     const pulse = active.some((m) => !m.noteId);
     run.push(
       !piece || piece.renderedStart > start ? (
-        value
+        <Fragment key={`txt-${start}`}>{value}</Fragment>
       ) : (
         <span
-          key={start}
+          key={`piece-${start}`}
           data-reflow-piece={start}
           data-physical-page={piece.physicalPage}
           data-raw-offset={piece.rawStartOffset + start - piece.renderedStart}
@@ -118,39 +146,6 @@ function renderRun(
       ),
     );
     if (inSentence && end === sentence.renderedEnd) {
-      const footnotes =
-        block.kind === 'paragraph' || block.kind === 'blockquote'
-          ? (block.footnoteRefs ?? [])
-          : [];
-      let sentenceContent: ReactNode = children;
-      const refs = footnotes.filter(
-        (ref) =>
-          ref.renderedOffset >= sentence.renderedStart &&
-          ref.renderedOffset < sentence.renderedEnd,
-      );
-      if (refs.length)
-        sentenceContent = (
-          <>
-            {children.map((child, index) => {
-              const offset = sentence.renderedStart + index;
-              const ref = footnotes.find(
-                (item) => item.renderedOffset === offset,
-              );
-              return (
-                <Fragment key={index}>
-                  {child}
-                  {ref && (
-                    <FootnotePreviewPopover
-                      logicalKey={ref.logicalKey}
-                      label={ref.label}
-                      text={resolveFootnoteText?.(ref.logicalKey) ?? null}
-                    />
-                  )}
-                </Fragment>
-              );
-            })}
-          </>
-        );
       content.push(
         <span
           key={sentence.sentenceId}
@@ -173,14 +168,14 @@ function renderRun(
               : () => onSentenceDoubleTap?.(block, sentence)
           }
         >
-          {sentenceContent}
+          {children}
         </span>,
       );
-
       children = [];
       sentenceIndex++;
     }
   }
+  pushFootnotesAt(content, text.length);
   return (
     <span data-reflow-block={block.blockId} data-item-index={itemIndex}>
       {content}

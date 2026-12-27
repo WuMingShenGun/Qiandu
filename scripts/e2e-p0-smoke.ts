@@ -129,7 +129,7 @@ async function uploadPdfViaWizard(
   await browser.evaluate(`window.location.hash = '#/import';`);
   await browser.waitFor(
     'import wizard select_file step',
-    `document.body.innerText.includes('选择本地 PDF 文件') && !!document.querySelector('input[type="file"]')`,
+    `document.body.innerText.includes('选择或拖入 PDF / EPUB 书籍') && !!document.querySelector('input[type="file"]')`,
     15_000,
   );
 

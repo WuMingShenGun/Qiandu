@@ -84,3 +84,73 @@ it('renders untrusted text escaped with React controlled elements', () => {
   expect(html).not.toContain('<img');
   expect(html).not.toContain('dangerouslySetInnerHTML');
 });
+
+it('renders EPUB figure images and footnote popover buttons at exact renderedOffset while preserving sentence anchors', () => {
+  const text = '正文讨论反馈机制[1]及其稳定性。';
+  const epubPages: PageBlocksEntry[] = [
+    {
+      physicalPage: 1,
+      layerType: 'native',
+      hasVisualFigures: true,
+      hasStitchedNextPrefix: false,
+      skippedHeadEndOffset: 0,
+      blocks: [
+        {
+          kind: 'paragraph',
+          blockId: 'ep1',
+          text,
+          pieces: [
+            {
+              physicalPage: 1,
+              renderedStart: 0,
+              renderedEnd: text.length,
+              rawStartOffset: 0,
+              rawEndOffset: text.length,
+            },
+          ],
+          sentences: [
+            {
+              sentenceId: 'ep1-s0',
+              physicalPage: 1,
+              renderedStart: 0,
+              renderedEnd: text.length,
+            },
+          ],
+          footnoteRefs: [
+            {
+              logicalKey: 's1#fn1',
+              renderedOffset: 8,
+              label: '[1]',
+            },
+          ],
+        },
+        {
+          kind: 'figure',
+          blockId: 'ep2',
+          assetLogicalKey: 'OEBPS/images/fig.png',
+          physicalPage: 1,
+          regionBox: null,
+          caption: '图 1 反馈回路',
+        },
+      ],
+    },
+  ];
+  const html = renderToStaticMarkup(
+    createElement(ReflowReaderSurface, {
+      pages: epubPages,
+      fileFormat: 'epub',
+      resolveAssetUrl: (key) =>
+        key === 'OEBPS/images/fig.png'
+          ? '/v1/books/b1/media-assets/a1/file'
+          : null,
+      resolveFootnoteText: (key) => (key === 's1#fn1' ? '脚注内容' : null),
+    }),
+  );
+  expect(html).toContain('data-sentence-id="ep1-s0"');
+  expect(html).toContain('aria-label="脚注 [1]"');
+  expect(html).toContain(
+    '<img loading="lazy" src="/v1/books/b1/media-assets/a1/file" alt="图 1 反馈回路"/>',
+  );
+  expect(html).toContain('<figcaption');
+  expect(html).not.toContain('dangerouslySetInnerHTML');
+});

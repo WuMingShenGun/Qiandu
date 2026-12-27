@@ -425,6 +425,10 @@ GET /v1/books/:bookId/media-assets/:assetId/file
   Request  none
   Success  200 binary
   Errors   401 UNAUTHORIZED, 404 NOT_FOUND
+POST /v1/books/:bookId/epub/reparse-spine
+  Request  ReparseEpubSpineRequest
+  Success  200 ReparseEpubSpineResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND, 422 VALIDATION_ERROR
 GET /v1/books/:bookId/chapters
   Request  none
   Success  200 BookChaptersResponse

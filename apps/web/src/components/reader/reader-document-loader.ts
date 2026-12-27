@@ -2,6 +2,7 @@ import type {
   BookChapterSummary,
   BookChaptersResponse,
   BookDetailResponse,
+  BookMediaAssetsResponse,
   BookSummary,
   BookNotesListResponse,
   BookPageLayer,
@@ -53,6 +54,10 @@ interface ReaderDocumentLoaderDeps<TDoc extends PdfDocumentSummaryLike> {
     bookId: string,
     signal: AbortSignal,
   ) => Promise<CapabilitiesResponse>;
+  readonly getBookMediaAssets?: (
+    bookId: string,
+    signal: AbortSignal,
+  ) => Promise<BookMediaAssetsResponse>;
   readonly openPdfDocument: (bookId: string) => PdfLoadingTaskLike<TDoc>;
   readonly getCachedBook: (
     bookId: string,
@@ -70,7 +75,7 @@ interface ReaderDocumentLoaderDeps<TDoc extends PdfDocumentSummaryLike> {
 interface ReaderDocumentLoaderCallbacks<TDoc extends PdfDocumentSummaryLike> {
   readonly onOnlineReady: (payload: {
     readonly bookMeta: OnlineBookMeta;
-    readonly pdfDocument: TDoc;
+    readonly pdfDocument: TDoc | null;
     readonly numPages: number;
     readonly fallbackChapters: readonly BookChapterSummary[];
   }) => void;
@@ -81,6 +86,7 @@ interface ReaderDocumentLoaderCallbacks<TDoc extends PdfDocumentSummaryLike> {
   readonly onNotesLoaded: (notes: readonly CachedReadOnlyNote[]) => void;
   readonly onLiveNotesLoaded?: (notes: readonly NoteRecord[]) => void;
   readonly onCapabilitiesLoaded?: (capabilities: CapabilitiesResponse) => void;
+  readonly onMediaAssetsLoaded?: (assets: BookMediaAssetsResponse) => void;
   readonly onOfflineDetected?: () => void;
   readonly onOfflineFallback: (payload: {
     readonly cachedBook: CachedBookMetadata | null;
@@ -147,9 +153,8 @@ export function loadReaderDocument<TDoc extends PdfDocumentSummaryLike>({
       return;
     }
 
-    // Launch PDF stream, book detail, BOTH native and OCR text layers, chapters, live notes, and capabilities in parallel.
-    loadingTask = deps.openPdfDocument(bookId);
-    const pdfPromise = loadingTask.promise;
+    // Launch book detail, text layers, chapters, live notes, and capabilities in parallel.
+    // Wait for book detail before calling openPdfDocument so EPUB archives are NEVER fed to pdfjs!
     const detailPromise = deps.getBookDetail(bookId, signal);
 
     const nativePagesPromise = deps
@@ -223,7 +228,7 @@ export function loadReaderDocument<TDoc extends PdfDocumentSummaryLike>({
     ]);
 
     try {
-      const [detail, doc] = await Promise.all([detailPromise, pdfPromise]);
+      const detail = await detailPromise;
       if (signal.aborted || disposed) {
         return;
       }
@@ -240,6 +245,33 @@ export function loadReaderDocument<TDoc extends PdfDocumentSummaryLike>({
         allowOutboundContent: detail.book.allowOutboundContent,
         updatedAt: detail.book.updatedAt,
       };
+
+      if (detail.book.fileFormat === 'epub') {
+        callbacks.onOnlineReady({
+          bookMeta: meta,
+          pdfDocument: null,
+          numPages: detail.book.pageCount,
+          fallbackChapters: detail.chapters,
+        });
+        if (deps.getBookMediaAssets) {
+          void deps
+            .getBookMediaAssets(bookId, signal)
+            .then((assets) => {
+              if (!signal.aborted && !disposed) {
+                callbacks.onMediaAssetsLoaded?.(assets);
+              }
+            })
+            .catch(() => undefined);
+        }
+        void deps.cacheBook(meta).catch(() => undefined);
+        return;
+      }
+
+      loadingTask = deps.openPdfDocument(bookId);
+      const doc = await loadingTask.promise;
+      if (signal.aborted || disposed) {
+        return;
+      }
 
       callbacks.onOnlineReady({
         bookMeta: meta,

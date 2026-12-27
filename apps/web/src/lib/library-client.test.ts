@@ -4,6 +4,7 @@ import {
   createLibraryClient,
   getImportWizardSteps,
   inferReflectiveSubGenre,
+  validateClientBookFile,
   validateClientPdfFile,
 } from './library-client.ts';
 
@@ -89,6 +90,44 @@ describe('D28 import wizard order and client helpers', () => {
       'parse_progress',
       'reading_goal',
     ]);
+  });
+
+  it('validates PDF and EPUB selection on the client before uploading', () => {
+    expect(
+      validateClientBookFile({
+        name: 'book.pdf',
+        type: 'application/pdf',
+        size: 1024,
+      }),
+    ).toBeNull();
+    expect(
+      validateClientBookFile({
+        name: 'novel.epub',
+        type: 'application/epub+zip',
+        size: 2048,
+      }),
+    ).toBeNull();
+    expect(
+      validateClientBookFile({
+        name: 'novel.epub',
+        type: '',
+        size: 512,
+      }),
+    ).toBeNull();
+    expect(
+      validateClientBookFile({
+        name: 'notes.txt',
+        type: 'text/plain',
+        size: 128,
+      }),
+    ).not.toBeNull();
+    expect(
+      validateClientBookFile({
+        name: 'empty.epub',
+        type: 'application/epub+zip',
+        size: 0,
+      }),
+    ).not.toBeNull();
   });
 
   it('validates PDF-only selection on the client before uploading', () => {

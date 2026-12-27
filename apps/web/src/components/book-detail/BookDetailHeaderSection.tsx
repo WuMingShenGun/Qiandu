@@ -87,17 +87,19 @@ function BookDetailLinks({ state, readUrl }: BookDetailHeaderSectionProps) {
         <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
         进入阅读工作台
       </a>
-      {!state.offline && (
-        <a
-          href={buildBookPdfRoute(book.id)}
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-3.5 py-2 font-medium text-[var(--qiandu-ink)] transition hover:bg-[var(--qiandu-wash)]"
-        >
-          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-          打开原版 PDF
-        </a>
-      )}
+      {!state.offline &&
+        state.status === 'ready' &&
+        state.book.fileFormat !== 'epub' && (
+          <a
+            href={buildBookPdfRoute(book.id)}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-3.5 py-2 font-medium text-[var(--qiandu-ink)] transition hover:bg-[var(--qiandu-wash)]"
+          >
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            打开原版 PDF
+          </a>
+        )}
       <a
         href={`#/books/${encodeURIComponent(book.id)}/notes`}
         className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-3.5 py-2 font-medium text-[var(--qiandu-ink)] transition hover:bg-[var(--qiandu-wash)]"

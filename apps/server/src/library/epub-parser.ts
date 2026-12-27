@@ -596,7 +596,7 @@ interface ExtractedEpubFootnote {
   readonly footnoteText: string;
 }
 
-interface ParsedEpubPage {
+export interface ParsedEpubPage {
   readonly physicalPage: number;
   readonly spineItemId: string;
   readonly printedPage: string;
@@ -1279,6 +1279,8 @@ export function parseEpubBuffer(
   epubBytes: Uint8Array,
   options?: {
     readonly targetPageChars?: number;
+    readonly onlySpineItemId?: string;
+    readonly startPhysicalPage?: number;
     readonly onSpineProgress?: (
       processedSpines: number,
       totalSpines: number,
@@ -1291,6 +1293,15 @@ export function parseEpubBuffer(
 
   const { metadata, manifestById, manifestByPath, spine, tocId } =
     parseOpf(reader);
+  const selectedSpine = options?.onlySpineItemId
+    ? spine.filter((item) => item.idref === options.onlySpineItemId)
+    : spine;
+  if (options?.onlySpineItemId && selectedSpine.length === 0) {
+    throw new EpubArchiveError(
+      `EPUB spine item not found: "${options.onlySpineItemId}".`,
+      422,
+    );
+  }
 
   const imageCache = new Map<string, ExtractedEpubImage | null>();
 
@@ -1352,10 +1363,10 @@ export function parseEpubBuffer(
   const spineFirstPage = new Map<string, number>();
   const spineHeadings = new Map<string, { title: string; level: number }>();
 
-  let currentPhysicalPage = 0;
+  let currentPhysicalPage = (options?.startPhysicalPage ?? 1) - 1;
 
-  for (let sIdx = 0; sIdx < spine.length; sIdx += 1) {
-    const spineItem = spine[sIdx]!;
+  for (let sIdx = 0; sIdx < selectedSpine.length; sIdx += 1) {
+    const spineItem = selectedSpine[sIdx]!;
     if (!reader.hasEntry(spineItem.archivePath)) {
       continue;
     }
@@ -1708,7 +1719,7 @@ export function parseEpubBuffer(
       });
     }
 
-    options?.onSpineProgress?.(sIdx + 1, spine.length);
+    options?.onSpineProgress?.(sIdx + 1, selectedSpine.length);
   }
 
   if (pages.length === 0) {
@@ -1831,6 +1842,32 @@ export function parseEpubBuffer(
   };
 }
 
+export function persistExtractedEpubImages(
+  dataDir: DataDirLayout,
+  bookId: string,
+  images: readonly ExtractedEpubImage[],
+): Map<string, string> {
+  const imageRelPaths = new Map<string, string>();
+  if (images.length === 0) {
+    return imageRelPaths;
+  }
+  const assetDir = dataDir.resolveRelative('derived', 'epub-assets', bookId);
+  mkdirSync(assetDir.absolutePath, { recursive: true });
+  for (const img of images) {
+    const safeId = `img_${createHash('sha256').update(img.logicalKey).digest('hex').slice(0, 16)}`;
+    const fileName = `${safeId}.${img.ext}`;
+    const resolved = dataDir.resolveRelative(
+      'derived',
+      'epub-assets',
+      bookId,
+      fileName,
+    );
+    writeFileSync(resolved.absolutePath, img.bytes, { mode: 0o600 });
+    imageRelPaths.set(img.logicalKey, resolved.relativePath);
+  }
+  return imageRelPaths;
+}
+
 export function parseAndPersistEpubBook(options: {
   readonly db: DatabaseSync;
   readonly dataDir: DataDirLayout;
@@ -1853,23 +1890,11 @@ export function parseAndPersistEpubBook(options: {
   });
 
   // Persist extracted raster images under derived/epub-assets/<bookId>/
-  const imageRelPaths = new Map<string, string>();
-  if (parsed.images.length > 0) {
-    const assetDir = dataDir.resolveRelative('derived', 'epub-assets', bookId);
-    mkdirSync(assetDir.absolutePath, { recursive: true });
-    for (const img of parsed.images) {
-      const safeId = `img_${createHash('sha256').update(img.logicalKey).digest('hex').slice(0, 16)}`;
-      const fileName = `${safeId}.${img.ext}`;
-      const resolved = dataDir.resolveRelative(
-        'derived',
-        'epub-assets',
-        bookId,
-        fileName,
-      );
-      writeFileSync(resolved.absolutePath, img.bytes, { mode: 0o600 });
-      imageRelPaths.set(img.logicalKey, resolved.relativePath);
-    }
-  }
+  const imageRelPaths = persistExtractedEpubImages(
+    dataDir,
+    bookId,
+    parsed.images,
+  );
 
   const sectionFields = classifyChaptersByRules(parsed.chapters, parsed.pages);
 

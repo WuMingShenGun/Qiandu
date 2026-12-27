@@ -11,9 +11,13 @@ import type {
 import {
   getImportWizardSteps,
   libraryClient,
-  validateClientPdfFile,
   type ImportWizardStep,
 } from '../../lib/library-client.ts';
+import {
+  resolveSelectedBookFile,
+  runWizardJobAction,
+  uploadWizardBookFile,
+} from './import-file-utils.ts';
 import { useSubGenreSuggestion } from './useSubGenreSuggestion.ts';
 import { updateWizardChapterSectionKind } from './chapter-section-kind-update.ts';
 import { ImportMetadataSteps } from './ImportMetadataSteps.tsx';
@@ -112,19 +116,13 @@ export function ImportWizardPanel({
                 targetBook.id,
                 controller.signal,
               );
-              if (controller.signal.aborted) {
-                return;
-              }
+              if (controller.signal.aborted) return;
               setBook(detail.book);
               setChapters(detail.chapters);
-
-              if (activeMode === 'reflective') {
-                setStep('sub_genre');
-                persistProgress(detail.book, finalJob.id, 'sub_genre');
-              } else {
-                setStep('reading_goal');
-                persistProgress(detail.book, finalJob.id, 'reading_goal');
-              }
+              const next: ResumableImportStep =
+                activeMode === 'reflective' ? 'sub_genre' : 'reading_goal';
+              setStep(next);
+              persistProgress(detail.book, finalJob.id, next);
             }
           },
           (error: unknown) => {
@@ -197,23 +195,19 @@ export function ImportWizardPanel({
   const handleFileChange = (file: File | null) => {
     setErrorMessage(null);
     setDedupNotice(null);
-    if (!file) {
+    const result = resolveSelectedBookFile(file);
+    if (!result.ok) {
       setSelectedFile(null);
+      setErrorMessage(result.error);
       return;
     }
-    const validationError = validateClientPdfFile(file);
-    if (validationError !== null) {
-      setSelectedFile(null);
-      setErrorMessage(validationError);
-      return;
-    }
-    setSelectedFile(file);
-    setTitle(file.name.replace(/\.pdf$/i, '').trim() || file.name);
+    setSelectedFile(result.file);
+    if (result.file !== null) setTitle(result.title);
   };
 
   const handleConfirmOutboundAndUpload = async () => {
     if (!selectedFile) {
-      setErrorMessage('请先选择有效的 PDF 文件。');
+      setErrorMessage('请先选择有效的 PDF 或 EPUB 文件。');
       return;
     }
     setBusy(true);
@@ -222,14 +216,13 @@ export function ImportWizardPanel({
 
     const signal = beginMutation();
     try {
-      const response = await libraryClient.uploadPdf({
-        signal,
+      const response = await uploadWizardBookFile({
         file: selectedFile,
-        filename: selectedFile.name,
-        title: title.trim() || undefined,
+        title,
         readingMode,
-        ...(readingMode === 'cognitive' ? { prepStrategy } : {}),
+        prepStrategy,
         allowOutboundContent,
+        signal,
       });
 
       if (signal.aborted) return;
@@ -242,70 +235,43 @@ export function ImportWizardPanel({
         return;
       }
 
+      const nextStep: ResumableImportStep =
+        response.job !== null
+          ? 'parse_progress'
+          : readingMode === 'reflective'
+            ? 'sub_genre'
+            : 'reading_goal';
+      setStep(nextStep);
+      persistProgress(response.book, response.job?.id ?? null, nextStep);
       if (response.job !== null) {
-        setStep('parse_progress');
-        persistProgress(response.book, response.job.id, 'parse_progress');
         subscribeToParseJob(response.job.id, response.book, readingMode);
-      } else {
-        const nextStep: ResumableImportStep =
-          readingMode === 'reflective' ? 'sub_genre' : 'reading_goal';
-        setStep(nextStep);
-        persistProgress(response.book, null, nextStep);
       }
     } catch (error) {
       if (!signal.aborted)
         setErrorMessage(
-          error instanceof Error ? error.message : '上传 PDF 失败。',
+          error instanceof Error ? error.message : '上传书籍失败。',
         );
     } finally {
       if (!signal.aborted) setBusy(false);
     }
   };
 
-  const handleCancelParse = async () => {
-    if (!job) {
-      return;
-    }
-    setBusy(true);
-    setErrorMessage(null);
-    const signal = beginMutation();
-    try {
-      const res = await libraryClient.cancelJob(job.id, signal);
-      if (signal.aborted) return;
-      setJob(res.job);
-      stopSse();
-    } catch (error) {
-      if (!signal.aborted)
-        setErrorMessage(
-          error instanceof Error ? error.message : '取消解析任务失败。',
-        );
-    } finally {
-      if (!signal.aborted) setBusy(false);
-    }
+  const jobActionDeps = {
+    job,
+    book,
+    readingMode,
+    beginMutation,
+    setBusy,
+    setErrorMessage,
+    setJob,
+    stopSse,
+    persistProgress,
+    subscribeToParseJob,
   };
-
-  const handleRetryParse = async () => {
-    if (!job || !book) {
-      return;
-    }
-    setBusy(true);
-    setErrorMessage(null);
-    const signal = beginMutation();
-    try {
-      const res = await libraryClient.retryJob(job.id, signal);
-      if (signal.aborted) return;
-      setJob(res.job);
-      persistProgress(book, res.job.id, 'parse_progress');
-      subscribeToParseJob(res.job.id, book, readingMode);
-    } catch (error) {
-      if (!signal.aborted)
-        setErrorMessage(
-          error instanceof Error ? error.message : '断点续传重试失败。',
-        );
-    } finally {
-      if (!signal.aborted) setBusy(false);
-    }
-  };
+  const handleCancelParse = () =>
+    runWizardJobAction({ action: 'cancel', ...jobActionDeps });
+  const handleRetryParse = () =>
+    runWizardJobAction({ action: 'retry', ...jobActionDeps });
 
   const handleConfirmSubGenre = async (skip = false) => {
     if (
