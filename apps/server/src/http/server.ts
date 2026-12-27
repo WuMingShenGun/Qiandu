@@ -75,9 +75,15 @@ import {
   createBookService,
   type BookService,
 } from '../library/book-service.ts';
+import { parseAndPersistEpubBook } from '../library/epub-parser.ts';
+import { rebuildBookPageBlocks } from '../library/pdf-reflow-builder.ts';
 import { createRegionCropService } from '../notes/region-crop-service.ts';
 import type { rasterizePdfPage } from '../ocr/pdf-rasterizer.ts';
 import { createNoteService, type NoteService } from '../notes/note-service.ts';
+import {
+  createOfflineSyncService,
+  type OfflineSyncService,
+} from '../offline/offline-sync-service.ts';
 import {
   createNoteBackgroundAiService,
   type NoteBackgroundAiService,
@@ -529,6 +535,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
   let ocrConfigService: OcrConfigService | null = null;
   let noteService: NoteService | null = null;
   let noteBackground: NoteBackgroundAiService | null = null;
+  let offlineSyncService: OfflineSyncService | null = null;
   let retrieval: HybridRetrievalService | null = null;
   let embedding: EmbeddingService | null = null;
   let webSearch: WebSearchService | null = null;
@@ -802,6 +809,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     getSseHub: () => sseHub,
     getOcrConfigService: () => ocrConfigService,
     getNoteService: () => noteService,
+    getOfflineSyncService: () => offlineSyncService,
     getHostUpdateStore: () => hostUpdateStore,
     getLocalTlsCa: () => localTlsCa,
     getTlsStatusContext: () => ({
@@ -914,6 +922,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     capabilitiesService = null;
     bookService = null;
     noteService = null;
+    offlineSyncService = null;
     retrieval = null;
     parseJobQueue = null;
     ocrConfigService = null;
@@ -1164,6 +1173,12 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
           logger,
         }),
       });
+      offlineSyncService = createOfflineSyncService({
+        db: database.db,
+        clock,
+        bookService,
+        noteBackground,
+      });
       embedding.resume();
 
       sseHub = createSseHub({
@@ -1222,13 +1237,34 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         onParseFinished: async (ctx) => {
           try {
             indexFinishedBook(ctx.bookId);
-            if (bookService) {
+            const formatRow = database
+              ? (database.db
+                  .prepare('SELECT file_format FROM books WHERE id = ?')
+                  .get(ctx.bookId) as
+                  { readonly file_format?: string } | undefined)
+              : undefined;
+            const isEpub = formatRow?.file_format === 'epub';
+            if (!isEpub) {
               try {
-                await bookService.recomputeBookCropMargins(ctx.bookId);
-              } catch (cropErr) {
+                if (database) {
+                  rebuildBookPageBlocks(database.db, ctx.bookId, {
+                    layer: 'native',
+                    updatedAt: clock.toIsoString(),
+                  });
+                }
+              } catch (reflowErr) {
                 logger.warn(
-                  `裁白边分析失败，阅读时可手动重试计算：${cropErr instanceof Error ? cropErr.message : String(cropErr)}`,
+                  `重排块构建失败，首次打开重排模式时将按需回填：${reflowErr instanceof Error ? reflowErr.message : String(reflowErr)}`,
                 );
+              }
+              if (bookService) {
+                try {
+                  await bookService.recomputeBookCropMargins(ctx.bookId);
+                } catch (cropErr) {
+                  logger.warn(
+                    `裁白边分析失败，阅读时可手动重试计算：${cropErr instanceof Error ? cropErr.message : String(cropErr)}`,
+                  );
+                }
               }
             }
             if (cognitiveArchetypeService) {
@@ -1244,6 +1280,18 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         onOcrFinished: (ctx) => {
           try {
             indexFinishedBook(ctx.bookId);
+            try {
+              if (database) {
+                rebuildBookPageBlocks(database.db, ctx.bookId, {
+                  layer: ctx.layerType,
+                  updatedAt: clock.toIsoString(),
+                });
+              }
+            } catch (reflowErr) {
+              logger.warn(
+                `OCR 重排块构建失败，首次打开重排模式时将按需回填：${reflowErr instanceof Error ? reflowErr.message : String(reflowErr)}`,
+              );
+            }
             noteService?.relocateBookNotes(ctx.bookId, ctx.layerType);
             prepOrchestrator?.resumeQueued();
           } finally {
@@ -1263,6 +1311,141 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         ocrEngine,
         redactor,
         hooks: composedParseQueueHooks,
+        epubParseHandler: async ({ jobId, bookId, signal }) => {
+          if (signal.aborted || !database || !bookService || !dataDir) {
+            return;
+          }
+          const db = database.db;
+          const startedAt = clock.toIsoString();
+          db.prepare(
+            `UPDATE books
+             SET import_status = CASE WHEN import_status = 'readable' THEN 'readable' ELSE 'parsing' END,
+                 updated_at = ?
+             WHERE id = ? AND deleted_at IS NULL`,
+          ).run(startedAt, bookId);
+          db.prepare(
+            `UPDATE async_jobs
+             SET status = 'running',
+                 stage = 'parse',
+                 progress_percent = MAX(10, progress_percent),
+                 started_at = COALESCE(started_at, ?),
+                 updated_at = ?
+             WHERE id = ?`,
+          ).run(startedAt, startedAt, jobId);
+          if (parseJobQueue && sseHub) {
+            sseHub.publish(parseJobQueue.getJobSnapshot(jobId).job);
+          }
+
+          const epubBytes = bookService.readActiveBookPdfBytes(bookId);
+          if (signal.aborted) {
+            return;
+          }
+
+          const parsed = parseAndPersistEpubBook({
+            db,
+            dataDir,
+            bookId,
+            epubBytes,
+            nowIso: clock.toIsoString(),
+            onSpineProgress: (processedSpines, totalSpines) => {
+              if (signal.aborted) {
+                return;
+              }
+              const ratio =
+                totalSpines > 0
+                  ? Math.max(0, Math.min(1, processedSpines / totalSpines))
+                  : 1;
+              const pct = 10 + Math.round(ratio * 75);
+              db.prepare(
+                `UPDATE async_jobs
+                 SET progress_percent = ?,
+                     processed_pages = ?,
+                     total_pages = ?,
+                     updated_at = ?
+                 WHERE id = ?`,
+              ).run(
+                pct,
+                processedSpines,
+                totalSpines,
+                clock.toIsoString(),
+                jobId,
+              );
+              if (parseJobQueue && sseHub) {
+                sseHub.publish(parseJobQueue.getJobSnapshot(jobId).job);
+              }
+            },
+          });
+
+          if (signal.aborted) {
+            return;
+          }
+
+          const finishedAt = clock.toIsoString();
+          const active = db
+            .prepare('SELECT id FROM books WHERE id = ? AND deleted_at IS NULL')
+            .get(bookId);
+          if (!active) {
+            return;
+          }
+
+          db.prepare(
+            `UPDATE books
+             SET import_status = 'readable',
+                 page_count = ?,
+                 updated_at = ?
+             WHERE id = ? AND deleted_at IS NULL`,
+          ).run(parsed.pageCount, finishedAt, bookId);
+
+          db.prepare(
+            `INSERT INTO parse_checkpoints (
+               job_id, book_id, stage, item_key, status, payload_json, updated_at
+             )
+             VALUES (?, ?, 'chapterize', 'chapters', 'completed', ?, ?)
+             ON CONFLICT(book_id, stage, item_key) DO UPDATE SET
+               job_id = excluded.job_id,
+               status = excluded.status,
+               payload_json = excluded.payload_json,
+               updated_at = excluded.updated_at`,
+          ).run(
+            jobId,
+            bookId,
+            JSON.stringify({
+              chapterCount: parsed.chapters.length,
+              imageCount: parsed.imageCount,
+              footnoteCount: parsed.footnoteCount,
+            }),
+            finishedAt,
+          );
+
+          db.prepare(
+            `UPDATE async_jobs
+             SET status = 'succeeded',
+                 stage = 'chapterize',
+                 processed_pages = ?,
+                 total_pages = ?,
+                 progress_percent = 100,
+                 error_code = NULL,
+                 error_message = NULL,
+                 finished_at = ?,
+                 updated_at = ?
+             WHERE id = ?`,
+          ).run(
+            parsed.pageCount,
+            parsed.pageCount,
+            finishedAt,
+            finishedAt,
+            jobId,
+          );
+
+          try {
+            await composedParseQueueHooks.onParseFinished?.({ bookId });
+          } catch {
+            // Hook errors must not suppress terminal SSE delivery.
+          }
+          if (parseJobQueue && sseHub) {
+            sseHub.publish(parseJobQueue.getJobSnapshot(jobId).job);
+          }
+        },
         gateway: gatewayService,
         appRoot,
         promptsDir: options.promptsDir,

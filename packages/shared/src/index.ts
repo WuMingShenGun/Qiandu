@@ -18,7 +18,9 @@ export * from './retrieval-domain.ts';
 export * from './retrieval-contracts.ts';
 export * from './reflective-domain.ts';
 export * from './pdf-crop-domain.ts';
+export * from './piece-table-domain.ts';
 export * from './synthesis-contracts.ts';
+export * from './offline-contracts.ts';
 
 export { createManualClock, createSystemClock, type Clock } from './clock.ts';
 
@@ -59,6 +61,9 @@ export {
 export {
   COGNITIVE_ARCHETYPES,
   LIBRARY_API_ROUTES,
+  MAX_PAGE_BLOCKS_WINDOW_SPAN,
+  PAGE_BLOCKS_LAYER_MODES,
+  PREFERRED_RENDER_MODES,
   PREP_STRATEGIES,
   READING_MODES,
   REFLECTIVE_SUB_GENRES,
@@ -70,6 +75,9 @@ export {
   buildBookChaptersRedetectRoute,
   buildBookChaptersRoute,
   buildBookCropMarginsRecomputeRoute,
+  buildBookMediaAssetFileRoute,
+  buildBookMediaAssetsRoute,
+  buildBookPageBlocksRoute,
   buildBookPagesRoute,
   buildBookPdfRoute,
   buildBookRestoreRoute,
@@ -86,6 +94,9 @@ export {
   type BookChaptersResponse,
   type BookDetailResponse,
   type BookFileFormat,
+  type BookFootnoteAssetSummary,
+  type BookImageAssetSummary,
+  type BookMediaAssetsResponse,
   type BookImportStatus,
   type BookPageLayer,
   type BookPagesResponse,
@@ -94,8 +105,11 @@ export {
   type ChapterDetectionMethod,
   type ChapterSource,
   type CognitiveArchetype,
+  type GetBookPageBlocksResponse,
   type JobResponse,
   type JobStatus,
+  type PageBlocksEntry,
+  type PageBlocksLayerMode,
   type ParseJobSsePayload,
   type ParseJobSummary,
   type ParseStage,

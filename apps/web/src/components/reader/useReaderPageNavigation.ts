@@ -53,7 +53,12 @@ export function useReaderPageNavigation(
     totalPages,
   }: ReaderLayers,
   container: RefObject<HTMLDivElement | null>,
-  jump: (page: number, userInitiated?: boolean) => void,
+  jump: (
+    page: number,
+    userInitiated?: boolean,
+    ratio?: number,
+    anchor?: QuoteAnchor,
+  ) => void,
   inspecting: boolean,
   pageOffset?: number | null,
 ) {
@@ -155,7 +160,7 @@ export function useReaderPageNavigation(
     handleJumpByInput,
     jumpToAnchor: useCallback(
       (anchor: QuoteAnchor, firstLine = false) => {
-        jump(anchor.physicalPage, false);
+        jump(anchor.physicalPage, false, 0, anchor);
         setDestination({ target: anchor, firstLine });
       },
       [jump],

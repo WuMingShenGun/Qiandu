@@ -5,6 +5,8 @@ import {
   buildBookChaptersRoute,
   buildBookCropMarginsRecomputeRoute,
   buildBookPagesRoute,
+  buildBookPageBlocksRoute,
+  type GetBookPageBlocksResponse,
   buildBookRestoreRoute,
   buildBookTrashRoute,
   buildBookRoute,
@@ -279,6 +281,18 @@ export function createLibraryClient(options?: LibraryClientOptions) {
       return requestJson<BookDetailResponse>(buildBookRoute(bookId), {
         signal,
       });
+    },
+
+    getBookPageBlocks(
+      bookId: string,
+      from: number,
+      to: number,
+      signal?: AbortSignal,
+    ) {
+      return requestJson<GetBookPageBlocksResponse>(
+        buildBookPageBlocksRoute(bookId, { from, to }),
+        { signal },
+      );
     },
 
     getBookPages(

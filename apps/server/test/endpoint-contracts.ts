@@ -500,6 +500,24 @@ group('library-router.ts', [
     '200 BookPagesResponse',
     '400 404',
   ],
+  [
+    'GET /v1/books/:bookId/page-blocks',
+    'none; query:from,layer,to',
+    '200 GetBookPageBlocksResponse',
+    '400 404',
+  ],
+  [
+    'GET /v1/books/:bookId/media-assets',
+    'none; query:from,to',
+    '200 BookMediaAssetsResponse',
+    '400 404',
+  ],
+  [
+    'GET /v1/books/:bookId/media-assets/:assetId/file',
+    'none',
+    '200 binary',
+    '401 404',
+  ],
   ['GET /v1/books/:bookId/chapters', 'none', '200 BookChaptersResponse', '404'],
   [
     'POST /v1/books/:bookId/chapters/redetect',
@@ -1108,6 +1126,27 @@ group('quiz-router.ts', [
     '{}',
     '200 SaveQuizItemNoteResponse',
     '400 401 404 409',
+  ],
+]);
+
+group('offline-router.ts', [
+  [
+    'GET /v1/books/:bookId/offline-pack',
+    'none',
+    '200 BookOfflinePackResponse',
+    '400 401 404 409 503',
+  ],
+  [
+    'GET /v1/review/offline-snapshot',
+    'none; query:limit',
+    '200 ReviewOfflineSnapshotResponse',
+    '400 401 503',
+  ],
+  [
+    'POST /v1/offline/replay',
+    'OfflineReplayRequest',
+    '200 OfflineReplayResponse',
+    '400 401 503',
   ],
 ]);
 

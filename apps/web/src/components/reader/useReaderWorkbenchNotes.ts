@@ -1,3 +1,4 @@
+import type { useReaderViewportSync } from './useReaderViewportSync.ts';
 import type { RefObject } from 'react';
 import type {
   BookChapterSummary,
@@ -62,10 +63,9 @@ export function useReaderWorkbenchNotes({
   readonly requestedNoteId?: string | null;
   readonly inspecting: boolean;
   readonly requestedRange?: BookReadRange | null;
-  readonly jumpToPhysicalPage: (
-    physicalPage: number,
-    userInitiated?: boolean,
-  ) => void;
+  readonly jumpToPhysicalPage: ReturnType<
+    typeof useReaderViewportSync
+  >['jumpToPhysicalPage'];
 }) {
   const {
     activeSelection,
@@ -135,6 +135,7 @@ export function useReaderWorkbenchNotes({
     message: showToast,
   });
   return {
+    showToast,
     activeSelection,
     activeNoteId,
     focusEditorNoteId,

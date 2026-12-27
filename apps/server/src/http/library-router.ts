@@ -1,9 +1,13 @@
+import { createReadStream, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   COGNITIVE_ARCHETYPES,
   LIBRARY_API_ROUTES,
+  MAX_PAGE_BLOCKS_WINDOW_SPAN,
   MAX_PAGE_OFFSET,
   MIN_PAGE_OFFSET,
+  PAGE_BLOCKS_LAYER_MODES,
+  PREFERRED_RENDER_MODES,
   PREP_STRATEGIES,
   READING_MODES,
   REFLECTIVE_SUB_GENRES,
@@ -13,6 +17,8 @@ import {
   type BooksListResponse,
   type ClearTrashRequest,
   type CognitiveArchetype,
+  type PageBlocksLayerMode,
+  type PreferredRenderMode,
   type PrepStrategy,
   type ReadingMode,
   type RecomputeBookCropMarginsResponse,
@@ -154,6 +160,41 @@ function parseTextLayerType(raw: string | null): TextLayerType {
   return matched;
 }
 
+function parsePageBlocksLayerMode(raw: string | null): PageBlocksLayerMode {
+  if (raw === null) {
+    return 'auto';
+  }
+  const trimmed = raw.trim();
+  const matched = PAGE_BLOCKS_LAYER_MODES.find((layer) => layer === trimmed);
+  if (matched === undefined) {
+    throw new LibraryServiceError({
+      statusCode: 400,
+      code: 'VALIDATION_ERROR',
+      message: `Invalid page-blocks layer: ${trimmed}`,
+    });
+  }
+  return matched;
+}
+
+function parsePositivePageParam(raw: string | null, name: string): number {
+  if (raw === null || !/^\d+$/.test(raw.trim())) {
+    throw new LibraryServiceError({
+      statusCode: 400,
+      code: 'VALIDATION_ERROR',
+      message: `Query param "${name}" must be a positive integer.`,
+    });
+  }
+  const parsed = Number(raw.trim());
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    throw new LibraryServiceError({
+      statusCode: 400,
+      code: 'VALIDATION_ERROR',
+      message: `Query param "${name}" must be a positive integer.`,
+    });
+  }
+  return parsed;
+}
+
 function parseClearTrashBody(body: Record<string, unknown>): ClearTrashRequest {
   const invalid = new LibraryServiceError({
     statusCode: 400,
@@ -278,6 +319,22 @@ function parseUpdateBookMetadataBody(
               });
             })();
 
+  const preferredRenderMode =
+    body.preferredRenderMode === undefined
+      ? undefined
+      : typeof body.preferredRenderMode === 'string' &&
+          (PREFERRED_RENDER_MODES as readonly string[]).includes(
+            body.preferredRenderMode,
+          )
+        ? (body.preferredRenderMode as PreferredRenderMode)
+        : (() => {
+            throw new LibraryServiceError({
+              statusCode: 400,
+              code: 'VALIDATION_ERROR',
+              message: `Field "preferredRenderMode" must be one of ${PREFERRED_RENDER_MODES.join(', ')}.`,
+            });
+          })();
+
   return {
     ...(title !== undefined ? { title } : {}),
     ...(readingMode !== undefined ? { readingMode } : {}),
@@ -287,6 +344,7 @@ function parseUpdateBookMetadataBody(
     ...(allowOutboundContent !== undefined ? { allowOutboundContent } : {}),
     ...(readingGoal !== undefined ? { readingGoal } : {}),
     ...(pageOffset !== undefined ? { pageOffset } : {}),
+    ...(preferredRenderMode !== undefined ? { preferredRenderMode } : {}),
   };
 }
 
@@ -422,10 +480,11 @@ async function parsePdfUploadRequest(
     };
   }
 
-  if (mediaType === 'application/pdf') {
+  if (mediaType === 'application/pdf' || mediaType === 'application/epub+zip') {
     const rawBuffer = await readBoundedBody(req, maxUploadBytes);
     const rawHeaderFilename = getHeaderString(req, 'x-filename');
-    let filename = 'document.pdf';
+    let filename =
+      mediaType === 'application/epub+zip' ? 'document.epub' : 'document.pdf';
     if (rawHeaderFilename) {
       try {
         filename = decodeURIComponent(rawHeaderFilename);
@@ -440,7 +499,7 @@ async function parsePdfUploadRequest(
         rawBuffer.byteLength,
       ),
       filename,
-      mimeType: 'application/pdf',
+      mimeType: mediaType,
       title: searchParams.get('title') ?? undefined,
       readingMode: parseOptionalReadingMode(
         searchParams.get('readingMode'),
@@ -470,7 +529,7 @@ async function parsePdfUploadRequest(
   throw new LibraryServiceError({
     statusCode: 400,
     code: 'VALIDATION_ERROR',
-    message: `Unsupported Content-Type "${mediaType || 'missing'}". Upload a PDF using multipart/form-data or application/pdf.`,
+    message: `Unsupported Content-Type "${mediaType || 'missing'}". Upload a PDF or EPUB using multipart/form-data, application/pdf, or application/epub+zip.`,
   });
 }
 
@@ -766,6 +825,58 @@ export function createLibraryRouter(deps: LibraryRouterDeps) {
           return true;
         }
 
+        if (action === 'page-blocks') {
+          if (method !== 'GET' && method !== 'HEAD') {
+            sendMethodNotAllowed(res, method, pathname, headOnly);
+            return true;
+          }
+          const from = parsePositivePageParam(searchParams.get('from'), 'from');
+          const to = parsePositivePageParam(searchParams.get('to'), 'to');
+          if (from > to) {
+            throw new LibraryServiceError({
+              statusCode: 400,
+              code: 'VALIDATION_ERROR',
+              message: 'Query param "from" must be less than or equal to "to".',
+            });
+          }
+          if (to - from + 1 > MAX_PAGE_BLOCKS_WINDOW_SPAN) {
+            throw new LibraryServiceError({
+              statusCode: 400,
+              code: 'VALIDATION_ERROR',
+              message: `Requested page-blocks window exceeds maximum span of ${MAX_PAGE_BLOCKS_WINDOW_SPAN} pages.`,
+            });
+          }
+          const layer = parsePageBlocksLayerMode(searchParams.get('layer'));
+          const payload = books.getBookPageBlocks(bookId, { from, to, layer });
+          respond.sendJson(res, 200, payload, { headOnly });
+          return true;
+        }
+
+        if (action === 'media-assets') {
+          if (method !== 'GET' && method !== 'HEAD') {
+            sendMethodNotAllowed(res, method, pathname, headOnly);
+            return true;
+          }
+          const rawFrom = searchParams.get('from');
+          const rawTo = searchParams.get('to');
+          const from =
+            rawFrom !== null
+              ? parsePositivePageParam(rawFrom, 'from')
+              : undefined;
+          const to =
+            rawTo !== null ? parsePositivePageParam(rawTo, 'to') : undefined;
+          if (from !== undefined && to !== undefined && from > to) {
+            throw new LibraryServiceError({
+              statusCode: 400,
+              code: 'VALIDATION_ERROR',
+              message: 'Query param "from" must be less than or equal to "to".',
+            });
+          }
+          const payload = books.getBookMediaAssets(bookId, { from, to });
+          respond.sendJson(res, 200, payload, { headOnly });
+          return true;
+        }
+
         if (action === 'chapters') {
           if (method !== 'GET' && method !== 'HEAD') {
             sendMethodNotAllowed(res, method, pathname, headOnly);
@@ -784,7 +895,42 @@ export function createLibraryRouter(deps: LibraryRouterDeps) {
       const routeShape =
         segments.length === 3
           ? `/v1/books/:bookId/${segments[1]}/${segments[2]}`
-          : '';
+          : segments.length === 4 &&
+              segments[1] === 'media-assets' &&
+              segments[3] === 'file'
+            ? '/v1/books/:bookId/media-assets/:assetId/file'
+            : '';
+      if (routeShape === '/v1/books/:bookId/media-assets/:assetId/file') {
+        if (method !== 'GET' && method !== 'HEAD') {
+          sendMethodNotAllowed(res, method, pathname, headOnly);
+          return true;
+        }
+        const assetId = decodePathSegment(segments[2] ?? '', 'asset ID');
+        const asset = books.resolveBookMediaAssetFile(bookId, assetId);
+        const fileStat = statSync(asset.absolutePath);
+        res.writeHead(200, {
+          'content-type': asset.mimeType,
+          'content-length': String(fileStat.size),
+          'content-security-policy': "default-src 'none'",
+          'x-content-type-options': 'nosniff',
+          'cache-control': 'private, max-age=3600',
+        });
+        if (headOnly) {
+          res.end();
+          return true;
+        }
+        await new Promise<void>((resolveStream, rejectStream) => {
+          const stream = createReadStream(asset.absolutePath);
+          stream.once('error', rejectStream);
+          res.once('close', () => {
+            stream.destroy();
+            resolveStream();
+          });
+          stream.once('end', resolveStream);
+          stream.pipe(res);
+        });
+        return true;
+      }
       if (routeShape === '/v1/books/:bookId/chapters/redetect') {
         if (method !== 'POST') {
           sendMethodNotAllowed(res, method, pathname, headOnly);

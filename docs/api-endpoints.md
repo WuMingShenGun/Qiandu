@@ -413,6 +413,18 @@ GET /v1/books/:bookId/pages
   Request  none; query:layer
   Success  200 BookPagesResponse
   Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
+GET /v1/books/:bookId/page-blocks
+  Request  none; query:from,layer,to
+  Success  200 GetBookPageBlocksResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
+GET /v1/books/:bookId/media-assets
+  Request  none; query:from,to
+  Success  200 BookMediaAssetsResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
+GET /v1/books/:bookId/media-assets/:assetId/file
+  Request  none
+  Success  200 binary
+  Errors   401 UNAUTHORIZED, 404 NOT_FOUND
 GET /v1/books/:bookId/chapters
   Request  none
   Success  200 BookChaptersResponse
@@ -888,4 +900,21 @@ POST /v1/books/:bookId/quizzes/:sessionId/items/:itemId/save-note
   Request  {}
   Success  200 SaveQuizItemNoteResponse
   Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT
+~~~
+
+## [offline-router.ts](../apps/server/src/http/offline-router.ts)
+
+~~~text
+GET /v1/books/:bookId/offline-pack
+  Request  none
+  Success  200 BookOfflinePackResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 503 MODEL_UNAVAILABLE
+GET /v1/review/offline-snapshot
+  Request  none; query:limit
+  Success  200 ReviewOfflineSnapshotResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 503 MODEL_UNAVAILABLE
+POST /v1/offline/replay
+  Request  OfflineReplayRequest
+  Success  200 OfflineReplayResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 503 MODEL_UNAVAILABLE
 ~~~

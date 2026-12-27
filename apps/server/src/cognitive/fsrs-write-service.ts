@@ -487,6 +487,118 @@ export function createFsrsWriteService(db: DatabaseSync) {
       mark.run(localDay, bookId, id);
     }
   }
+
+  function writeOfflineMentalReviewInTx(input: {
+    readonly bookId: string;
+    readonly objectId: string;
+    readonly eventId: string;
+    readonly rating: FsrsRating;
+    readonly offlineReviewedAt: string;
+    readonly localDay: string;
+    readonly targetRetention: number;
+    readonly expectedObjectVersion: number;
+    readonly expectedItemVersion: number;
+  }) {
+    if (!db.isTransaction) throw new Error('Expected a review transaction.');
+    const row = db
+      .prepare(
+        `SELECT ko.status, ko.statement,
+                ri.fsrs_state_json, ri.baseline_before_today_json,
+                ri.last_judged_local_day, ri.consecutive_easy, ri.baseline_easy
+         FROM knowledge_objects ko
+         JOIN review_items ri ON ri.knowledge_object_id = ko.id AND ri.book_id = ko.book_id
+         WHERE ko.book_id = ? AND ko.id = ? AND ko.is_orphaned = 0`,
+      )
+      .get(input.bookId, input.objectId) as Record<string, unknown> | undefined;
+    if (!row) sessionError(409, 'Coverage object unavailable.');
+
+    const sameDay = row.last_judged_local_day === input.localDay;
+    const rawState =
+      sameDay && row.baseline_before_today_json
+        ? row.baseline_before_today_json
+        : row.fsrs_state_json;
+    const baseline: FsrsCardState = rawState
+      ? (JSON.parse(String(rawState)) as FsrsCardState)
+      : createInitialFsrsCardState(input.offlineReviewedAt);
+    const review = {
+      rating: input.rating,
+      nowIso: input.offlineReviewedAt,
+      targetRetention: input.targetRetention,
+    };
+    const { before, after } =
+      sameDay && row.baseline_before_today_json
+        ? scheduleSameDayOverwrite({ ...review, baselineBeforeToday: baseline })
+        : scheduleFsrsReview({ ...review, state: baseline });
+
+    const verdict: PointVerdict =
+      input.rating === 'again'
+        ? 'missed'
+        : input.rating === 'hard'
+          ? 'partial'
+          : 'hit';
+    const prior = sameDay
+      ? Number(row.baseline_easy ?? 0)
+      : Number(row.consecutive_easy ?? 0);
+    const consecutiveEasy = input.rating === 'easy' ? prior + 1 : 0;
+    const isStabilized = consecutiveEasy >= 3 && after.scheduledDays > 90;
+    const finalStatus = String(row.status) as KnowledgeObjectStatus;
+    const result = {
+      objectId: input.objectId,
+      statement: String(row.statement),
+      verdict,
+      suggestedRating: (input.rating === 'easy'
+        ? 'good'
+        : input.rating) as Exclude<FsrsRating, 'easy'>,
+      finalRating: input.rating,
+      ratingSource: 'user_self_rated' as const,
+      consecutiveEasy,
+      isStabilized,
+      stateWrite: true,
+      finalStatus,
+      dueAt: after.due,
+      ...masteryAt(after, input.offlineReviewedAt, input.targetRetention),
+    };
+
+    persist(
+      {
+        bookId: input.bookId,
+        eventId: input.eventId,
+        localDay: input.localDay,
+        nowIso: input.offlineReviewedAt,
+        targetRetention: input.targetRetention,
+        points: [
+          {
+            objectId: input.objectId,
+            verdict,
+            suggestedRating: result.suggestedRating,
+            adjustmentAction: 'accept',
+          },
+        ],
+      },
+      {
+        results: [result],
+        schedulerBefore: { [input.objectId]: before },
+        schedulerAfter: { [input.objectId]: after },
+        versions: [
+          {
+            stateVersion: input.expectedObjectVersion,
+            itemVersion: input.expectedItemVersion,
+          },
+        ],
+      },
+    );
+
+    return {
+      before,
+      after,
+      dueAt: after.due,
+      verdict,
+      ratingSource: 'user_self_rated' as const,
+      consecutiveEasy,
+      isStabilized,
+    };
+  }
+
   return {
     previewAdjustments,
     writeInTx,
@@ -494,5 +606,6 @@ export function createFsrsWriteService(db: DatabaseSync) {
     previewReviewInTx,
     startReviewSessionInTx,
     admitInTx,
+    writeOfflineMentalReviewInTx,
   };
 }

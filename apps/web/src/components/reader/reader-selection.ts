@@ -4,6 +4,7 @@
  * canonical per-page quote anchors via @qiandu/shared.
  */
 
+import { readReflowSelection } from './reflow-anchors.ts';
 import {
   buildCanonicalTextMap,
   canonicalizeAnchorText,
@@ -604,27 +605,32 @@ export function extractReaderSelection(
     return null;
   }
 
-  const pageEls = Array.from(
-    rootContainer.querySelectorAll<HTMLElement>('[data-physical-page]'),
-  )
-    .filter((el) => {
-      try {
-        return range.intersectsNode(el);
-      } catch {
-        return false;
-      }
-    })
-    .sort(
-      (a, b) =>
-        Number(a.dataset.physicalPage ?? 0) -
-        Number(b.dataset.physicalPage ?? 0),
-    );
+  const reader = rootContainer.querySelector('[data-reflow-reader]');
+  const pageEls = reader
+    ? []
+    : Array.from(
+        rootContainer.querySelectorAll<HTMLElement>('[data-physical-page]'),
+      )
+        .filter((el) => {
+          try {
+            return range.intersectsNode(el);
+          } catch {
+            return false;
+          }
+        })
+        .sort(
+          (a, b) =>
+            Number(a.dataset.physicalPage ?? 0) -
+            Number(b.dataset.physicalPage ?? 0),
+        );
 
-  if (pageEls.length === 0) {
+  if (!reader && pageEls.length === 0) {
     return null;
   }
 
-  const slices: CrossPageSelectionSlice[] = [];
+  const slices: CrossPageSelectionSlice[] = reader
+    ? readReflowSelection(range, reader, lookup)
+    : [];
 
   for (const pageEl of pageEls) {
     const physicalPage = Number(pageEl.dataset.physicalPage);

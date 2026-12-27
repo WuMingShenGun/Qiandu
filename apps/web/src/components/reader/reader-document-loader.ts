@@ -2,6 +2,7 @@ import type {
   BookChapterSummary,
   BookChaptersResponse,
   BookDetailResponse,
+  BookSummary,
   BookNotesListResponse,
   BookPageLayer,
   BookPagesResponse,
@@ -19,6 +20,8 @@ import type {
   CachedReadOnlyNote,
 } from '../../lib/offline-cache.ts';
 
+type OnlineBookMeta = CachedBookMetadata &
+  Pick<BookSummary, 'preferredRenderMode' | 'fileFormat'>;
 interface PdfLoadingTaskLike<TDoc> {
   readonly promise: Promise<TDoc>;
   destroy(): Promise<unknown>;
@@ -66,7 +69,7 @@ interface ReaderDocumentLoaderDeps<TDoc extends PdfDocumentSummaryLike> {
 
 interface ReaderDocumentLoaderCallbacks<TDoc extends PdfDocumentSummaryLike> {
   readonly onOnlineReady: (payload: {
-    readonly bookMeta: CachedBookMetadata;
+    readonly bookMeta: OnlineBookMeta;
     readonly pdfDocument: TDoc;
     readonly numPages: number;
     readonly fallbackChapters: readonly BookChapterSummary[];
@@ -225,7 +228,9 @@ export function loadReaderDocument<TDoc extends PdfDocumentSummaryLike>({
         return;
       }
 
-      const meta: CachedBookMetadata = {
+      const meta: OnlineBookMeta = {
+        preferredRenderMode: detail.book.preferredRenderMode,
+        fileFormat: detail.book.fileFormat,
         id: detail.book.id,
         title: detail.book.title,
         readingMode: detail.book.readingMode,
