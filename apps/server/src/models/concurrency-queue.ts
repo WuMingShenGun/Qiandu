@@ -4,6 +4,8 @@ import {
   type GatewayTaskType,
 } from '@qiandu/shared';
 
+export type GatewayLane = 'interactive' | 'background';
+
 interface ConcurrencyQueueOptions {
   readonly defaultTaskTypeLimit?: number;
   readonly taskTypeLimits?: Partial<Record<GatewayTaskType, number>>;
@@ -11,6 +13,7 @@ interface ConcurrencyQueueOptions {
 
 interface AcquireSlotOptions {
   readonly taskType: GatewayTaskType;
+  readonly lane?: GatewayLane;
   readonly providerId: string;
   readonly providerLimit: number;
   readonly signal?: AbortSignal;
@@ -38,6 +41,7 @@ interface QueuedWaiter {
   readonly seq: number;
   readonly priority: number;
   readonly taskType: GatewayTaskType;
+  readonly lane: GatewayLane;
   readonly providerId: string;
   readonly providerLimit: number;
   readonly signal?: AbortSignal;
@@ -56,8 +60,14 @@ function createAbortError(signal: AbortSignal): unknown {
   return new DOMException('The operation was aborted.', 'AbortError');
 }
 
-function isForegroundTaskType(taskType: GatewayTaskType): boolean {
-  return FOREGROUND_SET.has(taskType);
+function resolveEffectiveLane(
+  taskType: GatewayTaskType,
+  lane?: GatewayLane,
+): GatewayLane {
+  if (lane !== undefined) {
+    return lane;
+  }
+  return FOREGROUND_SET.has(taskType) ? 'interactive' : 'background';
 }
 
 export function createTwoLevelConcurrencyQueue(
@@ -114,13 +124,13 @@ export function createTwoLevelConcurrencyQueue(
   }
 
   function hasProviderSlot(
-    taskType: GatewayTaskType,
+    lane: GatewayLane,
     providerId: string,
     providerLimit: number,
   ): boolean {
     const activeProv = activeByProvider.get(providerId) ?? 0;
     const effectiveProviderLimit = Math.max(1, providerLimit);
-    if (isForegroundTaskType(taskType)) {
+    if (lane === 'interactive') {
       return activeProv < effectiveProviderLimit;
     }
     const maxForBackground = Math.max(1, effectiveProviderLimit - 1);
@@ -129,20 +139,22 @@ export function createTwoLevelConcurrencyQueue(
 
   function canAcquire(
     taskType: GatewayTaskType,
+    lane: GatewayLane,
     providerId: string,
     providerLimit: number,
   ): boolean {
     return (
       hasTaskTypeSlot(taskType) &&
-      hasProviderSlot(taskType, providerId, providerLimit)
+      hasProviderSlot(lane, providerId, providerLimit)
     );
   }
 
   function grantPermit(
     taskType: GatewayTaskType,
+    lane: GatewayLane,
     providerId: string,
   ): SemaphorePermit {
-    const isBackground = !isForegroundTaskType(taskType);
+    const isBackground = lane !== 'interactive';
     activeByTaskType.set(taskType, (activeByTaskType.get(taskType) ?? 0) + 1);
     activeByProvider.set(
       providerId,
@@ -216,13 +228,22 @@ export function createTwoLevelConcurrencyQueue(
       for (let i = 0; i < waiters.length; i += 1) {
         const waiter = waiters[i]!;
         if (
-          canAcquire(waiter.taskType, waiter.providerId, waiter.providerLimit)
+          canAcquire(
+            waiter.taskType,
+            waiter.lane,
+            waiter.providerId,
+            waiter.providerLimit,
+          )
         ) {
           waiters.splice(i, 1);
           if (waiter.signal && waiter.onAbort) {
             waiter.signal.removeEventListener('abort', waiter.onAbort);
           }
-          const permit = grantPermit(waiter.taskType, waiter.providerId);
+          const permit = grantPermit(
+            waiter.taskType,
+            waiter.lane,
+            waiter.providerId,
+          );
           waiter.resolve(permit);
           progressed = true;
           break;
@@ -236,6 +257,7 @@ export function createTwoLevelConcurrencyQueue(
     acquireOptions: AcquireSlotOptions,
   ): Promise<SemaphorePermit> {
     const { taskType, providerId, providerLimit, signal } = acquireOptions;
+    const lane = resolveEffectiveLane(taskType, acquireOptions.lane);
 
     if (signal?.aborted) {
       return Promise.reject(createAbortError(signal));
@@ -245,29 +267,29 @@ export function createTwoLevelConcurrencyQueue(
 
     if (
       waiters.length === 0 &&
-      canAcquire(taskType, providerId, providerLimit)
+      canAcquire(taskType, lane, providerId, providerLimit)
     ) {
-      return Promise.resolve(grantPermit(taskType, providerId));
+      return Promise.resolve(grantPermit(taskType, lane, providerId));
     }
 
     // A higher/equal-priority waiter only blocks an incoming task on a resource that the waiter is actually eligible to contend for (no head-of-line blocking when a waiter is stalled solely on its own taskType or another provider's limit).
-    const priority = isForegroundTaskType(taskType) ? 1 : 0;
+    const priority = lane === 'interactive' ? 1 : 0;
     const hasBlockingHigherOrEqualWaiter = waiters.some((w) => {
       if (w.priority < priority) {
         return false;
       }
       const contendsTaskType =
         w.taskType === taskType &&
-        hasProviderSlot(w.taskType, w.providerId, w.providerLimit);
+        hasProviderSlot(w.lane, w.providerId, w.providerLimit);
       const contendsProvider =
         w.providerId === providerId && hasTaskTypeSlot(w.taskType);
       return contendsTaskType || contendsProvider;
     });
     if (
       !hasBlockingHigherOrEqualWaiter &&
-      canAcquire(taskType, providerId, providerLimit)
+      canAcquire(taskType, lane, providerId, providerLimit)
     ) {
-      return Promise.resolve(grantPermit(taskType, providerId));
+      return Promise.resolve(grantPermit(taskType, lane, providerId));
     }
 
     return new Promise<SemaphorePermit>((resolve, reject) => {
@@ -278,6 +300,7 @@ export function createTwoLevelConcurrencyQueue(
         seq,
         priority,
         taskType,
+        lane,
         providerId,
         providerLimit,
         signal,

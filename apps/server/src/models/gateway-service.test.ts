@@ -18,6 +18,7 @@ import { initializeDataDir } from '../storage/data-dir.ts';
 import { createModelCatalogService } from './catalog-service.ts';
 import { ModelServiceError } from './errors.ts';
 import { createModelGatewayService } from './gateway-service.ts';
+import { httpDispatcherTimeouts } from './http-adapters.ts';
 import { estimateMessagesTokens } from './token-estimator.ts';
 
 const createdAgents = vi.hoisted(
@@ -1950,6 +1951,269 @@ describe('unified HTTP model gateway service', () => {
         {},
       );
       await chunk2AbortObserved.promise;
+    } finally {
+      fixture.database.close();
+    }
+  });
+
+  it('routes taskType=classify with lane=interactive into the reserved foreground slot while plain classify queues behind background prep', async () => {
+    const createGate = () => {
+      let release!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { promise, release };
+    };
+
+    const prepEntered = createGate();
+    const prepRelease = createGate();
+    const interactiveEntered = createGate();
+    const bgClassifyEntered = createGate();
+    let bgClassifyStarted = false;
+
+    const stub = await startStub(async (_req, res, body) => {
+      const payload = body as {
+        messages: Array<{ content: string }>;
+      };
+      const label = payload.messages[0]?.content ?? '';
+      res.writeHead(200, { 'content-type': 'application/json' });
+      if (label === 'prep-bg') {
+        prepEntered.release();
+        await prepRelease.promise;
+        res.end(
+          JSON.stringify({
+            choices: [{ message: { content: 'prep-done' } }],
+          }),
+        );
+        return;
+      }
+      if (label === 'classify-interactive') {
+        interactiveEntered.release();
+        res.end(
+          JSON.stringify({
+            choices: [{ message: { content: 'interactive-done' } }],
+          }),
+        );
+        return;
+      }
+      bgClassifyStarted = true;
+      bgClassifyEntered.release();
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { content: 'bg-classify-done' } }],
+        }),
+      );
+    });
+
+    const fixture = makeGatewayFixture({ maxRetries: 0 });
+    try {
+      fixture.catalog.createProvider({
+        id: 'prov-lane',
+        displayName: 'Lane Provider',
+        defaultProtocol: 'openai-chat',
+        baseUrl: `${stub.url}/lane`,
+        maxConcurrency: 2,
+      });
+      fixture.catalog.createModel({
+        providerId: 'prov-lane',
+        modelId: 'lane-model',
+        tier: 'fast',
+        contextWindow: 128_000,
+        maxOutput: 4_096,
+        enabled: true,
+      });
+
+      // 1. Occupy the single background slot with prep (1 slot remains reserved for foreground).
+      const prepCall = fixture.gateway.invoke({
+        requestId: 'lane-prep-1',
+        model: 'lane-model',
+        taskType: 'prep',
+        messages: [{ role: 'user', content: 'prep-bg' }],
+      });
+      await prepEntered.promise;
+      expect(
+        fixture.gateway.getConcurrencySnapshot().backgroundActiveByProvider[
+          'prov-lane'
+        ],
+      ).toBe(1);
+
+      // 2. Plain classify (no lane override) MUST stay on background lane and queue.
+      const bgClassifyCall = fixture.gateway.invoke({
+        requestId: 'lane-classify-bg',
+        model: 'lane-model',
+        taskType: 'classify',
+        messages: [{ role: 'user', content: 'classify-bg' }],
+      });
+      expect(fixture.gateway.getConcurrencySnapshot().queued).toBe(1);
+      expect(bgClassifyStarted).toBe(false);
+
+      // 3. classify + lane: 'interactive' MUST immediately take the reserved foreground slot.
+      const interactiveCall = fixture.gateway.invoke(
+        {
+          requestId: 'lane-classify-fg',
+          model: 'lane-model',
+          taskType: 'classify',
+          messages: [{ role: 'user', content: 'classify-interactive' }],
+        },
+        { lane: 'interactive' },
+      );
+      await interactiveEntered.promise;
+      const interactiveResult = await interactiveCall;
+      expect(interactiveResult.text).toBe('interactive-done');
+      expect(bgClassifyStarted).toBe(false);
+      expect(fixture.gateway.getConcurrencySnapshot().queued).toBe(1);
+
+      // 4. Releasing prep frees the background slot for queued plain classify.
+      prepRelease.release();
+      expect((await prepCall).text).toBe('prep-done');
+      await bgClassifyEntered.promise;
+      expect((await bgClassifyCall).text).toBe('bg-classify-done');
+      expect(fixture.gateway.getConcurrencySnapshot().activeByProvider).toEqual(
+        {},
+      );
+      expect(fixture.gateway.getConcurrencySnapshot().queued).toBe(0);
+    } finally {
+      prepRelease.release();
+      fixture.database.close();
+    }
+  });
+
+  it('applies runtime_settings.interactive_idle_timeout_seconds by default to foreground SSE streams (keeps active streams past 120s alive and aborts stalled streams)', async () => {
+    createdAgents.length = 0;
+    const activeResponses: Array<{
+      write: (chunk: string) => void;
+      end: (chunk?: string) => void;
+    }> = [];
+    const stub = await startStub((req, res) => {
+      if (req.url !== '/fg-idle/chat/completions') {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      activeResponses.push({
+        write: (chunk) => {
+          if (!res.destroyed && !res.writableEnded) res.write(chunk);
+        },
+        end: (chunk) => {
+          if (!res.destroyed && !res.writableEnded) res.end(chunk);
+        },
+      });
+    });
+
+    const fixture = makeGatewayFixture({ maxRetries: 0 });
+    try {
+      fixture.database.db
+        .prepare(
+          'UPDATE runtime_settings SET interactive_idle_timeout_seconds = 15 WHERE id = 1',
+        )
+        .run();
+      fixture.catalog.createProvider({
+        id: 'prov-fg-idle',
+        displayName: 'FG Idle Provider',
+        defaultProtocol: 'openai-chat',
+        baseUrl: `${stub.url}/fg-idle`,
+        maxConcurrency: 2,
+      });
+      fixture.catalog.createModel({
+        providerId: 'prov-fg-idle',
+        modelId: 'fg-idle-model',
+        tier: 'standard',
+        contextWindow: 128_000,
+        maxOutput: 8_192,
+        enabled: true,
+      });
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        // 1. Active stream sending thought_delta/text_delta every 10s for 140s (> old 120s cap) succeeds!
+        const events: string[] = [];
+        const alivePromise = fixture.gateway.invoke(
+          {
+            requestId: 'req-fg-alive',
+            model: 'fg-idle-model',
+            taskType: 'chat',
+            messages: [{ role: 'user', content: 'long reasoning stream' }],
+          },
+          {
+            onEvent(event) {
+              if (event.type === 'thought_delta')
+                events.push(`T:${event.text}`);
+              if (event.type === 'text_delta') events.push(`C:${event.text}`);
+            },
+          },
+        );
+
+        await vi.waitFor(() => expect(activeResponses).toHaveLength(1));
+        // Assert dispatcher timeouts never undercut slow-thinking first tokens
+        // (checked via the pure helper because earlier tests may warm the Agent cache).
+        const fgDispatcher = httpDispatcherTimeouts({
+          idleTimeoutMs: 15_000,
+          hardTimeoutMs: 600_000,
+        });
+        expect(fgDispatcher.headersTimeout).toBeGreaterThanOrEqual(600_000);
+        expect(fgDispatcher.bodyTimeout).toBeGreaterThanOrEqual(600_000);
+        if (createdAgents.length > 0) {
+          expect(createdAgents[0]!.headersTimeout).toBeGreaterThanOrEqual(
+            600_000,
+          );
+          expect(createdAgents[0]!.bodyTimeout).toBeGreaterThanOrEqual(600_000);
+        }
+
+        for (let step = 0; step < 14; step += 1) {
+          await vi.advanceTimersByTimeAsync(10_000);
+          const delta =
+            step < 4
+              ? { reasoning_content: `t${step} ` }
+              : { content: `c${step} ` };
+          activeResponses[0]!.write(
+            `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`,
+          );
+          await vi.waitFor(() => expect(events.length).toBe(step + 1));
+        }
+        activeResponses[0]!.end('data: [DONE]\n\n');
+        const aliveResult = await alivePromise;
+        expect(aliveResult.thought).toBe('t0 t1 t2 t3 ');
+        expect(aliveResult.text).toContain('c13 ');
+        expect(
+          fixture.gateway.getConcurrencySnapshot().activeByProvider,
+        ).toEqual({});
+
+        // 2. Stalled stream aborts at interactive_idle_timeout_seconds (15s) and frees slot.
+        const stallEvents: string[] = [];
+        const stallPromise = fixture.gateway.invoke(
+          {
+            requestId: 'req-fg-stall',
+            model: 'fg-idle-model',
+            taskType: 'chat',
+            messages: [{ role: 'user', content: 'stalled stream' }],
+          },
+          {
+            onEvent(event) {
+              if (event.type === 'text_delta') stallEvents.push(event.text);
+            },
+          },
+        );
+        const stallExpectation = expect(stallPromise).rejects.toMatchObject({
+          code: 'MODEL_UNAVAILABLE',
+          upstreamCode: 'IDLE_TIMEOUT',
+        });
+
+        await vi.waitFor(() => expect(activeResponses).toHaveLength(2));
+        activeResponses[1]!.write(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: 'hi ' } }] })}\n\n`,
+        );
+        await vi.waitFor(() => expect(stallEvents).toEqual(['hi ']));
+
+        // Advance just past 15s idle timeout.
+        await vi.advanceTimersByTimeAsync(15_050);
+        await stallExpectation;
+        expect(
+          fixture.gateway.getConcurrencySnapshot().activeByProvider,
+        ).toEqual({});
+      } finally {
+        vi.useRealTimers();
+      }
     } finally {
       fixture.database.close();
     }

@@ -19,6 +19,7 @@ import type {
   BookHit,
   NoteHit,
 } from '../retrieval/hybrid-retrieval.ts';
+import { rewriteLocalSearchQuery } from '../retrieval/search-query-rewriter.ts';
 import type { WebSearchService } from '../retrieval/web-search.ts';
 
 interface Sources {
@@ -505,14 +506,68 @@ export function createFreeChatService(
       web?.hasConfiguredProvider() &&
       query
     );
+    const canSearchBooks = !bookId || authorized(bookId);
+    const canSearchNotes = !!(input.useNoteSearch && allowNotes());
+    const shouldRewriteLocalSearch = !!(
+      gateway &&
+      query &&
+      (canSearchBooks || canSearchNotes)
+    );
 
-    const [books, notes, webSearchPlan] = await Promise.all([
-      !bookId || authorized(bookId)
-        ? retrieval.searchBooks(query, retrievalOptions)
-        : Array<BookHit>(),
-      input.useNoteSearch && allowNotes()
-        ? retrieval.searchNotes(query, retrievalOptions)
-        : [],
+    const rewriteBookRow =
+      shouldRewriteLocalSearch && bookId && authorized(bookId)
+        ? (db
+            .prepare(
+              'SELECT title FROM books WHERE id=? AND deleted_at IS NULL AND allow_outbound_content=1',
+            )
+            .get(bookId) as { title: string } | undefined)
+        : undefined;
+    const rewriteChapterTitles = (() => {
+      if (!rewriteBookRow || !bookId) return [] as string[];
+      const contentRows = db
+        .prepare(
+          `SELECT title FROM book_chapters
+           WHERE book_id=? AND section_kind='content'
+           ORDER BY chapter_index LIMIT 80`,
+        )
+        .all(bookId) as Array<{ title: string }>;
+      const rows = contentRows.length
+        ? contentRows
+        : (db
+            .prepare(
+              'SELECT title FROM book_chapters WHERE book_id=? ORDER BY chapter_index LIMIT 80',
+            )
+            .all(bookId) as Array<{ title: string }>);
+      return rows.map((row) => row.title);
+    })();
+
+    const [rewriteResult, webSearchPlan] = await Promise.all([
+      shouldRewriteLocalSearch
+        ? rewriteLocalSearchQuery({
+            db,
+            appRoot,
+            promptsDir,
+            gateway,
+            requestId: input.requestId,
+            bookId: rewriteBookRow ? bookId : undefined,
+            bookTitle: rewriteBookRow?.title,
+            userQuery: input.content.trim(),
+            recentTurns: priorConversation.slice(-8).map((turn) => ({
+              role: turn.role === 'assistant' ? 'assistant' : 'reader',
+              content: turn.content,
+            })),
+            chapterTitles: rewriteChapterTitles,
+            signal,
+          })
+        : Promise.resolve({
+            rewritten: false,
+            rewrittenQuery: query,
+            ftsTerms: [] as readonly string[],
+            correctedHomophones: [] as readonly {
+              readonly from: string;
+              readonly to: string;
+            }[],
+          }),
       shouldWebSearch
         ? generateWebSearchQueries({
             thread,
@@ -528,6 +583,26 @@ export function createFreeChatService(
             | { readonly queries: readonly string[]; readonly sources: Sources }
             | undefined
           >(undefined),
+    ]);
+    signal.throwIfAborted();
+    const localSearchQuery = rewriteResult.rewritten
+      ? rewriteResult.rewrittenQuery || query
+      : query;
+    const localRetrievalOptions = {
+      ...retrievalOptions,
+      ...(rewriteResult.rewritten
+        ? {
+            extraLexicalTerms: [query, ...rewriteResult.ftsTerms],
+          }
+        : {}),
+    };
+    const [books, notes] = await Promise.all([
+      canSearchBooks
+        ? retrieval.searchBooks(localSearchQuery, localRetrievalOptions)
+        : Array<BookHit>(),
+      canSearchNotes
+        ? retrieval.searchNotes(localSearchQuery, localRetrievalOptions)
+        : [],
     ]);
     signal.throwIfAborted();
     const webSearchQueries = webSearchPlan?.queries;

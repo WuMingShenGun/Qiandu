@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import {
+  DEFAULT_INTERACTIVE_IDLE_TIMEOUT_SECONDS,
   DEFAULT_PREP_HARD_TIMEOUT_SECONDS,
   DEFAULT_PREP_IDLE_TIMEOUT_SECONDS,
+  INTERACTIVE_IDLE_TIMEOUT_RANGE,
   PREP_HARD_TIMEOUT_RANGE,
   PREP_IDLE_TIMEOUT_RANGE,
   REASONING_LEVELS,
@@ -18,23 +20,22 @@ import {
 import { reasoningLabels } from './shared/reasoning-labels.ts';
 import { TermHint } from './shared/TermHint.tsx';
 
-const PREP_IDLE_TIMEOUT_VALUES = Array.from(
-  {
-    length:
-      Math.floor(
-        (PREP_IDLE_TIMEOUT_RANGE.max - PREP_IDLE_TIMEOUT_RANGE.min) / 10,
-      ) + 1,
-  },
-  (_, index) => PREP_IDLE_TIMEOUT_RANGE.min + index * 10,
+const rangeValues = (min: number, max: number, step: number) =>
+  Array.from(
+    { length: Math.floor((max - min) / step) + 1 },
+    (_, i) => min + i * step,
+  );
+const uniqueSorted = (values: number[], current: number) =>
+  [...new Set([...values, current])].sort((a, b) => a - b);
+const PREP_IDLE_TIMEOUT_VALUES = rangeValues(
+  PREP_IDLE_TIMEOUT_RANGE.min,
+  PREP_IDLE_TIMEOUT_RANGE.max,
+  10,
 );
-const PREP_HARD_TIMEOUT_VALUES = Array.from(
-  {
-    length:
-      Math.floor(
-        (PREP_HARD_TIMEOUT_RANGE.max - PREP_HARD_TIMEOUT_RANGE.min) / 60,
-      ) + 1,
-  },
-  (_, index) => PREP_HARD_TIMEOUT_RANGE.min + index * 60,
+const PREP_HARD_TIMEOUT_VALUES = rangeValues(
+  PREP_HARD_TIMEOUT_RANGE.min,
+  PREP_HARD_TIMEOUT_RANGE.max,
+  60,
 );
 
 export function CognitiveSettingsSection() {
@@ -48,6 +49,9 @@ export function CognitiveSettingsSection() {
   const [settings, setSettings] = useState<CognitiveRuntimeSettings | null>(
     null,
   );
+  const [interactiveIdleDraft, setInteractiveIdleDraft] = useState(
+    String(DEFAULT_INTERACTIVE_IDLE_TIMEOUT_SECONDS),
+  );
   const [retentionWarning, setRetentionWarning] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -58,7 +62,10 @@ export function CognitiveSettingsSection() {
     const controller = new AbortController();
     void authClient.getCognitiveSettings(controller.signal).then(
       (result) => {
-        if (!controller.signal.aborted) setSettings(result);
+        if (!controller.signal.aborted) {
+          setSettings(result);
+          setInteractiveIdleDraft(String(result.interactiveIdleTimeoutSeconds));
+        }
       },
       () => {
         if (!controller.signal.aborted) setError('加载阅读偏好失败。');
@@ -83,13 +90,27 @@ export function CognitiveSettingsSection() {
     setError('');
     try {
       const result = await authClient.updateCognitiveSettings(patch);
-      if (guard.mounted && sequence === guard.sequence) setSettings(result);
+      if (guard.mounted && sequence === guard.sequence) {
+        setSettings(result);
+        setInteractiveIdleDraft(String(result.interactiveIdleTimeoutSeconds));
+      }
     } catch (cause) {
       if (!guard.mounted || sequence !== guard.sequence) return;
       setError(cause instanceof Error ? cause.message : '保存阅读偏好失败。');
     } finally {
       if (guard.mounted && sequence === guard.sequence) setSaving(false);
     }
+  }
+  function handleInteractiveIdleChange(raw: string) {
+    setInteractiveIdleDraft(raw);
+    const parsed = Number(raw);
+    if (
+      raw.trim() &&
+      Number.isInteger(parsed) &&
+      parsed >= INTERACTIVE_IDLE_TIMEOUT_RANGE.min &&
+      parsed <= INTERACTIVE_IDLE_TIMEOUT_RANGE.max
+    )
+      void update({ interactiveIdleTimeoutSeconds: parsed });
   }
   function handleThemeChoiceKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     const keys = [
@@ -217,67 +238,72 @@ export function CognitiveSettingsSection() {
               ))}
             </select>
           </label>
-          <label className="flex flex-wrap items-center justify-between gap-2">
-            <span>
-              {`备课 · 无响应超时（${PREP_IDLE_TIMEOUT_RANGE.min}–${PREP_IDLE_TIMEOUT_RANGE.max} 秒，默认 ${DEFAULT_PREP_IDLE_TIMEOUT_SECONDS}）`}
-              <span className="block text-xs text-[var(--qiandu-muted)]">
-                模型连续这么久没有收到新内容，就认为这次调用卡住了，会自动重试一次。
-              </span>
-            </span>
-            <select
-              name="prepIdleTimeoutSeconds"
-              className="rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-3 py-1.5"
-              value={settings.prepIdleTimeoutSeconds}
-              onChange={(event) =>
-                void update({
-                  prepIdleTimeoutSeconds: Number(event.currentTarget.value),
-                })
-              }
+          {(
+            [
+              [
+                'prepIdleTimeoutSeconds',
+                `备课 · 无响应超时（${PREP_IDLE_TIMEOUT_RANGE.min}–${PREP_IDLE_TIMEOUT_RANGE.max} 秒，默认 ${DEFAULT_PREP_IDLE_TIMEOUT_SECONDS}）`,
+                '模型连续这么久没有收到新内容，就认为这次调用卡住了，会自动重试一次。',
+                PREP_IDLE_TIMEOUT_VALUES,
+              ],
+              [
+                'prepHardTimeoutSeconds',
+                `备课 · 单次调用上限（${PREP_HARD_TIMEOUT_RANGE.min}–${PREP_HARD_TIMEOUT_RANGE.max} 秒，默认 ${DEFAULT_PREP_HARD_TIMEOUT_SECONDS}）`,
+                '一次模型调用最多持续这么久，到时间就停止，不会重试。',
+                PREP_HARD_TIMEOUT_VALUES,
+              ],
+            ] as const
+          ).map(([field, label, desc, values]) => (
+            <label
+              key={field}
+              className="flex flex-wrap items-center justify-between gap-2"
             >
-              {[
-                ...new Set([
-                  ...PREP_IDLE_TIMEOUT_VALUES,
-                  settings.prepIdleTimeoutSeconds,
-                ]),
-              ]
-                .sort((a, b) => a - b)
-                .map((value) => (
+              <span>
+                {label}
+                <span className="block text-xs text-[var(--qiandu-muted)]">
+                  {desc}
+                </span>
+              </span>
+              <select
+                name={field}
+                className="rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-3 py-1.5"
+                value={settings[field]}
+                onChange={(event) =>
+                  void update({ [field]: Number(event.currentTarget.value) })
+                }
+              >
+                {uniqueSorted(values, settings[field]).map((value) => (
                   <option key={value} value={value}>
                     {value} 秒
                   </option>
                 ))}
-            </select>
-          </label>
+              </select>
+            </label>
+          ))}
           <label className="flex flex-wrap items-center justify-between gap-2">
             <span>
-              {`备课 · 单次调用上限（${PREP_HARD_TIMEOUT_RANGE.min}–${PREP_HARD_TIMEOUT_RANGE.max} 秒，默认 ${DEFAULT_PREP_HARD_TIMEOUT_SECONDS}）`}
+              {`前台对话与批改流式空闲超时（秒，${INTERACTIVE_IDLE_TIMEOUT_RANGE.min}–${INTERACTIVE_IDLE_TIMEOUT_RANGE.max}）`}
               <span className="block text-xs text-[var(--qiandu-muted)]">
-                一次模型调用最多持续这么久，到时间就停止，不会重试。
+                模型持续思考或吐字期间不会超时；仅当连续停顿超过该秒数时自动中止
               </span>
             </span>
-            <select
-              name="prepHardTimeoutSeconds"
-              className="rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-3 py-1.5"
-              value={settings.prepHardTimeoutSeconds}
+            <input
+              type="number"
+              name="interactiveIdleTimeoutSeconds"
+              min={INTERACTIVE_IDLE_TIMEOUT_RANGE.min}
+              max={INTERACTIVE_IDLE_TIMEOUT_RANGE.max}
+              step={1}
+              className="w-24 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-3 py-1.5 text-right"
+              value={interactiveIdleDraft}
               onChange={(event) =>
-                void update({
-                  prepHardTimeoutSeconds: Number(event.currentTarget.value),
-                })
+                handleInteractiveIdleChange(event.currentTarget.value)
               }
-            >
-              {[
-                ...new Set([
-                  ...PREP_HARD_TIMEOUT_VALUES,
-                  settings.prepHardTimeoutSeconds,
-                ]),
-              ]
-                .sort((a, b) => a - b)
-                .map((value) => (
-                  <option key={value} value={value}>
-                    {value} 秒
-                  </option>
-                ))}
-            </select>
+              onBlur={() =>
+                setInteractiveIdleDraft(
+                  String(settings.interactiveIdleTimeoutSeconds),
+                )
+              }
+            />
           </label>
           <label className="flex flex-wrap items-center justify-between gap-2">
             <span>
@@ -306,26 +332,20 @@ export function CognitiveSettingsSection() {
           </label>
           {(
             [
-              [
-                'dailyNew',
-                '每日新增（5–30，默认 15）',
-                Array.from({ length: 26 }, (_, i) => i + 5),
-              ],
+              ['dailyNew', '每日新增（5–30，默认 15）', rangeValues(5, 30, 1)],
               [
                 'dailyTotal',
                 '每日总复习（5–100，默认 30）',
-                Array.from({ length: 96 }, (_, i) => i + 5),
+                rangeValues(5, 100, 1),
               ],
               ['perBookRatio', '每本激活上限（默认 75%）', [0.4, 0.75, 1]],
               [
                 'targetRetention',
                 '目标保持率（默认 0.8）',
-                [
-                  ...new Set([
-                    ...Array.from({ length: 16 }, (_, i) => (75 + i) / 100),
-                    settings.targetRetention,
-                  ]),
-                ].sort((a, b) => a - b),
+                uniqueSorted(
+                  rangeValues(75, 90, 1).map((v) => v / 100),
+                  settings.targetRetention,
+                ),
               ],
             ] as const
           ).map(([field, label, values]) => (
