@@ -84,6 +84,7 @@ interface ModelGatewayServiceOptions {
 
 export interface InvokeOptions {
   readonly conversationId?: string;
+  readonly subTask?: string;
   readonly onSend?: () => void;
   readonly singleAttempt?: boolean;
   readonly researchEnhanced?: boolean;
@@ -97,6 +98,7 @@ export interface InvokeOptions {
 
 interface UsageLogsQuery {
   readonly limit?: number;
+  readonly bookId?: string;
   readonly providerId?: string;
   readonly modelId?: string;
   readonly taskType?: GatewayTaskType;
@@ -106,6 +108,8 @@ interface UsageLogsQuery {
 interface UsageLogRow {
   readonly id: string;
   readonly request_id: string | null;
+  readonly book_id: string | null;
+  readonly sub_task: string | null;
   readonly provider_id: string;
   readonly model_id: string;
   readonly protocol: HttpProtocol | null;
@@ -118,6 +122,7 @@ interface UsageLogRow {
   readonly cache_write_tokens: number;
   readonly usage_estimated: number;
   readonly error_code: string | null;
+  readonly error_detail_redacted: string | null;
   readonly created_at: string;
 }
 
@@ -523,6 +528,8 @@ function mapUsageRow(row: UsageLogRow): ModelUsageLogEntry {
   return {
     id: row.id,
     requestId: row.request_id,
+    bookId: row.book_id ?? null,
+    subTask: row.sub_task ?? null,
     providerId: row.provider_id,
     modelId: row.model_id,
     protocol: row.protocol,
@@ -535,6 +542,7 @@ function mapUsageRow(row: UsageLogRow): ModelUsageLogEntry {
     cacheWriteTokens: row.cache_write_tokens,
     usageEstimated: row.usage_estimated === 1,
     errorCode: row.error_code,
+    errorDetailRedacted: row.error_detail_redacted ?? null,
     createdAt: row.created_at,
   };
 }
@@ -623,6 +631,8 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
 
   function recordUsageLog(entry: {
     readonly requestId: string | null;
+    readonly bookId?: string | null;
+    readonly subTask?: string | null;
     readonly providerId: string;
     readonly modelId: string;
     readonly protocol: HttpProtocol | null;
@@ -631,17 +641,24 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
     readonly latencyMs: number;
     readonly usage: TokenUsage;
     readonly errorCode?: string | null;
+    readonly error?: unknown;
   }): void {
+    const errorDetailRedacted =
+      entry.status === 'succeeded' || entry.error === undefined
+        ? null
+        : redactor.redactError(entry.error).slice(0, 1000);
     db.prepare(
       `INSERT INTO model_usage_logs (
-        id, request_id, provider_id, model_id, protocol, task_type,
+        id, request_id, book_id, sub_task, provider_id, model_id, protocol, task_type,
         status, latency_ms, input_tokens, output_tokens,
         cache_hit_tokens, cache_write_tokens, usage_estimated,
-        error_code, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        error_code, error_detail_redacted, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       randomUUID(),
       entry.requestId,
+      entry.bookId ?? null,
+      entry.subTask ?? null,
       entry.providerId,
       entry.modelId,
       entry.protocol,
@@ -654,6 +671,7 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
       Math.max(0, Math.round(entry.usage.cacheWriteTokens)),
       entry.usage.usageEstimated ? 1 : 0,
       entry.errorCode ? redactor.redact(entry.errorCode).slice(0, 120) : null,
+      errorDetailRedacted,
       clock.toIsoString(),
     );
   }
@@ -662,6 +680,10 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
     const clauses: string[] = [];
     const params: Array<string | number> = [];
 
+    if (query?.bookId) {
+      clauses.push('book_id = ?');
+      params.push(query.bookId);
+    }
     if (query?.providerId) {
       clauses.push('provider_id = ?');
       params.push(query.providerId);
@@ -753,6 +775,7 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
   async function executeCandidateWithRetry(input: {
     readonly conversationId: string;
     readonly onSend?: () => void;
+    readonly subTask?: string;
     readonly singleAttempt?: boolean;
     readonly candidate: ResolvedModelCandidate;
     readonly request: ReturnType<typeof validateInvokeRequest>;
@@ -767,6 +790,7 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
     const {
       candidate,
       request,
+      subTask,
       fallbackUsed,
       timeoutMs,
       idleTimeoutMs,
@@ -815,6 +839,8 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
       );
       recordUsageLog({
         requestId: request.requestId,
+        bookId: request.bookId ?? null,
+        subTask: subTask ?? null,
         providerId,
         modelId,
         protocol,
@@ -829,6 +855,7 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
           usageEstimated: true,
         },
         errorCode: 'CANCELED',
+        error,
       });
       throw error;
     }
@@ -947,6 +974,8 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
           );
           recordUsageLog({
             requestId: request.requestId,
+            bookId: request.bookId ?? null,
+            subTask: subTask ?? null,
             providerId,
             modelId,
             protocol,
@@ -1022,6 +1051,8 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
 
       recordUsageLog({
         requestId: request.requestId,
+        bookId: request.bookId ?? null,
+        subTask: subTask ?? null,
         providerId,
         modelId,
         protocol,
@@ -1036,6 +1067,7 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
           usageEstimated: true,
         },
         errorCode,
+        error,
       });
 
       if (timeoutKind !== null) {
@@ -1190,6 +1222,7 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
         try {
           const result = await executeCandidateWithRetry({
             conversationId,
+            subTask: invokeOptions?.subTask,
             singleAttempt: invokeOptions?.singleAttempt,
             onSend: invokeOptions?.onSend,
             candidate,

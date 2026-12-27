@@ -293,10 +293,21 @@ function createFixture(
     '2026-01-01T00:00:00Z',
   );
 
-  const insertLog = db.prepare(
-    `INSERT INTO model_usage_logs (id,provider_id,model_id,task_type,status,latency_ms,output_tokens,error_code,created_at)
-     VALUES (?,?,?,?,?,?,?,?,?)`,
-  );
+  const logCols = (
+    db.prepare('PRAGMA table_info(model_usage_logs)').all() as Array<{
+      name: string;
+    }>
+  ).map((column) => column.name);
+  const hasBookIdOnLogs = logCols.includes('book_id');
+  const insertLog = hasBookIdOnLogs
+    ? db.prepare(
+        `INSERT INTO model_usage_logs (id,book_id,provider_id,model_id,task_type,status,latency_ms,output_tokens,error_code,created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      )
+    : db.prepare(
+        `INSERT INTO model_usage_logs (id,provider_id,model_id,task_type,status,latency_ms,output_tokens,error_code,created_at)
+         VALUES (?,?,?,?,?,?,?,?,?)`,
+      );
   const addLog = (
     id: string,
     taskType: string,
@@ -304,18 +315,34 @@ function createFixture(
     latencyMs: number,
     outputTokens: number,
     errorCode: string | null,
+    bookId: string | null = 'book-1',
   ) => {
-    insertLog.run(
-      id,
-      'prov-1',
-      'model-1',
-      taskType,
-      status,
-      String(latencyMs),
-      String(outputTokens),
-      errorCode,
-      '2026-01-01T00:00:00Z',
-    );
+    if (hasBookIdOnLogs) {
+      insertLog.run(
+        id,
+        bookId,
+        'prov-1',
+        'model-1',
+        taskType,
+        status,
+        String(latencyMs),
+        String(outputTokens),
+        errorCode,
+        '2026-01-01T00:00:00Z',
+      );
+    } else {
+      insertLog.run(
+        id,
+        'prov-1',
+        'model-1',
+        taskType,
+        status,
+        String(latencyMs),
+        String(outputTokens),
+        errorCode,
+        '2026-01-01T00:00:00Z',
+      );
+    }
   };
   addLog('log-1', 'prep', 'succeeded', 1000, 200, null);
   addLog('log-2', 'prep', 'succeeded', 3000, 400, null);
@@ -325,6 +352,9 @@ function createFixture(
   addLog('log-6', 'prep', 'failed', 2000, 900, 'UPSTREAM_ERROR');
   addLog('log-7', 'prep', 'canceled', 300, 0, 'CANCELED');
   addLog('log-8', 'chat', 'succeeded', 9999, 9999, null);
+  if (hasBookIdOnLogs) {
+    addLog('log-other-book', 'prep', 'succeeded', 8888, 8888, null, 'book-2');
+  }
 
   if (options.wal) db.prepare('PRAGMA journal_mode = WAL').get();
   db.close();
@@ -593,4 +623,210 @@ test('prints compact --summary status table with error codes and active jobs', (
     '| 2 | `ch-3` | 第二章 帝国的兴起 | content | failed | UPSTREAM_ERROR |',
   );
   expect(result.stdout).not.toContain('## 各章清单');
+});
+
+test('supports --book-id option and rejects mismatched positional bookId', () => {
+  const { dbPath } = createFixture();
+  const byFlag = runAudit([dbPath, '--book-id', 'book-1']);
+  expect(byFlag.status, byFlag.stderr).toBe(0);
+  expect(byFlag.stdout).toContain('合成测试书（book-1）');
+  expect(statsSection(byFlag.stdout)).not.toContain('8888');
+
+  const bothEqual = runAudit([dbPath, 'book-1', '--book-id', 'book-1']);
+  expect(bothEqual.status, bothEqual.stderr).toBe(0);
+  expect(bothEqual.stdout).toBe(byFlag.stdout);
+
+  const mismatch = runAudit([dbPath, 'book-1', '--book-id', 'book-2']);
+  expect(mismatch.status).toBe(1);
+  expect(mismatch.stderr).toContain('book-1');
+  expect(mismatch.stderr).toContain('book-2');
+});
+
+test('notes fallback when database predates v19 book_id column on model_usage_logs', () => {
+  const { dbPath } = createFixture({ includeSectionKind: false });
+  const result = runAudit([dbPath, 'book-1']);
+  expect(result.status, result.stderr).toBe(0);
+  expect(statsSection(result.stdout)).toContain('book_id');
+  expect(statsSection(result.stdout)).toContain('全库');
+});
+
+test('renders --job-id perspective and asserts clean vs all six red flag types', () => {
+  // Clean fixture: zero red flags, --assert returns 0.
+  const cleanDir = mkdtempSync(join(tmpdir(), 'prep-audit-clean-'));
+  tempDirs.push(cleanDir);
+  const cleanPath = join(cleanDir, 'clean.sqlite');
+  copyFileSync(schemaTemplatePath(true), cleanPath);
+  const cdb = new DatabaseSync(cleanPath, {
+    enableForeignKeyConstraints: true,
+  });
+  cdb
+    .prepare(
+      `INSERT INTO books (id,file_hash,title,original_filename,file_size_bytes,original_pdf_path,created_at,updated_at)
+       VALUES ('b1','h1','Clean Book','c.pdf',100,'books/c.pdf','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
+    )
+    .run();
+  cdb
+    .prepare(
+      `INSERT INTO book_chapters (id,book_id,chapter_index,title,level,start_physical_page,end_physical_page,start_printed_page,end_printed_page,source,confidence,section_kind,created_at)
+       VALUES ('c1','b1',0,'第一章',1,1,10,'1','10','outline',1.0,'content','2026-01-01T00:00:00Z'),
+              ('c2','b1',1,'前言',1,11,12,'11','12','outline',1.0,'front_matter','2026-01-01T00:00:00Z')`,
+    )
+    .run();
+  cdb
+    .prepare(
+      `INSERT INTO chapter_prep_states (chapter_id,book_id,status,total_clusters,usable_clusters,updated_at)
+       VALUES ('c1','b1','ready',1,1,'2026-01-01T00:00:00Z')`,
+    )
+    .run();
+  cdb
+    .prepare(
+      `INSERT INTO knowledge_objects (id,book_id,chapter_id,chapter_seq,object_type,statement,anchors_json,status,importance,is_orphaned,created_at,updated_at)
+       VALUES ('o1','b1','c1',0,'claim','核心观点','[]','candidate',4,0,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
+    )
+    .run();
+  cdb
+    .prepare(
+      `INSERT INTO argument_clusters (id,book_id,chapter_id,cluster_seq,claim,anchors_json,unit_ids_json,child_object_ids_json,child_snapshots_json,importance,is_orphaned,created_at,updated_at)
+       VALUES ('cl1','b1','c1',0,'论点一','[]','[]','["o1"]','[]',4,0,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
+    )
+    .run();
+  cdb
+    .prepare(
+      `INSERT INTO questions (id,book_id,chapter_id,cluster_id,question_type,stem,answer_points_json,coverage_object_ids_json,evidence_anchors_json,created_at)
+       VALUES ('q1','b1','c1','cl1','cluster_checkpoint','提问','[]','["o1"]','[]','2026-01-01T00:00:00Z')`,
+    )
+    .run();
+  cdb
+    .prepare(
+      `INSERT INTO async_jobs (id,job_type,book_id,status,stage,attempt,error_code,error_message,started_at,finished_at,created_at,updated_at)
+       VALUES ('job-ok','prep','b1','succeeded','qc',1,NULL,NULL,'2026-01-01T00:01:00Z','2026-01-01T00:02:00Z','2026-01-01T00:00:00Z','2026-01-01T00:02:00Z')`,
+    )
+    .run();
+  cdb
+    .prepare(
+      `INSERT INTO parse_checkpoints (job_id,book_id,stage,item_key,status,updated_at)
+       VALUES ('job-ok','b1','prep','chapter:c1:stage2','completed','2026-01-01T00:02:00Z')`,
+    )
+    .run();
+  cdb.close();
+
+  const cleanResult = runAudit([
+    cleanPath,
+    '--book-id',
+    'b1',
+    '--job-id',
+    'job-ok',
+    '--assert',
+  ]);
+  expect(cleanResult.status, cleanResult.stdout + cleanResult.stderr).toBe(0);
+  expect(cleanResult.stdout).toContain('## 任务视角');
+  expect(cleanResult.stdout).toContain('job-ok');
+  expect(cleanResult.stdout).toContain('succeeded');
+  expect(cleanResult.stdout).toContain('第一章');
+  expect(cleanResult.stdout).toContain('## 红灯');
+  expect(cleanResult.stdout).toContain('红灯计数：0');
+
+  // Dirty fixture exercising all 6 red flag rules.
+  const dirtyDir = mkdtempSync(join(tmpdir(), 'prep-audit-dirty-'));
+  tempDirs.push(dirtyDir);
+  const dirtyPath = join(dirtyDir, 'dirty.sqlite');
+  copyFileSync(cleanPath, dirtyPath);
+  const ddb = new DatabaseSync(dirtyPath, {
+    enableForeignKeyConstraints: true,
+  });
+  // Disable FK temporarily so we can test dangling object references? Actually JSON arrays have no FK.
+  ddb
+    .prepare(
+      `INSERT INTO book_chapters (id,book_id,chapter_index,title,level,start_physical_page,end_physical_page,start_printed_page,end_printed_page,source,confidence,section_kind,created_at)
+       VALUES ('c3','b1',2,'第二章',1,13,20,'13','20','outline',1.0,'content','2026-01-01T00:00:00Z'),
+              ('c4','b1',3,'第三章',1,21,30,'21','30','outline',1.0,'content','2026-01-01T00:00:00Z')`,
+    )
+    .run();
+  // Rule 1 & 2: c1 ready with total_clusters=2, usable_clusters=0 (actual 1 total, 1 usable)
+  ddb
+    .prepare(
+      `UPDATE chapter_prep_states SET status='ready', total_clusters=2, usable_clusters=0 WHERE chapter_id='c1'`,
+    )
+    .run();
+  // Rule 2 (partial_available with usable==total)
+  ddb
+    .prepare(
+      `INSERT INTO chapter_prep_states (chapter_id,book_id,status,total_clusters,usable_clusters,updated_at)
+       VALUES ('c3','b1','partial_available',0,0,'2026-01-01T00:00:00Z')`,
+    )
+    .run();
+  // Rule 5: non-content chapter c2 marked ready
+  ddb
+    .prepare(
+      `INSERT INTO chapter_prep_states (chapter_id,book_id,status,total_clusters,usable_clusters,updated_at)
+       VALUES ('c2','b1','ready',0,0,'2026-01-01T00:00:00Z')`,
+    )
+    .run();
+  // Rule 3: cluster points to missing / orphaned / disabled knowledge object
+  ddb
+    .prepare(
+      `INSERT INTO knowledge_objects (id,book_id,chapter_id,chapter_seq,object_type,statement,anchors_json,status,importance,is_orphaned,created_at,updated_at)
+       VALUES ('o-orph','b1','c1',1,'claim','孤儿','[]','candidate',2,1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'),
+              ('o-dis','b1','c1',2,'claim','禁用','[]','disabled',2,0,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
+    )
+    .run();
+  ddb
+    .prepare(
+      `UPDATE argument_clusters SET child_object_ids_json='["o1","o-missing","o-orph","o-dis"]' WHERE id='cl1'`,
+    )
+    .run();
+  // Rule 4: question coverage_object_ids_json points to missing object
+  ddb
+    .prepare(
+      `UPDATE questions SET coverage_object_ids_json='["o1","q-missing"]' WHERE id='q1'`,
+    )
+    .run();
+  // Rule 6: job-ok succeeded, yet covered chapter c4 is failed
+  ddb
+    .prepare(
+      `INSERT INTO chapter_prep_states (chapter_id,book_id,status,total_clusters,usable_clusters,updated_at)
+       VALUES ('c4','b1','failed',0,0,'2026-01-01T00:00:00Z')`,
+    )
+    .run();
+  ddb
+    .prepare(
+      `INSERT INTO parse_checkpoints (job_id,book_id,stage,item_key,status,updated_at)
+       VALUES ('job-ok','b1','prep','chapter:c4:stage1','completed','2026-01-01T00:02:00Z')`,
+    )
+    .run();
+  ddb.close();
+
+  // Without --assert: exits 0 but still reports red flags.
+  const reportOnly = runAudit([
+    dirtyPath,
+    '--book-id',
+    'b1',
+    '--job-id',
+    'job-ok',
+  ]);
+  expect(reportOnly.status, reportOnly.stderr).toBe(0);
+  const redSection = reportOnly.stdout.slice(
+    reportOnly.stdout.indexOf('## 红灯'),
+  );
+  expect(redSection).toContain('total_clusters');
+  expect(redSection).toContain('usable_clusters');
+  expect(redSection).toContain('partial_available');
+  expect(redSection).toContain('o-missing');
+  expect(redSection).toContain('o-orph');
+  expect(redSection).toContain('o-dis');
+  expect(redSection).toContain('q-missing');
+  expect(redSection).toContain('front_matter');
+  expect(redSection).toContain('job-ok');
+  expect(redSection).toContain('c4');
+
+  // With --assert: exits 3!
+  const asserted = runAudit([
+    dirtyPath,
+    '--book-id',
+    'b1',
+    '--job-id',
+    'job-ok',
+    '--assert',
+  ]);
+  expect(asserted.status).toBe(3);
 });

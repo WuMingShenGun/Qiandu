@@ -397,6 +397,8 @@ export type GatewayStreamEvent =
 export interface ModelUsageLogEntry {
   readonly id: string;
   readonly requestId: string | null;
+  readonly bookId: string | null;
+  readonly subTask: string | null;
   readonly providerId: string;
   readonly modelId: string;
   readonly protocol: HttpProtocol | null;
@@ -409,6 +411,7 @@ export interface ModelUsageLogEntry {
   readonly cacheWriteTokens: number;
   readonly usageEstimated: boolean;
   readonly errorCode: string | null;
+  readonly errorDetailRedacted: string | null;
   readonly createdAt: string;
 }
 

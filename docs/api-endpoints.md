@@ -222,7 +222,7 @@ POST /v1/models/:id/confirm-capabilities
   Success  200 ModelResponse
   Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
 GET /v1/usage/logs
-  Request  none; query:limit,modelId,providerId,status,taskType
+  Request  none; query:bookId,limit,modelId,providerId,status,taskType
   Success  200 UsageLogsResponse
   Errors   400 VALIDATION_ERROR
 ~~~

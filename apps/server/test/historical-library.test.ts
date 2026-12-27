@@ -45,7 +45,14 @@ it.each([8, 9] as const)(
       }
       expect(
         db.prepare('SELECT * FROM model_usage_logs ORDER BY id').all(),
-      ).toEqual(logs);
+      ).toEqual(
+        logs.map((row) => ({
+          ...row,
+          book_id: null,
+          sub_task: null,
+          error_detail_redacted: null,
+        })),
+      );
       expect(
         db.prepare('SELECT request_id FROM gateway_idempotency').all(),
       ).toHaveLength(version === 8 ? 1 : 3);
