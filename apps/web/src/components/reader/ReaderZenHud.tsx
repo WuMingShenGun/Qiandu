@@ -37,6 +37,7 @@ interface ReaderZenHudProps {
   readonly currentPrintedPage: string;
   readonly pageOffset?: number | null;
   readonly selecting?: boolean;
+  readonly renderModeToggle?: React.ReactNode;
   readonly onToggleRegion?: () => void;
   readonly cropEnabled?: boolean;
   readonly cropBusy?: boolean;
@@ -69,6 +70,7 @@ export function ReaderZenHud({
   currentPrintedPage,
   pageOffset = null,
   selecting,
+  renderModeToggle,
   onToggleRegion,
   cropEnabled = false,
   cropBusy = false,
@@ -179,6 +181,7 @@ export function ReaderZenHud({
               </span>
             )}
 
+            {renderModeToggle}
             {onToggleRegion && (
               <button
                 type="button"

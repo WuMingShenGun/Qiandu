@@ -3,6 +3,8 @@ import type {
   BookChapterSummary,
   BookCropMargins,
   BookPageLayer,
+  BookFileFormat,
+  PreferredRenderMode,
   CapabilitiesResponse,
   ReadingMode,
 } from '@qiandu/shared';
@@ -23,6 +25,8 @@ import { loadReaderDocument } from './reader-document-loader.ts';
 import { useReaderNotesState } from './useReaderNotesState.ts';
 
 interface ReaderBookMeta {
+  readonly preferredRenderMode?: PreferredRenderMode;
+  readonly fileFormat?: BookFileFormat;
   readonly id: string;
   readonly title: string;
   readonly readingMode: ReadingMode;
@@ -320,7 +324,14 @@ export function useReaderDocument({
   }, [onRetryOnline]);
 
   const patchBookMeta = useCallback(
-    (patch: Partial<Pick<ReaderBookMeta, 'pageOffset' | 'cropMargins'>>) => {
+    (
+      patch: Partial<
+        Pick<
+          ReaderBookMeta,
+          'pageOffset' | 'cropMargins' | 'preferredRenderMode'
+        >
+      >,
+    ) => {
       setBookMeta((prev) => (prev ? { ...prev, ...patch } : prev));
     },
     [],

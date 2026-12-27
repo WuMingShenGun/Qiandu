@@ -124,6 +124,19 @@ export function ReaderWorkbench(props: ReaderWorkbenchControllerProps) {
           onStartRebind={annotations.startRebind}
           onRequestDeleteNote={annotations.requestDeleteNote}
           onJumpToPage={viewport.jumpToPhysicalPage}
+          onJumpToSource={
+            controller.reflow
+              ? (note) => {
+                  if (note.anchor.kind === 'quote')
+                    viewport.jumpToPhysicalPage(
+                      note.anchor.physicalPage,
+                      true,
+                      0,
+                      note.anchor,
+                    );
+                }
+              : undefined
+          }
         />
       </div>
     </ReaderCanvas>

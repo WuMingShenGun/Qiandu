@@ -701,3 +701,20 @@ body,
     opacity: 0;
   }
 }
+
+[data-reflow-reader] [data-source-pulse] {
+  animation: reflow-source-pulse 2.5s ease-out both;
+}
+@keyframes reflow-source-pulse {
+  0%,
+  45% {
+    background-color: rgb(244 163 60 / 48%);
+  }
+  22%,
+  70% {
+    background-color: rgb(244 163 60 / 24%);
+  }
+  100% {
+    background-color: transparent;
+  }
+}

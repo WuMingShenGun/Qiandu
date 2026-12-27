@@ -21,12 +21,15 @@ import {
 import { resolveReaderEntryPosition } from '../../lib/hash-route.ts';
 import type { useBackJumpOrigin } from './useBackJumpOrigin.ts';
 
+import type { QuoteAnchor } from '@qiandu/shared';
+
 interface PendingScrollRestore {
   readonly physicalPage: number;
   readonly scrollRatio: number;
 }
 
 interface UseReaderViewportSyncOptions {
+  readonly reflow: boolean;
   readonly sourceRequested: boolean;
   readonly viewportChapterId: string | null;
   readonly inspection: ReturnType<typeof useBackJumpOrigin>;
@@ -68,6 +71,22 @@ function pageContentHeight(page: HTMLElement): number {
 }
 
 function collectPageLayoutBoxes(container: HTMLElement): PageLayoutBox[] {
+  const reader = container.querySelector<HTMLElement>('[data-reflow-reader]');
+  if (reader) {
+    const anchors = Array.from(
+      reader.querySelectorAll<HTMLElement>('[data-page-start]'),
+    );
+    return anchors.map((anchor, index) => ({
+      physicalPage: Number(anchor.dataset.pageStart),
+      offsetTop: anchor.offsetTop,
+      offsetHeight: Math.max(
+        1,
+        (anchors[index + 1]?.offsetTop ??
+          reader.offsetTop + reader.offsetHeight) - anchor.offsetTop,
+      ),
+      placeholder: false,
+    }));
+  }
   const pageEls = container.querySelectorAll<HTMLElement>(
     '[data-physical-page]',
   );
@@ -87,6 +106,7 @@ function collectPageLayoutBoxes(container: HTMLElement): PageLayoutBox[] {
 }
 
 export function useReaderViewportSync({
+  reflow,
   inspection: { inspecting, begin, end, remember, hidden },
   sourceRequested,
   viewportChapterId,
@@ -131,6 +151,10 @@ export function useReaderViewportSync({
   const [positionSaver] = useState(() =>
     createDebouncedReadingPositionSaver(readingPositionCache, 250),
   );
+  const [reflowJump, setReflowJump] = useState<{
+    targetPage: number;
+    anchor?: QuoteAnchor;
+  }>();
   const [navigationRevision, setNavigationRevision] = useState(0);
   const userScrollPending = useRef(false);
 
@@ -292,6 +316,7 @@ export function useReaderViewportSync({
       if (!container) {
         return false;
       }
+      if (reflow) return false;
       const targetEl = container.querySelector<HTMLElement>(
         `[data-physical-page="${physicalPage}"]`,
       );
@@ -314,8 +339,19 @@ export function useReaderViewportSync({
           : Math.max(0, nextTop - READER_VIEWPORT_REFERENCE_OFFSET_PX);
       return true;
     },
-    [reflective, requestedPage, scrollContainerRef],
+    [reflow, reflective, requestedPage, scrollContainerRef],
   );
+
+  const previousMode = useRef(reflow);
+  useLayoutEffect(() => {
+    if (previousMode.current === reflow) return;
+    previousMode.current = reflow;
+    pendingRestoreRef.current = {
+      physicalPage: currentPageRef.current,
+      scrollRatio: latestRatioRef.current,
+    };
+    suppressScrollSpyUntilRef.current = performance.now() + 260;
+  }, [reflow]);
 
   // Keep pendingRestoreRef active across zoom resizes and dynamic aspect-ratio measurements
   // until explicit user scroll interaction clears it.
@@ -337,12 +373,18 @@ export function useReaderViewportSync({
   ]);
 
   const jumpToPhysicalPage = useCallback(
-    (targetPage: number, userInitiated = true, scrollRatio = 0) => {
+    (
+      targetPage: number,
+      userInitiated = true,
+      scrollRatio = 0,
+      anchor?: QuoteAnchor,
+    ) => {
       if (userInitiated) end();
       const clamped =
         totalPages > 0
           ? Math.min(totalPages, Math.max(1, targetPage))
           : Math.max(1, targetPage);
+      if (reflow) setReflowJump({ targetPage: clamped, anchor });
       const samePage = clamped === currentPageRef.current;
       latestRatioRef.current = scrollRatio;
       currentPageRef.current = clamped;
@@ -360,6 +402,7 @@ export function useReaderViewportSync({
       }
     },
     [
+      reflow,
       offlineMode,
       scrollContainerRef,
       scrollToPagePosition,
@@ -456,6 +499,7 @@ export function useReaderViewportSync({
     };
 
     const handleScroll = () => {
+      if (reflow && !userScrollPending.current) return;
       if (frameId !== 0) {
         return;
       }
@@ -548,6 +592,7 @@ export function useReaderViewportSync({
     };
   }, [
     bookId,
+    reflow,
     offlineMode,
     reportPosition,
     scrollContainerRef,
@@ -603,6 +648,7 @@ export function useReaderViewportSync({
   ]);
 
   return {
+    reflowJump,
     containerWidth,
     viewportWidth,
     jumpToPhysicalPage,

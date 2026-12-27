@@ -45,6 +45,7 @@ export interface ReaderNotesTabProps {
   ) => void;
   readonly onStartRebind: (noteId: string) => void;
   readonly onRequestDeleteNote: (note: NoteRecord) => void;
+  readonly onJumpToSource?: (note: NoteRecord) => void;
   readonly onJumpToPage: (physicalPage: number) => void;
 }
 export function ReaderNotesTabContent({
@@ -72,6 +73,7 @@ export function ReaderNotesTabContent({
   onStartRebind,
   onRequestDeleteNote,
   onJumpToPage,
+  onJumpToSource,
 }: ReaderNotesTabProps) {
   const chapterTitleById = useMemo(() => {
     const map = new Map<string, string>();
@@ -208,6 +210,11 @@ export function ReaderNotesTabContent({
                 onEditorFocused={onClearFocusEditor}
                 onSavePatch={onUpdateNote}
                 onJumpToPage={onJumpToPage}
+                onJumpToSource={
+                  onJumpToSource && note.anchor.kind === 'quote'
+                    ? () => onJumpToSource(note)
+                    : undefined
+                }
                 onStartRebind={onStartRebind}
                 onRequestDelete={onRequestDeleteNote}
               />
