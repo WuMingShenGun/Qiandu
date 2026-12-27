@@ -126,13 +126,15 @@ export function ReaderReflowPane({ controller }: Props) {
       )}
       <ReflowReaderSurface
         pages={pages}
+        fileFormat={bookMeta?.fileFormat}
         zoom={zoom}
         jump={ready ? (viewport.reflowJump ?? entry) : undefined}
         notesByPage={annotations.notesByPhysicalPage}
         nativeLayers={readerDocument.nativeLayerByPhysical}
         ocrLayers={readerDocument.ocrLayerByPhysical}
         onSelectNote={annotations.handleSelectNoteFromPage}
-        resolveFootnoteText={() => null}
+        resolveAssetUrl={readerDocument.resolveAssetUrl}
+        resolveFootnoteText={readerDocument.resolveFootnoteText}
       />
       <TtsControlPill controller={tts} />
     </div>

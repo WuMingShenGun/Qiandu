@@ -89,7 +89,7 @@ export function cognitiveBrowser(browser: CdpBrowser) {
   }
   async function importBook() {
     await go('#/import');
-    await text('选择本地 PDF 文件');
+    await text('选择或拖入 PDF / EPUB 书籍');
     await evaluate(`const input=one('input[type=file]');const transfer=new DataTransfer();
     transfer.items.add(new File([new Uint8Array(${json([...cognitivePdf()])})],'Memory.pdf',{type:'application/pdf'}));
     input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}))`);

@@ -503,6 +503,12 @@ group('library-router.ts', [
     '200 binary',
     '401 404',
   ],
+  [
+    'POST /v1/books/:bookId/epub/reparse-spine',
+    'ReparseEpubSpineRequest',
+    '200 ReparseEpubSpineResponse',
+    '400 404 422',
+  ],
   ['GET /v1/books/:bookId/chapters', 'none', '200 BookChaptersResponse', '404'],
   [
     'POST /v1/books/:bookId/chapters/redetect',

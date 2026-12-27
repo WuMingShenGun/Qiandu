@@ -66,6 +66,10 @@ import type {
 import { computeBookCropMargins } from './pdf-crop-analyzer.ts';
 import { getBookPageBlocksWindow } from './pdf-reflow-builder.ts';
 import {
+  EpubSpineReparseError,
+  reparseEpubSpine,
+} from './epub-spine-reparse.ts';
+import {
   EpubArchiveError,
   assertValidEpubArchive,
   isZipMagicHeader,
@@ -1673,6 +1677,39 @@ export function createBookService(options: BookServiceOptions) {
     };
   }
 
+  function reparseBookEpubSpine(
+    bookId: string,
+    spineItemId: string,
+    targetPageChars?: number,
+  ) {
+    try {
+      return reparseEpubSpine({
+        db,
+        dataDir,
+        bookId,
+        spineItemId,
+        nowIso: clock.toIsoString(),
+        ...(targetPageChars !== undefined ? { targetPageChars } : {}),
+      });
+    } catch (error) {
+      if (error instanceof EpubSpineReparseError) {
+        throw new LibraryServiceError({
+          statusCode: error.statusCode,
+          code: error.code,
+          message: error.message,
+        });
+      }
+      if (error instanceof EpubArchiveError) {
+        throw new LibraryServiceError({
+          statusCode: error.statusCode,
+          code: error.code,
+          message: error.message,
+        });
+      }
+      throw error;
+    }
+  }
+
   return {
     setHooks,
     uploadBook,
@@ -1684,6 +1721,7 @@ export function createBookService(options: BookServiceOptions) {
     getBookPageBlocks,
     getBookMediaAssets,
     resolveBookMediaAssetFile,
+    reparseBookEpubSpine,
     getBookChapters,
     getPrepHapters,
     updateBookMetadata,

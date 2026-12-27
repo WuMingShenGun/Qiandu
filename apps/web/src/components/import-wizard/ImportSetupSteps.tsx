@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
@@ -52,6 +53,8 @@ export function ImportSetupSteps({
   onOpenExistingBook,
   onReset,
 }: ImportSetupStepsProps) {
+  const [dragOver, setDragOver] = useState(false);
+
   if (dedupNotice && book) {
     return (
       <div
@@ -82,7 +85,7 @@ export function ImportSetupSteps({
             onClick={onReset}
             className="rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-3 py-1.5 font-medium text-[var(--qiandu-ink)] transition hover:bg-[var(--qiandu-wash)]"
           >
-            选择另一本 PDF
+            选择另一本书
           </button>
         </div>
       </div>
@@ -93,13 +96,31 @@ export function ImportSetupSteps({
     return (
       <section className="space-y-4 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-4">
         <div className="space-y-1">
-          <h3 className="text-sm font-medium">选择本地 PDF 文件</h3>
+          <h3 className="text-sm font-medium">选择或拖入 PDF / EPUB 书籍</h3>
           <p className="text-xs text-[var(--qiandu-muted)]">
-            首发仅支持 PDF 格式。原始文件将以只读方式永久保存，绝不被篡改。
+            支持 PDF（.pdf）与
+            EPUB（.epub）格式。原始文件将以只读方式永久保存，绝不被篡改。
           </p>
         </div>
 
-        <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-6 text-center transition hover:border-[var(--qiandu-accent)]">
+        <label
+          data-dropzone="book-upload"
+          onDragOver={(event) => {
+            event.preventDefault();
+            setDragOver(true);
+          }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={(event) => {
+            event.preventDefault();
+            setDragOver(false);
+            onFileChange(event.dataTransfer.files?.[0] ?? null);
+          }}
+          className={`flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed p-6 text-center transition ${
+            dragOver
+              ? 'border-[var(--qiandu-accent)] bg-[var(--qiandu-tint)]'
+              : 'border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] hover:border-[var(--qiandu-accent)]'
+          }`}
+        >
           <FileText
             className="h-6 w-6 text-[var(--qiandu-accent)]"
             aria-hidden="true"
@@ -107,11 +128,11 @@ export function ImportSetupSteps({
           <span className="text-xs font-medium text-[var(--qiandu-ink)]">
             {selectedFile
               ? `${selectedFile.name}（${Math.max(1, Math.round(selectedFile.size / 1024))} KB）`
-              : '点击选择 PDF 文件（仅限 .pdf）'}
+              : '点击或拖入 PDF / EPUB 书籍（.pdf / .epub）'}
           </span>
           <input
             type="file"
-            accept=".pdf,application/pdf"
+            accept=".pdf,.epub,application/pdf,application/epub+zip"
             className="sr-only"
             onChange={(event) => onFileChange(event.target.files?.[0] ?? null)}
           />

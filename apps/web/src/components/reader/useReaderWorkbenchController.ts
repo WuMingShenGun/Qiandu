@@ -132,7 +132,7 @@ export function useReaderWorkbenchController({
     currentPage,
     online:
       !!bookMeta &&
-      !!pdfDocument &&
+      (bookMeta.fileFormat === 'epub' || !!pdfDocument) &&
       !offlineMode &&
       !loading &&
       !inspection.hidden,
@@ -201,7 +201,9 @@ export function useReaderWorkbenchController({
     bookId,
     requestedPage,
     reflective: bookMeta?.readingMode === 'reflective',
-    hasBookMeta: bookMeta !== null && pdfDocument !== null,
+    hasBookMeta:
+      bookMeta !== null &&
+      (bookMeta.fileFormat === 'epub' || pdfDocument !== null),
     onPosition: session.sync.schedule,
     scrollContainerRef,
     currentPage,

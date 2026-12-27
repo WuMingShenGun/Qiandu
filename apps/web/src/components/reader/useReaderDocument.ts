@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   BookChapterSummary,
   BookCropMargins,
+  BookFootnoteAssetSummary,
+  BookImageAssetSummary,
+  BookMediaAssetsResponse,
   BookPageLayer,
   BookFileFormat,
   PreferredRenderMode,
@@ -90,6 +93,8 @@ export function useReaderDocument({
   const [capabilities, setCapabilities] = useState<CapabilitiesResponse | null>(
     null,
   );
+  const [mediaAssets, setMediaAssets] =
+    useState<BookMediaAssetsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
@@ -146,6 +151,7 @@ export function useReaderDocument({
       setLayersLoaded(false);
       setChapters([]);
       setCapabilities(null);
+      setMediaAssets(null);
 
       handle = loadReaderDocument({
         bookId,
@@ -160,6 +166,8 @@ export function useReaderDocument({
             libraryClient.getBookChapters(id, signal),
           getBookCapabilities: (id, signal) =>
             capabilitiesClient.getCapabilities({ bookId: id, signal }),
+          getBookMediaAssets: (id, signal) =>
+            libraryClient.getBookMediaAssets(id, undefined, signal),
           openPdfDocument: (id) => openAuthenticatedPdfDocument(id),
           getCachedBook: (id) => offlineCache.getBook(id),
           listVisitedPages: (id) => offlineCache.listVisitedPages(id),
@@ -198,6 +206,9 @@ export function useReaderDocument({
           },
           onCapabilitiesLoaded: (caps) => {
             setCapabilities(caps);
+          },
+          onMediaAssetsLoaded: (assets) => {
+            setMediaAssets(assets);
           },
           onOfflineDetected,
           onOfflineFallback: ({
@@ -337,6 +348,34 @@ export function useReaderDocument({
     [],
   );
 
+  const imageAssetsByKey = useMemo(() => {
+    const map = new Map<string, BookImageAssetSummary>();
+    for (const img of mediaAssets?.images ?? []) {
+      map.set(img.logicalKey, img);
+    }
+    return map;
+  }, [mediaAssets]);
+
+  const footnoteAssetsByKey = useMemo(() => {
+    const map = new Map<string, BookFootnoteAssetSummary>();
+    for (const fn of mediaAssets?.footnotes ?? []) {
+      map.set(fn.logicalKey, fn);
+    }
+    return map;
+  }, [mediaAssets]);
+
+  const resolveAssetUrl = useCallback(
+    (logicalKey: string): string | null =>
+      imageAssetsByKey.get(logicalKey)?.fileUrl ?? null,
+    [imageAssetsByKey],
+  );
+
+  const resolveFootnoteText = useCallback(
+    (logicalKey: string): string | null =>
+      footnoteAssetsByKey.get(logicalKey)?.footnoteText ?? null,
+    [footnoteAssetsByKey],
+  );
+
   return {
     bookMeta,
     patchBookMeta,
@@ -348,6 +387,8 @@ export function useReaderDocument({
     layersLoaded,
     chapters,
     pdfDocument,
+    resolveAssetUrl,
+    resolveFootnoteText,
     totalPages: Math.max(
       pdfPageCount,
       bookMeta?.pageCount ?? 0,

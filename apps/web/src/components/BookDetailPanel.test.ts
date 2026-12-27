@@ -186,3 +186,19 @@ it('shows the loading state before details are available', () => {
   );
   expect(html).toContain('正在加载书籍详情…');
 });
+
+it('hides the open original PDF button for EPUB books while keeping core reader entries', () => {
+  const html = renderDetail(
+    readyDetail('cognitive', {
+      fileFormat: 'epub',
+      preferredRenderMode: 'reflow',
+      originalFilename: 'demo.epub',
+      originalPdfPath: 'books/book/original.epub',
+    }),
+  );
+  expect(html).toContain('进入阅读工作台');
+  expect(html).toContain('我的笔记');
+  expect(html).toContain('深度测验工坊');
+  expect(html).not.toContain('打开原版 PDF');
+  expect(html).not.toContain('/v1/books/book/pdf');
+});

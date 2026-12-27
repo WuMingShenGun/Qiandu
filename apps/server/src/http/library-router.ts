@@ -931,6 +931,47 @@ export function createLibraryRouter(deps: LibraryRouterDeps) {
         });
         return true;
       }
+      if (routeShape === '/v1/books/:bookId/epub/reparse-spine') {
+        if (method !== 'POST') {
+          sendMethodNotAllowed(res, method, pathname, headOnly);
+          return true;
+        }
+        const body = await readJsonBody(req);
+        const spineItemId =
+          typeof body.spineItemId === 'string' ? body.spineItemId.trim() : '';
+        if (spineItemId.length === 0) {
+          throw new LibraryServiceError({
+            statusCode: 400,
+            code: 'VALIDATION_ERROR',
+            message: 'Field "spineItemId" must be a non-empty string.',
+          });
+        }
+        let targetPageChars: number | undefined;
+        if (body.targetPageChars !== undefined) {
+          if (
+            typeof body.targetPageChars !== 'number' ||
+            !Number.isInteger(body.targetPageChars) ||
+            body.targetPageChars < 200 ||
+            body.targetPageChars > 20_000
+          ) {
+            throw new LibraryServiceError({
+              statusCode: 400,
+              code: 'VALIDATION_ERROR',
+              message:
+                'Field "targetPageChars" must be an integer between 200 and 20000.',
+            });
+          }
+          targetPageChars = body.targetPageChars;
+        }
+        const result = books.reparseBookEpubSpine(
+          bookId,
+          spineItemId,
+          targetPageChars,
+        );
+        respond.sendJson(res, 200, result);
+        return true;
+      }
+
       if (routeShape === '/v1/books/:bookId/chapters/redetect') {
         if (method !== 'POST') {
           sendMethodNotAllowed(res, method, pathname, headOnly);

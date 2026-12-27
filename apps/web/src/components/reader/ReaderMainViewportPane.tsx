@@ -88,7 +88,11 @@ export function ReaderMainViewportPane({
       onJumpByInput={navigation.handleJumpByInput}
       onChangeZoom={viewport.changeZoom}
       renderModeToggle={
-        !offlineMode && bookMeta && <RenderModeToggle controller={controller} />
+        !offlineMode &&
+        bookMeta &&
+        bookMeta.fileFormat !== 'epub' && (
+          <RenderModeToggle controller={controller} />
+        )
       }
       onToggleCrop={controller.reflow ? undefined : cropState.toggleCrop}
       selecting={!!regionTool}
