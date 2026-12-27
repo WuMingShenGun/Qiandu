@@ -471,11 +471,7 @@ function compareGraphClusters(a: GraphCluster, b: GraphCluster) {
   );
 }
 
-export function layoutGraphTree(
-  graph: BookGraphResponse,
-  options: { expanded?: ReadonlySet<string> } = {},
-): GraphLayout {
-  const expanded = options.expanded ?? defaultExpanded(graph);
+export function groupGraphByChapter(graph: BookGraphResponse) {
   const objectsById = new Map(
     graph.objects.map((object) => [object.id, object]),
   );
@@ -504,6 +500,30 @@ export function layoutGraphTree(
       rootIsolated.push(object);
     }
   }
+
+  return {
+    chapters,
+    clustersByChapter,
+    objectsById,
+    counts,
+    isolatedByChapter,
+    rootIsolated,
+  };
+}
+
+export function layoutGraphTree(
+  graph: BookGraphResponse,
+  options: { expanded?: ReadonlySet<string> } = {},
+): GraphLayout {
+  const expanded = options.expanded ?? defaultExpanded(graph);
+  const {
+    chapters,
+    clustersByChapter,
+    objectsById,
+    counts,
+    isolatedByChapter,
+    rootIsolated,
+  } = groupGraphByChapter(graph);
 
   function objectDraft(object: GraphObject, parentViewId: string): Draft {
     return {

@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, type PointerEvent, type ReactNode } from 'react';
 import type {
   SemanticBlock,
   SpanPiece,
@@ -24,6 +24,7 @@ interface BlockProps {
   block: SemanticBlock;
   layer: TextLayerType;
   resolveAssetUrl?: (key: string) => string | null;
+  onSentenceUp?: (event: PointerEvent<HTMLSpanElement>) => boolean;
   onSentenceDoubleTap?: (
     block: SemanticBlock,
     sentence: PreSplitSentence,
@@ -39,6 +40,7 @@ function renderRun(
   {
     block,
     layer,
+    onSentenceUp,
     onSentenceDoubleTap,
     resolveFootnoteText,
     marks = [],
@@ -120,19 +122,7 @@ function renderRun(
         block.kind === 'paragraph' || block.kind === 'blockquote'
           ? (block.footnoteRefs ?? [])
           : [];
-      let sentenceContent: ReactNode = (
-        <span
-          key={sentence.sentenceId}
-          data-sentence-id={sentence.sentenceId}
-          data-physical-page={sentence.physicalPage}
-          data-rendered-start={sentence.renderedStart}
-          data-rendered-end={sentence.renderedEnd}
-          className="touch-manipulation"
-          onDoubleClick={() => onSentenceDoubleTap?.(block, sentence)}
-        >
-          {children}
-        </span>
-      );
+      let sentenceContent: ReactNode = children;
       const refs = footnotes.filter(
         (ref) =>
           ref.renderedOffset >= sentence.renderedStart &&
@@ -161,7 +151,32 @@ function renderRun(
             })}
           </>
         );
-      content.push(sentenceContent);
+      content.push(
+        <span
+          key={sentence.sentenceId}
+          data-sentence-id={sentence.sentenceId}
+          data-physical-page={sentence.physicalPage}
+          data-rendered-start={sentence.renderedStart}
+          data-rendered-end={sentence.renderedEnd}
+          style={{ touchAction: 'manipulation' }}
+          onPointerUp={
+            onSentenceUp
+              ? (event) => {
+                  if (onSentenceUp(event))
+                    onSentenceDoubleTap?.(block, sentence);
+                }
+              : undefined
+          }
+          onDoubleClick={
+            onSentenceUp
+              ? undefined
+              : () => onSentenceDoubleTap?.(block, sentence)
+          }
+        >
+          {sentenceContent}
+        </span>,
+      );
+
       children = [];
       sentenceIndex++;
     }

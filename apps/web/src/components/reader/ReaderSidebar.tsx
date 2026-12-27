@@ -1,3 +1,5 @@
+import { useResponsiveLayout } from '../../lib/use-responsive-layout.ts';
+import { MobileThreeSnapDrawer } from './mobile/MobileThreeSnapDrawer.tsx';
 import type { PrintedPageEntry } from '../../lib/reader-math.ts';
 import {
   MarkdownPageJumpProvider,
@@ -25,16 +27,11 @@ import {
 } from 'react';
 import {
   MAX_DESKTOP_WIDTH,
-  MAX_DRAWER_HEIGHT_DVH,
   MIN_DESKTOP_WIDTH,
-  MIN_DRAWER_HEIGHT_DVH,
   clampDesktopWidth,
-  clampDrawerHeight,
   computeKeyboardSidebarResize,
   readDesktopWidth,
-  readDrawerHeight,
   writeDesktopWidth,
-  writeDrawerHeight,
 } from './reader-sidebar-resize.ts';
 
 export interface ReaderSidebarProps extends ReaderNotesTabProps {
@@ -65,16 +62,11 @@ export function ReaderSidebar({
   hasTodo,
   ...notesProps
 }: ReaderSidebarProps) {
-  const [isNarrow, setIsNarrow] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 768 : false,
-  );
+  const { isMobileLayout: isNarrow } = useResponsiveLayout();
   const [dialogueModalOpen, setDialogueModalOpen] = useState(false);
   const [hasOpened, setHasOpened] = useState(open);
   const [resizing, setResizing] = useState(false);
   const [desktopWidth, setDesktopWidth] = useState(() => readDesktopWidth());
-  const [drawerHeightDvh, setDrawerHeightDvh] = useState(() =>
-    readDrawerHeight(),
-  );
   if (open && !hasOpened) {
     setHasOpened(true);
   }
@@ -91,6 +83,8 @@ export function ReaderSidebar({
 
   const {
     isOffline,
+    activeNoteId,
+    currentChapter,
     cachedNotes,
     notes,
     readingMode,
@@ -115,47 +109,6 @@ export function ReaderSidebar({
   );
   const tabs = sidebarTabs(readingMode, isOffline);
   const currentTab = resolveSidebarTab(activeTab, readingMode, isOffline);
-
-  useEffect(() => {
-    const viewport = window.visualViewport;
-    const drawer = asideRef.current;
-    if (!open || !isNarrow || !viewport || !drawer) return;
-    function offsetDrawer() {
-      if (!drawer || !viewport) return;
-      const offset = Math.max(
-        0,
-        window.innerHeight - viewport.height - viewport.offsetTop,
-      );
-      drawer.style.bottom = `${offset}px`;
-      drawer.style.maxHeight = `${viewport.height}px`;
-    }
-    offsetDrawer();
-    viewport.addEventListener('resize', offsetDrawer);
-    viewport.addEventListener('scroll', offsetDrawer);
-    return () => {
-      viewport.removeEventListener('resize', offsetDrawer);
-      viewport.removeEventListener('scroll', offsetDrawer);
-      drawer.style.bottom = '';
-      drawer.style.maxHeight = '';
-    };
-  }, [open, isNarrow]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') {
-      return;
-    }
-    const mq = window.matchMedia?.('(max-width: 767px)');
-    const update = () => {
-      setIsNarrow(window.innerWidth < 768 || Boolean(mq?.matches));
-    };
-    update();
-    mq?.addEventListener('change', update);
-    window.addEventListener('resize', update);
-    return () => {
-      mq?.removeEventListener('change', update);
-      window.removeEventListener('resize', update);
-    };
-  }, []);
 
   // Move focus into sidebar when opened (unless an editor is taking focus) and restore on close.
   useEffect(() => {
@@ -259,10 +212,10 @@ export function ReaderSidebar({
     event.currentTarget.setPointerCapture(event.pointerId);
     asideRef.current?.setAttribute('data-resizing', 'true');
     setResizing(true);
-    const startSize = isNarrow ? drawerHeightDvh : desktopWidth;
+    const startSize = desktopWidth;
     dragStateRef.current = {
       pointerId: event.pointerId,
-      startCoord: isNarrow ? event.clientY : event.clientX,
+      startCoord: event.clientX,
       startSize,
       lastSize: startSize,
     };
@@ -273,18 +226,11 @@ export function ReaderSidebar({
     if (!drag || drag.pointerId !== event.pointerId) {
       return;
     }
-    if (isNarrow) {
-      const deltaPx = drag.startCoord - event.clientY;
-      const deltaDvh = (deltaPx / Math.max(1, window.innerHeight)) * 100;
-      const next = clampDrawerHeight(drag.startSize + deltaDvh);
-      drag.lastSize = next;
-      setDrawerHeightDvh(next);
-    } else {
-      const deltaPx = drag.startCoord - event.clientX;
-      const next = clampDesktopWidth(drag.startSize + deltaPx);
-      drag.lastSize = next;
-      setDesktopWidth(next);
-    }
+    const next = clampDesktopWidth(
+      drag.startSize + drag.startCoord - event.clientX,
+    );
+    drag.lastSize = next;
+    setDesktopWidth(next);
   };
 
   const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -293,11 +239,7 @@ export function ReaderSidebar({
       dragStateRef.current = null;
       asideRef.current?.removeAttribute('data-resizing');
       setResizing(false);
-      if (isNarrow) {
-        writeDrawerHeight(drag.lastSize);
-      } else {
-        writeDesktopWidth(drag.lastSize);
-      }
+      writeDesktopWidth(drag.lastSize);
     }
   };
 
@@ -306,22 +248,31 @@ export function ReaderSidebar({
   ) => {
     const nextSize = computeKeyboardSidebarResize({
       key: event.key,
-      isNarrow,
-      currentSize: isNarrow ? drawerHeightDvh : desktopWidth,
+      isNarrow: false,
+      currentSize: desktopWidth,
     });
     if (nextSize === null) {
       return;
     }
     event.preventDefault();
     event.stopPropagation();
-    if (isNarrow) {
-      setDrawerHeightDvh(writeDrawerHeight(nextSize));
-    } else {
-      setDesktopWidth(writeDesktopWidth(nextSize));
-    }
+    setDesktopWidth(writeDesktopWidth(nextSize));
   };
 
-  const displayCount = isOffline ? cachedNotes.length : notes.length;
+  const chapter = isNarrow ? currentChapter : null;
+  const visibleNotes = useMemo(() => {
+    if (!chapter) return notes;
+    return notes.filter(({ id, anchor }) => {
+      if (id === activeNoteId || id === focusEditorNoteId) return true;
+      if (anchor.kind === 'chapter') return anchor.chapterId === chapter.id;
+      return (
+        anchor.kind !== 'book' &&
+        anchor.physicalPage >= chapter.startPhysicalPage &&
+        anchor.physicalPage <= chapter.endPhysicalPage
+      );
+    });
+  }, [chapter, notes, activeNoteId, focusEditorNoteId]);
+  const displayCount = isOffline ? cachedNotes.length : visibleNotes.length;
 
   return (
     <>
@@ -335,66 +286,43 @@ export function ReaderSidebar({
         />
       )}
 
-      <aside
-        ref={asideRef}
-        role={isNarrow ? 'dialog' : undefined}
-        aria-modal={isNarrow && open ? true : undefined}
-        aria-label="阅读侧栏"
-        aria-hidden={!open}
-        inert={!open}
-        data-state={open ? 'open' : 'closed'}
-        data-resizing={resizing ? 'true' : undefined}
-        data-reader-sidebar-layout={isNarrow ? 'bottom-drawer' : 'right-docked'}
-        style={
+      <MobileThreeSnapDrawer
+        asideRef={asideRef}
+        open={open}
+        desktop={
           isNarrow
-            ? { height: `${drawerHeightDvh}dvh` }
-            : ({
-                width: `${desktopWidth}px`,
-                '--reader-sidebar-width': `${desktopWidth}px`,
-              } as CSSProperties)
-        }
-        className={
-          isNarrow
-            ? 'qiandu-reader-sidebar fixed inset-x-0 bottom-0 z-40 flex flex-col rounded-t-2xl border-t border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] font-sans text-[var(--qiandu-ink)] shadow-2xl'
-            : 'qiandu-reader-sidebar relative z-40 flex max-w-[42vw] shrink-0 flex-col border-l border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] font-sans text-[var(--qiandu-ink)] shadow-2xl'
+            ? undefined
+            : {
+                resizing,
+                style: {
+                  width: desktopWidth + 'px',
+                  '--reader-sidebar-width': desktopWidth + 'px',
+                } as CSSProperties,
+                separator: (
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="拖拽或按左右方向键调整阅读侧栏宽度"
+                    aria-valuemin={MIN_DESKTOP_WIDTH}
+                    aria-valuemax={MAX_DESKTOP_WIDTH}
+                    aria-valuenow={desktopWidth}
+                    aria-valuetext={desktopWidth + ' 像素'}
+                    tabIndex={0}
+                    onPointerDown={handlePointerDown}
+                    onPointerMove={handlePointerMove}
+                    onPointerUp={handlePointerUp}
+                    onPointerCancel={handlePointerUp}
+                    onKeyDown={handleSeparatorKeyDown}
+                    className="absolute inset-y-0 -left-1.5 z-10 flex w-3 cursor-ew-resize touch-none items-center justify-center"
+                  >
+                    <span className="h-12 w-1 rounded-full bg-[var(--qiandu-border)] transition hover:bg-[var(--qiandu-accent)]" />
+                  </div>
+                ),
+              }
         }
       >
-        <div
-          role="separator"
-          aria-orientation={isNarrow ? 'horizontal' : 'vertical'}
-          aria-label={
-            isNarrow
-              ? '拖拽或按上下方向键调整底部抽屉高度'
-              : '拖拽或按左右方向键调整阅读侧栏宽度'
-          }
-          aria-valuemin={isNarrow ? MIN_DRAWER_HEIGHT_DVH : MIN_DESKTOP_WIDTH}
-          aria-valuemax={isNarrow ? MAX_DRAWER_HEIGHT_DVH : MAX_DESKTOP_WIDTH}
-          aria-valuenow={isNarrow ? drawerHeightDvh : desktopWidth}
-          aria-valuetext={
-            isNarrow ? `${drawerHeightDvh}% 视口高度` : `${desktopWidth} 像素`
-          }
-          tabIndex={0}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          onKeyDown={handleSeparatorKeyDown}
-          className={
-            isNarrow
-              ? 'flex h-5 w-full shrink-0 cursor-ns-resize touch-none items-center justify-center'
-              : 'absolute inset-y-0 -left-1.5 z-10 flex w-3 cursor-ew-resize touch-none items-center justify-center'
-          }
-        >
-          <span
-            className={
-              isNarrow
-                ? 'h-1 w-10 rounded-full bg-[var(--qiandu-border)] transition hover:bg-[var(--qiandu-accent)]'
-                : 'h-12 w-1 rounded-full bg-[var(--qiandu-border)] transition hover:bg-[var(--qiandu-accent)]'
-            }
-          />
-        </div>
-
         <ReaderSidebarHeader
+          mobile={isNarrow}
           tabs={tabs}
           currentTab={currentTab}
           displayCount={displayCount}
@@ -432,12 +360,16 @@ export function ReaderSidebar({
               className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-3 text-sm"
             >
               {hasOpened ? (
-                <ReaderNotesTabContent {...notesProps} bookId={bookId} />
+                <ReaderNotesTabContent
+                  {...notesProps}
+                  bookId={bookId}
+                  notes={visibleNotes}
+                />
               ) : null}
             </div>
           </div>
         </MarkdownPageJumpProvider>
-      </aside>
+      </MobileThreeSnapDrawer>
     </>
   );
 }

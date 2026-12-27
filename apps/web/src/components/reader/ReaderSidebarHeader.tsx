@@ -10,6 +10,7 @@ const tabLabels: Record<SidebarTab, string> = {
 };
 
 interface ReaderSidebarHeaderProps {
+  readonly mobile?: boolean;
   readonly tabs: readonly SidebarTab[];
   readonly currentTab: SidebarTab;
   readonly displayCount: number;
@@ -20,6 +21,7 @@ interface ReaderSidebarHeaderProps {
 }
 
 export function ReaderSidebarHeader({
+  mobile,
   tabs,
   currentTab,
   displayCount,
@@ -53,7 +55,7 @@ export function ReaderSidebarHeader({
                   data-sidebar-tab-label={tab}
                   className="shrink-0 whitespace-nowrap"
                 >
-                  {tabLabels[tab]}
+                  {mobile && tab === 'notes' ? '本章笔记' : tabLabels[tab]}
                 </span>
                 {tab === 'notes' && (
                   <span

@@ -1,4 +1,5 @@
-import { useLayoutEffect, useState, type ReactNode } from 'react';
+import { useResponsiveLayout } from '../../lib/use-responsive-layout.ts';
+import { useLayoutEffect, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useDialogueDrawer } from './DialogueDrawerProvider.tsx';
 import { SharedDialoguePanel } from './SharedDialoguePanel.tsx';
@@ -36,16 +37,16 @@ function DrawerFrame({
   children,
 }: Pick<Props, 'open' | 'width' | 'resize'> & { children: ReactNode }) {
   const { close } = useDialogueDrawer();
-  const [narrow, setNarrow] = useState(() => innerWidth < 768);
+  const { isMobileLayout: narrow } = useResponsiveLayout();
   const clamp = (size: number) =>
     resize(
       Math.max(320, Math.min(640, Math.round(window.innerWidth * 0.55), size)),
     );
   useLayoutEffect(() => {
     const adjust = () => {
-      setNarrow(innerWidth < 768);
-      if (innerWidth >= 768) clamp(width);
+      if (!narrow) clamp(width);
     };
+    adjust();
     window.addEventListener('resize', adjust);
     return () => window.removeEventListener('resize', adjust);
   });

@@ -531,17 +531,17 @@ it.skipIf(!hasBrowser())(
         `one('aside[aria-label="阅读侧栏"] [role="separator"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))`,
       );
       await wait(
-        `one('aside[aria-label="阅读侧栏"]').style.height === '50dvh'`,
+        `one('aside[aria-label="阅读侧栏"]').getBoundingClientRect().height === 720`,
       );
       await closeSidebar();
       await openSidebar();
       await wait(
-        `one('aside[aria-label="阅读侧栏"]').style.height === '50dvh'`,
+        `one('aside[aria-label="阅读侧栏"]').getBoundingClientRect().height === 720`,
       );
       await openReader(BOOK_A, true);
       await openSidebar();
       await wait(
-        `one('aside[aria-label="阅读侧栏"]').style.height === '50dvh'`,
+        `one('aside[aria-label="阅读侧栏"]').getBoundingClientRect().height === 720`,
       );
       await browser.setViewport(1280, 800);
       await wait(

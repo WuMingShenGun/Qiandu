@@ -1,3 +1,4 @@
+import { MobileBottomTabBar } from '../navigation/MobileBottomTabBar.tsx';
 import type { ReviewQueueSummaryResponse } from '@qiandu/shared';
 import { buildReviewHashUrl } from '../../lib/hash-route.ts';
 import { reviewClient } from '../../lib/review-client.ts';
@@ -8,6 +9,7 @@ import { ThemeCycleButton } from '../ThemeCycleButton.tsx';
 import { QianduBrandMark } from './EditorialArtwork.tsx';
 
 interface AppTopBarProps {
+  readonly mobile?: boolean;
   readonly route: string;
   readonly isOffline: boolean;
   readonly searchQuery: string;
@@ -21,6 +23,7 @@ interface AppTopBarProps {
 }
 
 export function AppTopBar({
+  mobile,
   route,
   isOffline,
   searchQuery,
@@ -63,7 +66,7 @@ export function AppTopBar({
         : 'text-[var(--qiandu-muted)] hover:bg-[var(--qiandu-wash)] hover:text-[var(--qiandu-ink)]'
     }`;
 
-  return (
+  const header = (
     <header className="sticky top-0 z-20 border-b border-[var(--qiandu-border)] bg-[var(--qiandu-paper)]/95 backdrop-blur-sm">
       <div className="mx-auto flex h-[68px] w-full max-w-[1140px] items-center gap-2 px-3 md:gap-4 md:px-6">
         <a
@@ -116,6 +119,7 @@ export function AppTopBar({
           )}
           <a
             href="#/import"
+            aria-label="导入 PDF"
             aria-current={isImport ? 'page' : undefined}
             className={navLinkClass(isImport)}
           >
@@ -198,5 +202,17 @@ export function AppTopBar({
         </div>
       </div>
     </header>
+  );
+  return (
+    <>
+      {mobile && (
+        <MobileBottomTabBar
+          reviewAvailable={showReview}
+          route={route}
+          counts={showReview ? counts : null}
+        />
+      )}
+      {header}
+    </>
   );
 }

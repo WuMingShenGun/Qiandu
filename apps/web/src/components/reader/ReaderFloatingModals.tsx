@@ -1,3 +1,4 @@
+import { extendSentenceSelection } from './mobile/MobileActionDock.tsx';
 import { NoteDeleteDialog } from './NoteDeleteDialog.tsx';
 import { ReaderChapterDrawer } from './ReaderChapterDrawer.tsx';
 import { ReaderSelectionToolbar } from './ReaderSelectionToolbar.tsx';
@@ -34,6 +35,15 @@ export function ReaderFloatingModals({
         onHighlight={annotations.handleHighlight}
         onAnnotate={annotations.handleAnnotate}
         onCopy={annotations.handleCopy}
+        onExtend={
+          controller.reflow
+            ? () => {
+                if (extendSentenceSelection())
+                  annotations.captureCurrentSelection();
+                else annotations.showToast('当前没有可扩选的下一句');
+              }
+            : undefined
+        }
         onConfirmRebind={annotations.handleConfirmRebind}
         onCancelRebind={annotations.cancelRebind}
       />

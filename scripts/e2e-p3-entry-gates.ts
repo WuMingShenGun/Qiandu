@@ -77,6 +77,21 @@ await withSmokeServer(
       [720, 900],
     ] as const) {
       await browser.setViewport(width, height);
+      async function openCanvas() {
+        if (width === 720) {
+          await browser.waitFor(
+            'mobile graph outline',
+            "!!document.querySelector('[data-graph-outline]')",
+          );
+          await browser.evaluate(
+            "document.querySelector('[data-graph-mode-toggle]').click()",
+          );
+        }
+        await browser.waitFor(
+          'canvas ready',
+          "!!document.querySelector('.graph-canvas')",
+        );
+      }
       await browser.navigate(origin + '/?gate=retry#/books/book-a/graph');
       await browser.waitFor(
         'retry and return after failure',
@@ -85,11 +100,13 @@ await withSmokeServer(
       await browser.evaluate(
         "document.querySelector('.graph-page button').click()",
       );
+      await openCanvas();
       await browser.waitFor(
         'successful graph retry',
         "window.graphRequests===2 && document.querySelector('.graph-canvas')",
       );
       await browser.navigate(origin + '/?gate=large#/books/book-a/graph');
+      await openCanvas();
       await browser.waitFor(
         'large graph',
         "document.querySelector('[data-graph-node=large]')",
@@ -99,9 +116,11 @@ await withSmokeServer(
       );
       await browser.waitFor(
         'cluster details',
-        "document.querySelector('.graph-action')",
+        "document.querySelector('.graph-details .graph-action')",
       );
-      await browser.evaluate("document.querySelector('.graph-action').click()");
+      await browser.evaluate(
+        "document.querySelector('.graph-details .graph-action').click()",
+      );
       await browser.waitFor(
         'first object',
         'Boolean(document.querySelector(\'[data-graph-kind="object"]\'))',
@@ -174,6 +193,7 @@ await withSmokeServer(
         { before: benchmark.visible, after: afterPan.visible },
       );
       await browser.navigate(origin + '/?gate=shared#/books/book-a/graph');
+      await openCanvas();
       await browser.waitFor(
         'shared graph clusters',
         `Boolean(document.querySelector('[data-graph-toggle="cluster:c1"]'))`,

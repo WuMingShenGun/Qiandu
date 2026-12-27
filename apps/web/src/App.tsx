@@ -1,3 +1,4 @@
+import { useResponsiveShell } from './lib/use-responsive-layout.ts';
 import { AlertCircle, Cpu, Loader2, RefreshCw, Shield } from 'lucide-react';
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import type {
@@ -63,6 +64,7 @@ type BootstrapState =
   | { readonly status: 'error'; readonly message: string };
 
 export function App() {
+  const isMobileLayout = useResponsiveShell();
   const [hash, setHash] = useState(() => window.location.hash);
   const route = normalizeHashRoute(hash);
   const [state, setState] = useState<BootstrapState>({ status: 'loading' });
@@ -305,6 +307,7 @@ export function App() {
       {reader ?? (
         <div className="qiandu-scroll-screen bg-[var(--qiandu-paper)] text-[var(--qiandu-ink)]">
           <AppTopBar
+            mobile={isMobileLayout}
             route={route}
             isOffline={isOffline}
             searchQuery={searchQuery}
