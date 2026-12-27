@@ -31,6 +31,7 @@ export function ReaderCanvasContent({
   setChaptersOpen,
   activeChapter,
   onOpenReflectiveDialogue,
+  cropEnabled,
 }: {
   bookId: string;
   document: ReturnType<typeof useReaderDocument>;
@@ -44,6 +45,7 @@ export function ReaderCanvasContent({
   setChaptersOpen: (open: boolean) => void;
   activeChapter: { id: string } | null;
   onOpenReflectiveDialogue: ZenPdfReaderViewProps['onOpenReflectiveDialogue'];
+  cropEnabled?: boolean;
 }) {
   const {
     bookMeta,
@@ -144,6 +146,8 @@ export function ReaderCanvasContent({
               readingMode={bookMeta?.readingMode ?? 'cognitive'}
               onOpenReflectiveDialogue={onOpenReflectiveDialogue}
               postReading={tracks.postReading}
+              cropMargins={bookMeta?.cropMargins ?? null}
+              cropEnabled={cropEnabled}
             />
           </ChapterQuestionsContext.Provider>
         </ClusterTrackContext.Provider>

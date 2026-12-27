@@ -13,6 +13,8 @@ function sampleOnlineBook(id: string, title: string): BookSummary {
     fileSizeBytes: 1024,
     originalPdfPath: `books/${id}.pdf`,
     pageCount: 100,
+    pageOffset: null,
+    cropMargins: null,
     readingMode: 'cognitive',
     prepStrategy: 'progressive',
     cognitiveArchetype: 'general',

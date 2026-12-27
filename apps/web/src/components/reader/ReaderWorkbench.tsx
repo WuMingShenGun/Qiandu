@@ -23,6 +23,7 @@ import { ReaderZenHud } from './ReaderZenHud.tsx';
 import { useReaderDocument } from './useReaderDocument.ts';
 import { useReaderWorkbenchNotes } from './useReaderWorkbenchNotes.ts';
 import { useReaderViewportSync } from './useReaderViewportSync.ts';
+import { useReaderCropAndOffset } from './useReaderCropAndOffset.ts';
 import { SharedDialoguePanel } from '../dialogue/SharedDialoguePanel.tsx';
 import { ReaderCueOverlays } from './ReaderCueOverlays.tsx';
 import { resolveSidebarTab } from './checkpoint-ui-state.ts';
@@ -62,6 +63,7 @@ export function ReaderWorkbench({
   });
   const {
     bookMeta,
+    patchBookMeta,
     capabilities,
     pagesMeta,
     missingText,
@@ -110,6 +112,13 @@ export function ReaderWorkbench({
     totalPages,
   };
   const getPrintedPageLabel = usePageLabel(layers);
+  const { cropEnabled, cropBusy, toggleCrop, savePageOffset } =
+    useReaderCropAndOffset({
+      bookId,
+      offlineMode,
+      cropMargins: bookMeta?.cropMargins ?? null,
+      patchBookMeta,
+    });
   const inspection = useBackJumpOrigin(bookId, totalPages);
   const session = useCognitiveSession({
     bookId,
@@ -233,6 +242,7 @@ export function ReaderWorkbench({
       scrollContainerRef,
       jumpToPhysicalPage,
       inspection.inspecting,
+      bookMeta?.pageOffset ?? null,
     );
   const { tracks, openCompanion, reason } = useClusterNavigation({
     chapters,
@@ -257,6 +267,9 @@ export function ReaderWorkbench({
       bookTitle={bookMeta?.title ?? '阅读工作台'}
       currentPhysicalPage={currentPage}
       currentPrintedPage={getPrintedPageLabel(currentPage)}
+      pageOffset={bookMeta?.pageOffset ?? null}
+      cropEnabled={cropEnabled}
+      cropBusy={cropBusy}
       totalPages={totalPages}
       zoom={zoom}
       pinned={pinned}
@@ -272,6 +285,8 @@ export function ReaderWorkbench({
       onNextPage={() => jumpToPhysicalPage(currentPage + 1)}
       onJumpByInput={handleJumpByInput}
       onChangeZoom={changeZoom}
+      onToggleCrop={toggleCrop}
+      onSavePageOffset={offlineMode ? undefined : savePageOffset}
     />
   );
 
@@ -323,6 +338,7 @@ export function ReaderWorkbench({
             setChaptersOpen={setChaptersOpen}
             activeChapter={activeChapter}
             onOpenReflectiveDialogue={onOpenReflectiveDialogue}
+            cropEnabled={cropEnabled}
           />
         </div>
         {inspection.origin && (

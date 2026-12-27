@@ -1,4 +1,5 @@
 import type {
+  BookCropMargins,
   CognitiveArchetype,
   PdfParagraph,
   ReadingMode,
@@ -32,6 +33,8 @@ export interface CachedBookMetadata {
   readonly cognitiveArchetype?: CognitiveArchetype;
   readonly archetypeConfirmed?: boolean;
   readonly pageCount: number;
+  readonly pageOffset?: number | null;
+  readonly cropMargins?: BookCropMargins | null;
   readonly allowOutboundContent: boolean;
   readonly updatedAt: string;
 }

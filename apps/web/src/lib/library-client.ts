@@ -3,6 +3,7 @@ import {
   buildBookChaptersReclassifyRoute,
   buildBookChaptersRedetectRoute,
   buildBookChaptersRoute,
+  buildBookCropMarginsRecomputeRoute,
   buildBookPagesRoute,
   buildBookRestoreRoute,
   buildBookTrashRoute,
@@ -27,6 +28,7 @@ import {
   type PurgeExpiredBooksResponse,
   type ReadingMode,
   type ReclassifyChaptersResponse,
+  type RecomputeBookCropMarginsResponse,
   type RedetectChaptersRequest,
   type RedetectChaptersResponse,
   type ReflectiveSubGenre,
@@ -320,6 +322,19 @@ export function createLibraryClient(options?: LibraryClientOptions) {
     ): Promise<ReclassifyChaptersResponse> {
       return requestJson<ReclassifyChaptersResponse>(
         buildBookChaptersReclassifyRoute(bookId),
+        {
+          method: 'POST',
+          signal,
+        },
+      );
+    },
+
+    recomputeBookCropMargins(
+      bookId: string,
+      signal?: AbortSignal,
+    ): Promise<RecomputeBookCropMarginsResponse> {
+      return requestJson<RecomputeBookCropMarginsResponse>(
+        buildBookCropMarginsRecomputeRoute(bookId),
         {
           method: 'POST',
           signal,

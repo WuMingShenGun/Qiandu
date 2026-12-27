@@ -498,6 +498,12 @@ group('library-router.ts', [
     '200 ReclassifyChaptersResponse',
     '400 404 409 499',
   ],
+  [
+    'POST /v1/books/:bookId/crop-margins/recompute',
+    'optional-empty',
+    '200 RecomputeBookCropMarginsResponse',
+    '400 404',
+  ],
   ['GET /v1/jobs/:jobId', 'none', '200 JobResponse', '404'],
   [
     'GET /v1/jobs/:jobId/events',

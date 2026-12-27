@@ -7,6 +7,7 @@ import {
 } from 'react';
 import {
   canonicalizeAnchorText,
+  parseDualPageJumpInput,
   relocateQuoteAnchor,
   type QuoteAnchor,
 } from '@qiandu/shared';
@@ -54,6 +55,7 @@ export function useReaderPageNavigation(
   container: RefObject<HTMLDivElement | null>,
   jump: (page: number, userInitiated?: boolean) => void,
   inspecting: boolean,
+  pageOffset?: number | null,
 ) {
   const [destination, setDestination] = useState<{
     target: QuoteAnchor;
@@ -69,13 +71,21 @@ export function useReaderPageNavigation(
     [pagesMeta, visitedOfflinePages],
   );
   const handleJumpByInput = useCallback(
-    (text: string) => {
+    (text: string, mode: 'printed' | 'physical' = 'printed') => {
+      const dual = parseDualPageJumpInput(text, totalPages, pageOffset, mode);
+      if (dual !== null) {
+        jump(dual.physicalPage);
+        return true;
+      }
+      if (mode === 'physical') {
+        return false;
+      }
       const page = resolvePrintedPageJump(text, printedPages, totalPages);
       if (page === null) return false;
       jump(page);
       return true;
     },
-    [jump, printedPages, totalPages],
+    [jump, pageOffset, printedPages, totalPages],
   );
   useEffect(() => {
     if (!destination) return;

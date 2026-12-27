@@ -36,6 +36,8 @@ const book: BookSummary = {
   allowOutboundContent: true,
   readingGoal: '回顾第一章',
   pageCount: 16,
+  pageOffset: null,
+  cropMargins: null,
   importStatus: 'readable',
   deletedAt: null,
   purgeAfter: null,

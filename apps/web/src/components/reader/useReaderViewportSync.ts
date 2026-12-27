@@ -62,7 +62,7 @@ interface UseReaderViewportSyncOptions {
 function pageContentHeight(page: HTMLElement): number {
   return (
     page.querySelector<HTMLElement>(
-      '.qiandu-pdf-stage, [data-page-placeholder]',
+      '[data-crop-viewport], .qiandu-pdf-stage, [data-page-placeholder]',
     )?.offsetHeight ?? page.offsetHeight
   );
 }

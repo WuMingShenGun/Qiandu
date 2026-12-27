@@ -2,6 +2,7 @@ import { Loader2 } from 'lucide-react';
 import { memo, type CSSProperties } from 'react';
 import type {
   BookChapterSummary,
+  BookCropMargins,
   BookPageLayer,
   FeatureCapability,
   NoteRecord,
@@ -42,6 +43,8 @@ export interface PdfPageCanvasProps {
     context: ReflectiveDialogueContext,
   ) => void;
   readonly onPostReading?: (chapterId: string) => void;
+  readonly cropMargins?: BookCropMargins | null;
+  readonly cropEnabled?: boolean;
 }
 
 export function arePdfPageCanvasPropsEqual(
@@ -69,6 +72,8 @@ export function arePdfPageCanvasPropsEqual(
     prev.bookId === next.bookId &&
     prev.onOpenReflectiveDialogue === next.onOpenReflectiveDialogue &&
     prev.onPostReading === next.onPostReading &&
+    prev.cropMargins === next.cropMargins &&
+    prev.cropEnabled === next.cropEnabled &&
     arePageNoteListsEqual(prev.notes, next.notes)
   );
 }
@@ -94,6 +99,12 @@ export const PdfPageCanvas = memo(function PdfPageCanvas(
     stageWidth,
     stageHeight,
     totalScaleFactor,
+    isCropped,
+    isCropExempted,
+    clipWidth,
+    clipHeight,
+    cropOffsetLeft,
+    cropOffsetTop,
     relocatedNotes,
     marginTicks,
     handleMeasuredHighlights,
@@ -107,6 +118,73 @@ export const PdfPageCanvas = memo(function PdfPageCanvas(
     !nativeLayer?.hasNativeText &&
     Boolean(ocrLayer?.wordBoxes && ocrLayer.wordBoxes.length > 0);
 
+  const stageEl = (
+    <div
+      ref={stageRef}
+      onClick={handleStageClick}
+      className="qiandu-pdf-stage overflow-hidden rounded-[2px]"
+      style={
+        {
+          width: `${stageWidth}px`,
+          height: `${stageHeight}px`,
+          ...(isCropped
+            ? {
+                marginLeft: `${-cropOffsetLeft}px`,
+                marginTop: `${-cropOffsetTop}px`,
+              }
+            : {}),
+          '--total-scale-factor': String(totalScaleFactor),
+        } as CSSProperties
+      }
+    >
+      <canvas ref={canvasRef} className="qiandu-pdf-canvas-surface block" />
+      <PdfPageNoteOverlay
+        relocatedNotes={relocatedNotes}
+        stageRef={stageRef}
+        textLayerRef={textLayerRef}
+        nativeLayer={nativeLayer}
+        ocrLayer={ocrLayer}
+        stageWidth={stageWidth}
+        stageHeight={stageHeight}
+        renderRevision={renderRevision}
+        activeNoteId={activeNoteId}
+        onSelectNote={onSelectNote}
+        onMeasuredHighlights={handleMeasuredHighlights}
+      />
+      <div ref={textLayerRef} className="textLayer" />
+      {showOcrLayer && ocrLayer?.wordBoxes && (
+        <PdfPageOcrLayer
+          wordBoxes={ocrLayer.wordBoxes}
+          stageHeight={stageHeight}
+        />
+      )}
+      {isCropExempted && (
+        <span
+          data-crop-exempted-badge="true"
+          className="pointer-events-none absolute top-2 right-2 z-[4] rounded-full border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)]/90 px-2 py-0.5 font-sans text-[10px] text-[var(--qiandu-muted)] shadow-sm"
+        >
+          本页宽幅已自动保留全页
+        </span>
+      )}
+      {rendering && (
+        <div className="pointer-events-none absolute inset-0 z-[4] flex items-center justify-center bg-[var(--qiandu-page)]/40">
+          <Loader2
+            className="h-5 w-5 animate-spin text-[var(--qiandu-muted)]"
+            aria-hidden="true"
+          />
+        </div>
+      )}
+      {renderError && (
+        <div
+          role="alert"
+          className="absolute inset-x-4 top-4 z-[4] rounded-lg border border-[var(--qiandu-warn-border)] bg-[var(--qiandu-warn-bg)] px-3 py-2 font-sans text-xs text-[var(--qiandu-warn-text)]"
+        >
+          第 {printedPage} 页渲染异常：{renderError}
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <article
       data-physical-page={physicalPage}
@@ -116,65 +194,21 @@ export const PdfPageCanvas = memo(function PdfPageCanvas(
     >
       <div className="relative flex items-stretch">
         {isInWindow ? (
-          <div
-            ref={stageRef}
-            onClick={handleStageClick}
-            className="qiandu-pdf-stage overflow-hidden rounded-[2px]"
-            style={
-              {
-                width: `${stageWidth}px`,
-                height: `${stageHeight}px`,
-                '--total-scale-factor': String(totalScaleFactor),
-              } as CSSProperties
-            }
-          >
-            <canvas
-              ref={canvasRef}
-              className="qiandu-pdf-canvas-surface block"
-            />
-            <PdfPageNoteOverlay
-              relocatedNotes={relocatedNotes}
-              stageRef={stageRef}
-              textLayerRef={textLayerRef}
-              nativeLayer={nativeLayer}
-              ocrLayer={ocrLayer}
-              stageWidth={stageWidth}
-              stageHeight={stageHeight}
-              renderRevision={renderRevision}
-              activeNoteId={activeNoteId}
-              onSelectNote={onSelectNote}
-              onMeasuredHighlights={handleMeasuredHighlights}
-            />
-            <div ref={textLayerRef} className="textLayer" />
-            {showOcrLayer && ocrLayer?.wordBoxes && (
-              <PdfPageOcrLayer
-                wordBoxes={ocrLayer.wordBoxes}
-                stageHeight={stageHeight}
-              />
-            )}
-
-            {rendering && (
-              <div className="pointer-events-none absolute inset-0 z-[4] flex items-center justify-center bg-[var(--qiandu-page)]/40">
-                <Loader2
-                  className="h-5 w-5 animate-spin text-[var(--qiandu-muted)]"
-                  aria-hidden="true"
-                />
-              </div>
-            )}
-
-            {renderError && (
-              <div
-                role="alert"
-                className="absolute inset-x-4 top-4 z-[4] rounded-lg border border-[var(--qiandu-warn-border)] bg-[var(--qiandu-warn-bg)] px-3 py-2 font-sans text-xs text-[var(--qiandu-warn-text)]"
-              >
-                第 {printedPage} 页渲染异常：{renderError}
-              </div>
-            )}
-          </div>
+          isCropped ? (
+            <div
+              data-crop-viewport="true"
+              style={{ width: `${clipWidth}px`, height: `${clipHeight}px` }}
+              className="relative overflow-hidden rounded-[2px] shadow-sm"
+            >
+              {stageEl}
+            </div>
+          ) : (
+            stageEl
+          )
         ) : (
           <div
             data-page-placeholder="true"
-            style={{ width: `${stageWidth}px`, height: `${stageHeight}px` }}
+            style={{ width: `${clipWidth}px`, height: `${clipHeight}px` }}
             className="flex flex-col items-center justify-center rounded-[2px] border border-[var(--qiandu-border)]/70 bg-[var(--qiandu-surface)]/70 font-sans text-xs text-[var(--qiandu-muted)]"
           >
             <span>p. {printedPage}</span>

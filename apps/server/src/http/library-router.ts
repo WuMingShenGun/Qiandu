@@ -2,6 +2,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   COGNITIVE_ARCHETYPES,
   LIBRARY_API_ROUTES,
+  MAX_PAGE_OFFSET,
+  MIN_PAGE_OFFSET,
   PREP_STRATEGIES,
   READING_MODES,
   REFLECTIVE_SUB_GENRES,
@@ -13,6 +15,7 @@ import {
   type CognitiveArchetype,
   type PrepStrategy,
   type ReadingMode,
+  type RecomputeBookCropMarginsResponse,
   type ReflectiveSubGenre,
   type TextLayerType,
   type UpdateBookMetadataRequest,
@@ -257,6 +260,24 @@ function parseUpdateBookMetadataBody(
             });
           })();
 
+  const pageOffset =
+    body.pageOffset === undefined
+      ? undefined
+      : body.pageOffset === null
+        ? null
+        : typeof body.pageOffset === 'number' &&
+            Number.isInteger(body.pageOffset) &&
+            body.pageOffset >= MIN_PAGE_OFFSET &&
+            body.pageOffset <= MAX_PAGE_OFFSET
+          ? body.pageOffset
+          : (() => {
+              throw new LibraryServiceError({
+                statusCode: 400,
+                code: 'VALIDATION_ERROR',
+                message: `Field "pageOffset" must be an integer between ${MIN_PAGE_OFFSET} and ${MAX_PAGE_OFFSET}, or null.`,
+              });
+            })();
+
   return {
     ...(title !== undefined ? { title } : {}),
     ...(readingMode !== undefined ? { readingMode } : {}),
@@ -265,6 +286,7 @@ function parseUpdateBookMetadataBody(
     ...(subGenre !== undefined ? { subGenre } : {}),
     ...(allowOutboundContent !== undefined ? { allowOutboundContent } : {}),
     ...(readingGoal !== undefined ? { readingGoal } : {}),
+    ...(pageOffset !== undefined ? { pageOffset } : {}),
   };
 }
 
@@ -815,6 +837,30 @@ export function createLibraryRouter(deps: LibraryRouterDeps) {
         } finally {
           res.off('close', onClose);
         }
+        return true;
+      }
+
+      if (routeShape === '/v1/books/:bookId/crop-margins/recompute') {
+        if (method !== 'POST') {
+          sendMethodNotAllowed(res, method, pathname, headOnly);
+          return true;
+        }
+        const hasBody =
+          Number(req.headers['content-length']) > 0 ||
+          Boolean(req.headers['transfer-encoding']);
+        if (hasBody && Object.keys(await readJsonBody(req)).length > 0) {
+          throw new LibraryServiceError({
+            statusCode: 400,
+            code: 'VALIDATION_ERROR',
+            message: 'Recompute crop margins accepts no request fields.',
+          });
+        }
+        const cropMargins = await books.recomputeBookCropMargins(bookId);
+        const payload: RecomputeBookCropMarginsResponse = {
+          bookId,
+          cropMargins,
+        };
+        respond.sendJson(res, 200, payload);
         return true;
       }
 
