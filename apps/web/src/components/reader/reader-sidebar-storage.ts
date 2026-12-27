@@ -217,9 +217,68 @@ export function resolvePostViewValidation({
   return 'keep';
 }
 
+interface CompanionFocus {
+  readonly chapterId: string;
+  readonly subView: string;
+  readonly updatedAtMs: number;
+}
+const memoryFocus = new Map<string, CompanionFocus>();
+const memoryFocusOnly = new Set<string>();
+const focusKey = (bookId: string) =>
+  'qiandu:reader-companion-focus:v1:' + bookId;
+
+export function readCompanionFocus(bookId: string): CompanionFocus | null {
+  const storage = getStorage();
+  if (!storage || memoryFocusOnly.has(bookId))
+    return memoryFocus.get(bookId) ?? null;
+  let raw;
+  try {
+    raw = storage.getItem(focusKey(bookId));
+  } catch {
+    return memoryFocus.get(bookId) ?? null;
+  }
+  if (!raw) return null;
+  try {
+    const focus: CompanionFocus | null = JSON.parse(raw);
+    if (
+      !focus ||
+      typeof focus.chapterId !== 'string' ||
+      !focus.chapterId.trim() ||
+      typeof focus.subView !== 'string' ||
+      !parseCompanionView(focus.subView) ||
+      !Number.isSafeInteger(focus.updatedAtMs) ||
+      focus.updatedAtMs < 0
+    )
+      return null;
+    memoryFocus.set(bookId, focus);
+    return focus;
+  } catch {
+    return null;
+  }
+}
+
+export function writeCompanionFocus(
+  bookId: string,
+  value: Omit<CompanionFocus, 'updatedAtMs'>,
+) {
+  const focus = { ...value, updatedAtMs: Date.now() };
+  memoryFocus.set(bookId, focus);
+  memoryFocusOnly.add(bookId);
+  const storage = getStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(focusKey(bookId), JSON.stringify(focus));
+    memoryFocusOnly.delete(bookId);
+  } catch {
+    // Keep the new focus in memory even if storage still has an older value.
+  }
+}
+
 export function resetSidebarPositionMemoryForTests(): void {
   memoryTabs.clear();
   memoryTabsOnly.clear();
   memoryViews.clear();
   memoryViewsOnly.clear();
+  memoryFocus.clear();
+  memoryFocusOnly.clear();
 }

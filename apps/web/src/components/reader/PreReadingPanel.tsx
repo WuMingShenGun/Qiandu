@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { AnswerComposer } from '../shared/AnswerComposer.tsx';
 import { SafeMarkdown } from '../shared/SafeMarkdown.tsx';
-import type { useCognitiveSession } from './useCognitiveSession.ts';
+import type { useCompanionLearning } from './useCognitiveSession.ts';
 
-type Learning = ReturnType<typeof useCognitiveSession>;
+type Learning = ReturnType<typeof useCompanionLearning>;
 const link =
   'shrink-0 text-xs text-[var(--qiandu-accent)] hover:underline disabled:opacity-50';
 

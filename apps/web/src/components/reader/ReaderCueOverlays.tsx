@@ -5,7 +5,7 @@ import type { ClusterTracks } from './OuterClusterTrack.tsx';
 import { ReaderLearningCue } from './PreReadingPanel.tsx';
 import { ReaderRebindBanner } from './ReaderStatusViews.tsx';
 import type { ChapterCheckpoints } from './useChapterCheckpoints.ts';
-import type { useCognitiveSession } from './useCognitiveSession.ts';
+import type { useCompanionLearning } from './useCognitiveSession.ts';
 
 export function ReaderCueOverlays({
   hidden,
@@ -25,7 +25,7 @@ export function ReaderCueOverlays({
 }: {
   readonly hidden: boolean;
   readonly sidebarOpen: boolean;
-  readonly learning: ReturnType<typeof useCognitiveSession>;
+  readonly learning: ReturnType<typeof useCompanionLearning>;
   readonly showPreReading: boolean;
   readonly readyController: Pick<
     ChapterCheckpoints,
