@@ -1,5 +1,6 @@
 import {
   applyHintCapToRating,
+  buildBookReadHashUrl,
   canonicalizeAnchorText,
   computeWholeQuestionSuggestedRating,
   createVerdictStreamFilter,
@@ -19,6 +20,7 @@ import {
   type CheckpointStreamEvent,
   type CoverageObjectView,
   type GatewayStreamEvent,
+  type JumpCard,
   type PointVerdict,
   type QuoteAnchor,
   type QuestionSnapshot,
@@ -26,6 +28,7 @@ import {
 import { loadChapterPages } from '../library/chapter-pages.ts';
 import { ModelServiceError } from '../models/errors.ts';
 import { extractCanonicalTerms } from './canonical-terms.ts';
+import { findCrossChapterLinkForCluster } from './cross-chapter-index.ts';
 import { gradeSchema, hintSchema } from './checkpoint-schemas.ts';
 import { createCognitiveAiGate } from './cognitive-ai-gate.ts';
 import type { PreparedCheckpoint } from './checkpoint-store.ts';
@@ -422,11 +425,60 @@ export function learningModel(
     options?: CheckpointStreamOptions,
     freeRecallData?: FreeRecallGradeData,
   ) {
+    const crossChapterLink =
+      item && item.view.clusterId
+        ? findCrossChapterLinkForCluster(
+            db,
+            bookId,
+            chapterId,
+            item.view.clusterId,
+          )
+        : null;
+    const crossChapterJumpCards: JumpCard[] = [];
+    if (crossChapterLink) {
+      const priorPageRow = db
+        .prepare(
+          `SELECT printed_page AS printedPage FROM book_pages
+           WHERE book_id = ? AND physical_page = ? LIMIT 1`,
+        )
+        .get(bookId, crossChapterLink.priorAnchor.physicalPage) as
+        { printedPage?: string | null } | undefined;
+      crossChapterJumpCards.push({
+        id: `cross-chapter-${crossChapterLink.priorClusterId}-${crossChapterLink.priorAnchor.physicalPage}`,
+        marker: '↗',
+        kind: 'book_chunk',
+        bookId,
+        bookTitle: chapter.bookTitle,
+        chapterId: crossChapterLink.priorChapterId,
+        chapterTitle: crossChapterLink.priorChapterTitle,
+        physicalPage: crossChapterLink.priorAnchor.physicalPage,
+        printedPage: priorPageRow?.printedPage ?? null,
+        excerpt: crossChapterLink.priorAnchor.quote,
+        targetHashUrl: buildBookReadHashUrl(
+          bookId,
+          crossChapterLink.priorAnchor.physicalPage,
+        ),
+      });
+    }
     const { value, execution, leadIn, thought } = item
       ? await invoke(
           'learn-checkpoint-grade',
           gradeSchema(item.snapshot.coverageObjectIds),
-          { answerText, conversationHistory },
+          {
+            answerText,
+            conversationHistory,
+            ...(crossChapterLink
+              ? {
+                  crossChapterLink: {
+                    priorChapterId: crossChapterLink.priorChapterId,
+                    priorChapterTitle: crossChapterLink.priorChapterTitle,
+                    priorClusterClaim: crossChapterLink.priorClusterClaim,
+                    relationType: crossChapterLink.relationType,
+                    priorAnchor: crossChapterLink.priorAnchor,
+                  },
+                }
+              : {}),
+          },
           options,
         )
       : mode === 'review'
@@ -517,6 +569,7 @@ export function learningModel(
           pointJudgments.map((point) => point.verdict),
           hintLevel,
         ) ?? 'good',
+      jumpCards: crossChapterJumpCards,
     };
   }
   async function hint(

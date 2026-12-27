@@ -285,20 +285,26 @@ export function createCheckpointStore(context: SessionContext) {
               threadRow.id,
               bookId,
             ) as unknown as CheckpointMessageRow[]
-          ).map((message) => ({
-            id: message.id,
-            threadId: message.thread_id,
-            role: message.role,
-            intent: message.intent,
-            content: message.content,
-            thought: message.thought,
-            evidenceAnchors: JSON.parse(message.evidence_anchors_json),
-            learningEventId: message.learning_event_id,
-            modelMeta: message.model_meta_json
+          ).map((message) => {
+            const modelMeta = message.model_meta_json
               ? (JSON.parse(message.model_meta_json) as CheckpointModelMeta)
-              : null,
-            createdAt: message.created_at,
-          }));
+              : null;
+            return {
+              id: message.id,
+              threadId: message.thread_id,
+              role: message.role,
+              intent: message.intent,
+              content: message.content,
+              thought: message.thought,
+              evidenceAnchors: JSON.parse(message.evidence_anchors_json),
+              ...(modelMeta?.jumpCards?.length
+                ? { jumpCards: modelMeta.jumpCards }
+                : {}),
+              learningEventId: message.learning_event_id,
+              modelMeta,
+              createdAt: message.created_at,
+            };
+          });
           const activeEvent = threadRow.active_event_id
             ? (eventById.get(threadRow.active_event_id, bookId) as
                 CheckpointEvent | undefined)

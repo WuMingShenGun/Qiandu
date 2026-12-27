@@ -466,3 +466,136 @@ it('injects canonicalTerms from answerPoints, L2 statements, and active L1 clust
     verbatimCopyDetected: false,
   });
 });
+
+it('injects data.crossChapterLink and returns a JumpCard only when the linked peer chapter is already read', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiandu-checkpoint-cross-'));
+  dirs.push(dir);
+  const clock = createManualClock('2026-12-27T08:00:00.000Z');
+  const database = openDatabase({ dataDir: initializeDataDir(dir), clock });
+  openDatabases.push(database);
+  const { db } = database;
+  const now = clock.toIsoString();
+  const makeAnchor = (page: number, quote: string) => ({
+    kind: 'quote',
+    physicalPage: page,
+    printedPage: String(page),
+    layerType: 'native',
+    quote,
+    startOffset: 0,
+    endOffset: quote.length,
+    contextBefore: '',
+    contextAfter: '',
+  });
+  const ch2Quote = 'Prior claim in chapter two.';
+  const ch15Quote = 'Current claim in chapter fifteen.';
+  const ch18Quote = 'Future unread claim in chapter eighteen.';
+  const ch2Anchor = makeAnchor(2, ch2Quote);
+  const ch15Anchor = makeAnchor(15, ch15Quote);
+  const ch18Anchor = makeAnchor(18, ch18Quote);
+
+  db.exec(`
+    INSERT INTO books (id,file_hash,title,original_filename,file_size_bytes,original_pdf_path,reading_mode,created_at,updated_at)
+    VALUES ('book','hash','CrossBook','cross.pdf',1,'books/cross.pdf','cognitive','${now}','${now}');
+    INSERT INTO book_chapters (id,book_id,chapter_index,title,start_physical_page,end_physical_page,start_printed_page,end_printed_page,source,confidence,created_at,section_kind,prep_enabled)
+    VALUES
+      ('ch2','book',0,'Chapter 2',2,2,'2','2','outline',1,'${now}','content',1),
+      ('ch15','book',1,'Chapter 15',15,15,'15','15','outline',1,'${now}','content',1),
+      ('ch18','book',2,'Chapter 18',18,18,'18','18','outline',1,'${now}','content',1);
+    INSERT INTO book_pages (book_id,physical_page,layer_type,printed_page,canonical_text,paragraphs_json,has_native_text,extracted_at)
+    VALUES
+      ('book',2,'native','2','${ch2Quote}','[]',1,'${now}'),
+      ('book',15,'native','15','${ch15Quote}','[]',1,'${now}'),
+      ('book',18,'native','18','${ch18Quote}','[]',1,'${now}');
+    INSERT INTO knowledge_objects (id,book_id,chapter_id,object_type,statement,anchors_json,created_at,updated_at)
+    VALUES ('o15','book','ch15','claim','Current mechanism.','${JSON.stringify([ch15Anchor])}','${now}','${now}');
+    INSERT INTO argument_clusters (id,book_id,chapter_id,cluster_seq,claim,anchors_json,unit_ids_json,child_object_ids_json,child_snapshots_json,importance,created_at,updated_at)
+    VALUES
+      ('c2','book','ch2',0,'Chapter two claim','${JSON.stringify([ch2Anchor])}','[]','[]','[]',4,'${now}','${now}'),
+      ('c15','book','ch15',0,'Chapter fifteen claim','${JSON.stringify([ch15Anchor])}','[]','["o15"]','[]',5,'${now}','${now}'),
+      ('c18','book','ch18',0,'Chapter eighteen unread claim','${JSON.stringify([ch18Anchor])}','[]','[]','[]',5,'${now}','${now}');
+    INSERT INTO questions (id,book_id,chapter_id,cluster_id,question_type,stem,answer_points_json,coverage_object_ids_json,evidence_anchors_json,created_at)
+    VALUES ('q15','book','ch15','c15','cluster_checkpoint','Explain chapter fifteen claim?','[{"objectId":"o15","text":"Current mechanism."}]','["o15"]','${JSON.stringify([ch15Anchor])}','${now}');
+    INSERT INTO knowledge_edges (id,book_id,layer,source_id,target_id,edge_type,evidence_anchor_json,created_at)
+    VALUES
+      ('e18','book','l1','c15','c18','rebuttal','${JSON.stringify(ch15Anchor)}','${now}'),
+      ('e2','book','l1','c2','c15','problem_answer','${JSON.stringify(ch15Anchor)}','${now}');
+  `);
+
+  const prompts: string[] = [];
+  const gateway = {
+    async invoke(request: { messages: Array<{ content: string }> }) {
+      prompts.push(request.messages[0]!.content);
+      return {
+        text: JSON.stringify({
+          overallFeedback: 'Good.',
+          pointJudgments: [
+            {
+              objectId: 'o15',
+              verdict: 'hit',
+              feedback: 'Clear.',
+              verbatimCopyDetected: false,
+              evidenceAnchors: [{ physicalPage: 15, quote: ch15Quote }],
+            },
+          ],
+        }),
+        thought: null,
+        execution: {
+          modelId: 'reader',
+          providerName: 'Local',
+          reasoningLevel: null,
+        },
+        latencyMs: 1,
+        idempotentReplay: false,
+      };
+    },
+  } as unknown as ModelGatewayService;
+  const runtime = {
+    db,
+    clock,
+    gateway,
+    appRoot: resolve(import.meta.dirname, '../..'),
+  };
+  const item = createCheckpointStore(runtime).get('book', 'q15');
+
+  // 1. Neither ch2 nor ch18 read yet -> no crossChapterLink, no jumpCards
+  const first = await checkpointModel(runtime, 'book', item, {
+    requestId: 'req-cross-1',
+  }).grade('My answer.');
+  const firstInput = JSON.parse(prompts[0]!.split('INPUT JSON\n')[1]!);
+  expect(firstInput.data.crossChapterLink).toBeUndefined();
+  expect(first.jumpCards).toEqual([]);
+
+  // 2. Mark ch2 as read; ch18 remains unread -> ch2 injected, ch18 NOT spoiled!
+  db.prepare(
+    `INSERT INTO learning_events (
+       id,book_id,chapter_id,event_type,trigger_reason,object_ids_json,
+       question_snapshot_json,answer_text,answer_mode,confirmed_at,
+       started_at,created_at,local_day,tz_offset
+     ) VALUES ('ev-ch2','book','ch2','checkpoint','cluster_end','[]','{}','done','free_text',?,?,?,'2026-12-27',480)`,
+  ).run(now, now, now);
+
+  const second = await checkpointModel(runtime, 'book', item, {
+    requestId: 'req-cross-2',
+  }).grade('My answer.');
+  const secondInput = JSON.parse(prompts[1]!.split('INPUT JSON\n')[1]!);
+  expect(secondInput.data.crossChapterLink).toEqual({
+    priorChapterId: 'ch2',
+    priorChapterTitle: 'Chapter 2',
+    priorClusterClaim: 'Chapter two claim',
+    relationType: 'problem_answer',
+    priorAnchor: {
+      physicalPage: 2,
+      quote: ch2Quote,
+    },
+  });
+  expect(second.jumpCards).toHaveLength(1);
+  expect(second.jumpCards[0]).toMatchObject({
+    kind: 'book_chunk',
+    bookId: 'book',
+    chapterId: 'ch2',
+    chapterTitle: 'Chapter 2',
+    physicalPage: 2,
+    excerpt: ch2Quote,
+    targetHashUrl: '#/books/book/read?page=2',
+  });
+});

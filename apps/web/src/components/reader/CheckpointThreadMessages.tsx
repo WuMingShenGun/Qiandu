@@ -1,3 +1,4 @@
+import { BookOpen } from 'lucide-react';
 import type {
   CheckpointMessageIntent,
   CheckpointThreadView,
@@ -66,6 +67,28 @@ export function CheckpointThreadMessages({
                 onJumpToAnchor={onJump}
               />
             ))}
+            {message.jumpCards && message.jumpCards.length > 0 && (
+              <div className="space-y-1.5 pt-1 text-xs">
+                {message.jumpCards.map((card) => (
+                  <a
+                    key={card.id}
+                    href={card.targetHashUrl}
+                    data-cross-chapter-jump-card={card.chapterId ?? undefined}
+                    className="block rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-2.5 py-2 hover:border-[var(--qiandu-accent)]"
+                  >
+                    <span className="flex items-center gap-1.5 font-medium text-[var(--qiandu-accent)]">
+                      <BookOpen size={13} aria-hidden="true" />
+                      回看前章
+                      {card.chapterTitle ? ` · ${card.chapterTitle}` : ''} · PDF
+                      第 {card.physicalPage} 页
+                    </span>
+                    <span className="mt-0.5 line-clamp-2 block text-[var(--qiandu-muted)]">
+                      {card.excerpt}
+                    </span>
+                  </a>
+                ))}
+              </div>
+            )}
           </CompanionAiCard>
         ),
       )}

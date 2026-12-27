@@ -30,6 +30,7 @@ import { handleCognitiveSessionRequest } from './cognitive-session-router.ts';
 import { handleReviewRequest } from './review-router.ts';
 import { handleCheckpointRequest } from './cognitive-checkpoint-router.ts';
 import { handlePostReadingRequest } from './cognitive-post-router.ts';
+import { handleBookSynthesisRequest } from './book-synthesis-router.ts';
 import { handleQuizRequest } from './quiz-router.ts';
 import type { PrepRuntime } from '../cognitive/prep-pipeline.ts';
 import type { SessionContext } from '../cognitive/reading-progress-service.ts';
@@ -632,6 +633,19 @@ export function createApiRouter(deps: ApiRouterDeps) {
     if (
       checkpoints &&
       (await handlePostReadingRequest(
+        req,
+        res,
+        method,
+        pathname,
+        searchParams,
+        checkpoints,
+        respond,
+      ))
+    )
+      return;
+    if (
+      checkpoints &&
+      (await handleBookSynthesisRequest(
         req,
         res,
         method,

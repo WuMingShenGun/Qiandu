@@ -937,3 +937,79 @@ it('forwards QC dimension-skeleton and dimension-leak reasons verbatim to repair
   );
   expect(captured.some((d) => d.includes('维度词直接泄底答案要点'))).toBe(true);
 });
+
+it('allows cross-chapter l1 edges touching one current cluster and one priorClusters entry, rejecting prior-to-prior or unanchored edges', async () => {
+  const context = makeContext(3);
+  const ids = context.objects.map((o) => o.objectId);
+  const result = await qualityGate({
+    existingQuestions: [],
+    prepMode: 'structure_only',
+    reuseStructure: false,
+    priorClusters: [
+      { clusterId: 'prior-ch2-c0' },
+      { clusterId: 'prior-ch18-c0' },
+    ],
+    input: {
+      clusters: [makeCluster('c1', ids, 'Chapter 15 core claim')],
+      edges: [
+        // Valid: current -> prior (prior-ch2-c0)
+        {
+          source: 'c1',
+          target: 'prior-ch2-c0',
+          edgeType: 'rebuttal',
+          evidenceAnchor: { physicalPage: 1, quote: VALID_QUOTE },
+        },
+        // Valid: prior -> current (bidirectional)
+        {
+          source: 'prior-ch18-c0',
+          target: 'c1',
+          edgeType: 'problem_answer',
+          evidenceAnchor: { physicalPage: 1, quote: VALID_QUOTE },
+        },
+        // Rejected: both endpoints are prior clusters
+        {
+          source: 'prior-ch2-c0',
+          target: 'prior-ch18-c0',
+          edgeType: 'parallel',
+          evidenceAnchor: { physicalPage: 1, quote: VALID_QUOTE },
+        },
+        // Rejected: anchor does not resolve on current chapter pages
+        {
+          source: 'c1',
+          target: 'prior-ch2-c0',
+          edgeType: 'premise_conclusion',
+          evidenceAnchor: { physicalPage: 999, quote: FAKE_QUOTE },
+        },
+      ],
+      stance: null,
+      questions: [],
+    },
+    context,
+    resolve: resolveAnchor,
+    bookHash: 'book-hash',
+    chapterId: 'ch-15',
+    chapterTitle: 'Chapter 15',
+    remainingClusterBudget: 6,
+    review: async () => [],
+    repair: async () => ({
+      clusters: [],
+      edges: [],
+      stance: null,
+      questions: [],
+    }),
+  });
+
+  expect(result.clusters).toHaveLength(1);
+  const currentId = result.clusters[0]!.clusterId;
+  expect(result.edges).toHaveLength(2);
+  expect(result.edges[0]).toMatchObject({
+    source: currentId,
+    target: 'prior-ch2-c0',
+    edgeType: 'rebuttal',
+  });
+  expect(result.edges[1]).toMatchObject({
+    source: 'prior-ch18-c0',
+    target: currentId,
+    edgeType: 'problem_answer',
+  });
+});

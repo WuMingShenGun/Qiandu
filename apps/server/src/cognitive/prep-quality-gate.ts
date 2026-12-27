@@ -374,6 +374,7 @@ export async function qualityGate(options: {
   reuseStructure: boolean;
   input: Generation;
   context: ChapterContext;
+  priorClusters?: readonly { readonly clusterId: string }[];
   resolve: Resolve;
   bookHash: string;
   chapterId: string;
@@ -663,10 +664,9 @@ export async function qualityGate(options: {
     (cluster) => !usableClusterKeys.has(cluster.clusterKey),
   );
   const ids = new Map(
-    context.prior.clusters.map((cluster) => [
-      cluster.clusterId,
-      cluster.clusterId,
-    ]),
+    [...context.prior.clusters, ...(options.priorClusters ?? [])].map(
+      (cluster) => [cluster.clusterId, cluster.clusterId],
+    ),
   );
   for (const cluster of clusters)
     ids.set(cluster.clusterKey, cluster.clusterId);

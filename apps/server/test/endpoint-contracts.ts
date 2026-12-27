@@ -585,6 +585,32 @@ group('reflective-prep-router.ts', [
     '400 404 409',
   ],
 ]);
+group('book-synthesis-router.ts', [
+  [
+    'GET /v1/books/:bookId/syntheses',
+    'none',
+    '200 BookSynthesesListResponse',
+    '400 404',
+  ],
+  [
+    'POST /v1/books/:bookId/syntheses',
+    'CreateBookSynthesisRequest',
+    '201 BookSynthesisResponse',
+    '400 404 409 422 503',
+  ],
+  [
+    'POST /v1/books/:bookId/syntheses/:synthesisId/grade',
+    'GradeBookSynthesisRequest',
+    '200 sse:BookSynthesisStreamEvent',
+    '400 404 409 422 503',
+  ],
+  [
+    'POST /v1/books/:bookId/syntheses/:synthesisId/complete',
+    'CompleteBookSynthesisRequest',
+    '200 CompleteBookSynthesisResponse',
+    '400 404',
+  ],
+]);
 group('cognitive-session-router.ts', [
   ['GET /v1/books/:bookId/graph', 'none', '200 BookGraphResponse', '400 404'],
   [

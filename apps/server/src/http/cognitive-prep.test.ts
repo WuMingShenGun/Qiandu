@@ -2219,7 +2219,7 @@ it.each([false, true])(
         job.id,
       );
     const successfulCalls = calls.filter((prompt) =>
-      prompt.includes('Topic 2'),
+      prompt.includes('Chapter: Topic 2'),
     ).length;
     failFirst = false;
     expect(
@@ -2232,9 +2232,9 @@ it.each([false, true])(
       attempt: 2,
       status: 'succeeded',
     });
-    expect(calls.filter((prompt) => prompt.includes('Topic 2'))).toHaveLength(
-      successfulCalls,
-    );
+    expect(
+      calls.filter((prompt) => prompt.includes('Chapter: Topic 2')),
+    ).toHaveLength(successfulCalls);
   },
 );
 
