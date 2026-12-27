@@ -41,8 +41,8 @@ export const PROMPT_REGISTRY = [
   },
   {
     promptId: 'prep-structure',
-    promptVersion: 'v3',
-    filename: 'prep-structure.v3.md',
+    promptVersion: 'v4',
+    filename: 'prep-structure.v4.md',
     taskType: 'prep',
   },
   {
@@ -169,6 +169,48 @@ export const PROMPT_REGISTRY = [
     promptId: 'web-search-query',
     promptVersion: 'v1',
     filename: 'web-search-query.v1.md',
+    taskType: 'classify',
+  },
+  {
+    promptId: 'quiz-generate',
+    promptVersion: 'v1',
+    filename: 'quiz-generate.v1.md',
+    taskType: 'learn',
+  },
+  {
+    promptId: 'quiz-grade',
+    promptVersion: 'v1',
+    filename: 'quiz-grade.v1.md',
+    taskType: 'learn',
+  },
+  {
+    promptId: 'quiz-followup',
+    promptVersion: 'v1',
+    filename: 'quiz-followup.v1.md',
+    taskType: 'learn',
+  },
+  {
+    promptId: 'book-synthesis-init',
+    promptVersion: 'v1',
+    filename: 'book-synthesis-init.v1.md',
+    taskType: 'post',
+  },
+  {
+    promptId: 'book-synthesis-grade',
+    promptVersion: 'v1',
+    filename: 'book-synthesis-grade.v1.md',
+    taskType: 'post',
+  },
+  {
+    promptId: 'region-visual-query',
+    promptVersion: 'v1',
+    filename: 'region-visual-query.v1.md',
+    taskType: 'chat',
+  },
+  {
+    promptId: 'local-search-query',
+    promptVersion: 'v1',
+    filename: 'local-search-query.v1.md',
     taskType: 'classify',
   },
 ] as const;
