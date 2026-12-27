@@ -14,15 +14,7 @@ import {
   type DesktopWindow,
 } from './coordinator.ts';
 import type { DesktopMenuItem } from './desktop-menu.ts';
-import {
-  htmlToDataUrl,
-  renderUpdateProgressPageHtml,
-} from './diagnostic-pages.ts';
-import type {
-  DesktopMessageBoxOptions,
-  DesktopProgressWindow,
-  DesktopProgressWindowOptions,
-} from './updater.ts';
+import type { DesktopMessageBoxOptions } from './updater.ts';
 
 let activeMainWindow: BrowserWindow | null = null;
 
@@ -95,90 +87,6 @@ function createMainWindowAdapter(): DesktopWindow {
   };
 }
 
-function createProgressWindowAdapter({
-  title,
-  version,
-}: DesktopProgressWindowOptions): DesktopProgressWindow {
-  const win = new BrowserWindow({
-    width: 440,
-    height: 230,
-    resizable: false,
-    maximizable: false,
-    minimizable: false,
-    autoHideMenuBar: true,
-    title,
-    backgroundColor: '#f5f3ee',
-    ...(activeMainWindow && !activeMainWindow.isDestroyed()
-      ? { parent: activeMainWindow }
-      : {}),
-    webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      spellcheck: false,
-    },
-  });
-
-  let cancelListener: (() => void) | null = null;
-  let closingProgrammatically = false;
-  let lastRenderAt = 0;
-  let lastStatusText = '';
-
-  const triggerCancel = (): void => {
-    cancelListener?.();
-  };
-
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-navigate', (event, url) => {
-    event.preventDefault();
-    if (url.startsWith('qiandu-update://cancel')) {
-      triggerCancel();
-    }
-  });
-  win.once('closed', () => {
-    if (!closingProgrammatically) {
-      triggerCancel();
-    }
-  });
-
-  return {
-    updateProgress: ({ receivedBytes, totalBytes, statusText }) => {
-      if (win.isDestroyed()) {
-        return;
-      }
-      const now = Date.now();
-      const finished = totalBytes > 0 && receivedBytes >= totalBytes;
-      if (
-        !finished &&
-        statusText === lastStatusText &&
-        now - lastRenderAt < 150
-      ) {
-        return;
-      }
-      lastRenderAt = now;
-      lastStatusText = statusText;
-      const html = renderUpdateProgressPageHtml({
-        version,
-        receivedBytes,
-        totalBytes,
-        statusText,
-      });
-      void win.loadURL(htmlToDataUrl(html)).catch(() => {
-        // Progress window may close concurrently while downloading.
-      });
-    },
-    onCancel: (listener) => {
-      cancelListener = listener;
-    },
-    close: () => {
-      closingProgrammatically = true;
-      if (!win.isDestroyed()) {
-        win.close();
-      }
-    },
-  };
-}
-
 function showMessageBoxAdapter(
   options: DesktopMessageBoxOptions,
 ): Promise<number> {
@@ -245,7 +153,6 @@ function createElectronHost(): DesktopHost {
         Menu.buildFromTemplate(toElectronMenuTemplate(template)),
       );
     },
-    createProgressWindow: createProgressWindowAdapter,
     openExternal: (url) => shell.openExternal(url),
     quit: () => app.quit(),
     exit: (code) => app.exit(code),

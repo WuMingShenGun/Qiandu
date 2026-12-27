@@ -23,12 +23,13 @@ import {
 import {
   DesktopUpdater,
   type DesktopMessageBoxOptions,
-  type DesktopProgressWindow,
-  type DesktopProgressWindowOptions,
+  type HostUpdateAction,
+  type HostUpdateState,
 } from './updater.ts';
 import type { MaterializedReplaceHelper } from './updater-replace.ts';
 
 const DEFAULT_READY_TIMEOUT_MS = 30_000;
+const MIGRATING_READY_TIMEOUT_MS = 300_000;
 const DEFAULT_HEALTH_TIMEOUT_MS = 10_000;
 const DEFAULT_HEALTH_POLL_INTERVAL_MS = 60;
 const DEFAULT_SHUTDOWN_GRACE_MS = 5_000;
@@ -74,9 +75,6 @@ export interface DesktopHost {
   showMessageBox?(options: DesktopMessageBoxOptions): Promise<number>;
   openPath?(path: string): Promise<string> | string;
   setApplicationMenu?(template: readonly DesktopMenuItem[]): void;
-  createProgressWindow?(
-    options: DesktopProgressWindowOptions,
-  ): DesktopProgressWindow;
   openExternal(url: string): Promise<void> | void;
   quit(): void;
   exit(code: number): void;
@@ -347,6 +345,42 @@ function parseReadyMessage(message: unknown): ReadyAddress | null {
   return { url: parsed.origin, port };
 }
 
+type LifecycleStatus = 'migrating' | 'migration_done';
+
+function parseLifecycleMessage(message: unknown): LifecycleStatus | null {
+  if (typeof message !== 'object' || message === null) {
+    return null;
+  }
+  const record = message as { channel?: unknown; status?: unknown };
+  if (record.channel !== 'qiandu:lifecycle') {
+    return null;
+  }
+  if (record.status === 'migrating' || record.status === 'migration_done') {
+    return record.status;
+  }
+  return null;
+}
+
+function parseHostUpdateActionMessage(
+  message: unknown,
+): HostUpdateAction | null {
+  if (typeof message !== 'object' || message === null) {
+    return null;
+  }
+  const record = message as { channel?: unknown; action?: unknown };
+  if (record.channel !== 'qiandu:host-update-action') {
+    return null;
+  }
+  if (
+    record.action === 'cancel' ||
+    record.action === 'apply_and_restart' ||
+    record.action === 'dismiss_error'
+  ) {
+    return record.action;
+  }
+  return null;
+}
+
 async function waitForBackendHealth(
   baseUrl: string,
   fetchImpl: typeof fetch,
@@ -589,7 +623,6 @@ class DesktopController implements DesktopAppController {
   private readonly logger: DesktopLogger;
   private updater: DesktopUpdater | null = null;
   private readonly backgroundTasks = new Set<Promise<void>>();
-  private closingFromPrompt = false;
   private window: DesktopWindow | null = null;
   private appOrigin: string | null = null;
   private pendingFocus = false;
@@ -672,28 +705,6 @@ class DesktopController implements DesktopAppController {
     this.window = window;
     window.onWillNavigate((url) => this.handleWillNavigate(url));
     window.setWindowOpenHandler((url) => this.handleWindowOpen(url));
-    window.onClose?.((event) => {
-      if (
-        this.closingFromPrompt ||
-        this.stopping ||
-        this.quitPromise !== null ||
-        !this.updater ||
-        this.updater.getStagedVersion() === undefined ||
-        this.updater.isInstallRequested()
-      ) {
-        return;
-      }
-      event.preventDefault();
-      this.trackBackgroundTask(
-        this.updater.promptOnCloseIfStaged().then((decision) => {
-          if (decision === 'allow-close') {
-            this.closingFromPrompt = true;
-            void this.quit();
-          }
-        }),
-        'promptOnCloseIfStaged',
-      );
-    });
     window.onClosed(() => {
       void this.quit();
     });
@@ -820,6 +831,41 @@ class DesktopController implements DesktopAppController {
     }
   }
 
+  sendHostUpdateState(state: HostUpdateState): void {
+    const child = this.active?.child;
+    if (!child || !child.connected || typeof child.send !== 'function') {
+      return;
+    }
+    try {
+      child.send({ channel: 'qiandu:host-update', state });
+    } catch (error) {
+      this.logger.warn(
+        `[desktop] failed to send host-update state over IPC: ${describeError(error)}`,
+      );
+    }
+  }
+
+  private handleHostUpdateAction(action: HostUpdateAction): void {
+    if (!this.updater) {
+      return;
+    }
+    if (action === 'cancel') {
+      this.updater.abortActive();
+      return;
+    }
+    if (action === 'dismiss_error') {
+      this.updater.dismissError();
+      return;
+    }
+    if (this.updater.getStagedVersion() === undefined) {
+      this.logger.warn(
+        '[desktop] ignored apply_and_restart action because no update is staged',
+      );
+      return;
+    }
+    this.updater.requestInstallFromUi();
+  }
+
   async startBackend(): Promise<ReadyAddress> {
     const preferred = this.preferredPort;
     const preferredAvailable =
@@ -867,12 +913,22 @@ class DesktopController implements DesktopAppController {
       {
         env,
         cwd: this.paths.portableRoot,
-        stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
         windowsHide: true,
         detached: this.platform !== 'win32',
       },
     );
     const exitPromise = createExitWatcher(child);
+    const onHostUpdateMessage = (message: unknown): void => {
+      const action = parseHostUpdateActionMessage(message);
+      if (action !== null) {
+        this.handleHostUpdateAction(action);
+      }
+    };
+    child.on('message', onHostUpdateMessage);
+    void exitPromise.finally(() => {
+      child.off('message', onHostUpdateMessage);
+    });
     const capture = createOutputCapture(join(this.paths.logsDir, 'server.log'));
     capture.attach(child);
     const healthAbortController = new AbortController();
@@ -922,6 +978,9 @@ class DesktopController implements DesktopAppController {
     }
 
     this.attachExitSupervisor(active);
+    if (this.updater) {
+      this.sendHostUpdateState(this.updater.getState());
+    }
     return ready;
   }
 
@@ -932,10 +991,26 @@ class DesktopController implements DesktopAppController {
   ): Promise<ReadyAddress> {
     return new Promise<ReadyAddress>((resolveReady, rejectReady) => {
       let settled = false;
+      let isMigrating = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
       const cleanup = (): void => {
-        clearTimeout(timer);
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
         child.off('message', onMessage);
         child.off('error', onError);
+      };
+      const armTimer = (timeoutMs: number): void => {
+        if (timer !== null) {
+          clearTimeout(timer);
+        }
+        timer = setTimeout(() => {
+          const reason = isMigrating
+            ? `内嵌本地服务数据库迁移超时（${timeoutMs}ms）。`
+            : `内嵌本地服务启动超时（${timeoutMs}ms）。`;
+          fail(new StartupError(reason, outputTail()));
+        }, timeoutMs);
       };
       const succeed = (ready: ReadyAddress): void => {
         if (settled) {
@@ -954,6 +1029,23 @@ class DesktopController implements DesktopAppController {
         rejectReady(error);
       };
       const onMessage = (message: unknown): void => {
+        const lifecycle = parseLifecycleMessage(message);
+        if (lifecycle === 'migrating') {
+          isMigrating = true;
+          this.logger.info(
+            `[desktop] backend reported database migration started; extending ready timeout to ${MIGRATING_READY_TIMEOUT_MS}ms`,
+          );
+          armTimer(MIGRATING_READY_TIMEOUT_MS);
+          return;
+        }
+        if (lifecycle === 'migration_done') {
+          isMigrating = false;
+          this.logger.info(
+            `[desktop] backend reported database migration finished; restoring ready timeout to ${this.readyTimeoutMs}ms`,
+          );
+          armTimer(this.readyTimeoutMs);
+          return;
+        }
         const ready = parseReadyMessage(message);
         if (ready !== null) {
           succeed(ready);
@@ -967,14 +1059,7 @@ class DesktopController implements DesktopAppController {
           ),
         );
       };
-      const timer = setTimeout(() => {
-        fail(
-          new StartupError(
-            `内嵌本地服务启动超时（${this.readyTimeoutMs}ms）。`,
-            outputTail(),
-          ),
-        );
-      }, this.readyTimeoutMs);
+      armTimer(this.readyTimeoutMs);
       child.on('message', onMessage);
       child.once('error', onError);
       void exitPromise.then((exit) => {
@@ -1271,13 +1356,9 @@ export async function startDesktopApp(
       fetchImpl: host.updateFetchImpl ?? options.fetchImpl ?? fetch,
       showMessageBox: (dialogOptions) => host.showMessageBox!(dialogOptions),
       openExternal: (url) => host.openExternal(url),
-      ...(host.createProgressWindow
-        ? {
-            createProgressWindow: (
-              progressOptions: DesktopProgressWindowOptions,
-            ) => host.createProgressWindow!(progressOptions),
-          }
-        : {}),
+      onStateChanged: (state) => {
+        controller.sendHostUpdateState(state);
+      },
       onStagedVersionChanged: () => {
         applyMenu();
       },

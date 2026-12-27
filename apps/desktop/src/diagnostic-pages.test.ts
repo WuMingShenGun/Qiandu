@@ -4,7 +4,6 @@ import {
   htmlToDataUrl,
   renderErrorPageHtml,
   renderLoadingPageHtml,
-  renderUpdateProgressPageHtml,
 } from './diagnostic-pages.ts';
 
 describe('desktop diagnostic pages', () => {
@@ -47,19 +46,5 @@ describe('desktop diagnostic pages', () => {
     expect(escapeHtml(`<a href="x">'&`)).toBe(
       '&lt;a href=&quot;x&quot;&gt;&#39;&amp;',
     );
-  });
-
-  it('renders a script-free update progress page with cancel sentinel link', () => {
-    const html = renderUpdateProgressPageHtml({
-      version: '0.2.0',
-      receivedBytes: 5 * 1024 * 1024,
-      totalBytes: 10 * 1024 * 1024,
-      statusText: '正在下载更新包…',
-    });
-    expect(html).toContain('0.2.0');
-    expect(html).toContain('50%');
-    expect(html).toContain('qiandu-update://cancel');
-    expect(html).toContain('取消下载');
-    expect(html).not.toContain('<script');
   });
 });

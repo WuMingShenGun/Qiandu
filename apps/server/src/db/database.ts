@@ -25,6 +25,10 @@ interface OpenDatabaseOptions {
   readonly clock: Clock;
   readonly migrations?: readonly DatabaseMigration[];
   readonly dbFileName?: string;
+  readonly hooks?: {
+    beforeMigrations?(info: { fromVersion: number; toVersion: number }): void;
+    afterMigrations?(info: { fromVersion: number; toVersion: number }): void;
+  };
 }
 
 export interface QianduDatabase {
@@ -163,6 +167,18 @@ export function openDatabase(options: OpenDatabaseOptions): QianduDatabase {
     );
 
     const snapshotPaths: string[] = [];
+    const fromVersion = currentVersion;
+
+    if (pendingMigrations.length > 0) {
+      try {
+        options.hooks?.beforeMigrations?.({
+          fromVersion,
+          toVersion: targetVersion,
+        });
+      } catch {
+        // Migration lifecycle hooks must never interrupt database migrations.
+      }
+    }
 
     if (existedBeforeOpen && pendingMigrations.length > 0) {
       const snapshotLocation = allocateSnapshotLocation(
@@ -196,6 +212,15 @@ export function openDatabase(options: OpenDatabaseOptions): QianduDatabase {
           db.exec(`PRAGMA user_version = ${migration.version};`);
         });
         currentVersion = migration.version;
+      }
+
+      try {
+        options.hooks?.afterMigrations?.({
+          fromVersion,
+          toVersion: targetVersion,
+        });
+      } catch {
+        // Migration lifecycle hooks must never interrupt database migrations.
       }
     }
 

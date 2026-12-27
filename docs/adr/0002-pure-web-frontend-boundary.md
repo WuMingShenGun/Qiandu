@@ -53,3 +53,21 @@ Trial Feedback Round 5 adds an in-place portable self-updater and a minimal Chin
 - `packages/shared` remains strictly pure TypeScript contracts and types with zero Node or Electron dependencies.
 - `apps/server` retains zero Electron dependencies, zero `isElectron` checks, and zero auto-update endpoints; it remains pure Node and runs identically standalone.
 - Every static architecture check in `scripts/check-architecture.ts` remains 100% in force and unrelaxed across `apps/web`, `packages/shared`, and `apps/server`.
+
+## Amendment 3 (2026-12-26): Read-Only Host Update Status and Action Relay Endpoints
+
+Wave 1 (D74 / Q9B) moves desktop update progress, ready-to-restart, and error recovery from shell-owned progress/confirmation popups into a single compact status line inside the Web bookshelf (`BookshelfView`). Only the four Q9B native dialogs remain in `apps/desktop` (new version discovery, manual up-to-date notice, manual check failure notice, and automatic rollback notice).
+
+### Narrow Refinement to Amendment 2
+
+- This amendment refines only the "zero auto-update endpoints" clause in Amendment 2: `apps/server` is permitted to expose **exactly two** authenticated HTTP endpoints behind the fail-closed auth gate:
+  - `GET /v1/system/host-update` (read-only snapshot of host update state pushed over parent→child IPC; always returns `idle` when running standalone without IPC).
+  - `POST /v1/system/host-update/action` (relays strictly validated user actions `cancel` / `apply_and_restart` / `dismiss_error` back to the supervising parent process over IPC; returns `200 { accepted: false }` when no IPC host is attached).
+- Update state can **only** originate from parent-process IPC (`channel: 'qiandu:host-update'`); there is no HTTP endpoint to write update state, and the server never checks for, downloads, verifies, or installs updates.
+
+### Unchanged Boundaries (100% Unrelaxed)
+
+- `apps/server` retains zero Electron dependencies, zero `isElectron` checks, and zero update-check/download/install logic; it remains pure Node and runs identically standalone.
+- `apps/web` remains strictly pure Web: zero Node built-in, Electron, or native database imports, and zero `isElectron` branches or `window.electron` references; the status line renders nothing when `phase === 'idle'`.
+- `packages/shared` remains strictly pure TypeScript contracts and types with zero Node or Electron dependencies.
+- Every static architecture check in `scripts/check-architecture.ts` remains 100% in force and unrelaxed across `apps/web`, `packages/shared`, and `apps/server`.
