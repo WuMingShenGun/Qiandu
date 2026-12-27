@@ -11,6 +11,7 @@ import type {
 import type { ApiErrorBody } from './contracts.ts';
 import type { ModelInvokeRequest, ReasoningLevel } from './model-contracts.ts';
 import type { QuoteAnchor } from './note-contracts.ts';
+import type { JumpCard } from './reflective-contracts.ts';
 
 export const COGNITIVE_CHECKPOINT_API_ROUTES = {
   checkpoints: '/v1/books/:bookId/chapters/:chapterId/checkpoints',
@@ -123,6 +124,7 @@ export interface CheckpointModelMeta {
   modelUsed: string;
   providerName: string;
   reasoningLevel: ReasoningLevel | null;
+  jumpCards?: readonly JumpCard[];
 }
 export interface CheckpointMessageRecord {
   id: string;
@@ -132,6 +134,7 @@ export interface CheckpointMessageRecord {
   content: string;
   thought: string | null;
   evidenceAnchors: readonly QuoteAnchor[];
+  jumpCards?: readonly JumpCard[];
   learningEventId: string | null;
   modelMeta: CheckpointModelMeta | null;
   createdAt: string;

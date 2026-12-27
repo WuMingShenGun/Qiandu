@@ -41,6 +41,7 @@ import {
   chapterHasExtractedKnowledge,
   readStructureStates,
 } from './prep-artifacts.ts';
+import { selectCrossChapterPriorClusters } from './cross-chapter-index.ts';
 import { qualityGate, MAX_CLUSTERS_PER_CHAPTER } from './prep-quality-gate.ts';
 import { enforceL2Budget } from './prep-rerun.ts';
 import {
@@ -683,7 +684,19 @@ export async function runPipeline(
           const remainingClusterBudget = reuseStructure
             ? MAX_CLUSTERS_PER_CHAPTER
             : chapterClusterBudget;
-          const structureInput = { ...context, remainingClusterBudget };
+          const priorClusters = reuseStructure
+            ? []
+            : selectCrossChapterPriorClusters(
+                db,
+                bookId,
+                chapter.id,
+                context.objects,
+              );
+          const structureInput = {
+            ...context,
+            remainingClusterBudget,
+            ...(priorClusters.length ? { priorClusters } : {}),
+          };
           const existingQuestions =
             reuseStructure && !questionsOnly
               ? loadPreparedQuestions(db, chapter.id)
@@ -769,6 +782,7 @@ export async function runPipeline(
             reuseStructure,
             input,
             context,
+            priorClusters,
             resolve: createAnchorResolver(pages),
             bookHash: book.fileHash,
             chapterId: chapter.id,

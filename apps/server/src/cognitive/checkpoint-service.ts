@@ -906,6 +906,7 @@ export function createCheckpointService(runtime: PrepRuntime) {
         modelUsed: verdict.modelUsed,
         providerName: verdict.providerName,
         reasoningLevel: verdict.reasoningLevel,
+        ...(graded.jumpCards.length ? { jumpCards: graded.jumpCards } : {}),
       };
       const assistantRecord: CheckpointMessageRecord = {
         id: assistantMessageId,
@@ -915,6 +916,7 @@ export function createCheckpointService(runtime: PrepRuntime) {
         content: verdict.overallFeedback,
         thought: verdict.thought ?? null,
         evidenceAnchors: anchors,
+        ...(graded.jumpCards.length ? { jumpCards: graded.jumpCards } : {}),
         learningEventId: eventId,
         modelMeta,
         createdAt: messageTime,
