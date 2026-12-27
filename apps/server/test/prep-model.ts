@@ -13,7 +13,12 @@ export function prepAnswer(prompt: string, rejectSecond = false) {
   ) as ChapterContext & {
     questions: Generation['questions'];
     clusters?: Generation['clusters'];
-    repairFailures?: { questionKey: string }[];
+    repairFailures?: {
+      questionKey: string;
+      questionType?: string;
+      objectIds?: string[];
+      clusterKey?: string | null;
+    }[];
   };
   if (prompt.includes('Task prep-extract'))
     return {
@@ -97,19 +102,39 @@ export function prepAnswer(prompt: string, rejectSecond = false) {
       evidenceAnchors: [anchor],
     };
   }
+  const clusterCoverage = supplied?.[0]?.childObjectIds.length
+    ? supplied[0].childObjectIds
+    : cluster.childObjectIds;
   const questions = [
     question('warmup', 'pre_reading', ids[0]!),
-    question(
-      'check',
-      'cluster_checkpoint',
-      ids[0]!,
-      supplied?.[0]?.clusterKey ?? 'current',
-    ),
+    {
+      questionKey: 'check',
+      questionType: 'cluster_checkpoint',
+      stem: '怎样改善记忆？',
+      clusterKey: supplied?.[0]?.clusterKey ?? 'current',
+      answerPoints: clusterCoverage.map((objectId) => ({
+        objectId,
+        text: '提取练习',
+      })),
+      coverageObjectIds: clusterCoverage,
+      evidenceAnchors: [anchor],
+    },
     { ...question('fake', 'pre_reading', ids[0]!), evidenceAnchors: [fake] },
     ...ids.map((id, index) => question(`variant${index}`, 'variant', id)),
   ];
   if (rejectSecond)
-    questions.push(question('check2', 'cluster_checkpoint', ids[0]!, 'bad'));
+    questions.push({
+      questionKey: 'check2',
+      questionType: 'cluster_checkpoint',
+      stem: '怎样改善记忆？',
+      clusterKey: 'bad',
+      answerPoints: cluster.childObjectIds.map((objectId) => ({
+        objectId,
+        text: '提取练习',
+      })),
+      coverageObjectIds: cluster.childObjectIds,
+      evidenceAnchors: [anchor],
+    });
   if (
     remainingClusterBudget === 0 ||
     (prompt.includes('Task prep-questions') &&
@@ -126,16 +151,32 @@ export function prepAnswer(prompt: string, rejectSecond = false) {
           ),
       );
   }
-  if (input.repairFailures)
+  if (input.repairFailures) {
+    const matched = questions.filter((item) =>
+      input.repairFailures?.some(
+        (failure) => failure.questionKey === item.questionKey,
+      ),
+    );
+    const fallbacks = input.repairFailures
+      .filter(
+        (failure) =>
+          failure.questionType === 'single_checkpoint' &&
+          !matched.some((item) => item.questionKey === failure.questionKey) &&
+          failure.objectIds?.length,
+      )
+      .map((failure) =>
+        question(
+          failure.questionKey,
+          'single_checkpoint',
+          failure.objectIds![0]!,
+        ),
+      );
     return {
       clusters: [],
       edges: [],
-      questions: questions.filter((question) =>
-        input.repairFailures?.some(
-          (failure) => failure.questionKey === question.questionKey,
-        ),
-      ),
+      questions: [...matched, ...fallbacks],
     };
+  }
   const prev = input.prior.clusters[0];
   if (prompt.includes('Task prep-questions')) return { questions };
   return {

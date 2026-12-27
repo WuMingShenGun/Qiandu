@@ -32,6 +32,7 @@ import {
 import { ModelServiceError } from '../models/errors.ts';
 import { createCognitiveAiGate } from './cognitive-ai-gate.ts';
 import {
+  chapterHasExtractedKnowledge,
   chapterHasReusableStructure,
   readOutline,
   readStructureStates,
@@ -128,6 +129,19 @@ export function createPrepOrchestrator(
     )
       .map((row) => String(row.id))
       .filter((id) => chapterHasReusableStructure(db, id));
+  }
+  function extractedChapterIds(bookId: string, chapterId: string | null) {
+    return (
+      db
+        .prepare(
+          `SELECT ch.id FROM book_chapters ch
+          WHERE ch.book_id=? AND ${PREPARABLE_CHAPTER_SQL}
+          AND (? IS NULL OR ch.id=?) ORDER BY ch.chapter_index`,
+        )
+        .all(bookId, chapterId, chapterId) as Array<{ id?: string }>
+    )
+      .map((row) => String(row.id))
+      .filter((id) => chapterHasExtractedKnowledge(db, id));
   }
   function readBookPrepMeta(bookId: string) {
     return db
@@ -425,10 +439,12 @@ export function createPrepOrchestrator(
         book,
         chapters,
         sourceLanguage: info.sourceLanguage,
-        keepHistory: spec?.strategy === 'keep_history',
+        keepHistory:
+          spec?.strategy === 'keep_history' || spec?.strategy === 'stage2_only',
         prepMode: spec?.prepMode ?? 'full',
         incremental: !spec?.strategy,
         questionsOnly: spec?.strategy === 'questions_only',
+        stage2Only: spec?.strategy === 'stage2_only',
         readQaLanguage: () => readBookPrepMeta(bookId).qaLanguage,
         queue,
         signal,
@@ -614,11 +630,22 @@ export function createPrepOrchestrator(
           ? '该章节尚无已提取的知识结构，无法仅重新出题；请先完成整章备课或选择其他重跑方式。'
           : '本书尚无已提取知识结构的章节，无法仅重新出题；请先完成备课或选择其他重跑方式。',
       );
+    const stage2OnlyChapterIds =
+      spec.strategy === 'stage2_only'
+        ? extractedChapterIds(bookId, spec.chapterId)
+        : [];
+    if (spec.strategy === 'stage2_only' && !stage2OnlyChapterIds.length)
+      conflict(
+        spec.chapterId
+          ? '该章节尚无已提取的知识点，无法只重跑结构与出题；请先完成整章备课或选择其他重跑方式。'
+          : '本书尚无已提取知识点的章节，无法只重跑结构与出题；请先完成备课或选择其他重跑方式。',
+      );
     if (spec.strategy === 'clear_history')
       clearPrepHistory(db, bookId, chapter);
     if (
       spec.strategy === 'keep_history' ||
       spec.strategy === 'questions_only' ||
+      spec.strategy === 'stage2_only' ||
       hasStructure ||
       prepMode === 'structure_only'
     ) {
@@ -634,7 +661,10 @@ export function createPrepOrchestrator(
         db.prepare(
           `UPDATE chapter_prep_states SET status='queued',updated_at=? WHERE book_id=? AND chapter_id IN (SELECT value FROM json_each(?))`,
         ).run(now, bookId, JSON.stringify(questionOnlyChapterIds));
-      else if (spec.strategy === 'keep_history')
+      else if (
+        spec.strategy === 'keep_history' ||
+        spec.strategy === 'stage2_only'
+      )
         db.prepare(
           `UPDATE chapter_prep_states SET status='queued',updated_at=? WHERE book_id=? AND (? IS NULL OR chapter_id=?)`,
         ).run(now, bookId, spec.chapterId, spec.chapterId);

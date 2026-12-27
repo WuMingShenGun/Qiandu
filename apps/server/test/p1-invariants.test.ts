@@ -296,9 +296,14 @@ it('filters fabricated and unlocatable evidence, repairs only the leaking questi
   const { upload, model, rows } = await setup();
   model.options.rejectSecond = true;
   const { prep } = await upload();
+  // D75: both clusters persist even though the second cluster's checkpoint question fails QC.
   expect(prep.chapters[0]).toMatchObject({
-    chapterPrepState: { status: 'partial_available' },
-    clusterCount: 1,
+    chapterPrepState: {
+      status: 'partial_available',
+      totalClusters: 2,
+      usableClusters: 1,
+    },
+    clusterCount: 2,
     objectCount: 6,
     questionCount: 8,
   });
@@ -313,6 +318,7 @@ it('filters fabricated and unlocatable evidence, repairs only the leaking questi
   expect(rows('knowledge_edges')).toHaveLength(1);
   expect(rows('argument_clusters')).toMatchObject([
     { claim: '主动回忆能巩固记忆。' },
+    { claim: '提取后反馈帮助纠错。' },
   ]);
   const variants = rows('questions').filter(
     (row) => row.question_type === 'variant' && row.qc_status === 'passed',

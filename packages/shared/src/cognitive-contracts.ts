@@ -44,6 +44,7 @@ export interface BookPrepResponse {
 }
 
 export const STRUCTURE_ANCHOR_INVALID = 'STRUCTURE_ANCHOR_INVALID' as const;
+export const QC_REPAIR_FAILED = 'QC_REPAIR_FAILED' as const;
 
 export interface StructureNode {
   id: string;
@@ -115,7 +116,7 @@ type LearningTriggerReason = 'cluster_end' | 'due' | 'manual';
 export type LearningSessionStatus = 'active' | 'closed';
 export type PointAdjustmentAction = 'accept' | 'downgrade_one' | 'disable';
 export type PrepRerunStrategy =
-  'keep_history' | 'clear_history' | 'questions_only';
+  'keep_history' | 'clear_history' | 'questions_only' | 'stage2_only';
 
 export interface TierModelDefaultSlot {
   readonly tier: ModelTier;

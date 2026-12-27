@@ -20,6 +20,7 @@ import { BookLearningRecordsSection } from './BookLearningRecordsSection.tsx';
 import {
   blockedReasons,
   bookStatusLabels,
+  hasExtractedKnowledge,
   hasPreparedStructure,
   languageHint,
 } from './prep-state.ts';
@@ -252,6 +253,10 @@ export function BookPrepProgressSection({
     (chapter) =>
       chapter.sectionKind === 'content' && hasPreparedStructure(chapter),
   );
+  const stage2OnlyAvailable = !!prep?.chapters.some(
+    (chapter) =>
+      chapter.sectionKind === 'content' && hasExtractedKnowledge(chapter),
+  );
   function rerun(chapterId: string | null, strategy: PrepRerunStrategy) {
     void submit((signal) =>
       chapterId
@@ -352,6 +357,7 @@ export function BookPrepProgressSection({
                       onConfirm={rerun}
                       disabled={disabled}
                       questionsOnlyAvailable={questionsOnlyAvailable}
+                      stage2OnlyAvailable={stage2OnlyAvailable}
                     />
                   )}
                 </>

@@ -24,6 +24,7 @@ export interface ClusterKnowledgeObject {
   importance: number;
   objectType: string;
   stateVersion: number;
+  status?: string;
 }
 
 export interface ChapterContext {
@@ -218,29 +219,94 @@ function preReadingUsesMetaNarrative(stem: string) {
   return PRE_READING_META_NARRATIVE.test(stem);
 }
 
-function verifyQuestion(
+type RepairReasonCode =
+  | 'missing_question'
+  | 'invalid_stem'
+  | 'coverage_below_minimum'
+  | 'invalid_answer_points'
+  | 'invalid_evidence_anchor'
+  | 'pre_reading_meta_narrative'
+  | 'qc_verdict_failed'
+  | 'qc_verdict_missing';
+
+interface RepairReason {
+  readonly code: RepairReasonCode;
+  readonly detail: string;
+}
+
+function verifyQuestionWithReason(
   question: Generation['questions'][number],
   resolve: Resolve,
-): Question | null {
+  clusterChildCount?: number,
+):
+  | { readonly ok: true; readonly question: Question }
+  | { readonly ok: false; readonly reason: RepairReason } {
   const { stem, coverageObjectIds, answerPoints } = question;
+  if (!question.questionKey || !stem)
+    return {
+      ok: false,
+      reason: {
+        code: 'invalid_stem',
+        detail: 'Missing questionKey or empty stem.',
+      },
+    };
+  if (question.questionType === 'cluster_checkpoint') {
+    const uniqueCount = new Set(coverageObjectIds).size;
+    const minRequired = Math.min(
+      MIN_CLUSTER_CHILDREN,
+      clusterChildCount ?? MIN_CLUSTER_CHILDREN,
+    );
+    if (uniqueCount < minRequired)
+      return {
+        ok: false,
+        reason: {
+          code: 'coverage_below_minimum',
+          detail: `coverageBelowMinimum: covered ${uniqueCount} unique objects, minimum required is ${minRequired}.`,
+        },
+      };
+  }
   if (
-    !question.questionKey ||
-    !stem ||
     !answerPoints.length ||
     answerPoints.some(
       (point) => !point.text || !coverageObjectIds.includes(point.objectId),
     ) ||
     coverageObjectIds.some(
       (id) => !answerPoints.some((point) => point.objectId === id),
-    ) ||
-    (question.questionType === 'pre_reading' &&
-      preReadingUsesMetaNarrative(stem))
+    )
   )
-    return null;
+    return {
+      ok: false,
+      reason: {
+        code: 'invalid_answer_points',
+        detail:
+          'answerPoints and coverageObjectIds must form a complete bijection with non-empty text.',
+      },
+    };
+  if (
+    question.questionType === 'pre_reading' &&
+    preReadingUsesMetaNarrative(stem)
+  )
+    return {
+      ok: false,
+      reason: {
+        code: 'pre_reading_meta_narrative',
+        detail:
+          'Pre-reading question uses post-reading or meta-narrative framing. Ask about a before-reading prediction, intuition or everyday phenomenon without mentioning the chapter, text or author.',
+      },
+    };
   const evidenceAnchors = question.evidenceAnchors
     .map(resolve)
     .filter((anchor) => anchor !== null);
-  return evidenceAnchors.length ? { ...question, evidenceAnchors } : null;
+  if (!evidenceAnchors.length)
+    return {
+      ok: false,
+      reason: {
+        code: 'invalid_evidence_anchor',
+        detail:
+          'No valid verbatim evidence anchors resolved on current pages. Supply verified original quotes.',
+      },
+    };
+  return { ok: true, question: { ...question, evidenceAnchors } };
 }
 
 function verdictFailureReason(verdict: Verdicts[number]) {
@@ -253,7 +319,7 @@ function verdictFailureReason(verdict: Verdicts[number]) {
 
 interface Repair extends Target {
   questionKey: string;
-  reason: string;
+  reason: RepairReason;
 }
 
 export async function qualityGate(options: {
@@ -271,16 +337,14 @@ export async function qualityGate(options: {
   repair: (failures: Repair[]) => Promise<Generation>;
 }) {
   const { input, resolve, review, repair } = options;
+  const isActive = (object: ClusterKnowledgeObject) =>
+    object.importance >= MIN_OBJECT_IMPORTANCE && object.status !== 'disabled';
   const context: ChapterContext = {
     ...options.context,
-    objects: options.context.objects.filter(
-      (object) => object.importance >= MIN_OBJECT_IMPORTANCE,
-    ),
+    objects: options.context.objects.filter(isActive),
     prior: {
       ...options.context.prior,
-      objects: options.context.prior.objects.filter(
-        (object) => object.importance >= MIN_OBJECT_IMPORTANCE,
-      ),
+      objects: options.context.prior.objects.filter(isActive),
     },
   };
   const { clusters, rejectedAnchors } = selectClusters({ ...options, context });
@@ -289,12 +353,25 @@ export async function qualityGate(options: {
       throw new Error('Invalid existing cluster anchors or members.');
     for (const cluster of clusters) cluster.clusterId = cluster.clusterKey;
   }
+  const clusterChildCounts = new Map(
+    clusters.map((cluster) => [
+      cluster.clusterKey,
+      cluster.childObjectIds.length,
+    ]),
+  );
   const structureOnly = options.prepMode === 'structure_only';
   const targetsToFill = structureOnly
     ? { required: [], optional: [] }
     : targets(context, clusters);
-  const existing = options.existingQuestions.filter((question) =>
-    verifyQuestion(question, resolve),
+  const existing = options.existingQuestions.filter(
+    (question) =>
+      verifyQuestionWithReason(
+        question,
+        resolve,
+        question.clusterKey
+          ? clusterChildCounts.get(question.clusterKey)
+          : undefined,
+      ).ok,
   );
   const required = targetsToFill.required.filter(
     (target) => !existing.some((question) => matches(question, target)),
@@ -322,22 +399,35 @@ export async function qualityGate(options: {
     )
       questionKey += '-';
     selected.set(questionKey, target);
-    const verified = candidate && verifyQuestion(candidate, resolve);
-    if (verified) batch.push(verified);
+    const verified =
+      candidate &&
+      verifyQuestionWithReason(
+        candidate,
+        resolve,
+        target.questionType === 'cluster_checkpoint'
+          ? target.objectIds.length
+          : undefined,
+      );
+    if (verified?.ok) batch.push(verified.question);
     else if (index < required.length)
       failures.push({
         ...target,
         questionKey,
-        reason:
-          candidate &&
-          target.questionType === 'pre_reading' &&
-          preReadingUsesMetaNarrative(candidate.stem)
-            ? 'Pre-reading question uses post-reading or meta-narrative framing. Ask about a before-reading prediction, intuition or everyday phenomenon without mentioning the chapter, text or author.'
-            : 'Missing question or invalid stem, answer points, coverage or evidence. Supply verified original quotes.',
+        reason: verified
+          ? verified.reason
+          : {
+              code: 'missing_question',
+              detail:
+                'Missing question for required target. Supply a valid question with verified original quotes.',
+            },
       });
   }
 
-  async function check(questions: Question[], retry: boolean) {
+  async function check(
+    questions: Question[],
+    retry: boolean,
+    outFailures: Repair[] = failures,
+  ) {
     if (!questions.length) return;
     const verdicts = await review(questions, retry);
     for (const question of questions) {
@@ -355,15 +445,22 @@ export async function qualityGate(options: {
       if (verdict && hardPass && (verdict.textAnswerable || retry))
         passed.push(question);
       else if (!retry)
-        failures.push({
+        outFailures.push({
           ...selected.get(questionKey)!,
           questionKey,
           reason: verdict
-            ? verdictFailureReason(verdict)
-            : 'Missing or duplicate QC verdict',
+            ? {
+                code: 'qc_verdict_failed',
+                detail: verdictFailureReason(verdict),
+              }
+            : {
+                code: 'qc_verdict_missing',
+                detail: 'Missing or duplicate QC verdict.',
+              },
         });
     }
   }
+  let repairFailed = false;
   await check(batch, false);
   if (failures.length) {
     try {
@@ -374,19 +471,102 @@ export async function qualityGate(options: {
             question.questionKey === target.questionKey &&
             matches(question, target),
         );
-        const verified = candidate && verifyQuestion(candidate, resolve);
-        return verified ? [verified] : [];
+        const verified =
+          candidate &&
+          verifyQuestionWithReason(
+            candidate,
+            resolve,
+            target.questionType === 'cluster_checkpoint'
+              ? target.objectIds.length
+              : undefined,
+          );
+        return verified?.ok ? [verified.question] : [];
       });
       await check(retryBatch, true);
-    } catch (error) {
-      if (!passed.length) throw error;
+    } catch {
+      repairFailed = true;
     }
   }
-  const accepted = clusters.filter(
-    (cluster) =>
-      structureOnly ||
-      options.reuseStructure ||
-      passed.some((question) => question.clusterKey === cluster.clusterKey),
+  const hasQualifiedClusterCheckpoint = [...existing, ...passed].some(
+    (question) => question.questionType === 'cluster_checkpoint',
+  );
+  const hasSingleCheckpoint = [...existing, ...passed].some(
+    (question) => question.questionType === 'single_checkpoint',
+  );
+  if (
+    !structureOnly &&
+    !repairFailed &&
+    clusters.length > 0 &&
+    !hasQualifiedClusterCheckpoint &&
+    !hasSingleCheckpoint &&
+    context.objects.length >= MIN_OBJECTS_FOR_SINGLE_CHECKPOINT
+  ) {
+    const fallbackAll = targets(context, []);
+    const fallbackTargets = [
+      ...fallbackAll.required,
+      ...fallbackAll.optional,
+    ].filter((target) => target.questionType === 'single_checkpoint');
+    const fallbackRequests: Repair[] = fallbackTargets.map((target, index) => {
+      let questionKey = `fallback-single-${index}`;
+      while (selected.has(questionKey)) questionKey += '-';
+      selected.set(questionKey, target);
+      return {
+        ...target,
+        questionKey,
+        reason: {
+          code: 'missing_question',
+          detail:
+            'All cluster checkpoints failed QC. Generate a fallback single_checkpoint question covering the highest-importance object.',
+        },
+      };
+    });
+    if (fallbackRequests.length) {
+      try {
+        const regenerated = await repair(fallbackRequests);
+        const fallbackBatch = fallbackRequests.flatMap((target) => {
+          const candidate = regenerated.questions.find(
+            (question) =>
+              question.questionKey === target.questionKey &&
+              matches(question, target),
+          );
+          const verified =
+            candidate && verifyQuestionWithReason(candidate, resolve);
+          return verified?.ok ? [verified.question] : [];
+        });
+        const fallbackQcFailures: Repair[] = [];
+        await check(fallbackBatch, false, fallbackQcFailures);
+        if (fallbackQcFailures.length) {
+          const repaired = await repair(fallbackQcFailures);
+          const fallbackRetry = fallbackQcFailures.flatMap((target) => {
+            const candidate = repaired.questions.find(
+              (question) =>
+                question.questionKey === target.questionKey &&
+                matches(question, target),
+            );
+            const verified =
+              candidate && verifyQuestionWithReason(candidate, resolve);
+            return verified?.ok ? [verified.question] : [];
+          });
+          await check(fallbackRetry, true, fallbackQcFailures);
+        }
+      } catch {
+        repairFailed = true;
+      }
+    }
+  }
+  const usableClusterKeys = new Set(
+    passed
+      .filter(
+        (question) =>
+          question.questionType === 'cluster_checkpoint' && question.clusterKey,
+      )
+      .map((question) => question.clusterKey!),
+  );
+  const usableClusters = clusters.filter((cluster) =>
+    usableClusterKeys.has(cluster.clusterKey),
+  );
+  const unusableClusters = clusters.filter(
+    (cluster) => !usableClusterKeys.has(cluster.clusterKey),
   );
   const ids = new Map(
     context.prior.clusters.map((cluster) => [
@@ -394,7 +574,7 @@ export async function qualityGate(options: {
       cluster.clusterId,
     ]),
   );
-  for (const cluster of accepted)
+  for (const cluster of clusters)
     ids.set(cluster.clusterKey, cluster.clusterId);
   const edges = input.edges.flatMap((edge) => {
     const source = ids.get(edge.source);
@@ -405,7 +585,7 @@ export async function qualityGate(options: {
       !target ||
       !anchor ||
       source === target ||
-      !accepted.some((cluster) => [source, target].includes(cluster.clusterId))
+      !clusters.some((cluster) => [source, target].includes(cluster.clusterId))
     )
       return [];
     return [{ source, target, anchor, edgeType: edge.edgeType }];
@@ -418,11 +598,14 @@ export async function qualityGate(options: {
     (target) => !questions.some((question) => matches(question, target)),
   );
   return {
-    clusters: accepted,
+    clusters,
+    usableClusters,
+    unusableClusters,
     totalClusters: clusters.length + (structureOnly ? rejectedAnchors : 0),
     edges,
     questions,
     incomplete,
+    repairFailed,
     invalidStructureAnchors: structureOnly && rejectedAnchors > 0,
   };
 }
