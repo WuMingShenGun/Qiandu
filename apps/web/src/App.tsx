@@ -213,7 +213,6 @@ export function App() {
     state.status === 'ready' &&
     state.auth.authMode === 'password' &&
     !state.auth.authenticated;
-
   // Variant C Zen Reading Workbench owns the full viewport with a single root scroll container.
   const reader = showBookRead ? (
     <Suspense
@@ -332,7 +331,6 @@ export function App() {
               </section>
             </main>
           )}
-
           {showReview && (
             <ReviewRoute onSummary={setReviewSummary} isOffline={isOffline} />
           )}
