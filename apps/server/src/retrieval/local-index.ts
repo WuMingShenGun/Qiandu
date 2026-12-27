@@ -8,6 +8,20 @@ export function digest(text: string) {
 }
 
 const indexedConnections = new WeakSet<DatabaseSync>();
+function noteIndexTriggerSql(): string {
+  const insert = `SELECT retrieval_changed(); INSERT INTO notes_fts(note_id,book_id,body_tokens,quote_tokens)
+    SELECT NEW.id, NEW.book_id, note_tokens(NEW.body), note_tokens(NEW.quote) WHERE NEW.deleted_at IS NULL`;
+  const remove = `SELECT retrieval_changed(); DELETE FROM notes_fts WHERE note_id=OLD.id;
+    DELETE FROM note_embeddings WHERE note_id=OLD.id`;
+  return `
+    CREATE TEMP TRIGGER IF NOT EXISTS index_new_note AFTER INSERT ON notes BEGIN ${insert}; END;
+    CREATE TEMP TRIGGER IF NOT EXISTS index_changed_note AFTER UPDATE OF body,quote,deleted_at ON notes
+      WHEN NEW.body IS NOT OLD.body OR NEW.quote IS NOT OLD.quote OR NEW.deleted_at IS NOT OLD.deleted_at
+      BEGIN ${remove}; ${insert}; END;
+    CREATE TEMP TRIGGER IF NOT EXISTS unindex_note AFTER DELETE ON notes BEGIN ${remove}; END;
+  `;
+}
+
 export function installNoteIndex(db: DatabaseSync) {
   if (indexedConnections.has(db)) return;
   db.function('note_tokens', { deterministic: true }, (value) =>
@@ -15,23 +29,33 @@ export function installNoteIndex(db: DatabaseSync) {
   );
   db.function('retrieval_changed', () => null);
   db.function('retrieval_pages_changed', () => null);
-  const insert = `SELECT retrieval_changed(); INSERT INTO notes_fts(note_id,book_id,body_tokens,quote_tokens)
-    SELECT NEW.id, NEW.book_id, note_tokens(NEW.body), note_tokens(NEW.quote) WHERE NEW.deleted_at IS NULL`;
-  const remove = `SELECT retrieval_changed(); DELETE FROM notes_fts WHERE note_id=OLD.id;
-    DELETE FROM note_embeddings WHERE note_id=OLD.id`;
   withImmediateTransaction(db, () =>
     db.exec(`
-    CREATE TEMP TRIGGER IF NOT EXISTS index_new_note AFTER INSERT ON notes BEGIN ${insert}; END;
-    CREATE TEMP TRIGGER IF NOT EXISTS index_changed_note AFTER UPDATE OF body,quote,deleted_at ON notes
-      WHEN NEW.body IS NOT OLD.body OR NEW.quote IS NOT OLD.quote OR NEW.deleted_at IS NOT OLD.deleted_at
-      BEGIN ${remove}; ${insert}; END;
-    CREATE TEMP TRIGGER IF NOT EXISTS unindex_note AFTER DELETE ON notes BEGIN ${remove}; END;
+    ${noteIndexTriggerSql()}
     INSERT INTO notes_fts(note_id,book_id,body_tokens,quote_tokens)
       SELECT id,book_id,note_tokens(body),note_tokens(quote) FROM notes
       WHERE deleted_at IS NULL AND id NOT IN (SELECT note_id FROM notes_fts);
   `),
   );
   indexedConnections.add(db);
+}
+
+/**
+ * Reinstall TEMP triggers on `notes` after a table rebuild (e.g. Schema v21).
+ * When the connection was already indexed, only the dropped TEMP triggers are
+ * recreated so caller-installed `retrieval_changed` listeners are preserved.
+ */
+export function reinstallNoteIndexTriggers(db: DatabaseSync): void {
+  if (!indexedConnections.has(db)) {
+    installNoteIndex(db);
+    return;
+  }
+  db.exec(`
+    DROP TRIGGER IF EXISTS temp.index_new_note;
+    DROP TRIGGER IF EXISTS temp.index_changed_note;
+    DROP TRIGGER IF EXISTS temp.unindex_note;
+    ${noteIndexTriggerSql()}
+  `);
 }
 
 function* splitPage(text: string, paragraphs: PdfParagraph[]) {

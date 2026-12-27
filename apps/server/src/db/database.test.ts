@@ -10,8 +10,11 @@ import {
   createInitialFsrsCardState,
   normalizeAnswerMode,
   scheduleFsrsReview,
+  SOFT_DELETE_RETENTION_MS,
 } from '@qiandu/shared';
 import { initializeDataDir } from '../storage/data-dir.ts';
+import { createBookService } from '../library/book-service.ts';
+import { installNoteIndex } from '../retrieval/local-index.ts';
 import { DEFAULT_MIGRATIONS, LATEST_SCHEMA_VERSION } from './migrations.ts';
 import {
   DatabaseDowngradeError,
@@ -1273,7 +1276,7 @@ describe('versioned sqlite database', () => {
 
     const handle = openDatabase({ dataDir, clock });
     try {
-      expect(handle.schemaVersion).toBe(20);
+      expect(handle.schemaVersion).toBe(21);
       expect(handle.dbRelativePath).toBe('db/qiandu.sqlite');
       expect(handle.snapshotPaths).toEqual([]);
 
@@ -1384,11 +1387,16 @@ describe('versioned sqlite database', () => {
           name: 'cognitive_archetype_review_freeze_and_graph_corrections',
           applied_at: '2026-12-14T08:00:00.000Z',
         },
+        {
+          version: 21,
+          name: 'region_notes_quiz_workshop_and_book_syntheses',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
       ]);
 
       const tables = handle.db
         .prepare(
-          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('owner_credential', 'auth_sessions', 'password_reset_tokens', 'runtime_settings', 'model_providers', 'model_catalog', 'model_usage_logs', 'gateway_idempotency', 'books', 'book_pages', 'book_chapters', 'async_jobs', 'parse_checkpoints', 'ocr_settings', 'book_page_word_boxes', 'ocr_job_targets', 'acp_provider_accounts', 'acp_provider_configs', 'tier_model_defaults', 'chapter_prep_states', 'reading_units', 'reading_progress', 'learning_sessions', 'learning_events', 'knowledge_objects', 'knowledge_edges', 'argument_clusters', 'questions', 'review_items', 'review_logs', 'note_ai_drafts', 'book_chunks', 'embedding_settings', 'embedding_index_state', 'chunk_embeddings', 'note_embeddings', 'web_search_providers', 'chat_threads', 'chat_messages', 'checkpoint_threads', 'checkpoint_messages', 'review_freeze_logs', 'graph_corrections') ORDER BY name ASC",
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('owner_credential', 'auth_sessions', 'password_reset_tokens', 'runtime_settings', 'model_providers', 'model_catalog', 'model_usage_logs', 'gateway_idempotency', 'books', 'book_pages', 'book_chapters', 'async_jobs', 'parse_checkpoints', 'ocr_settings', 'book_page_word_boxes', 'ocr_job_targets', 'acp_provider_accounts', 'acp_provider_configs', 'tier_model_defaults', 'chapter_prep_states', 'reading_units', 'reading_progress', 'learning_sessions', 'learning_events', 'knowledge_objects', 'knowledge_edges', 'argument_clusters', 'questions', 'review_items', 'review_logs', 'note_ai_drafts', 'book_chunks', 'embedding_settings', 'embedding_index_state', 'chunk_embeddings', 'note_embeddings', 'web_search_providers', 'chat_threads', 'chat_messages', 'checkpoint_threads', 'checkpoint_messages', 'review_freeze_logs', 'graph_corrections', 'book_syntheses', 'quiz_sessions', 'quiz_items') ORDER BY name ASC",
         )
         .all() as Array<{ name: string }>;
 
@@ -1402,6 +1410,7 @@ describe('versioned sqlite database', () => {
         'book_chunks',
         'book_page_word_boxes',
         'book_pages',
+        'book_syntheses',
         'books',
         'chapter_prep_states',
         'chat_messages',
@@ -1428,6 +1437,8 @@ describe('versioned sqlite database', () => {
         'parse_checkpoints',
         'password_reset_tokens',
         'questions',
+        'quiz_items',
+        'quiz_sessions',
         'reading_progress',
         'reading_units',
         'review_freeze_logs',
@@ -1879,9 +1890,13 @@ describe('versioned sqlite database', () => {
   it('opens an empty database at schema v20 with v20 columns, tables, and partial indexes', () => {
     const dataDir = initializeDataDir(makeTempDir());
     const clock = createManualClock('2026-12-27T02:00:00.000Z');
-    const handle = openDatabase({ dataDir, clock });
+    const v20Migrations = DEFAULT_MIGRATIONS.filter((m) => m.version <= 20);
+    const handle = openDatabase({
+      dataDir,
+      clock,
+      migrations: v20Migrations,
+    });
     try {
-      expect(LATEST_SCHEMA_VERSION).toBe(20);
       expect(handle.schemaVersion).toBe(20);
       expect(handle.db.prepare('PRAGMA user_version').get()).toEqual({
         user_version: 20,
@@ -1980,7 +1995,12 @@ describe('versioned sqlite database', () => {
       previous.close();
     }
 
-    const upgraded = openDatabase({ dataDir, clock });
+    const v20Migrations = DEFAULT_MIGRATIONS.filter((m) => m.version <= 20);
+    const upgraded = openDatabase({
+      dataDir,
+      clock,
+      migrations: v20Migrations,
+    });
     try {
       expect(upgraded.schemaVersion).toBe(20);
       expect(upgraded.snapshotPaths).toHaveLength(1);
@@ -2233,6 +2253,623 @@ describe('versioned sqlite database', () => {
         )
         .get() as { answer_mode: string };
       expect(normalizeAnswerMode(legacyRow.answer_mode)).toBe('free_text');
+    } finally {
+      handle.close();
+    }
+  });
+
+  it('migrates v20 to v21 preserving notes rowid gaps, child rows, FTS sync, and reinstalling TEMP triggers', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-27T06:00:00.000Z');
+    const v20Migrations = DEFAULT_MIGRATIONS.filter((m) => m.version <= 20);
+
+    const previous = openDatabase({
+      dataDir,
+      clock,
+      migrations: v20Migrations,
+    });
+    try {
+      expect(previous.schemaVersion).toBe(20);
+      previous.db
+        .prepare(
+          `INSERT INTO books (id, file_hash, title, original_filename, file_size_bytes, original_pdf_path, reading_mode, allow_outbound_content, page_count, import_status, created_at, updated_at)
+           VALUES ('b1', 'h1', 'Book 1', 'b1.pdf', 100, 'books/b1.pdf', 'cognitive', 1, 20, 'readable', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+      previous.db
+        .prepare(
+          `INSERT INTO book_chapters (id, book_id, chapter_index, title, level, start_physical_page, end_physical_page, start_printed_page, end_printed_page, source, confidence, section_kind, created_at)
+           VALUES ('ch1', 'b1', 0, '第一章', 1, 1, 10, '1', '10', 'outline', 1.0, 'content', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+
+      const insertNote = previous.db.prepare(
+        `INSERT INTO notes (
+           id, book_id, type, body, category, anchor_kind, physical_page, printed_page,
+           layer_type, start_offset, end_offset, quote, chapter_id, category_source,
+           last_ai_body_snapshot, last_ai_processed_at, created_at, updated_at
+         ) VALUES (?, 'b1', 'margin', ?, 'question', 'quote', 1, '1', 'native', 0, 5, 'hello', 'ch1', 'manual', 'snap', '2026-12-27T01:00:00Z', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z')`,
+      );
+      insertNote.run('n1', 'alpha note body');
+      insertNote.run('n2', 'beta deleted body');
+      insertNote.run('n3', 'gamma deleted body');
+      insertNote.run('n4', 'delta surviving body');
+      insertNote.run('n5', 'epsilon backfill body');
+
+      const insertDraft = previous.db.prepare(
+        `INSERT INTO note_ai_drafts (note_id, book_id, category, title, summary, created_at, updated_at)
+         VALUES (?, 'b1', 'question', ?, 'summary', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z')`,
+      );
+      const insertEmbedding = previous.db.prepare(
+        `INSERT INTO note_embeddings (note_id, book_id, config_fingerprint, dimensions, content_hash, includes_quote, vector, updated_at)
+         VALUES (?, 'b1', 'fp1', 4, ?, 1, ?, '2026-12-27T00:00:00Z')`,
+      );
+      for (const id of ['n1', 'n4', 'n5']) {
+        insertDraft.run(id, `title-${id}`);
+        insertEmbedding.run(id, `hash-${id}`, Buffer.from([1, 2, 3, 4]));
+      }
+
+      // Populate notes_fts with n1 and n4, deliberately omit n5 (missing row), and add an orphan row.
+      const insertFts = previous.db.prepare(
+        'INSERT INTO notes_fts (note_id, book_id, body_tokens, quote_tokens) VALUES (?, ?, ?, ?)',
+      );
+      insertFts.run('n1', 'b1', 'alpha note body', 'hello');
+      insertFts.run('n4', 'b1', 'delta surviving body', 'hello');
+      insertFts.run('n-orphan', 'b1', 'orphan ghost token', 'ghost');
+
+      // Physically delete n2 and n3 to create rowid gap [1, 4, 5].
+      previous.db.exec("DELETE FROM notes WHERE id IN ('n2', 'n3')");
+      const beforeRows = previous.db
+        .prepare('SELECT rowid, id FROM notes ORDER BY rowid ASC')
+        .all() as Array<{ rowid: number; id: string }>;
+      expect(beforeRows).toEqual([
+        { rowid: 1, id: 'n1' },
+        { rowid: 4, id: 'n4' },
+        { rowid: 5, id: 'n5' },
+      ]);
+    } finally {
+      previous.close();
+    }
+
+    const upgraded = openDatabase({ dataDir, clock });
+    try {
+      expect(LATEST_SCHEMA_VERSION).toBe(21);
+      expect(upgraded.schemaVersion).toBe(21);
+      expect(upgraded.snapshotPaths).toHaveLength(1);
+      expect(upgraded.db.prepare('PRAGMA user_version').get()).toEqual({
+        user_version: 21,
+      });
+      expect(upgraded.db.prepare('PRAGMA foreign_keys').get()).toEqual({
+        foreign_keys: 1,
+      });
+
+      // Rowids must be preserved strictly as [1, 4, 5], not compacted to [1, 2, 3].
+      const afterRows = upgraded.db
+        .prepare(
+          'SELECT rowid, id, category_source, last_ai_body_snapshot, region_box_json, crop_image_path, client_request_id FROM notes ORDER BY rowid ASC',
+        )
+        .all() as Array<{
+        rowid: number;
+        id: string;
+        category_source: string;
+        last_ai_body_snapshot: string;
+        region_box_json: string | null;
+        crop_image_path: string | null;
+        client_request_id: string | null;
+      }>;
+      expect(afterRows).toEqual([
+        {
+          rowid: 1,
+          id: 'n1',
+          category_source: 'manual',
+          last_ai_body_snapshot: 'snap',
+          region_box_json: null,
+          crop_image_path: null,
+          client_request_id: null,
+        },
+        {
+          rowid: 4,
+          id: 'n4',
+          category_source: 'manual',
+          last_ai_body_snapshot: 'snap',
+          region_box_json: null,
+          crop_image_path: null,
+          client_request_id: null,
+        },
+        {
+          rowid: 5,
+          id: 'n5',
+          category_source: 'manual',
+          last_ai_body_snapshot: 'snap',
+          region_box_json: null,
+          crop_image_path: null,
+          client_request_id: null,
+        },
+      ]);
+
+      // Child rows with ON DELETE CASCADE must survive intact.
+      expect(
+        upgraded.db
+          .prepare('SELECT note_id FROM note_ai_drafts ORDER BY note_id ASC')
+          .all(),
+      ).toEqual([{ note_id: 'n1' }, { note_id: 'n4' }, { note_id: 'n5' }]);
+      expect(
+        upgraded.db
+          .prepare('SELECT note_id FROM note_embeddings ORDER BY note_id ASC')
+          .all(),
+      ).toEqual([{ note_id: 'n1' }, { note_id: 'n4' }, { note_id: 'n5' }]);
+
+      // Persistent indexes on notes must be restored.
+      const noteIndexes = upgraded.db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'notes' AND name LIKE 'idx_notes_%' ORDER BY name ASC",
+        )
+        .all() as Array<{ name: string }>;
+      expect(noteIndexes.map((r) => r.name)).toEqual([
+        'idx_notes_book_chapter',
+        'idx_notes_book_page_offset',
+        'idx_notes_undo_expires_at',
+      ]);
+
+      // notes_fts reconciliation: orphan removed, missing n5 backfilled, existing rows intact.
+      expect(
+        upgraded.db
+          .prepare(
+            "SELECT note_id FROM notes_fts WHERE notes_fts MATCH 'orphan'",
+          )
+          .all(),
+      ).toEqual([]);
+      expect(
+        upgraded.db
+          .prepare(
+            "SELECT note_id FROM notes_fts WHERE notes_fts MATCH 'epsilon'",
+          )
+          .all(),
+      ).toEqual([{ note_id: 'n5' }]);
+      expect(
+        upgraded.db
+          .prepare(
+            "SELECT note_id FROM notes_fts WHERE notes_fts MATCH 'delta'",
+          )
+          .all(),
+      ).toEqual([{ note_id: 'n4' }]);
+      expect(() =>
+        upgraded.db.exec(
+          "INSERT INTO notes_fts(notes_fts) VALUES('integrity-check');",
+        ),
+      ).not.toThrow();
+
+      // TEMP triggers must be live on the same connection right after upgrade.
+      upgraded.db
+        .prepare(
+          `INSERT INTO notes (id, book_id, type, body, anchor_kind, created_at, updated_at)
+           VALUES ('n-live', 'b1', 'insight', 'zenith live insert', 'book', '2026-12-27T06:00:00Z', '2026-12-27T06:00:00Z')`,
+        )
+        .run();
+      expect(
+        upgraded.db
+          .prepare(
+            "SELECT note_id FROM notes_fts WHERE notes_fts MATCH 'zenith'",
+          )
+          .all(),
+      ).toEqual([{ note_id: 'n-live' }]);
+
+      upgraded.db
+        .prepare(
+          "UPDATE notes SET body = 'omega live update' WHERE id = 'n-live'",
+        )
+        .run();
+      expect(
+        upgraded.db
+          .prepare(
+            "SELECT note_id FROM notes_fts WHERE notes_fts MATCH 'zenith'",
+          )
+          .all(),
+      ).toEqual([]);
+      expect(
+        upgraded.db
+          .prepare(
+            "SELECT note_id FROM notes_fts WHERE notes_fts MATCH 'omega'",
+          )
+          .all(),
+      ).toEqual([{ note_id: 'n-live' }]);
+
+      upgraded.db.prepare("DELETE FROM notes WHERE id = 'n-live'").run();
+      expect(
+        upgraded.db
+          .prepare(
+            "SELECT note_id FROM notes_fts WHERE notes_fts MATCH 'omega'",
+          )
+          .all(),
+      ).toEqual([]);
+    } finally {
+      upgraded.close();
+    }
+  });
+
+  it('reinstalls TEMP triggers without clobbering existing retrieval_changed callback when v21 runs on an already-indexed connection', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-27T06:00:00.000Z');
+    const v20Migrations = DEFAULT_MIGRATIONS.filter((m) => m.version <= 20);
+    const v21Migration = DEFAULT_MIGRATIONS.find((m) => m.version === 21)!;
+
+    const handle = openDatabase({
+      dataDir,
+      clock,
+      migrations: v20Migrations,
+    });
+    try {
+      handle.db
+        .prepare(
+          `INSERT INTO books (id, file_hash, title, original_filename, file_size_bytes, original_pdf_path, reading_mode, allow_outbound_content, page_count, import_status, created_at, updated_at)
+           VALUES ('b1', 'h1', 'Book 1', 'b1.pdf', 100, 'books/b1.pdf', 'cognitive', 1, 20, 'readable', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+      installNoteIndex(handle.db);
+      let callbackHits = 0;
+      handle.db.function('retrieval_changed', () => {
+        callbackHits += 1;
+        return null;
+      });
+
+      // Entering v21 inside an active transaction must abort loudly.
+      handle.db.exec('BEGIN IMMEDIATE;');
+      expect(() => v21Migration.up(handle.db, clock.toIsoString())).toThrow(
+        /CRITICAL_MIGRATION_ABORT/,
+      );
+      handle.db.exec('ROLLBACK;');
+
+      v21Migration.up(handle.db, clock.toIsoString());
+      expect(handle.db.prepare('PRAGMA foreign_keys').get()).toEqual({
+        foreign_keys: 1,
+      });
+
+      handle.db
+        .prepare(
+          `INSERT INTO notes (id, book_id, type, body, anchor_kind, created_at, updated_at)
+           VALUES ('n-cb', 'b1', 'insight', 'prism trigger test', 'book', '2026-12-27T06:00:00Z', '2026-12-27T06:00:00Z')`,
+        )
+        .run();
+      expect(callbackHits).toBe(1);
+      expect(
+        handle.db
+          .prepare(
+            "SELECT note_id FROM notes_fts WHERE notes_fts MATCH 'prism'",
+          )
+          .all(),
+      ).toEqual([{ note_id: 'n-cb' }]);
+    } finally {
+      handle.close();
+    }
+  });
+
+  it('enforces v21 region note, settings timeout, synthesis, and quiz CHECK/UNIQUE/FK constraints', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-27T06:00:00.000Z');
+    const handle = openDatabase({ dataDir, clock });
+    try {
+      handle.db
+        .prepare(
+          `INSERT INTO books (id, file_hash, title, original_filename, file_size_bytes, original_pdf_path, reading_mode, allow_outbound_content, page_count, import_status, created_at, updated_at)
+           VALUES ('b1', 'h1', 'Book 1', 'b1.pdf', 100, 'books/b1.pdf', 'cognitive', 1, 20, 'readable', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+      handle.db
+        .prepare(
+          `INSERT INTO book_chapters (id, book_id, chapter_index, title, level, start_physical_page, end_physical_page, start_printed_page, end_printed_page, source, confidence, section_kind, created_at)
+           VALUES ('part1', 'b1', 0, '第一部', 1, 1, 20, '1', '20', 'outline', 1.0, 'content', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+
+      // books new nullable columns
+      expect(
+        handle.db
+          .prepare(
+            "SELECT page_offset, crop_margins_json FROM books WHERE id = 'b1'",
+          )
+          .get(),
+      ).toEqual({ page_offset: null, crop_margins_json: null });
+
+      // runtime_settings interactive_idle_timeout_seconds default 90 and CHECK 15..600
+      expect(
+        handle.db
+          .prepare(
+            'SELECT interactive_idle_timeout_seconds FROM runtime_settings WHERE id = 1',
+          )
+          .get(),
+      ).toEqual({ interactive_idle_timeout_seconds: 90 });
+      expect(() =>
+        handle.db.exec(
+          'UPDATE runtime_settings SET interactive_idle_timeout_seconds = 10 WHERE id = 1',
+        ),
+      ).toThrow(/CHECK/);
+      expect(() =>
+        handle.db.exec(
+          'UPDATE runtime_settings SET interactive_idle_timeout_seconds = 601 WHERE id = 1',
+        ),
+      ).toThrow(/CHECK/);
+      handle.db.exec(
+        'UPDATE runtime_settings SET interactive_idle_timeout_seconds = 15 WHERE id = 1',
+      );
+      handle.db.exec(
+        'UPDATE runtime_settings SET interactive_idle_timeout_seconds = 600 WHERE id = 1',
+      );
+
+      // notes region anchor & client_request_id UNIQUE
+      const insertRegionNote = handle.db.prepare(
+        `INSERT INTO notes (
+           id, book_id, type, body, anchor_kind, physical_page, region_box_json, crop_image_path, quote, client_request_id, created_at, updated_at
+         ) VALUES (?, 'b1', 'margin', 'chart note', ?, ?, ?, 'derived/b1/crop.png', NULL, ?, '2026-12-27T06:00:00Z', '2026-12-27T06:00:00Z')`,
+      );
+      insertRegionNote.run(
+        'nr1',
+        'region',
+        3,
+        '{"x":0.1,"y":0.2,"w":0.5,"h":0.3}',
+        'req_1',
+      );
+      expect(() =>
+        insertRegionNote.run(
+          'nr2',
+          'region',
+          3,
+          '{"x":0.1,"y":0.2,"w":0.5,"h":0.3}',
+          'req_1',
+        ),
+      ).toThrow(/UNIQUE/);
+      expect(() =>
+        insertRegionNote.run(
+          'nr-bad-kind',
+          'audio',
+          3,
+          '{"x":0.1,"y":0.2,"w":0.5,"h":0.3}',
+          'req_2',
+        ),
+      ).toThrow(/CHECK/);
+      expect(() =>
+        insertRegionNote.run(
+          'nr-no-page',
+          'region',
+          null,
+          '{"x":0.1,"y":0.2,"w":0.5,"h":0.3}',
+          'req_3',
+        ),
+      ).toThrow(/CHECK/);
+      expect(() =>
+        insertRegionNote.run('nr-no-box', 'region', 3, null, 'req_4'),
+      ).toThrow(/CHECK/);
+
+      // book_syntheses CHECK constraints
+      expect(() =>
+        handle.db.exec(
+          `INSERT INTO book_syntheses (id, book_id, scope_kind, skeleton_json, status, created_at, updated_at)
+           VALUES ('s-bad-scope', 'b1', 'chapter', '{}', 'active', '2026-12-27T06:00:00Z', '2026-12-27T06:00:00Z')`,
+        ),
+      ).toThrow(/CHECK/);
+      expect(() =>
+        handle.db.exec(
+          `INSERT INTO book_syntheses (id, book_id, scope_kind, skeleton_json, status, created_at, updated_at)
+           VALUES ('s-bad-status', 'b1', 'part', '{}', 'draft', '2026-12-27T06:00:00Z', '2026-12-27T06:00:00Z')`,
+        ),
+      ).toThrow(/CHECK/);
+      handle.db.exec(
+        `INSERT INTO book_syntheses (id, book_id, scope_kind, part_chapter_id, skeleton_json, saved_note_id, status, created_at, updated_at)
+         VALUES ('s1', 'b1', 'part', 'part1', '{}', 'nr1', 'active', '2026-12-27T06:00:00Z', '2026-12-27T06:00:00Z')`,
+      );
+
+      // quiz_sessions CHECK constraints
+      expect(() =>
+        handle.db.exec(
+          `INSERT INTO quiz_sessions (id, book_id, scope_kind, allowed_chapter_ids_json, lenses_json, item_count, status, created_at, updated_at)
+           VALUES ('qs-bad-scope', 'b1', 'random', '[]', '[]', 5, 'active', '2026-12-27T06:00:00Z', '2026-12-27T06:00:00Z')`,
+        ),
+      ).toThrow(/CHECK/);
+      expect(() =>
+        handle.db.exec(
+          `INSERT INTO quiz_sessions (id, book_id, scope_kind, allowed_chapter_ids_json, lenses_json, item_count, status, created_at, updated_at)
+           VALUES ('qs-bad-count', 'b1', 'read_chapters', '[]', '[]', 16, 'active', '2026-12-27T06:00:00Z', '2026-12-27T06:00:00Z')`,
+        ),
+      ).toThrow(/CHECK/);
+      handle.db.exec(
+        `INSERT INTO quiz_sessions (id, book_id, scope_kind, allowed_chapter_ids_json, lenses_json, item_count, status, created_at, updated_at)
+         VALUES ('qs1', 'b1', 'read_chapters', '["part1"]', '["fallacy_trap"]', 5, 'active', '2026-12-27T06:00:00Z', '2026-12-27T06:00:00Z')`,
+      );
+
+      // quiz_items CHECK constraints
+      const insertQuizItem = handle.db.prepare(
+        `INSERT INTO quiz_items (
+           id, quiz_session_id, book_id, item_index, lens, target_object_ids_json,
+           target_cluster_ids_json, source_note_id, stem_json, evidence_anchors_json,
+           grounded_verdict, reasoning_verdict, saved_note_id, request_id, created_at
+         ) VALUES (?, 'qs1', 'b1', 0, ?, '[]', '[]', 'nr1', '{}', '[]', ?, ?, 'nr1', ?, '2026-12-27T06:00:00Z')`,
+      );
+      expect(() =>
+        insertQuizItem.run('qi-bad-lens', 'trick', null, null, 'qreq_1'),
+      ).toThrow(/CHECK/);
+      expect(() =>
+        insertQuizItem.run(
+          'qi-bad-grounded',
+          'fallacy_trap',
+          'perfect',
+          null,
+          'qreq_2',
+        ),
+      ).toThrow(/CHECK/);
+      expect(() =>
+        insertQuizItem.run(
+          'qi-bad-reasoning',
+          'fallacy_trap',
+          'strong',
+          'genius',
+          'qreq_3',
+        ),
+      ).toThrow(/CHECK/);
+      insertQuizItem.run(
+        'qi1',
+        'fallacy_trap',
+        'strong',
+        'coherent',
+        'qreq_ok',
+      );
+      expect(() =>
+        insertQuizItem.run(
+          'qi-dup-req',
+          'fallacy_trap',
+          'strong',
+          'coherent',
+          'qreq_ok',
+        ),
+      ).toThrow(/UNIQUE/);
+
+      // ON DELETE SET NULL for note references and part_chapter_id
+      handle.db.exec("DELETE FROM notes WHERE id = 'nr1'");
+      handle.db.exec("DELETE FROM book_chapters WHERE id = 'part1'");
+      expect(
+        handle.db
+          .prepare(
+            "SELECT part_chapter_id, saved_note_id FROM book_syntheses WHERE id = 's1'",
+          )
+          .get(),
+      ).toEqual({ part_chapter_id: null, saved_note_id: null });
+      expect(
+        handle.db
+          .prepare(
+            "SELECT source_note_id, saved_note_id FROM quiz_items WHERE id = 'qi1'",
+          )
+          .get(),
+      ).toEqual({ source_note_id: null, saved_note_id: null });
+
+      // ON DELETE CASCADE from book
+      handle.db.exec("DELETE FROM books WHERE id = 'b1'");
+      expect(
+        handle.db.prepare('SELECT COUNT(*) AS n FROM book_syntheses').get(),
+      ).toEqual({ n: 0 });
+      expect(
+        handle.db.prepare('SELECT COUNT(*) AS n FROM quiz_sessions').get(),
+      ).toEqual({ n: 0 });
+      expect(
+        handle.db.prepare('SELECT COUNT(*) AS n FROM quiz_items').get(),
+      ).toEqual({ n: 0 });
+    } finally {
+      handle.close();
+    }
+  });
+
+  it('rolls back v21 and restores PRAGMA foreign_keys = 1 when migration fails mid-transaction', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-27T06:00:00.000Z');
+    const v20Migrations = DEFAULT_MIGRATIONS.filter((m) => m.version <= 20);
+    const v21Migration = DEFAULT_MIGRATIONS.find((m) => m.version === 21)!;
+
+    const handle = openDatabase({
+      dataDir,
+      clock,
+      migrations: v20Migrations,
+    });
+    try {
+      handle.db
+        .prepare(
+          `INSERT INTO books (id, file_hash, title, original_filename, file_size_bytes, original_pdf_path, reading_mode, allow_outbound_content, page_count, import_status, created_at, updated_at)
+           VALUES ('b1', 'h1', 'Book 1', 'b1.pdf', 100, 'books/b1.pdf', 'cognitive', 1, 20, 'readable', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+      handle.db
+        .prepare(
+          `INSERT INTO notes (id, book_id, type, body, anchor_kind, created_at, updated_at)
+           VALUES ('n-keep', 'b1', 'insight', 'must survive rollback', 'book', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+      // Inject an orphaned FK violation inside notes so PRAGMA foreign_key_check aborts v21 before COMMIT.
+      handle.db.exec('PRAGMA foreign_keys = OFF;');
+      handle.db
+        .prepare(
+          `INSERT INTO notes (id, book_id, type, body, anchor_kind, created_at, updated_at)
+           VALUES ('n-bad-fk', 'missing-book', 'insight', 'corrupt fk', 'book', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z')`,
+        )
+        .run();
+      handle.db.exec('PRAGMA foreign_keys = ON;');
+
+      expect(() => v21Migration.up(handle.db, clock.toIsoString())).toThrow(
+        /Foreign key check failed/,
+      );
+      expect(handle.db.isTransaction).toBe(false);
+      expect(handle.db.prepare('PRAGMA foreign_keys').get()).toEqual({
+        foreign_keys: 1,
+      });
+      expect(handle.db.prepare('PRAGMA user_version').get()).toEqual({
+        user_version: 20,
+      });
+      expect(
+        handle.db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'quiz_sessions'",
+          )
+          .get(),
+      ).toBeUndefined();
+      expect(
+        handle.db.prepare("SELECT id FROM notes WHERE id = 'n-keep'").get(),
+      ).toEqual({ id: 'n-keep' });
+    } finally {
+      handle.close();
+    }
+  });
+
+  it('purges book_syntheses, quiz_sessions, and quiz_items with verified zero residue on hard purge', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-27T06:00:00.000Z');
+    const handle = openDatabase({ dataDir, clock });
+    try {
+      const bookService = createBookService({
+        db: handle.db,
+        dataDir,
+        clock,
+      });
+      const { result: created } = bookService.uploadBook({
+        bytes: Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n'),
+        filename: 'v21-purge.pdf',
+      });
+      const bookId = created.book.id;
+
+      handle.db
+        .prepare(
+          `INSERT INTO book_syntheses (id, book_id, scope_kind, skeleton_json, status, created_at, updated_at)
+           VALUES ('syn-1', ?, 'book', '{}', 'active', '2026-12-27T06:00:00Z', '2026-12-27T06:00:00Z')`,
+        )
+        .run(bookId);
+      handle.db
+        .prepare(
+          `INSERT INTO quiz_sessions (id, book_id, scope_kind, allowed_chapter_ids_json, lenses_json, item_count, status, created_at, updated_at)
+           VALUES ('qs-1', ?, 'full_book', '[]', '["core_skeleton"]', 3, 'active', '2026-12-27T06:00:00Z', '2026-12-27T06:00:00Z')`,
+        )
+        .run(bookId);
+      handle.db
+        .prepare(
+          `INSERT INTO quiz_items (id, quiz_session_id, book_id, item_index, lens, target_object_ids_json, target_cluster_ids_json, stem_json, evidence_anchors_json, created_at)
+           VALUES ('qi-1', 'qs-1', ?, 0, 'core_skeleton', '[]', '[]', '{}', '[]', '2026-12-27T06:00:00Z')`,
+        )
+        .run(bookId);
+
+      bookService.softDeleteBook(bookId);
+      clock.advanceBy(SOFT_DELETE_RETENTION_MS);
+
+      const purgeResult = bookService.purgeExpiredBooks();
+      expect(purgeResult.purgedBookIds).toEqual([bookId]);
+      expect(purgeResult.verifiedZeroResidue).toBe(true);
+      expect(
+        handle.db
+          .prepare('SELECT COUNT(*) AS n FROM book_syntheses WHERE book_id = ?')
+          .get(bookId),
+      ).toEqual({ n: 0 });
+      expect(
+        handle.db
+          .prepare('SELECT COUNT(*) AS n FROM quiz_sessions WHERE book_id = ?')
+          .get(bookId),
+      ).toEqual({ n: 0 });
+      expect(
+        handle.db
+          .prepare('SELECT COUNT(*) AS n FROM quiz_items WHERE book_id = ?')
+          .get(bookId),
+      ).toEqual({ n: 0 });
     } finally {
       handle.close();
     }
