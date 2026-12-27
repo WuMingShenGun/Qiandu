@@ -17,6 +17,7 @@ import {
   API_ROUTES,
   LIBRARY_API_ROUTES,
   SOFT_DELETE_RETENTION_MS,
+  buildBookPageBlocksRoute,
   buildBookPagesRoute,
   buildBookRestoreRoute,
   buildBookRoute,
@@ -26,6 +27,7 @@ import {
   type BookSummary,
   type BooksListResponse,
   type CapabilitiesResponse,
+  type GetBookPageBlocksResponse,
   type PurgeExpiredBooksResponse,
   type RestoreBookResponse,
   type SoftDeleteBookResponse,
@@ -1195,5 +1197,147 @@ describe('PDF library upload, SHA-256 dedup, read-only storage, per-book capabil
       await fetch(`${url}${buildBookRoute(upload.book.id)}`)
     ).json()) as BookDetailResponse;
     expect(afterRecompute.book.cropMargins).toEqual(recomputed.cropMargins);
+  });
+
+  it('lazily backfills legacy PDF page-blocks, enforces window limits, and persists preferredRenderMode', async () => {
+    const dataDir = makeTempDir('qiandu-library-reflow-');
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir,
+      webDistDir: makeTempDir('qiandu-library-reflow-web-'),
+      authMode: 'none',
+      clock: createManualClock('2026-12-27T10:00:00.000Z'),
+    });
+    runningServers.push(server);
+    const { url } = await server.start();
+
+    const pdfBytes = buildValidPdfFixture({
+      title: 'Reflow Legacy Book',
+      pages: [
+        { lines: [{ text: 'First page intro sentence ends here.', y: 720 }] },
+        { lines: [{ text: 'Second page continues thought', y: 720 }] },
+        { lines: [{ text: 'without break until third page.', y: 720 }] },
+      ],
+    });
+    const uploadRes = await fetch(url + LIBRARY_API_ROUTES.booksUpload, {
+      method: 'POST',
+      body: makePdfFormData({ bytes: pdfBytes, filename: 'reflow.pdf' }),
+    });
+    expect(uploadRes.status).toBe(201);
+    const upload = (await uploadRes.json()) as UploadBookResponse;
+
+    // Wait for parse completion
+    let status = upload.job?.status ?? 'queued';
+    for (
+      let i = 0;
+      i < 60 && status !== 'succeeded' && status !== 'failed';
+      i += 1
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const detail = (await (
+        await fetch(`${url}${buildBookRoute(upload.book.id)}`)
+      ).json()) as BookDetailResponse;
+      status = detail.latestJob?.status ?? status;
+    }
+    expect(status).toBe('succeeded');
+
+    // Simulate legacy already-imported PDF by wiping cached book_page_blocks
+    const dbHandle = openDatabase({
+      dataDir: initializeDataDir(dataDir),
+      clock: createManualClock('2026-12-27T10:00:00.000Z'),
+    });
+    const beforeTexts = (
+      dbHandle.db
+        .prepare(
+          'SELECT physical_page, canonical_text FROM book_pages WHERE book_id = ? ORDER BY physical_page ASC',
+        )
+        .all(upload.book.id) as Array<{
+        physical_page: number;
+        canonical_text: string;
+      }>
+    ).map((r) => r.canonical_text);
+    dbHandle.db
+      .prepare('DELETE FROM book_page_blocks WHERE book_id = ?')
+      .run(upload.book.id);
+    dbHandle.close();
+
+    // Window validation: from > to and span > 20 must return 400
+    for (const badQuery of [
+      '?from=5&to=3',
+      '?from=1&to=21',
+      '?from=0&to=2',
+      '?from=abc&to=2',
+      '?from=1&to=2&layer=bogus',
+      '',
+    ]) {
+      const badRes = await fetch(
+        `${url}${buildBookRoute(upload.book.id)}/page-blocks${badQuery}`,
+      );
+      expect(badRes.status, `expected 400 for query "${badQuery}"`).toBe(400);
+    }
+
+    // Valid lazy backfill window request
+    const blocksRes = await fetch(
+      `${url}${buildBookPageBlocksRoute(upload.book.id, { from: 1, to: 3, layer: 'auto' })}`,
+    );
+    expect(blocksRes.status).toBe(200);
+    const payload = (await blocksRes.json()) as GetBookPageBlocksResponse;
+    expect(payload.bookId).toBe(upload.book.id);
+    expect(payload.totalPages).toBe(3);
+    expect(payload.fromPage).toBe(1);
+    expect(payload.toPage).toBe(3);
+    expect(payload.pages).toHaveLength(3);
+    expect(payload.pages[1]!.hasStitchedNextPrefix).toBe(true);
+    expect(payload.pages[2]!.skippedHeadEndOffset).toBeGreaterThan(0);
+    expect(payload.pages[2]!.blocks).toEqual([]);
+
+    // Confirm canonical_text remained 100% untouched byte-for-byte
+    const afterDb = openDatabase({
+      dataDir: initializeDataDir(dataDir),
+      clock: createManualClock('2026-12-27T10:00:00.000Z'),
+    });
+    const afterTexts = (
+      afterDb.db
+        .prepare(
+          'SELECT physical_page, canonical_text FROM book_pages WHERE book_id = ? ORDER BY physical_page ASC',
+        )
+        .all(upload.book.id) as Array<{
+        physical_page: number;
+        canonical_text: string;
+      }>
+    ).map((r) => r.canonical_text);
+    const persistedBlockCount = (
+      afterDb.db
+        .prepare(
+          'SELECT COUNT(*) AS count FROM book_page_blocks WHERE book_id = ?',
+        )
+        .get(upload.book.id) as { count: number }
+    ).count;
+    afterDb.close();
+    expect(afterTexts).toEqual(beforeTexts);
+    expect(persistedBlockCount).toBe(3);
+
+    // PATCH preferredRenderMode validation & persistence
+    const badModeRes = await fetch(`${url}${buildBookRoute(upload.book.id)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ preferredRenderMode: 'invalid' }),
+    });
+    expect(badModeRes.status).toBe(400);
+
+    const patchRes = await fetch(`${url}${buildBookRoute(upload.book.id)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ preferredRenderMode: 'reflow' }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patched = (await patchRes.json()) as { readonly book: BookSummary };
+    expect(patched.book.preferredRenderMode).toBe('reflow');
+
+    const detailAfter = (await (
+      await fetch(`${url}${buildBookRoute(upload.book.id)}`)
+    ).json()) as BookDetailResponse;
+    expect(detailAfter.book.preferredRenderMode).toBe('reflow');
   });
 });
