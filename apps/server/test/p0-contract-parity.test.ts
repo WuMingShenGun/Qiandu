@@ -33,6 +33,7 @@ import {
   MAX_VISIBLE_PAGE_RANGES,
   type VisiblePageRange,
   NOTE_API_ROUTES,
+  OFFLINE_API_ROUTES,
   PRIVACY_SETTINGS_API_ROUTES,
   RETRIEVAL_API_ROUTES,
   buildWebSearchProviderRoute,
@@ -168,6 +169,7 @@ const SHARED_ROUTE_OBJECTS: Readonly<
   LIBRARY_API_ROUTES,
   OCR_API_ROUTES,
   NOTE_API_ROUTES,
+  OFFLINE_API_ROUTES,
   PRIVACY_SETTINGS_API_ROUTES,
   RETRIEVAL_API_ROUTES,
   REFLECTIVE_PREP_API_ROUTES,
@@ -1839,6 +1841,7 @@ describe('P0 + P1 + P2 + P3 API & Error Contract 1-to-1 parity', () => {
       buildNoteRoute(':noteId'),
       buildNoteReanchorRoute(':noteId'),
       buildNoteUndoDeleteRoute(':noteId'),
+      ...Object.values(OFFLINE_API_ROUTES),
     ];
 
     expect(new Set(expectedSharedRoutes.map(normalizeRouteShape))).toEqual(

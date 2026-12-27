@@ -884,3 +884,20 @@ POST /v1/books/:bookId/quizzes/:sessionId/items/:itemId/save-note
   Success  200 SaveQuizItemNoteResponse
   Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT
 ~~~
+
+## [offline-router.ts](../apps/server/src/http/offline-router.ts)
+
+~~~text
+GET /v1/books/:bookId/offline-pack
+  Request  none
+  Success  200 BookOfflinePackResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 503 MODEL_UNAVAILABLE
+GET /v1/review/offline-snapshot
+  Request  none; query:limit
+  Success  200 ReviewOfflineSnapshotResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 503 MODEL_UNAVAILABLE
+POST /v1/offline/replay
+  Request  OfflineReplayRequest
+  Success  200 OfflineReplayResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 503 MODEL_UNAVAILABLE
+~~~

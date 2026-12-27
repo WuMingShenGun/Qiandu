@@ -547,6 +547,16 @@ Cognitive-mode exclusive (`reading_mode === 'cognitive'`); reflective books rece
 | `POST /v1/books/:bookId/quizzes/:sessionId/items/:itemId/sync-fsrs` | Owner | Optional JSON `SyncQuizItemFsrsRequest` (`objectIds?`, `rating?`, `ratingsByObjectId?`, `localDay?`, `tzOffset?`)     | `200` `SyncQuizItemFsrsResponse` (`itemId`, `alreadySynced`, `fsrsSyncedAt`, `syncedObjectIds[]`, `results[]`)    | `400`, `401`, `404`, `409`, `422`                                   |
 | `POST /v1/books/:bookId/quizzes/:sessionId/items/:itemId/save-note` | Owner | Optional JSON `{}`                                                                                                    | `200` `SaveQuizItemNoteResponse` (`itemId`, `alreadySaved`, `note: NoteRecord`)                                   | `400`, `401`, `404`, `409`                                          |
 
+### 3.9 Offline Pack & Dual-Action Idempotent Replay (`offline-router.ts`)
+
+Read-only offline snapshot endpoints (`GET /v1/books/:bookId/offline-pack` and `GET /v1/review/offline-snapshot`) never write to `review_leases` or `review_reservations`. `POST /v1/offline/replay` wraps each action (up to 100 items) in its own SQLite `SAVEPOINT` and always returns `200` with per-item outcomes (`applied`, `applied_reanchor`, `duplicate_ack`, `superseded_ack`, `missing_skipped`) to prevent queue deadlocks.
+
+| Method & Route                       | Auth  | Request                                                                 | Success Response                                                                                                   | Domain Errors                     |
+| ------------------------------------ | ----- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | --------------------------------- |
+| `GET /v1/books/:bookId/offline-pack` | Owner | —                                                                       | `200` `BookOfflinePackResponse` (`book`, `chapters[]`, `pageBlocks[]`, `footnotes`, `notes[]`, `packedAt`)         | `400`, `401`, `404`, `409`, `503` |
+| `GET /v1/review/offline-snapshot`    | Owner | Query: `limit?` (`1..100`, default `50`)                                | `200` `ReviewOfflineSnapshotResponse` (`items[]`, `snapshotAt`; lease-free, empty while vacation paused)           | `400`, `401`, `503`               |
+| `POST /v1/offline/replay`            | Owner | JSON `OfflineReplayRequest` (`items: OfflineReplayAction[]`, max `100`) | `200` `OfflineReplayResponse` (`results: OfflineReplayItemResult[]`, zero 4xx queue deadlocks on item-level drift) | `400`, `401`, `503`               |
+
 ## 4. Planned P3 endpoints
 
 The review and graph endpoints are live. No planned P3 endpoint remains.
