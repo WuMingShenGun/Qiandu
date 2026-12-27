@@ -77,6 +77,7 @@ const sampleGraph: BookGraphResponse = {
   bookId: 'book-t',
   mode: 'cognitive',
   redThreshold: 0.6,
+  vacationPausedAt: null,
   targetRetention: 0.8,
   chapters: [
     {
@@ -130,6 +131,9 @@ const sampleGraph: BookGraphResponse = {
       dueAt: null,
       waitingForAdmission: false,
       needsRelearn: false,
+      postponedUntilAt: null,
+      inFreezeWindow: false,
+      exempt: false,
       retrievability: null,
       lastVerdict: null,
       reviewHistory: [],

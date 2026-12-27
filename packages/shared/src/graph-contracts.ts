@@ -150,6 +150,9 @@ export interface GraphObject extends KnowledgeObjectRecord {
   retrievability: number | null;
   lastVerdict: PointVerdict | null;
   dueAt: string | null;
+  postponedUntilAt: string | null;
+  inFreezeWindow: boolean;
+  exempt: boolean;
   waitingForAdmission: boolean;
   reviewHistory: readonly ReviewLogRecord[];
 }
@@ -158,6 +161,7 @@ export interface BookGraphResponse {
   mode: ReadingMode;
   targetRetention: number;
   redThreshold: number;
+  vacationPausedAt: string | null;
   chapters: readonly {
     chapterId: string;
     chapterIndex: number;

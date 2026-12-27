@@ -1,9 +1,21 @@
 .graph-page {
+  --qiandu-graph-exempt: color-mix(
+    in srgb,
+    var(--qiandu-warn-text) 60%,
+    var(--qiandu-muted)
+  );
   max-width: 1500px;
   margin: auto;
   padding: 2rem clamp(1rem, 3vw, 3rem);
   font-family: var(--qiandu-sans);
   color: var(--qiandu-ink);
+}
+[data-theme='dark'] .graph-page {
+  --qiandu-graph-exempt: color-mix(
+    in srgb,
+    var(--qiandu-highlight-solid) 45%,
+    var(--qiandu-muted)
+  );
 }
 .graph-header h1 {
   font-family: var(--qiandu-serif);
@@ -56,6 +68,10 @@
 }
 .graph-legend span:nth-child(4)::before {
   background: var(--qiandu-sage);
+}
+.graph-legend .graph-legend-exempt::before {
+  border: 2px dashed var(--qiandu-graph-exempt);
+  background: var(--qiandu-warn-bg);
 }
 .graph-missing {
   border: 1px dashed var(--qiandu-muted);
@@ -260,6 +276,14 @@ div.graph-node {
     var(--qiandu-border)
   );
 }
+.graph-node--exempt {
+  border: 2px dashed var(--qiandu-graph-exempt);
+  background: color-mix(
+    in srgb,
+    var(--qiandu-warn-bg) 55%,
+    var(--qiandu-surface)
+  );
+}
 .graph-node-content {
   display: flex;
   flex-direction: column;
@@ -394,6 +418,16 @@ div.graph-node {
 .graph-details {
   max-height: 75vh;
   overflow: auto;
+}
+.graph-freeze {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  border-left: 2px dashed var(--qiandu-graph-exempt);
+  padding-left: 0.75rem;
+}
+.graph-freeze strong {
+  color: var(--qiandu-warn-text);
 }
 .graph-details-header {
   display: flex;

@@ -63,6 +63,15 @@ export function GraphDetails({
     );
   const cluster = 'claim' in displayNode ? displayNode : null;
   const object = 'statement' in displayNode ? displayNode : null;
+  const postponedUntil =
+    object?.inFreezeWindow || object?.exempt ? object.postponedUntilAt : null;
+  const vacation = !!graph.vacationPausedAt;
+  const freezeLabel = vacation
+    ? '⏳ 休假免扰中'
+    : postponedUntil
+      ? (object?.exempt ? '⏳ 已顺延豁免至 ' : '⏳ 已顺延至 ') +
+        postponedUntil.slice(0, 10)
+      : null;
   const objectIds = new Set(graph.objects.map((item) => item.id));
   const clusterHasVisibleChildren =
     cluster !== null && cluster.childObjectIds.some((id) => objectIds.has(id));
@@ -204,7 +213,24 @@ export function GraphDetails({
           {object.status === 'paused_quota'
             ? ' · 超出本书复习上限，暂缓排入'
             : ''}
-          {object.dueAt ? ` · 到期 ${object.dueAt.slice(0, 10)}` : ''}
+          {object.dueAt && object.dueAt !== postponedUntil
+            ? ` · 到期 ${object.dueAt.slice(0, 10)}`
+            : ''}
+        </p>
+      )}
+      {object && graph.mode === 'cognitive' && freezeLabel && (
+        <p className="graph-freeze">
+          {object.retrievability !== null && (
+            <span>
+              当前回忆概率：{Math.round(object.retrievability * 100)}%
+            </span>
+          )}
+          <strong>{freezeLabel}</strong>
+          <small>
+            {vacation
+              ? '休假期间暂停提醒，结束休假后恢复复习。'
+              : '顺延期间暂停提醒，到期后自动恢复复习。'}
+          </small>
         </p>
       )}
       {cluster?.stale && <p>结构待更新，部分成员来自历史快照。</p>}
