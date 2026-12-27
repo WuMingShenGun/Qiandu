@@ -868,6 +868,30 @@ group('review-router.ts', [
     '400 401',
   ],
   [
+    'POST /v1/review/vacation/pause',
+    'PauseVacationRequest',
+    '200 PauseVacationResponse',
+    '400 401 409',
+  ],
+  [
+    'POST /v1/review/vacation/resume',
+    'ResumeVacationRequest',
+    '200 ResumeVacationResponse',
+    '400 401 409',
+  ],
+  [
+    'POST /v1/review/vacation/clear-soft-landing',
+    'none',
+    '200 ClearSoftLandingResponse',
+    '400 401',
+  ],
+  [
+    'POST /v1/review/postpone',
+    'PostponeReviewDueRequest',
+    '200 PostponeReviewDueResponse',
+    '400 401 404',
+  ],
+  [
     'GET /v1/review/sessions/active',
     'none',
     '200 ActiveReviewSessionResponse',

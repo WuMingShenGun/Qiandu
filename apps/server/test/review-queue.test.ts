@@ -698,6 +698,13 @@ it('admits a whole mixed cluster once, counts only due low-R points and stops be
     unauthorizedCount: 1,
     remainingNew: 6,
     remainingTotal: 6,
+    freezeState: {
+      vacationPausedAt: null,
+      backlogSoftLandingUntilDay: null,
+      isSoftLandingActive: false,
+      effectiveDailyNew: 6,
+      configuredDailyNew: 6,
+    },
   });
   expect(await summary()).toEqual(today);
   expect(

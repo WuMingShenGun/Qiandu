@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  getReviewRatingSource,
   type ReviewQueueSummaryResponse,
   type ReviewUpcomingResponse,
   type ReviewSession,
@@ -13,7 +12,10 @@ import { buildBookReadHashUrl } from '../lib/hash-route.ts';
 import { authClient } from '../lib/auth-client.ts';
 import { ReviewSessionFlow } from './ReviewSessionFlow.tsx';
 import { ReviewUpcomingSection } from './ReviewUpcomingSection.tsx';
+import { VacationBufferBar } from './VacationBufferBar.tsx';
 import {
+  applyReviewRatingChoice,
+  resolveReviewRatings,
   reviewRatingLabels,
   reviewResultStatement,
 } from './review-ui-state.ts';
@@ -194,35 +196,17 @@ export function ReviewPage({
     finalRating: ReviewRating['finalRating'],
   ) {
     if (!draft) return;
-    setRatings((old) => [
-      ...(old.length ? old : draft.ratings).filter(
-        (item) => item.objectId !== rating.objectId,
-      ),
-      {
-        ...rating,
-        finalRating,
-        ratingSource: getReviewRatingSource(
-          finalRating,
-          rating.suggestedRating,
-        ),
-      },
-    ]);
+    setRatings((old) =>
+      applyReviewRatingChoice(old, draft.ratings, rating, finalRating),
+    );
   }
   function ratingsForCurrentQuestion() {
-    const current = session?.current;
-    const currentDraft = session?.draft;
-    if (!current || !currentDraft) return [];
-    const chosen: ReviewRating[] = [];
-    for (const point of current.coverage) {
-      const selected = ratings.find((item) => item.objectId === point.objectId);
-      const saved = currentDraft.ratings.find(
-        (item) => item.objectId === point.objectId,
-      );
-      if (!selected && !saved)
-        throw new Error('Review ratings are incomplete.');
-      chosen.push(selected ?? saved!);
-    }
-    return chosen;
+    if (!session?.current || !session.draft) return [];
+    return resolveReviewRatings(
+      session.current.coverage,
+      ratings,
+      session.draft.ratings,
+    );
   }
   async function showReviewResults() {
     const current = session?.current;
@@ -330,6 +314,14 @@ export function ReviewPage({
           </p>
         )}
       </header>
+      {!current && summary && !isOffline && (
+        <VacationBufferBar
+          freezeState={summary.freezeState}
+          busy={busy}
+          onRefresh={() => run(async () => undefined)}
+          onError={setError}
+        />
+      )}
       {!current && (
         <ReviewUpcomingSection
           upcoming={upcoming}
@@ -339,9 +331,12 @@ export function ReviewPage({
       {isOffline ? <p role="status">复习需要连接个人服务端。</p> : null}
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert">{error}</p>}
-      {summary && summary.groupCount === 0 && !session && (
-        <p role="status">今天没有到期的复习</p>
-      )}
+      {summary &&
+        summary.groupCount === 0 &&
+        !session &&
+        summary.freezeState.vacationPausedAt === null && (
+          <p role="status">今天没有到期的复习</p>
+        )}
       {!session && !isOffline && (
         <button
           disabled={busy || !summary?.groupCount}

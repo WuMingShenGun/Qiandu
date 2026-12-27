@@ -175,6 +175,13 @@ function createReviewApi(initialStage = 'rating') {
     unauthorizedCount: 2,
     remainingNew: 15,
     remainingTotal: 30,
+    freezeState: {
+      vacationPausedAt: null,
+      backlogSoftLandingUntilDay: null,
+      isSoftLandingActive: false,
+      effectiveDailyNew: 15,
+      configuredDailyNew: 15,
+    },
   });
   const send = (
     res: import('node:http').ServerResponse,
