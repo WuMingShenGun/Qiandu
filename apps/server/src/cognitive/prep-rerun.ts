@@ -9,7 +9,7 @@ import {
 } from '@qiandu/shared';
 import { withImmediateTransaction } from '../db/database.ts';
 import { ACTIVE_CHAPTER_SQL } from './active-chapter-sql.ts';
-import { refreshActiveDenominator } from './book-quota.ts';
+import { rebalanceBookQuota } from './book-quota.ts';
 
 export interface PrepJobSpec {
   prepMode: PrepMode;
@@ -62,6 +62,7 @@ export function clearPrepHistory(
   db: DatabaseSync,
   bookId: string,
   chapter?: BookChapterSummary,
+  now?: string,
 ) {
   if (chapter) {
     const objects = db
@@ -118,7 +119,7 @@ export function clearPrepHistory(
     db.prepare(
       `DELETE FROM ${table} WHERE book_id=? AND (? IS NULL OR chapter_id=?)`,
     ).run(bookId, chapter?.id ?? null, chapter?.id ?? null);
-  if (chapter) refreshActiveDenominator(db, bookId);
+  if (chapter) rebalanceBookQuota(db, bookId, now ?? new Date().toISOString());
 }
 
 /** Most L2 objects a book keeps; the least important ones beyond it are dropped. */
@@ -191,12 +192,42 @@ export function enforceL2Budget(db: DatabaseSync, bookId: string, now: string) {
     const deletedQuestionChapters = new Set(
       affectedQuestionChapters.map((row) => String(row.chapter_id)),
     );
+    const trimmedIdSet = new Set(ids);
+    const affectedClusters = db
+      .prepare(
+        `SELECT id, chapter_id, child_object_ids_json
+         FROM argument_clusters
+         WHERE book_id=? AND is_orphaned=0
+           AND EXISTS (
+             SELECT 1 FROM json_each(child_object_ids_json)
+             WHERE value IN (SELECT value FROM json_each(?))
+           )`,
+      )
+      .all(bookId, serializedIds) as Array<{
+      id: string;
+      chapter_id: string;
+      child_object_ids_json: string;
+    }>;
     const affectedChapterIds = new Set<string>([
       ...trimmed
         .map((row) => (row.chapter_id === null ? '' : String(row.chapter_id)))
         .filter(Boolean),
       ...deletedQuestionChapters,
+      ...affectedClusters.map((row) => String(row.chapter_id)),
     ]);
+    const updateCluster = db.prepare(
+      'UPDATE argument_clusters SET child_object_ids_json=?, stale=1, updated_at=? WHERE id=?',
+    );
+    for (const cluster of affectedClusters) {
+      const parsed = JSON.parse(String(cluster.child_object_ids_json));
+      const remaining = Array.isArray(parsed)
+        ? parsed.filter(
+            (childId): childId is string =>
+              typeof childId === 'string' && !trimmedIdSet.has(childId),
+          )
+        : [];
+      updateCluster.run(JSON.stringify(remaining), now, cluster.id);
+    }
     removeEdges(db, bookId, ids);
     db.prepare(
       `DELETE FROM questions WHERE book_id=? AND EXISTS (SELECT 1 FROM json_each(coverage_object_ids_json)
@@ -209,7 +240,7 @@ export function enforceL2Budget(db: DatabaseSync, bookId: string, now: string) {
         ).run(now, row.id);
       else db.prepare('DELETE FROM knowledge_objects WHERE id=?').run(row.id);
     }
-    refreshActiveDenominator(db, bookId);
+    rebalanceBookQuota(db, bookId, now);
     const readState = db.prepare(
       'SELECT status FROM chapter_prep_states WHERE chapter_id=?',
     );
@@ -222,7 +253,7 @@ export function enforceL2Budget(db: DatabaseSync, bookId: string, now: string) {
       const { total, usable } = countChapterClusters(db, chapterId);
       const nextStatus =
         state.status === 'ready' || state.status === 'partial_available'
-          ? deletedQuestionChapters.has(chapterId) || usable < total
+          ? usable < total
             ? 'partial_available'
             : state.status
           : state.status;
@@ -328,7 +359,7 @@ export function beginReconciliation(
         ).run(now, priorId);
       else db.prepare(`DELETE FROM ${table} WHERE id=?`).run(priorId);
     }
-    if (layer === 'l2') refreshActiveDenominator(db, bookId);
+    if (layer === 'l2') rebalanceBookQuota(db, bookId, now);
   }
   return { matchAll, finish };
 }

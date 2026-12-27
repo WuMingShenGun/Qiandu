@@ -111,13 +111,16 @@ export function useReaderWorkbenchNotes({
     measuredRatios,
     handleMeasuredAspectRatio,
   } = useReaderNoteLayout(notes, layers, layersLoaded);
+  const invalidNoteJump = Boolean(
+    requestedNoteId && (!requestedPage || requestedPage > layers.totalPages),
+  );
   const failedTargetId = useReaderNoteUrlJump({
     bookId,
     page: requestedPage,
     noteId: requestedNoteId,
     range: requestedRange,
     loaded:
-      inspecting &&
+      (inspecting || invalidNoteJump) &&
       !loading &&
       !offlineMode &&
       layersLoaded &&

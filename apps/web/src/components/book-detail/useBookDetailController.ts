@@ -90,17 +90,13 @@ export function useBookDetailController(bookId: string, isOffline: boolean) {
 
     async function loadOffline() {
       const cached = await offlineCache.getBook(bookId);
-      if (controller.signal.aborted) {
-        return;
-      }
-      if (cached) {
-        setState({ status: 'offline', book: cached, offline: true });
-      } else {
+      if (controller.signal.aborted) return;
+      if (cached) setState({ status: 'offline', book: cached, offline: true });
+      else
         setState({
           status: 'error',
           message: '离线状态下未找到本书缓存，请恢复联网后查看详情。',
         });
-      }
     }
 
     async function load() {
@@ -111,7 +107,6 @@ export function useBookDetailController(bookId: string, isOffline: boolean) {
         await loadOffline();
         return;
       }
-
       try {
         const [detail, caps] = await Promise.all([
           libraryClient.getBookDetail(bookId, controller.signal),
@@ -119,9 +114,7 @@ export function useBookDetailController(bookId: string, isOffline: boolean) {
             .getCapabilities({ bookId, signal: controller.signal })
             .catch(() => null),
         ]);
-        if (controller.signal.aborted) {
-          return;
-        }
+        if (controller.signal.aborted) return;
         setState({
           status: 'ready',
           book: detail.book,
@@ -140,13 +133,8 @@ export function useBookDetailController(bookId: string, isOffline: boolean) {
           })
           .catch(() => undefined);
       } catch (error) {
-        if (controller.signal.aborted) {
-          return;
-        }
-        if (isGenuineNetworkError(error)) {
-          await loadOffline();
-          return;
-        }
+        if (controller.signal.aborted) return;
+        if (isGenuineNetworkError(error)) return void loadOffline();
         setState({
           status: 'error',
           message:
@@ -156,9 +144,7 @@ export function useBookDetailController(bookId: string, isOffline: boolean) {
     }
 
     void load();
-    return () => {
-      controller.abort();
-    };
+    return () => controller.abort();
   }, [bookId, isOffline, revision]);
 
   const state = resolveBookDetailState(loadedState, bookId);
@@ -177,10 +163,13 @@ export function useBookDetailController(bookId: string, isOffline: boolean) {
   };
 
   const onReadingSettingsChanged = (updated: BookSummary) => {
-    if (state.status === 'ready') {
-      setState({ ...state, book: updated, capabilities: null });
-      setRevision((previous) => previous + 1);
-    }
+    if (state.status !== 'ready') return;
+    setState((prev) =>
+      prev.status === 'ready' && prev.book.id === bookId
+        ? { ...prev, book: updated, capabilities: null }
+        : prev,
+    );
+    setRevision((previous) => previous + 1);
   };
 
   const onChaptersUpdated = (chapters: readonly BookChapterSummary[]) => {

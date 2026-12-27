@@ -96,8 +96,8 @@ export function rebalanceBookQuota(
          JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id
          WHERE ko.book_id=? AND ko.is_orphaned=0 AND ko.status='paused_quota'
            AND ${ACTIVE_CHAPTER_SQL}
-           AND ko.id NOT IN (SELECT knowledge_object_id FROM review_items WHERE book_id=?)
-           AND ko.id NOT IN (SELECT member.value FROM learning_events ev, json_each(ev.object_ids_json) member WHERE ev.book_id=?)
+           AND NOT EXISTS (SELECT 1 FROM review_items ri WHERE ri.book_id=? AND ri.knowledge_object_id=ko.id)
+           AND NOT EXISTS (SELECT 1 FROM learning_events ev, json_each(ev.object_ids_json) member WHERE ev.book_id=? AND member.value=ko.id)
          ORDER BY ko.importance DESC, ch.chapter_index ASC, ko.chapter_seq ASC, ko.id ASC
          LIMIT ?`,
       )

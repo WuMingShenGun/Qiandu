@@ -1,21 +1,14 @@
 import type { SemaphorePermit } from './concurrency-queue.ts';
 
 /**
- * R3-1 stream permit guards.
+ * R3-1 stream/task permit guards.
  *
- * The current gateway uses callback-based streaming (`executeHttpProtocolCall`
- * awaited inside `try { ... } finally { permit.release(); }`) and SSE routers
- * already abort on `res.once('close')`, so these helpers currently have no
- * production callers. They are kept and unit-tested here so any future
- * `AsyncIterable`-returning or response-bound streaming exit reuses a single
- * idempotent release contract instead of releasing early in a `try/finally`
- * that returns before the stream finishes.
+ * `runWithPermit` wraps the gateway's full upstream execution & retry cycle so
+ * the acquired semaphore permit is released idempotently on completion, error,
+ * or abort. `wrapStreamWithPermit` provides the matching `AsyncIterable`
+ * contract for streaming callers so future stream-returning adapters reuse the
+ * same safe-release semantics instead of releasing in a premature `try/finally`.
  */
-
-interface CloseEventTarget {
-  once(event: 'close', listener: () => void): unknown;
-  removeListener(event: 'close', listener: () => void): unknown;
-}
 
 function createSafeRelease(permit: SemaphorePermit): () => void {
   let released = false;
@@ -26,6 +19,29 @@ function createSafeRelease(permit: SemaphorePermit): () => void {
     released = true;
     permit.release();
   };
+}
+
+export async function runWithPermit<T>(
+  permit: SemaphorePermit,
+  task: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  const safeRelease = createSafeRelease(permit);
+  if (signal) {
+    signal.addEventListener('abort', safeRelease, { once: true });
+  }
+  try {
+    if (signal?.aborted) {
+      throw (
+        signal.reason ??
+        new DOMException('The operation was aborted.', 'AbortError')
+      );
+    }
+    return await task();
+  } finally {
+    signal?.removeEventListener('abort', safeRelease);
+    safeRelease();
+  }
 }
 
 export async function* wrapStreamWithPermit<T>(
@@ -53,15 +69,4 @@ export async function* wrapStreamWithPermit<T>(
     signal?.removeEventListener('abort', safeRelease);
     safeRelease();
   }
-}
-
-export function releasePermitOnResponseClose(
-  res: CloseEventTarget,
-  permit: SemaphorePermit,
-): () => void {
-  const safeRelease = createSafeRelease(permit);
-  res.once('close', safeRelease);
-  return () => {
-    res.removeListener('close', safeRelease);
-  };
 }

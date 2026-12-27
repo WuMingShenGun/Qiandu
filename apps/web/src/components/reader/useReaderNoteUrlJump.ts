@@ -121,13 +121,13 @@ export function useReaderNoteUrlJump(options: {
   const applied = useRef<string | null>(null);
   const follow = useEffectEvent(() => {
     const { chapters, jump, select, message, container } = options;
-    if (!page) return;
+    if (!page && !noteId) return;
     if (!noteId && !range) {
-      if (repeat && page <= layers.totalPages) jump(page, false);
+      if (repeat && page && page <= layers.totalPages) jump(page, false);
       return;
     }
     if (noteId && !note) {
-      jump(sourceChapterStart(chapters, page), false);
+      jump(sourceChapterStart(chapters, page ?? 1), false);
       message('当前书中找不到这条笔记');
       return;
     }
@@ -140,7 +140,7 @@ export function useReaderNoteUrlJump(options: {
       jump(chapter?.startPhysicalPage ?? 1, false);
       return;
     }
-    const targetPage = anchor?.physicalPage ?? page;
+    const targetPage = anchor?.physicalPage ?? page ?? 1;
     const fallback = () => {
       jump(sourceChapterStart(chapters, targetPage), false);
       message(
@@ -154,6 +154,7 @@ export function useReaderNoteUrlJump(options: {
       }
     };
     if (
+      !page ||
       note?.anchorStatus === 'needs_reanchor' ||
       targetPage > layers.totalPages
     )

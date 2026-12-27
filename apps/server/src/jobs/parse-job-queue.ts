@@ -1538,7 +1538,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
 
       if (controller.signal.aborted || shuttingDown) {
         throw new LibraryServiceError({
-          statusCode: 409,
+          statusCode: 499,
           code: 'TASK_FAILED',
           message: '章节重归类已取消。',
           retryable: true,

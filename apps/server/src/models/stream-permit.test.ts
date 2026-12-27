@@ -1,10 +1,6 @@
-import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import type { SemaphorePermit } from './concurrency-queue.ts';
-import {
-  releasePermitOnResponseClose,
-  wrapStreamWithPermit,
-} from './stream-permit.ts';
+import { runWithPermit, wrapStreamWithPermit } from './stream-permit.ts';
 
 function createTestPermit(): SemaphorePermit & {
   releaseCount: number;
@@ -169,21 +165,63 @@ describe('stream permit wrappers (R3-1 guard)', () => {
     expect(pMid.releaseCount).toBe(1);
   });
 
-  it('binds response close event to release permit once and supports unsubscribing', () => {
-    const emitter = new EventEmitter();
-    const permit = createTestPermit();
-    const detach = releasePermitOnResponseClose(emitter, permit);
+  it('runWithPermit holds the permit until the async task finishes and releases exactly once on resolve or error', async () => {
+    const pOk = createTestPermit();
+    let seenReleasedDuringTask: boolean | null = null;
+    const result = await runWithPermit(pOk, async () => {
+      seenReleasedDuringTask = pOk.released;
+      await Promise.resolve();
+      return 'done';
+    });
+    expect(result).toBe('done');
+    expect(seenReleasedDuringTask).toBe(false);
+    expect(pOk.releaseCount).toBe(1);
 
-    emitter.emit('close');
-    emitter.emit('close');
-    expect(permit.releaseCount).toBe(1);
-    detach();
+    const pErr = createTestPermit();
+    await expect(
+      runWithPermit(pErr, async () => {
+        expect(pErr.released).toBe(false);
+        throw new Error('task failed');
+      }),
+    ).rejects.toThrow('task failed');
+    expect(pErr.releaseCount).toBe(1);
+  });
 
-    const emitter2 = new EventEmitter();
-    const permit2 = createTestPermit();
-    const detach2 = releasePermitOnResponseClose(emitter2, permit2);
-    detach2();
-    emitter2.emit('close');
-    expect(permit2.releaseCount).toBe(0);
+  it('runWithPermit releases immediately on pre-aborted or mid-task AbortSignal', async () => {
+    const preCtrl = new AbortController();
+    preCtrl.abort(new Error('pre-aborted'));
+    const pPre = createTestPermit();
+    let ran = false;
+    await expect(
+      runWithPermit(
+        pPre,
+        async () => {
+          ran = true;
+          return 'never';
+        },
+        preCtrl.signal,
+      ),
+    ).rejects.toThrow('pre-aborted');
+    expect(ran).toBe(false);
+    expect(pPre.releaseCount).toBe(1);
+
+    const midCtrl = new AbortController();
+    const pMid = createTestPermit();
+    let resolveTask!: (value: string) => void;
+    const taskPromise = runWithPermit(
+      pMid,
+      () =>
+        new Promise<string>((resolve) => {
+          resolveTask = resolve;
+        }),
+      midCtrl.signal,
+    );
+    expect(pMid.released).toBe(false);
+    midCtrl.abort(new Error('canceled'));
+    expect(pMid.released).toBe(true);
+    expect(pMid.releaseCount).toBe(1);
+    resolveTask('late');
+    await expect(taskPromise).resolves.toBe('late');
+    expect(pMid.releaseCount).toBe(1);
   });
 });

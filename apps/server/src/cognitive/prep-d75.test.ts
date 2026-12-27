@@ -409,7 +409,7 @@ it('loads status onto ClusterKnowledgeObject in loadChapterContext', () => {
 });
 
 it('enforceL2Budget atomically syncs affected chapter prep state and rolls back everything on mid-transaction failure', () => {
-  const { db, clock } = setupBook();
+  const { db, dbPath, clock } = setupBook();
   const insertObj = db.prepare(
     `INSERT INTO knowledge_objects (id, book_id, chapter_id, chapter_seq, object_type, statement, anchors_json, status, importance, is_orphaned, created_at, updated_at)
      VALUES (?, 'book-1', 'chapter-1', ?, 'concept', ?, '[]', 'candidate', ?, 0, 'now', 'now')`,
@@ -486,4 +486,62 @@ it('enforceL2Budget atomically syncs affected chapter prep state and rolls back 
     total_clusters: 1,
     usable_clusters: 0,
   });
+  expect(
+    db
+      .prepare(
+        'SELECT child_object_ids_json, stale, is_orphaned, updated_at FROM argument_clusters WHERE id=?',
+      )
+      .get('cl-1'),
+  ).toEqual({
+    child_object_ids_json: '["ko-0","ko-1"]',
+    stale: 1,
+    is_orphaned: 0,
+    updated_at: clock.toIsoString(),
+  });
+  const audit = runAuditAssert(dbPath, 'book-1');
+  expect(audit.stderr).toBe('');
+  expect(audit.code).toBe(0);
+});
+
+it('enforceL2Budget keeps ready status when only non-cluster questions are deleted and usable equals total', () => {
+  const { db, dbPath, clock } = setupBook();
+  const insertObj = db.prepare(
+    `INSERT INTO knowledge_objects (id, book_id, chapter_id, chapter_seq, object_type, statement, anchors_json, status, importance, is_orphaned, created_at, updated_at)
+     VALUES (?, 'book-1', 'chapter-1', ?, 'concept', ?, '[]', 'candidate', ?, 0, 'now', 'now')`,
+  );
+  for (let i = 0; i < 801; i++) {
+    insertObj.run(`ko-${i}`, i, `Stmt ${i}`, i < 800 ? 5 : 1);
+  }
+  db.prepare(
+    `INSERT INTO argument_clusters (id, book_id, chapter_id, cluster_seq, claim, anchors_json, unit_ids_json, child_object_ids_json, child_snapshots_json, importance, stale, is_orphaned, created_at, updated_at)
+     VALUES ('cl-1', 'book-1', 'chapter-1', 0, 'Claim 1', '[]', '[]', '["ko-0","ko-1","ko-2"]', '[]', 5, 0, 0, 'now', 'now')`,
+  ).run();
+  db.prepare(
+    `INSERT INTO questions (id, book_id, chapter_id, cluster_id, question_type, stem, answer_points_json, coverage_object_ids_json, evidence_anchors_json, created_at)
+     VALUES ('q-cluster', 'book-1', 'chapter-1', 'cl-1', 'cluster_checkpoint', 'Stem', '[]', '["ko-0","ko-1","ko-2"]', '[]', 'now'),
+            ('q-variant', 'book-1', 'chapter-1', NULL, 'variant', 'Variant', '[]', '["ko-800"]', '[]', 'now')`,
+  ).run();
+  db.prepare(
+    `UPDATE chapter_prep_states SET status='ready', total_clusters=1, usable_clusters=1 WHERE chapter_id='chapter-1'`,
+  ).run();
+
+  enforceL2Budget(db, 'book-1', clock.toIsoString());
+
+  expect(
+    db.prepare('SELECT id FROM questions WHERE book_id=?').all('book-1'),
+  ).toEqual([{ id: 'q-cluster' }]);
+  expect(
+    db
+      .prepare(
+        'SELECT status, total_clusters, usable_clusters FROM chapter_prep_states WHERE chapter_id=?',
+      )
+      .get('chapter-1'),
+  ).toEqual({
+    status: 'ready',
+    total_clusters: 1,
+    usable_clusters: 1,
+  });
+  const audit = runAuditAssert(dbPath, 'book-1');
+  expect(audit.stderr).toBe('');
+  expect(audit.code).toBe(0);
 });

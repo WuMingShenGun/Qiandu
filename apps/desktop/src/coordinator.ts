@@ -943,7 +943,12 @@ class DesktopController implements DesktopAppController {
 
     let ready: ReadyAddress;
     try {
-      ready = await this.waitForReady(child, exitPromise, capture.tail);
+      ready = await this.waitForReady(
+        child,
+        exitPromise,
+        capture.tail,
+        healthAbortController.signal,
+      );
       active.url = ready.url;
       active.port = ready.port;
       const healthPromise = waitForBackendHealth(
@@ -988,11 +993,15 @@ class DesktopController implements DesktopAppController {
     child: ChildProcess,
     exitPromise: Promise<RawExitInfo>,
     outputTail: () => string,
+    abortSignal?: AbortSignal,
   ): Promise<ReadyAddress> {
     return new Promise<ReadyAddress>((resolveReady, rejectReady) => {
       let settled = false;
       let isMigrating = false;
       let timer: ReturnType<typeof setTimeout> | null = null;
+      const onAbort = (): void => {
+        fail(new StartupError('内嵌本地服务启动已取消。', outputTail()));
+      };
       const cleanup = (): void => {
         if (timer !== null) {
           clearTimeout(timer);
@@ -1000,10 +1009,15 @@ class DesktopController implements DesktopAppController {
         }
         child.off('message', onMessage);
         child.off('error', onError);
+        abortSignal?.removeEventListener('abort', onAbort);
       };
       const armTimer = (timeoutMs: number): void => {
         if (timer !== null) {
           clearTimeout(timer);
+          timer = null;
+        }
+        if (settled) {
+          return;
         }
         timer = setTimeout(() => {
           const reason = isMigrating
@@ -1059,6 +1073,11 @@ class DesktopController implements DesktopAppController {
           ),
         );
       };
+      if (abortSignal?.aborted) {
+        onAbort();
+        return;
+      }
+      abortSignal?.addEventListener('abort', onAbort, { once: true });
       armTimer(this.readyTimeoutMs);
       child.on('message', onMessage);
       child.once('error', onError);
