@@ -85,6 +85,23 @@ POST /v1/system/host-update/action
   Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED
 ~~~
 
+## [system-tls-router.ts](../apps/server/src/http/system-tls-router.ts)
+
+~~~text
+GET /v1/system/tls-status
+  Request  none
+  Success  200 SystemTlsStatusResponse
+  Errors   401 UNAUTHORIZED
+GET /v1/system/local-ca.crt
+  Request  none
+  Success  200 application/x-x509-ca-cert
+  Errors   405 VALIDATION_ERROR
+GET /v1/system/local-ca.mobileconfig
+  Request  none
+  Success  200 application/x-apple-aspen-config
+  Errors   405 VALIDATION_ERROR
+~~~
+
 ## [embedding-router.ts](../apps/server/src/http/embedding-router.ts)
 
 ~~~text
@@ -887,4 +904,21 @@ POST /v1/books/:bookId/quizzes/:sessionId/items/:itemId/save-note
   Request  {}
   Success  200 SaveQuizItemNoteResponse
   Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT
+~~~
+
+## [offline-router.ts](../apps/server/src/http/offline-router.ts)
+
+~~~text
+GET /v1/books/:bookId/offline-pack
+  Request  none
+  Success  200 BookOfflinePackResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 503 MODEL_UNAVAILABLE
+GET /v1/review/offline-snapshot
+  Request  none; query:limit
+  Success  200 ReviewOfflineSnapshotResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 503 MODEL_UNAVAILABLE
+POST /v1/offline/replay
+  Request  OfflineReplayRequest
+  Success  200 OfflineReplayResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 503 MODEL_UNAVAILABLE
 ~~~

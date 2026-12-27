@@ -21,6 +21,11 @@ import type { CapabilitiesService } from '../capabilities/capabilities-service.t
 import { handleSettingsRequest } from './settings-router.ts';
 import { handleHostUpdateRequest } from './host-update-router.ts';
 import type { HostUpdateStore } from '../system/host-update-store.ts';
+import {
+  handleProtectedSystemTlsRequest,
+  handlePublicSystemTlsRequest,
+} from './system-tls-router.ts';
+import type { LocalTlsCa } from '../secrets/local-tls-ca.ts';
 import type { ParseJobQueue } from '../jobs/parse-job-queue.ts';
 import type { PrepOrchestrator } from '../cognitive/prep-orchestrator.ts';
 import { handlePrepRequest } from './cognitive-prep-router.ts';
@@ -50,6 +55,8 @@ import { readJsonBody } from './json-body.ts';
 import { createLibraryRouter } from './library-router.ts';
 import { createNotesRouter } from './notes-router.ts';
 import { createOcrRouter } from './ocr-router.ts';
+import { createOfflineRouter } from './offline-router.ts';
+import type { OfflineSyncService } from '../offline/offline-sync-service.ts';
 import { handleChatRequest } from './chat-router.ts';
 import type { ChatService } from '../chat/chat-service.ts';
 
@@ -91,7 +98,13 @@ interface ApiRouterDeps {
   readonly getSseHub?: () => SseHub | null;
   readonly getOcrConfigService?: () => OcrConfigService | null;
   readonly getNoteService?: () => NoteService | null;
+  readonly getOfflineSyncService?: () => OfflineSyncService | null;
   readonly getHostUpdateStore?: () => HostUpdateStore | null;
+  readonly getLocalTlsCa?: () => LocalTlsCa | null;
+  readonly getTlsStatusContext?: () => {
+    readonly port: number;
+    readonly externalHttpsOrigin: string | null;
+  };
   readonly maxUploadBytes?: number;
   readonly getReflectiveEntryService?: () => ReflectiveEntryService | null;
   readonly getChatService?: () => ChatService | null;
@@ -185,6 +198,11 @@ export function createApiRouter(deps: ApiRouterDeps) {
   const handleNotesRequest = createNotesRouter({
     clock: deps.clock,
     getNoteService: () => deps.getNoteService?.() ?? null,
+    respond,
+  });
+
+  const handleOfflineRequest = createOfflineRouter({
+    getOfflineSyncService: () => deps.getOfflineSyncService?.() ?? null,
     respond,
   });
 
@@ -395,6 +413,21 @@ export function createApiRouter(deps: ApiRouterDeps) {
       return;
     }
 
+    const localTlsCa = deps.getLocalTlsCa?.();
+    if (
+      localTlsCa &&
+      (await handlePublicSystemTlsRequest(
+        req,
+        res,
+        method,
+        pathname,
+        headOnly,
+        localTlsCa,
+        () => sendMethodNotAllowed(res, method, pathname, headOnly),
+      ))
+    )
+      return;
+
     // Fail-closed auth gate for all remaining /v1/* routes under AUTH_MODE=password.
     let currentSession: AuthenticatedSession | null = null;
     if (deps.authMode === 'password') {
@@ -576,6 +609,23 @@ export function createApiRouter(deps: ApiRouterDeps) {
     )
       return;
 
+    if (
+      localTlsCa &&
+      deps.getTlsStatusContext &&
+      (await handleProtectedSystemTlsRequest(
+        req,
+        res,
+        method,
+        pathname,
+        headOnly,
+        localTlsCa,
+        deps.getTlsStatusContext,
+        respond,
+        () => sendMethodNotAllowed(res, method, pathname, headOnly),
+      ))
+    )
+      return;
+
     if (await deps.handleRetrievalRoute?.(req, res, method, pathname, headOnly))
       return;
     const handledByOcr = await handleOcrRequest(
@@ -598,6 +648,18 @@ export function createApiRouter(deps: ApiRouterDeps) {
       headOnly,
     );
     if (handledByNotes) {
+      return;
+    }
+
+    const handledByOffline = await handleOfflineRequest(
+      req,
+      res,
+      method,
+      pathname,
+      searchParams,
+      headOnly,
+    );
+    if (handledByOffline) {
       return;
     }
 

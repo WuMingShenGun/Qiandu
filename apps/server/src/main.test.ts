@@ -315,10 +315,10 @@ describe('server entrypoint IPC runtime coordination', () => {
     writeFileSync(
       preloadPath,
       [
-        "import http from 'node:http';",
-        'const origListen = http.Server.prototype.listen;',
+        "import net from 'node:net';",
+        'const origListen = net.Server.prototype.listen;',
         'let delayed = false;',
-        'http.Server.prototype.listen = function (...args) {',
+        'net.Server.prototype.listen = function (...args) {',
         '  if (!delayed) {',
         '    delayed = true;',
         "    process.stdout.write('[test-preload] listen-delayed\\n');",

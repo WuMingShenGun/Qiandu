@@ -129,6 +129,21 @@ group('host-update-router.ts', [
     '400 401',
   ],
 ]);
+group('system-tls-router.ts', [
+  ['GET /v1/system/tls-status', 'none', '200 SystemTlsStatusResponse', '401'],
+  [
+    'GET /v1/system/local-ca.crt',
+    'none',
+    '200 application/x-x509-ca-cert',
+    '405',
+  ],
+  [
+    'GET /v1/system/local-ca.mobileconfig',
+    'none',
+    '200 application/x-apple-aspen-config',
+    '405',
+  ],
+]);
 group('embedding-router.ts', [
   ['GET /v1/settings/embedding', 'none', '200 EmbeddingSettingsRecord', '401'],
   [
@@ -1117,6 +1132,27 @@ group('quiz-router.ts', [
     '{}',
     '200 SaveQuizItemNoteResponse',
     '400 401 404 409',
+  ],
+]);
+
+group('offline-router.ts', [
+  [
+    'GET /v1/books/:bookId/offline-pack',
+    'none',
+    '200 BookOfflinePackResponse',
+    '400 401 404 409 503',
+  ],
+  [
+    'GET /v1/review/offline-snapshot',
+    'none; query:limit',
+    '200 ReviewOfflineSnapshotResponse',
+    '400 401 503',
+  ],
+  [
+    'POST /v1/offline/replay',
+    'OfflineReplayRequest',
+    '200 OfflineReplayResponse',
+    '400 401 503',
   ],
 ]);
 

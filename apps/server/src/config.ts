@@ -18,6 +18,7 @@ export interface ServerConfig {
   readonly masterKey?: string;
   readonly ownerUsername?: string;
   readonly ownerPassword?: string;
+  readonly externalHttpsUrl?: string;
 }
 
 const DEFAULT_HOST = '127.0.0.1';
@@ -99,6 +100,26 @@ function parseLogLevel(raw: string | undefined): LogLevel {
   return normalized as LogLevel;
 }
 
+function parseExternalHttpsUrl(raw: string | undefined): string | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(
+      `Invalid QIANDU_EXTERNAL_HTTPS_URL "${raw}": expected a valid https:// URL.`,
+    );
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error(
+      `Invalid QIANDU_EXTERNAL_HTTPS_URL "${raw}": protocol must be https:.`,
+    );
+  }
+  return parsed.origin;
+}
+
 export function loadServerConfig(
   env: Readonly<Record<string, string | undefined>>,
   appRoot: string,
@@ -139,6 +160,9 @@ export function loadServerConfig(
     rawOwnerPassword !== undefined && rawOwnerPassword.length > 0
       ? rawOwnerPassword
       : undefined;
+  const externalHttpsUrl = parseExternalHttpsUrl(
+    readTrimmedEnv(env, 'QIANDU_EXTERNAL_HTTPS_URL'),
+  );
 
   return {
     host,
@@ -154,5 +178,6 @@ export function loadServerConfig(
     ...(masterKey !== undefined ? { masterKey } : {}),
     ...(ownerUsername !== undefined ? { ownerUsername } : {}),
     ...(ownerPassword !== undefined ? { ownerPassword } : {}),
+    ...(externalHttpsUrl !== undefined ? { externalHttpsUrl } : {}),
   };
 }

@@ -2,6 +2,7 @@ export * from './review-contracts.ts';
 export * from './quiz-contracts.ts';
 export * from './graph-contracts.ts';
 export * from './host-update-contracts.ts';
+export * from './system-tls-contracts.ts';
 export * from './cognitive-contracts.ts';
 export * from './cognitive-checkpoint-contracts.ts';
 export * from './cognitive-post-contracts.ts';
@@ -19,6 +20,7 @@ export * from './reflective-domain.ts';
 export * from './pdf-crop-domain.ts';
 export * from './piece-table-domain.ts';
 export * from './synthesis-contracts.ts';
+export * from './offline-contracts.ts';
 
 export { createManualClock, createSystemClock, type Clock } from './clock.ts';
 

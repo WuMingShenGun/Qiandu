@@ -15,6 +15,7 @@ import {
   ACP_DRIVERS,
   API_ERROR_CODES,
   API_ROUTES,
+  SYSTEM_TLS_API_ROUTES,
   CAPABILITY_REASON_CODES,
   COGNITIVE_API_ROUTES,
   COGNITIVE_CHECKPOINT_API_ROUTES,
@@ -33,6 +34,7 @@ import {
   MAX_VISIBLE_PAGE_RANGES,
   type VisiblePageRange,
   NOTE_API_ROUTES,
+  OFFLINE_API_ROUTES,
   PRIVACY_SETTINGS_API_ROUTES,
   RETRIEVAL_API_ROUTES,
   buildWebSearchProviderRoute,
@@ -156,6 +158,7 @@ const SHARED_ROUTE_OBJECTS: Readonly<
   Record<string, Readonly<Record<string, string>>>
 > = {
   API_ROUTES,
+  SYSTEM_TLS_API_ROUTES,
   MODEL_API_ROUTES,
   ACP_API_ROUTES,
   COGNITIVE_API_ROUTES,
@@ -168,6 +171,7 @@ const SHARED_ROUTE_OBJECTS: Readonly<
   LIBRARY_API_ROUTES,
   OCR_API_ROUTES,
   NOTE_API_ROUTES,
+  OFFLINE_API_ROUTES,
   PRIVACY_SETTINGS_API_ROUTES,
   RETRIEVAL_API_ROUTES,
   REFLECTIVE_PREP_API_ROUTES,
@@ -1062,6 +1066,10 @@ function successShape(text: string) {
   if (inline) shape = inline.replace(/\s/g, '');
   else if (/application\/pdf/.test(text)) shape = 'pdf';
   else if (/image\/png/.test(text)) shape = 'image/png';
+  else if (/application\/x-x509-ca-cert/.test(text))
+    shape = 'application/x-x509-ca-cert';
+  else if (/application\/x-apple-aspen-config/.test(text))
+    shape = 'application/x-apple-aspen-config';
   else if (/\bbinary\b/.test(text)) shape = 'binary';
   else if (/text\/event-stream/.test(text)) {
     const stream = names.find((name) => /(?:Event|Payload)$/.test(name));
@@ -1755,6 +1763,7 @@ describe('P0 + P1 + P2 + P3 API & Error Contract 1-to-1 parity', () => {
       buildEntryCardRoute(':bookId'),
       buildDismissEntryCardRoute(':bookId'),
       ...Object.values(API_ROUTES),
+      ...Object.values(SYSTEM_TLS_API_ROUTES),
       ...Object.values(MODEL_API_ROUTES),
       `${API_ROUTES.authSessions}/:sessionId`,
       ...['', '/test', '/upstream-models', '/sync-capabilities'].map(
@@ -1839,6 +1848,7 @@ describe('P0 + P1 + P2 + P3 API & Error Contract 1-to-1 parity', () => {
       buildNoteRoute(':noteId'),
       buildNoteReanchorRoute(':noteId'),
       buildNoteUndoDeleteRoute(':noteId'),
+      ...Object.values(OFFLINE_API_ROUTES),
     ];
 
     expect(new Set(expectedSharedRoutes.map(normalizeRouteShape))).toEqual(
