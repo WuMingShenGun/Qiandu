@@ -4,7 +4,11 @@ import type {
   PendingCheckpointVerdict,
 } from './cognitive-checkpoint-contracts.ts';
 import type { ChapterPrepDetails } from './cognitive-prep-contracts.ts';
-import type { ParseJobSummary, ReadingMode } from './library-contracts.ts';
+import type {
+  ParseJobSummary,
+  PrepStrategy,
+  ReadingMode,
+} from './library-contracts.ts';
 import type { ModelTier, ReasoningLevel } from './model-contracts.ts';
 import type { QuoteAnchor } from './note-contracts.ts';
 import type { PrepMode } from './reflective-contracts.ts';
@@ -19,6 +23,8 @@ export interface BookPrepResponse {
   outline?: readonly StructureCluster[];
   bookId: string;
   prepStatus: BookPrepStatus;
+  prepStrategy: PrepStrategy;
+  /** v19 起无锁定语义，恒为 false；`books.prep_denominator_locked` 列保留供旧库兼容，不再读取。 */
   prepDenominatorLocked: boolean;
   activeL2Denominator: number;
   sourceLanguage: BookSourceLanguage;

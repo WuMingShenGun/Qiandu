@@ -63,6 +63,7 @@ export function BookDetailView({
     redetect,
     handlePrepareChapter,
     onReadingSettingsChanged,
+    onChaptersUpdated,
   } = detail;
   const readUrl = buildBookReadHashUrl(state.book.id);
 
@@ -82,6 +83,8 @@ export function BookDetailView({
         revision={revision}
         redetect={redetect}
         handlePrepareChapter={handlePrepareChapter}
+        onChaptersUpdated={onChaptersUpdated}
+        onBookUpdated={onReadingSettingsChanged}
       />
     </div>
   );

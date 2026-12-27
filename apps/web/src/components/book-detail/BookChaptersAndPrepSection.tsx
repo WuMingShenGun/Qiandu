@@ -1,4 +1,4 @@
-import type { BookChapterSummary } from '@qiandu/shared';
+import type { BookChapterSummary, BookSummary } from '@qiandu/shared';
 import { BookPrepProgressSection } from './BookPrepProgressSection.tsx';
 import {
   RedetectChaptersDialog,
@@ -15,6 +15,10 @@ interface BookChaptersAndPrepSectionProps {
   readonly revision: number;
   readonly redetect: Readonly<ReturnType<typeof useRedetectChapters>>;
   readonly handlePrepareChapter: (physicalPage: number) => void;
+  readonly onChaptersUpdated?: (
+    chapters: readonly BookChapterSummary[],
+  ) => void;
+  readonly onBookUpdated?: (book: BookSummary) => void;
 }
 
 export function BookChaptersAndPrepSection({
@@ -25,6 +29,8 @@ export function BookChaptersAndPrepSection({
   revision,
   redetect,
   handlePrepareChapter,
+  onChaptersUpdated,
+  onBookUpdated,
 }: BookChaptersAndPrepSectionProps) {
   const book = state.book;
   const chapters = state.status === 'ready' ? state.chapters : [];
@@ -44,6 +50,8 @@ export function BookChaptersAndPrepSection({
             redetectNotice={redetect.notice}
             redetectError={redetect.error}
             onRedetectChapters={redetect.run}
+            onChaptersUpdated={onChaptersUpdated}
+            onBookUpdated={onBookUpdated}
             onJump={handlePrepareChapter}
           />
         )}

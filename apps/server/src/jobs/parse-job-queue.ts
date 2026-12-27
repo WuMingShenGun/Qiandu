@@ -16,6 +16,7 @@ import {
   type TriggerBookOcrResponse,
 } from '@qiandu/shared';
 import type { CapabilitiesService } from '../capabilities/capabilities-service.ts';
+import { rebalanceBookQuota } from '../cognitive/book-quota.ts';
 import { withImmediateTransaction } from '../db/database.ts';
 import {
   LibraryServiceError,
@@ -972,8 +973,8 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       id, book_id, chapter_index, title, level, start_physical_page, end_physical_page,
       start_printed_page, end_printed_page, source, confidence, created_at,
       section_kind, kind_source, kind_confidence, kind_disagreement,
-      prep_start_physical_page, prep_end_physical_page
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      prep_enabled, prep_start_physical_page, prep_end_physical_page
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const ids = new Set<string>();
     for (const chapter of chapters) {
       let id = computeDeterministicChapterId(
@@ -1015,6 +1016,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
         field.kindSource,
         field.kindConfidence,
         field.kindDisagreement ? 1 : 0,
+        field.sectionKind === 'content' ? 1 : 0,
         field.prepStartPhysicalPage,
         field.prepEndPhysicalPage,
       );
@@ -1548,29 +1550,14 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
         () => {
           inspectReclassifyPreconditions(bookId);
           const currentRows = readChapterRows();
-          const chapterColumns = db
-            .prepare('PRAGMA table_info(book_chapters)')
-            .all() as Array<{ readonly name: string }>;
-          const hasPrepEnabledColumn = chapterColumns.some(
-            (column) => column.name === 'prep_enabled',
+          const updateStmt = db.prepare(
+            `UPDATE book_chapters
+             SET section_kind = ?, kind_source = ?, kind_confidence = ?,
+                 kind_disagreement = ?, prep_start_physical_page = ?,
+                 prep_end_physical_page = ?,
+                 prep_enabled = CASE WHEN ? = 'content' THEN 1 ELSE 0 END
+             WHERE id = ? AND book_id = ? AND kind_source <> 'user'`,
           );
-
-          const updateStmt = hasPrepEnabledColumn
-            ? db.prepare(
-                `UPDATE book_chapters
-                 SET section_kind = ?, kind_source = ?, kind_confidence = ?,
-                     kind_disagreement = ?, prep_start_physical_page = ?,
-                     prep_end_physical_page = ?,
-                     prep_enabled = CASE WHEN ? = 'content' THEN 1 ELSE 0 END
-                 WHERE id = ? AND book_id = ? AND kind_source <> 'user'`,
-              )
-            : db.prepare(
-                `UPDATE book_chapters
-                 SET section_kind = ?, kind_source = ?, kind_confidence = ?,
-                     kind_disagreement = ?, prep_start_physical_page = ?,
-                     prep_end_physical_page = ?
-                 WHERE id = ? AND book_id = ? AND kind_source <> 'user'`,
-              );
 
           let changed = 0;
           let preservedUser = 0;
@@ -1582,28 +1569,17 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
             const next = sectionFields.get(row.chapter_index);
             if (!next) continue;
 
-            const result = hasPrepEnabledColumn
-              ? updateStmt.run(
-                  next.sectionKind,
-                  next.kindSource,
-                  next.kindConfidence,
-                  next.kindDisagreement ? 1 : 0,
-                  next.prepStartPhysicalPage,
-                  next.prepEndPhysicalPage,
-                  next.sectionKind,
-                  row.id,
-                  bookId,
-                )
-              : updateStmt.run(
-                  next.sectionKind,
-                  next.kindSource,
-                  next.kindConfidence,
-                  next.kindDisagreement ? 1 : 0,
-                  next.prepStartPhysicalPage,
-                  next.prepEndPhysicalPage,
-                  row.id,
-                  bookId,
-                );
+            const result = updateStmt.run(
+              next.sectionKind,
+              next.kindSource,
+              next.kindConfidence,
+              next.kindDisagreement ? 1 : 0,
+              next.prepStartPhysicalPage,
+              next.prepEndPhysicalPage,
+              next.sectionKind,
+              row.id,
+              bookId,
+            );
             if (
               Number(result.changes) > 0 &&
               (row.section_kind !== next.sectionKind ||
@@ -1614,13 +1590,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
             }
           }
 
-          db.prepare(
-            `UPDATE books SET active_l2_denominator = (
-               SELECT count(*) FROM knowledge_objects ko
-               JOIN book_chapters ch ON ch.id = ko.chapter_id AND ch.book_id = ko.book_id
-               WHERE ko.book_id = ? AND ko.is_orphaned = 0 AND ko.status != 'disabled' AND ch.section_kind = 'content'
-             ) WHERE id = ? AND deleted_at IS NULL`,
-          ).run(bookId, bookId);
+          rebalanceBookQuota(db, bookId, clock.toIsoString());
 
           return { changedCount: changed, preservedUserCount: preservedUser };
         },

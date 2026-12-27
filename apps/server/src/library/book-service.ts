@@ -12,6 +12,7 @@ import {
 import { basename, extname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  PREP_STRATEGIES,
   READING_MODES,
   REFLECTIVE_SUB_GENRES,
   SOFT_DELETE_RETENTION_MS,
@@ -26,6 +27,7 @@ import {
   type Clock,
   type ErrorCategory,
   type ParseJobSummary,
+  type PrepStrategy,
   type OcrWordBox,
   type PdfParagraph,
   type ClearTrashRequest,
@@ -84,6 +86,7 @@ interface BookRow {
   readonly file_size_bytes: number;
   readonly original_pdf_path: string;
   readonly reading_mode: ReadingMode;
+  readonly prep_strategy: PrepStrategy;
   readonly sub_genre: ReflectiveSubGenre;
   readonly allow_outbound_content: number;
   readonly reading_goal: string | null;
@@ -128,6 +131,7 @@ interface BookChapterRow {
   readonly kind_source: SectionKindSource;
   readonly kind_confidence: number;
   readonly kind_disagreement: number;
+  readonly prep_enabled: number;
   readonly prep_start_physical_page: number | null;
   readonly prep_end_physical_page: number | null;
 }
@@ -138,6 +142,7 @@ export interface UploadBookInput {
   readonly mimeType?: string | null;
   readonly title?: string;
   readonly readingMode?: ReadingMode;
+  readonly prepStrategy?: PrepStrategy;
   readonly subGenre?: ReflectiveSubGenre;
   readonly allowOutboundContent?: boolean;
   readonly readingGoal?: string | null;
@@ -165,6 +170,7 @@ function mapBookRow(row: BookRow): BookSummary {
     fileSizeBytes: row.file_size_bytes,
     originalPdfPath: row.original_pdf_path,
     readingMode: row.reading_mode,
+    prepStrategy: row.prep_strategy,
     subGenre: row.sub_genre,
     allowOutboundContent: row.allow_outbound_content === 1,
     readingGoal: row.reading_goal,
@@ -240,9 +246,17 @@ function mapChapterRow(row: BookChapterRow): BookChapterSummary {
     kindSource: row.kind_source,
     kindConfidence: row.kind_confidence,
     kindDisagreement: row.kind_disagreement === 1,
+    prepEnabled: row.prep_enabled === 1,
     prepStartPhysicalPage: row.prep_start_physical_page,
     prepEndPhysicalPage: row.prep_end_physical_page,
   };
+}
+
+function isPrepStrategy(value: unknown): value is PrepStrategy {
+  return (
+    typeof value === 'string' &&
+    (PREP_STRATEGIES as readonly string[]).includes(value)
+  );
 }
 
 function isReadingMode(value: unknown): value is ReadingMode {
@@ -661,6 +675,18 @@ export function createBookService(options: BookServiceOptions) {
 
     const filename = sanitizeFilename(input.filename);
     const readingMode = input.readingMode ?? 'cognitive';
+    const rawPrepStrategy = input.prepStrategy;
+    if (rawPrepStrategy !== undefined && !isPrepStrategy(rawPrepStrategy)) {
+      throw new LibraryServiceError({
+        statusCode: 400,
+        code: 'VALIDATION_ERROR',
+        message: 'Field "prepStrategy" must be "progressive" or "full_book".',
+      });
+    }
+    const prepStrategy: PrepStrategy =
+      readingMode === 'cognitive'
+        ? (rawPrepStrategy ?? 'progressive')
+        : 'progressive';
     const subGenre = input.subGenre ?? 'undecided';
     const allowOutboundContent = input.allowOutboundContent ?? true;
     const readingGoal =
@@ -747,10 +773,10 @@ export function createBookService(options: BookServiceOptions) {
       db.prepare(
         `INSERT INTO books (
            id, file_hash, title, original_filename, file_size_bytes,
-           original_pdf_path, reading_mode, sub_genre, allow_outbound_content,
+           original_pdf_path, reading_mode, prep_strategy, sub_genre, allow_outbound_content,
            reading_goal, page_count, import_status, created_at, updated_at
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'uploading', ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'uploading', ?, ?)`,
       ).run(
         bookId,
         fileHash,
@@ -759,6 +785,7 @@ export function createBookService(options: BookServiceOptions) {
         input.bytes.byteLength,
         originalPdf.relativePath,
         readingMode,
+        prepStrategy,
         subGenre,
         allowOutboundContent ? 1 : 0,
         readingGoal,
@@ -889,7 +916,7 @@ export function createBookService(options: BookServiceOptions) {
                 start_printed_page, end_printed_page,
                 source, confidence, created_at,
                 section_kind, kind_source, kind_confidence, kind_disagreement,
-                prep_start_physical_page, prep_end_physical_page
+                prep_enabled, prep_start_physical_page, prep_end_physical_page
          FROM book_chapters
          WHERE book_id = ?
          ORDER BY chapter_index ASC`,
@@ -944,6 +971,25 @@ export function createBookService(options: BookServiceOptions) {
       nextMode = patch.readingMode;
     }
 
+    let nextPrepStrategy: PrepStrategy = current.prep_strategy;
+    if (patch.prepStrategy !== undefined) {
+      if (!isPrepStrategy(patch.prepStrategy)) {
+        throw new LibraryServiceError({
+          statusCode: 400,
+          code: 'VALIDATION_ERROR',
+          message: 'Field "prepStrategy" must be "progressive" or "full_book".',
+        });
+      }
+      if (nextMode !== 'cognitive') {
+        throw new LibraryServiceError({
+          statusCode: 409,
+          code: 'SUBMISSION_CONFLICT',
+          message: '体悟模式固定使用渐进备课，不支持切换备课策略。',
+        });
+      }
+      nextPrepStrategy = patch.prepStrategy;
+    }
+
     let nextSubGenre: ReflectiveSubGenre = current.sub_genre;
     if (patch.subGenre !== undefined) {
       if (!isSubGenre(patch.subGenre)) {
@@ -994,6 +1040,7 @@ export function createBookService(options: BookServiceOptions) {
              ELSE entry_card_cache_json END,
            entry_card_dismissed=CASE WHEN sub_genre!=? THEN 0 ELSE entry_card_dismissed END,
            reading_mode = ?,
+           prep_strategy = ?,
            sub_genre = ?,
            allow_outbound_content = ?,
            reading_goal = ?,
@@ -1005,6 +1052,7 @@ export function createBookService(options: BookServiceOptions) {
       Number(!nextAllowOutbound || nextMode !== 'reflective'),
       nextSubGenre,
       nextMode,
+      nextPrepStrategy,
       nextSubGenre,
       nextAllowOutbound ? 1 : 0,
       nextGoal,

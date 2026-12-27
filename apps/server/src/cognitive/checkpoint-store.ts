@@ -1,3 +1,4 @@
+import { ACTIVE_CHAPTER_SQL } from './active-chapter-sql.ts';
 import type {
   CheckpointHint,
   CheckpointItemView,
@@ -161,7 +162,7 @@ export function createCheckpointStore(context: SessionContext) {
     const questions = db
       .prepare(
         `SELECT q.*,c.claim,c.stale,c.unit_ids_json,c.cluster_seq,c.anchors_json AS cluster_anchors
-      FROM questions q JOIN book_chapters ch ON ch.id=q.chapter_id AND ch.book_id=q.book_id AND ch.section_kind='content'
+      FROM questions q JOIN book_chapters ch ON ch.id=q.chapter_id AND ch.book_id=q.book_id AND ${ACTIVE_CHAPTER_SQL}
       LEFT JOIN argument_clusters c ON c.id=q.cluster_id AND c.book_id=q.book_id AND c.chapter_id=q.chapter_id
       WHERE q.book_id=? AND q.chapter_id=? AND q.qc_status='passed' AND q.question_type IN ('cluster_checkpoint','single_checkpoint')
       AND (q.cluster_id IS NULL OR c.is_orphaned=0) AND (? IS NULL OR q.id=?) ORDER BY q.rowid`,
@@ -176,7 +177,7 @@ export function createCheckpointStore(context: SessionContext) {
       db.prepare(`SELECT ko.id AS objectId,statement,object_type AS objectType,status,anchors_json AS anchors,
       ri.last_verdict AS lastVerdict,ri.last_rating AS lastRating,ri.due_at AS dueAt
       FROM json_each(?) member JOIN knowledge_objects ko ON ko.id=member.value
-      JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id AND ch.section_kind='content'
+      JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id AND ${ACTIVE_CHAPTER_SQL}
       LEFT JOIN review_items ri ON ri.knowledge_object_id=ko.id AND ri.book_id=ko.book_id
       WHERE ko.book_id=? AND ko.is_orphaned=0 ORDER BY member.key`);
     const latest =

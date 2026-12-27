@@ -22,6 +22,7 @@ import {
   getReviewRatingSource,
 } from '@qiandu/shared';
 import { sessionError } from './reading-progress-service.ts';
+import { ACTIVE_CHAPTER_SQL } from './active-chapter-sql.ts';
 
 interface Judgment {
   objectId: string;
@@ -101,8 +102,8 @@ export function createFsrsWriteService(db: DatabaseSync) {
   }: ScheduleInput) {
     const book = db
       .prepare(
-        `SELECT prep_denominator_locked,active_l2_denominator,per_book_ratio,
-      (SELECT count(*) FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id AND ch.section_kind='content' WHERE ko.book_id=books.id AND ko.status IN ('judged','scheduled') AND ko.is_orphaned=0) AS active
+        `SELECT active_l2_denominator,per_book_ratio,
+      (SELECT count(*) FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id AND ${ACTIVE_CHAPTER_SQL} WHERE ko.book_id=books.id AND ko.status IN ('judged','scheduled') AND ko.is_orphaned=0) AS active
       FROM books JOIN runtime_settings ON runtime_settings.id=1 WHERE books.id=? AND deleted_at IS NULL`,
       )
       .get(bookId);
@@ -148,7 +149,6 @@ export function createFsrsWriteService(db: DatabaseSync) {
             finalStatus = resolvePostJudgmentStatus({
               currentActiveCount: active,
               bookDenominator: Number(book.active_l2_denominator),
-              denominatorLocked: book.prep_denominator_locked === 1,
               perBookRatio: Number(book.per_book_ratio),
             });
             if (finalStatus === 'judged') active++;

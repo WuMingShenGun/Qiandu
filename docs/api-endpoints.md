@@ -453,6 +453,10 @@ PATCH /v1/books/:bookId/chapters/:chapterId/section-kind
   Request  UpdateChapterSectionKindRequest
   Success  200 ChapterSectionKindResponse
   Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
+PATCH /v1/books/:bookId/chapters/:chapterId/prep-enabled
+  Request  UpdateChapterPrepEnabledRequest
+  Success  200 ChapterPrepEnabledResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT
 GET /v1/books/:bookId/learning-records
   Request  none
   Success  200 BookLearningRecordsResponse

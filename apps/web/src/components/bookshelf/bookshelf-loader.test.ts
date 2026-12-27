@@ -14,6 +14,7 @@ function sampleOnlineBook(id: string, title: string): BookSummary {
     originalPdfPath: `books/${id}.pdf`,
     pageCount: 100,
     readingMode: 'cognitive',
+    prepStrategy: 'progressive',
     subGenre: 'undecided',
     readingGoal: null,
     allowOutboundContent: false,

@@ -1,5 +1,6 @@
 import {
   LIBRARY_API_ROUTES,
+  buildBookChaptersReclassifyRoute,
   buildBookChaptersRedetectRoute,
   buildBookChaptersRoute,
   buildBookPagesRoute,
@@ -22,8 +23,10 @@ import {
   type ParseJobSummary,
   type ClearTrashRequest,
   type ClearTrashResponse,
+  type PrepStrategy,
   type PurgeExpiredBooksResponse,
   type ReadingMode,
+  type ReclassifyChaptersResponse,
   type RedetectChaptersRequest,
   type RedetectChaptersResponse,
   type ReflectiveSubGenre,
@@ -158,6 +161,7 @@ interface UploadPdfClientInput {
   readonly filename: string;
   readonly title?: string;
   readonly readingMode: ReadingMode;
+  readonly prepStrategy?: PrepStrategy;
   readonly allowOutboundContent: boolean;
   readonly subGenre?: ReflectiveSubGenre;
   readonly readingGoal?: string | null;
@@ -310,6 +314,19 @@ export function createLibraryClient(options?: LibraryClientOptions) {
       );
     },
 
+    reclassifyBookChapters(
+      bookId: string,
+      signal?: AbortSignal,
+    ): Promise<ReclassifyChaptersResponse> {
+      return requestJson<ReclassifyChaptersResponse>(
+        buildBookChaptersReclassifyRoute(bookId),
+        {
+          method: 'POST',
+          signal,
+        },
+      );
+    },
+
     async uploadPdf(input: UploadPdfClientInput): Promise<UploadBookResponse> {
       const form = new FormData();
       form.append('file', input.file, input.filename);
@@ -317,6 +334,9 @@ export function createLibraryClient(options?: LibraryClientOptions) {
         form.append('title', input.title.trim());
       }
       form.append('readingMode', input.readingMode);
+      if (input.readingMode === 'cognitive' && input.prepStrategy) {
+        form.append('prepStrategy', input.prepStrategy);
+      }
       form.append('allowOutboundContent', String(input.allowOutboundContent));
       if (input.subGenre !== undefined) {
         form.append('subGenre', input.subGenre);

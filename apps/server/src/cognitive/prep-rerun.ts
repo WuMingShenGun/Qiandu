@@ -8,11 +8,14 @@ import {
   type QuoteAnchor,
 } from '@qiandu/shared';
 import { withImmediateTransaction } from '../db/database.ts';
+import { ACTIVE_CHAPTER_SQL } from './active-chapter-sql.ts';
+import { refreshActiveDenominator } from './book-quota.ts';
 
 export interface PrepJobSpec {
   prepMode: PrepMode;
   autoResume?: boolean;
   chapterId: string | null;
+  chapterIds?: readonly string[] | null;
   strategy: PrepRerunStrategy | null;
   previousStatuses?: Record<string, 'ready' | 'partial_available'>;
 }
@@ -115,13 +118,7 @@ export function clearPrepHistory(
     db.prepare(
       `DELETE FROM ${table} WHERE book_id=? AND (? IS NULL OR chapter_id=?)`,
     ).run(bookId, chapter?.id ?? null, chapter?.id ?? null);
-  if (chapter) refreshLockedDenominator(db, bookId);
-}
-
-function refreshLockedDenominator(db: DatabaseSync, bookId: string) {
-  db.prepare(
-    `UPDATE books SET active_l2_denominator=(SELECT count(*) FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id WHERE ko.book_id=? AND ko.is_orphaned=0 AND ko.status!='disabled' AND ch.section_kind='content') WHERE id=? AND prep_denominator_locked=1 AND deleted_at IS NULL`,
-  ).run(bookId, bookId);
+  if (chapter) refreshActiveDenominator(db, bookId);
 }
 
 /** Most L2 objects a book keeps; the least important ones beyond it are dropped. */
@@ -172,7 +169,7 @@ export function enforceL2Budget(db: DatabaseSync, bookId: string, now: string) {
       .prepare(
         `SELECT ko.id,ko.chapter_id,(${l2HistoryPreserveSql('ko')}) AS preserve
       FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id
-      WHERE ko.book_id=? AND ko.is_orphaned=0 AND ko.status!='disabled' AND ch.section_kind='content'
+      WHERE ko.book_id=? AND ko.is_orphaned=0 AND ko.status!='disabled' AND ${ACTIVE_CHAPTER_SQL}
       ORDER BY ko.importance DESC,ch.chapter_index ASC,ko.chapter_seq ASC,ko.id ASC
       LIMIT -1 OFFSET ?`,
       )
@@ -212,7 +209,7 @@ export function enforceL2Budget(db: DatabaseSync, bookId: string, now: string) {
         ).run(now, row.id);
       else db.prepare('DELETE FROM knowledge_objects WHERE id=?').run(row.id);
     }
-    refreshLockedDenominator(db, bookId);
+    refreshActiveDenominator(db, bookId);
     const readState = db.prepare(
       'SELECT status FROM chapter_prep_states WHERE chapter_id=?',
     );
@@ -331,7 +328,7 @@ export function beginReconciliation(
         ).run(now, priorId);
       else db.prepare(`DELETE FROM ${table} WHERE id=?`).run(priorId);
     }
-    if (layer === 'l2') refreshLockedDenominator(db, bookId);
+    if (layer === 'l2') refreshActiveDenominator(db, bookId);
   }
   return { matchAll, finish };
 }

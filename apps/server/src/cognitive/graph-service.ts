@@ -12,6 +12,10 @@ import type {
   SectionKind,
 } from '@qiandu/shared';
 import { compareClustersByBookOrder } from './anchor-order.ts';
+import {
+  ACTIVE_CHAPTER_SQL,
+  INACTIVE_CHAPTER_SQL,
+} from './active-chapter-sql.ts';
 import { createCognitiveSettingsService } from './cognitive-settings.ts';
 import { readStructureStates } from './prep-artifacts.ts';
 import {
@@ -120,7 +124,7 @@ function readObjects(
  k.is_orphaned AS orphaned,k.state_version AS stateVersion,k.created_at AS createdAt,k.updated_at AS updatedAt,
  r.id AS itemId,r.fsrs_state_json AS stateJson,r.last_verdict AS lastVerdict,r.last_rating AS lastRating,r.due_at AS dueAt
  FROM knowledge_objects k LEFT JOIN book_chapters ch ON ch.id=k.chapter_id
- LEFT JOIN review_items r ON r.book_id=k.book_id AND r.knowledge_object_id=k.id WHERE k.book_id=? AND k.status!='disabled' AND (ch.id IS NULL OR ch.section_kind='content') ORDER BY ch.chapter_index,k.chapter_seq,k.id`,
+ LEFT JOIN review_items r ON r.book_id=k.book_id AND r.knowledge_object_id=k.id WHERE k.book_id=? AND k.status!='disabled' AND (ch.id IS NULL OR (${ACTIVE_CHAPTER_SQL})) ORDER BY ch.chapter_index,k.chapter_seq,k.id`,
     )
     .all(bookId) as Array<
     Omit<KnowledgeObjectRecord, 'anchors' | 'isOrphaned'> & {
@@ -212,7 +216,7 @@ function readClusters(
     db
       .prepare(
         `SELECT ko.id FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id
-         WHERE ko.book_id=? AND ch.section_kind!='content'`,
+         WHERE ko.book_id=? AND ${INACTIVE_CHAPTER_SQL}`,
       )
       .all(bookId)
       .map((row) => String(row.id)),
@@ -223,7 +227,7 @@ function readClusters(
  c.claim,c.anchors_json AS anchorsJson,c.unit_ids_json AS unitsJson,c.child_object_ids_json AS childrenJson,
  c.child_snapshots_json AS snapshotsJson,c.importance,c.stale AS outdated,c.is_orphaned AS orphaned,
  c.created_at AS createdAt,c.updated_at AS updatedAt FROM argument_clusters c JOIN book_chapters ch ON ch.id=c.chapter_id
- WHERE c.book_id=? AND ch.section_kind='content' ORDER BY ch.chapter_index,c.cluster_seq,c.id`,
+ WHERE c.book_id=? AND ${ACTIVE_CHAPTER_SQL} ORDER BY ch.chapter_index,c.cluster_seq,c.id`,
     )
     .all(bookId) as Array<
     Omit<

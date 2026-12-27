@@ -12,7 +12,8 @@ import {
   AiUnavailableInlineCard,
   needsModelSetup,
 } from '../AiUnavailableInlineCard.tsx';
-import { PrepJobProgress, usePreparation } from './BookPrepProgressSection.tsx';
+import { PrepJobProgress } from './BookPrepProgressSection.tsx';
+import { usePreparation } from './usePreparation.ts';
 import { blockedReasons } from './prep-state.ts';
 
 export function ReflectiveOutline({

@@ -14,8 +14,10 @@ import {
   type PrepMode,
   type UpdateBookMetadataRequest,
   type BookQaLanguageResponse,
+  type ChapterPrepEnabledResponse,
   type ChapterSectionKindResponse,
   type OrphanedObject,
+  type PrepStrategy,
 } from '@qiandu/shared';
 import { mapJobRow, type AsyncJobRow } from '../jobs/parse-job-queue.ts';
 import type { SseHub } from '../jobs/sse-hub.ts';
@@ -43,6 +45,11 @@ import {
   readPrepSpec,
   type PrepJobSpec,
 } from './prep-rerun.ts';
+import {
+  ACTIVE_CHAPTER_SQL,
+  PREPARABLE_CHAPTER_SQL,
+} from './active-chapter-sql.ts';
+import { rebalanceBookQuota } from './book-quota.ts';
 import { readLearningRecords } from './learning-records-service.ts';
 import {
   createExtractionQueue,
@@ -58,9 +65,6 @@ const PREP_PROMPT_VERSION = (() => {
   if (!entry) throw new Error('Missing prep-extract-chapter prompt.');
   return entry.promptVersion;
 })();
-
-const PREPARABLE_CHAPTER_SQL =
-  "ch.section_kind='content' AND ch.prep_start_physical_page IS NOT NULL AND ch.prep_end_physical_page IS NOT NULL AND ch.prep_start_physical_page<=ch.prep_end_physical_page";
 
 function conflict(message: string): never {
   throw new LibraryServiceError({
@@ -146,13 +150,13 @@ export function createPrepOrchestrator(
   function readBookPrepMeta(bookId: string) {
     return db
       .prepare(
-        `SELECT source_language AS sourceLanguage,qa_language AS qaLanguage,prep_status AS prepStatus,prep_denominator_locked,active_l2_denominator FROM books WHERE id=? AND deleted_at IS NULL`,
+        `SELECT source_language AS sourceLanguage,qa_language AS qaLanguage,prep_status AS prepStatus,prep_strategy AS prepStrategy,active_l2_denominator FROM books WHERE id=? AND deleted_at IS NULL`,
       )
       .get(bookId) as {
       sourceLanguage: BookSourceLanguage;
       qaLanguage: BookQaLanguage;
       prepStatus: BookPrepStatus;
-      prep_denominator_locked: number;
+      prepStrategy: PrepStrategy;
       active_l2_denominator: number;
     };
   }
@@ -167,7 +171,7 @@ export function createPrepOrchestrator(
     const orphans = new Map<string, OrphanedObject[]>();
     for (const row of db
       .prepare(
-        `SELECT ko.id,ko.chapter_id,ko.statement,ko.status,ko.anchors_json FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id WHERE ko.book_id=? AND ko.is_orphaned=1 AND ch.section_kind='content' ORDER BY ko.chapter_seq,ko.rowid`,
+        `SELECT ko.id,ko.chapter_id,ko.statement,ko.status,ko.anchors_json FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id WHERE ko.book_id=? AND ko.is_orphaned=1 AND ${ACTIVE_CHAPTER_SQL} ORDER BY ko.chapter_seq,ko.rowid`,
       )
       .iterate(bookId)) {
       const chapterId = String(row.chapter_id);
@@ -186,7 +190,7 @@ export function createPrepOrchestrator(
       coalesce(s.total_clusters,0) AS total,coalesce(s.usable_clusters,0) AS usable,
       s.qa_language_used,s.prepared_at,s.prep_mode,
       ch.section_kind,ch.kind_source,ch.kind_confidence,ch.kind_disagreement,
-      ch.prep_start_physical_page,ch.prep_end_physical_page,
+      ch.prep_enabled,ch.prep_start_physical_page,ch.prep_end_physical_page,
       (SELECT count(*) FROM knowledge_objects WHERE chapter_id=ch.id AND is_orphaned=0 AND status NOT IN ('candidate','disabled')) AS evaluated,
       (SELECT count(*) FROM argument_clusters WHERE chapter_id=ch.id AND is_orphaned=0 AND stale=1) AS stale,
       (SELECT count(*) FROM reading_units WHERE chapter_id=ch.id) AS units,
@@ -199,9 +203,10 @@ export function createPrepOrchestrator(
     return {
       bookId,
       prepStatus: info.prepStatus,
+      prepStrategy: info.prepStrategy,
       sourceLanguage: info.sourceLanguage,
       qaLanguage: info.qaLanguage,
-      prepDenominatorLocked: !!info.prep_denominator_locked,
+      prepDenominatorLocked: false,
       activeL2Denominator: info.active_l2_denominator,
       latestPrepJob,
       latestPrepMode: latestPrepJob
@@ -210,7 +215,8 @@ export function createPrepOrchestrator(
       outline:
         book.readingMode === 'reflective' ? readOutline(db, bookId) : undefined,
       chapters: chapters.map((row) => {
-        const visible = row.section_kind === 'content';
+        const prepEnabled = row.prep_enabled === 1;
+        const visible = row.section_kind === 'content' && prepEnabled;
         const orphanedObjects = visible
           ? (orphans.get(String(row.id)) ?? [])
           : [];
@@ -224,6 +230,7 @@ export function createPrepOrchestrator(
           kindSource: row.kind_source as SectionKindSource,
           kindConfidence: Number(row.kind_confidence),
           kindDisagreement: row.kind_disagreement === 1,
+          prepEnabled,
           prepStartPhysicalPage:
             row.prep_start_physical_page === null ||
             row.prep_start_physical_page === undefined
@@ -332,7 +339,9 @@ export function createPrepOrchestrator(
           .prepare('SELECT count(*) AS n FROM book_chapters WHERE book_id=?')
           .get(bookId)?.n ?? 0,
       );
-      const target = readPrepSpec(db, id)?.chapterId;
+      const targetSpec = readPrepSpec(db, id);
+      const target = targetSpec?.chapterId;
+      const targetIds = targetSpec?.chapterIds ?? null;
       const status =
         forcedFailure || totalChapters === 0
           ? 'failed'
@@ -346,29 +355,17 @@ export function createPrepOrchestrator(
                 )
               ? 'partial'
               : 'failed';
-      const allProcessed = states.every((row) =>
-        ['ready', 'partial_available', 'needs_ocr'].includes(
-          String(row.status),
-        ),
-      );
       db.prepare(
-        `UPDATE books SET prep_status=?,prep_denominator_locked=?,updated_at=?,active_l2_denominator=(
-        SELECT count(*) FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id
-        WHERE ko.book_id=? AND ko.is_orphaned=0 AND ko.status!='disabled' AND ch.section_kind='content') WHERE id=? AND deleted_at IS NULL`,
-      ).run(
-        status,
-        Number(
-          readBookPrepMeta(bookId).prep_denominator_locked ||
-            (!forcedFailure && status !== 'failed' && allProcessed),
-        ),
-        now,
-        bookId,
-        bookId,
-      );
+        `UPDATE books SET prep_status=?,updated_at=? WHERE id=? AND deleted_at IS NULL`,
+      ).run(status, now, bookId);
+      rebalanceBookQuota(db, bookId, now);
       const failed =
         status === 'failed' ||
         states.some(
-          (row) => (!target || row.id === target) && row.status === 'failed',
+          (row) =>
+            (!target || row.id === target) &&
+            (!targetIds || targetIds.includes(String(row.id))) &&
+            row.status === 'failed',
         );
       db.prepare(
         `UPDATE async_jobs SET status=?,progress_percent=100,processed_pages=total_pages,finished_at=?,updated_at=?,error_code=?,error_message=? WHERE id=?`,
@@ -395,11 +392,15 @@ export function createPrepOrchestrator(
       const book = books.getBook(bookId);
       const spec = readPrepSpec(db, id);
       const target = spec?.chapterId ?? null;
+      const targetIds = spec?.chapterIds ?? null;
       const questionsOnly = spec?.strategy === 'questions_only';
       let chapters = books
         .getPrepHapters(bookId)
-        .filter((chapter) => isPreparableChapter(chapter))
-        .filter((chapter) => !target || chapter.id === target);
+        .filter(
+          (chapter) => chapter.prepEnabled && isPreparableChapter(chapter),
+        )
+        .filter((chapter) => !target || chapter.id === target)
+        .filter((chapter) => !targetIds || targetIds.includes(chapter.id));
       if (questionsOnly) {
         const structured = new Set(structuredChapterIds(bookId, target));
         chapters = chapters.filter((chapter) => structured.has(chapter.id));
@@ -424,13 +425,27 @@ export function createPrepOrchestrator(
           );
           for (const chapter of chapters)
             upsert.run(chapter.id, bookId, PREP_PROMPT_VERSION, now);
-        } else
+        } else {
+          const serializedTargetIds = targetIds
+            ? JSON.stringify(targetIds)
+            : null;
           db.prepare(
             `INSERT INTO chapter_prep_states(chapter_id,book_id,status,prompt_version,updated_at)
             SELECT ch.id,ch.book_id,'queued',?,? FROM book_chapters ch
-            WHERE ch.book_id=? AND (? IS NULL OR ch.id=?) AND ${PREPARABLE_CHAPTER_SQL}
+            WHERE ch.book_id=? AND (? IS NULL OR ch.id=?)
+              AND (? IS NULL OR ch.id IN (SELECT value FROM json_each(?)))
+              AND ${PREPARABLE_CHAPTER_SQL}
             ON CONFLICT(chapter_id) DO UPDATE SET prompt_version=excluded.prompt_version`,
-          ).run(PREP_PROMPT_VERSION, now, bookId, target, target);
+          ).run(
+            PREP_PROMPT_VERSION,
+            now,
+            bookId,
+            target,
+            target,
+            serializedTargetIds,
+            serializedTargetIds,
+          );
+        }
       });
       publish(id);
       await runPipeline({
@@ -549,6 +564,7 @@ export function createPrepOrchestrator(
     rerun?: PrepRerunRequest & { chapterId: string | null },
     prepMode: PrepMode = 'full',
     autoResume = false,
+    chapterIds: readonly string[] | null = null,
   ): string | undefined {
     const id = `job_${randomUUID()}`;
     const now = clock.toIsoString();
@@ -607,6 +623,7 @@ export function createPrepOrchestrator(
       prepMode,
       autoResume,
       chapterId: rerun?.chapterId ?? null,
+      chapterIds: chapterIds ? [...chapterIds] : null,
       strategy: rerun?.strategy ?? null,
     };
     const chapter = spec.chapterId
@@ -618,7 +635,7 @@ export function createPrepOrchestrator(
         code: 'NOT_FOUND',
         message: 'Chapter not found.',
       });
-    if (chapter && !isPreparableChapter(chapter))
+    if (chapter && (!chapter.prepEnabled || !isPreparableChapter(chapter)))
       conflict('Chapter is not prepared.');
     const questionOnlyChapterIds =
       spec.strategy === 'questions_only'
@@ -664,10 +681,23 @@ export function createPrepOrchestrator(
       else if (
         spec.strategy === 'keep_history' ||
         spec.strategy === 'stage2_only'
-      )
+      ) {
+        const serializedIds = spec.chapterIds
+          ? JSON.stringify(spec.chapterIds)
+          : null;
         db.prepare(
-          `UPDATE chapter_prep_states SET status='queued',updated_at=? WHERE book_id=? AND (? IS NULL OR chapter_id=?)`,
-        ).run(now, bookId, spec.chapterId, spec.chapterId);
+          `UPDATE chapter_prep_states SET status='queued',updated_at=?
+           WHERE book_id=? AND (? IS NULL OR chapter_id=?)
+             AND (? IS NULL OR chapter_id IN (SELECT value FROM json_each(?)))`,
+        ).run(
+          now,
+          bookId,
+          spec.chapterId,
+          spec.chapterId,
+          serializedIds,
+          serializedIds,
+        );
+      }
     }
     db.prepare(
       "INSERT INTO async_jobs(id,job_type,book_id,status,stage,created_at,updated_at) VALUES(?,'prep',?,'queued','prep',?,?)",
@@ -684,12 +714,30 @@ export function createPrepOrchestrator(
     bookId: string,
     rerun?: PrepRerunRequest & { chapterId: string | null },
     prepMode: PrepMode = 'full',
+    chapterIds: readonly string[] | null = null,
   ) {
     const id = withImmediateTransaction(db, () =>
-      insertJob(bookId, rerun, prepMode),
+      insertJob(bookId, rerun, prepMode, false, chapterIds),
     );
     if (!id) conflict('Preparation already complete.');
     return schedule(id);
+  }
+  function listUnpreparedActiveChapterIds(bookId: string): string[] {
+    return (
+      db
+        .prepare(
+          `SELECT ch.id
+           FROM book_chapters ch
+           LEFT JOIN chapter_prep_states s ON s.chapter_id=ch.id AND s.book_id=ch.book_id
+           WHERE ch.book_id=? AND ${PREPARABLE_CHAPTER_SQL}
+             AND (
+               coalesce(s.status,'not_started') NOT IN ('ready','partial_available','needs_ocr')
+               OR coalesce(s.prep_mode,'full')='structure_only'
+             )
+           ORDER BY ch.chapter_index ASC`,
+        )
+        .all(bookId) as Array<{ readonly id: string }>
+    ).map((row) => String(row.id));
   }
   function resumeQueued() {
     const rows = db
@@ -705,16 +753,102 @@ export function createPrepOrchestrator(
   }
   function autoEnqueue(bookId: string) {
     if (books.getBook(bookId).readingMode !== 'cognitive') return;
-    if (readBookPrepMeta(bookId)?.prepStatus !== 'not_started')
-      return resumeQueued();
+    const meta = readBookPrepMeta(bookId);
+    if (!meta) return;
+    if (meta.prepStatus !== 'not_started') return resumeQueued();
     try {
-      enqueue(bookId);
+      if (meta.prepStrategy === 'progressive') {
+        const firstTwo = listUnpreparedActiveChapterIds(bookId).slice(0, 2);
+        if (firstTwo.length === 0) return;
+        enqueue(bookId, undefined, 'full', firstTwo);
+      } else {
+        enqueue(bookId);
+      }
     } catch (error) {
       if (!(
         error instanceof ModelServiceError ||
         error instanceof LibraryServiceError
       ))
         throw error;
+    }
+  }
+  function isChapterCoveredByActiveJob(bookId: string, chapterId: string) {
+    const active = activePrepJob(bookId);
+    if (!active) return false;
+    const spec = readPrepSpec(db, String(active.id));
+    if (!spec) return false;
+    if (spec.chapterId === chapterId) return true;
+    if (spec.chapterIds && spec.chapterIds.length > 0)
+      return spec.chapterIds.includes(chapterId);
+    return spec.chapterId === null;
+  }
+  function onChapterEntered(bookId: string, chapterId: string | null) {
+    if (!chapterId || closing) return;
+    try {
+      const book = books.getBook(bookId);
+      if (
+        book.readingMode !== 'cognitive' ||
+        book.prepStrategy !== 'progressive' ||
+        book.importStatus !== 'readable' ||
+        !book.allowOutboundContent
+      )
+        return;
+      const activeChapters = books
+        .getPrepHapters(bookId)
+        .filter(
+          (chapter) => chapter.prepEnabled && isPreparableChapter(chapter),
+        );
+      const index = activeChapters.findIndex(
+        (chapter) => chapter.id === chapterId,
+      );
+      if (index < 0) return;
+      const windowIds = activeChapters
+        .slice(index, index + 2)
+        .map((chapter) => chapter.id);
+      const readState = db.prepare(
+        'SELECT status,prep_mode FROM chapter_prep_states WHERE book_id=? AND chapter_id=?',
+      );
+      const pending = pendingChapterReruns.get(bookId) ?? [];
+      const toQueue = windowIds.filter((targetId) => {
+        const state = readState.get(bookId, targetId) as
+          { readonly status?: string; readonly prep_mode?: string } | undefined;
+        if (
+          state?.prep_mode !== 'structure_only' &&
+          (state?.status === 'ready' ||
+            state?.status === 'partial_available' ||
+            state?.status === 'needs_ocr')
+        )
+          return false;
+        if (isChapterCoveredByActiveJob(bookId, targetId)) return false;
+        if (pending.includes(targetId)) return false;
+        return true;
+      });
+      if (!toQueue.length) return;
+      const hasActive = !!activePrepJob(bookId);
+      if (hasActive) {
+        for (const targetId of toQueue)
+          queuePendingChapterRerun(bookId, targetId);
+        return;
+      }
+      const [first, ...rest] = toQueue;
+      for (const targetId of rest) queuePendingChapterRerun(bookId, targetId);
+      if (first) {
+        try {
+          enqueue(
+            bookId,
+            { strategy: 'keep_history', chapterId: first },
+            'full',
+          );
+        } catch (error) {
+          if (!(
+            error instanceof ModelServiceError ||
+            error instanceof LibraryServiceError
+          ))
+            throw error;
+        }
+      }
+    } catch {
+      // Never break reading progress persistence due to background prep scheduling.
     }
   }
   function stopJob(id: string, requeue = false) {
@@ -779,15 +913,24 @@ export function createPrepOrchestrator(
     let stopped: string | undefined;
     let queued: string | undefined;
     let reauthorized = false;
+    let switchedToFullBook = false;
     const book = books.updateBookMetadata(
       bookId,
       metadata,
       (previous, updated) => {
         const switched = previous.readingMode !== updated.readingMode;
+        const strategyChanged = previous.prepStrategy !== updated.prepStrategy;
         const revoked =
           previous.allowOutboundContent && !updated.allowOutboundContent;
         reauthorized =
           !previous.allowOutboundContent && updated.allowOutboundContent;
+        if (strategyChanged) {
+          rebalanceBookQuota(db, bookId, clock.toIsoString());
+          switchedToFullBook =
+            !switched &&
+            previous.prepStrategy === 'progressive' &&
+            updated.prepStrategy === 'full_book';
+        }
         const job = getLatestJobForBook(bookId);
         if ((switched || revoked) && job && !isTerminalJobStatus(job.status)) {
           const keepIntent =
@@ -795,13 +938,51 @@ export function createPrepOrchestrator(
           stopJob(job.id, keepIntent);
           stopped = job.id;
         }
-        if (switched && updated.readingMode === 'cognitive')
-          queued = insertJob(bookId, undefined, 'full', true);
+        if (switched && updated.readingMode === 'cognitive') {
+          const initialIds =
+            updated.prepStrategy === 'progressive'
+              ? listUnpreparedActiveChapterIds(bookId).slice(0, 2)
+              : null;
+          if (!initialIds || initialIds.length > 0)
+            queued = insertJob(bookId, undefined, 'full', true, initialIds);
+        }
       },
     );
     if (stopped) abortAttempt(stopped);
     if (queued) schedule(queued);
     else if (reauthorized) resumeQueued();
+    if (
+      switchedToFullBook &&
+      book.readingMode === 'cognitive' &&
+      book.importStatus === 'readable' &&
+      book.allowOutboundContent
+    ) {
+      const remaining = listUnpreparedActiveChapterIds(bookId);
+      if (remaining.length > 0) {
+        const active = activePrepJob(bookId);
+        if (active) {
+          for (const chapterId of remaining) {
+            if (!isChapterCoveredByActiveJob(bookId, chapterId))
+              queuePendingChapterRerun(bookId, chapterId);
+          }
+        } else {
+          try {
+            enqueue(
+              bookId,
+              { strategy: 'keep_history', chapterId: null },
+              'full',
+              remaining,
+            );
+          } catch (error) {
+            if (!(
+              error instanceof ModelServiceError ||
+              error instanceof LibraryServiceError
+            ))
+              throw error;
+          }
+        }
+      }
+    }
     return book;
   }
   function activePrepJob(bookId: string) {
@@ -811,14 +992,6 @@ export function createPrepOrchestrator(
       )
       .get(bookId) as
       { readonly id: string; readonly status: string } | undefined;
-  }
-  function refreshActiveL2Denominator(bookId: string) {
-    db.prepare(
-      `UPDATE books SET active_l2_denominator=(
-        SELECT count(*) FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id
-        WHERE ko.book_id=? AND ko.is_orphaned=0 AND ko.status!='disabled' AND ch.section_kind='content'
-      ) WHERE id=? AND deleted_at IS NULL`,
-    ).run(bookId, bookId);
   }
   function queuePendingChapterRerun(bookId: string, chapterId: string) {
     const pending = pendingChapterReruns.get(bookId) ?? [];
@@ -843,7 +1016,8 @@ export function createPrepOrchestrator(
         const chapter = books
           .getPrepHapters(bookId)
           .find((item) => item.id === chapterId);
-        if (!chapter || !isPreparableChapter(chapter)) continue;
+        if (!chapter || !chapter.prepEnabled || !isPreparableChapter(chapter))
+          continue;
         enqueue(bookId, { strategy: 'keep_history', chapterId }, 'full');
         return;
       } catch (error) {
@@ -873,9 +1047,10 @@ export function createPrepOrchestrator(
     const previousKind = chapter.sectionKind;
     withImmediateTransaction(db, () => {
       db.prepare(
-        `UPDATE book_chapters SET section_kind=?,kind_source='user',kind_disagreement=0 WHERE id=? AND book_id=?`,
-      ).run(sectionKind, chapterId, bookId);
-      if (previousKind !== sectionKind) refreshActiveL2Denominator(bookId);
+        `UPDATE book_chapters SET section_kind=?,prep_enabled=?,kind_source='user',kind_disagreement=0 WHERE id=? AND book_id=?`,
+      ).run(sectionKind, sectionKind === 'content' ? 1 : 0, chapterId, bookId);
+      if (previousKind !== sectionKind)
+        rebalanceBookQuota(db, bookId, clock.toIsoString());
     });
     const updatedChapter = books
       .getBookChapters(bookId)
@@ -942,6 +1117,93 @@ export function createPrepOrchestrator(
         throw error;
     }
     return { chapter: updatedChapter, job };
+  }
+  function updateChapterPrepEnabled(
+    bookId: string,
+    chapterId: string,
+    prepEnabled: boolean,
+  ): ChapterPrepEnabledResponse {
+    const book = books.getBook(bookId);
+    const chapter = books
+      .getPrepHapters(bookId)
+      .find((item) => item.id === chapterId);
+    if (!chapter)
+      throw new LibraryServiceError({
+        statusCode: 404,
+        code: 'NOT_FOUND',
+        message: 'Chapter not found.',
+      });
+    if (chapter.sectionKind !== 'content' && prepEnabled)
+      conflict('非正文章节不能启用备课；请先在归类里改为正文。');
+    const previousEnabled = chapter.prepEnabled;
+    const quota = withImmediateTransaction(db, () => {
+      db.prepare(
+        'UPDATE book_chapters SET prep_enabled=? WHERE id=? AND book_id=?',
+      ).run(prepEnabled ? 1 : 0, chapterId, bookId);
+      return rebalanceBookQuota(db, bookId, clock.toIsoString());
+    });
+    const updatedChapter = books
+      .getBookChapters(bookId)
+      .find((item) => item.id === chapterId)!;
+    let job: ParseJobSummary | null = null;
+    if (previousEnabled === prepEnabled)
+      return { chapter: updatedChapter, job, quota };
+    if (!prepEnabled) {
+      const active = activePrepJob(bookId);
+      if (active) {
+        const id = String(active.id);
+        const spec = readPrepSpec(db, id);
+        if (
+          spec?.chapterId === chapterId ||
+          (spec?.chapterIds?.length === 1 && spec.chapterIds[0] === chapterId)
+        ) {
+          job = cancelJob(id).job;
+        } else if (!spec?.chapterId && active.status !== 'queued') {
+          const chapterState = db
+            .prepare(
+              'SELECT status FROM chapter_prep_states WHERE chapter_id=?',
+            )
+            .get(chapterId) as { readonly status?: string } | undefined;
+          if (
+            chapterState?.status &&
+            ['queued', 'extracting', 'clustering', 'qc'].includes(
+              chapterState.status,
+            )
+          ) {
+            withImmediateTransaction(db, () => stopJob(id, true));
+            abortAttempt(id);
+            job = schedule(id);
+          }
+        }
+      }
+      return { chapter: updatedChapter, job, quota };
+    }
+    const preparable = isPreparableChapter(updatedChapter);
+    if (
+      !preparable ||
+      book.readingMode !== 'cognitive' ||
+      book.importStatus !== 'readable' ||
+      !book.allowOutboundContent
+    )
+      return { chapter: updatedChapter, job, quota };
+    const active = activePrepJob(bookId);
+    if (active) {
+      const id = String(active.id);
+      if (isChapterCoveredByActiveJob(bookId, chapterId))
+        return { chapter: updatedChapter, job: getJobSnapshot(id).job, quota };
+      queuePendingChapterRerun(bookId, chapterId);
+      return { chapter: updatedChapter, job, quota };
+    }
+    try {
+      job = enqueue(bookId, { strategy: 'keep_history', chapterId }, 'full');
+    } catch (error) {
+      if (!(
+        error instanceof ModelServiceError ||
+        error instanceof LibraryServiceError
+      ))
+        throw error;
+    }
+    return { chapter: updatedChapter, job, quota };
   }
   function cancelJobsForBook(bookId: string) {
     const job = getLatestJobForBook(bookId);
@@ -1013,11 +1275,13 @@ export function createPrepOrchestrator(
   return {
     enqueue,
     autoEnqueue,
+    onChapterEntered,
     resumeQueued,
     inspect,
     updateQaLanguage,
     updateBookMetadata,
     updateChapterSectionKind,
+    updateChapterPrepEnabled,
     learningRecords(bookId: string) {
       books.getBook(bookId);
       return readLearningRecords(db, bookId);

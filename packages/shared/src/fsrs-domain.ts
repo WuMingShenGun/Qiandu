@@ -173,18 +173,14 @@ export function applyCheckpointAdjustment(
 export function resolvePostJudgmentStatus({
   currentActiveCount,
   bookDenominator,
-  denominatorLocked,
   perBookRatio,
   hardCap = 500,
 }: {
   currentActiveCount: number;
   bookDenominator: number;
-  denominatorLocked: boolean;
   perBookRatio: number;
   hardCap?: number;
 }): 'judged' | 'paused_quota' {
-  const limit = denominatorLocked
-    ? Math.min(hardCap, Math.ceil(bookDenominator * perBookRatio))
-    : hardCap;
+  const limit = Math.min(hardCap, Math.ceil(bookDenominator * perBookRatio));
   return currentActiveCount >= limit ? 'paused_quota' : 'judged';
 }

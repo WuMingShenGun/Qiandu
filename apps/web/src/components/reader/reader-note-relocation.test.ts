@@ -482,6 +482,7 @@ describe('code-review frontend regressions', () => {
         kindSource: 'rule',
         kindConfidence: 0.5,
         kindDisagreement: false,
+        prepEnabled: true,
         prepStartPhysicalPage: 5,
         prepEndPhysicalPage: 10,
       },

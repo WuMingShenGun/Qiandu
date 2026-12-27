@@ -1,4 +1,5 @@
 import { reviewKeywordSchema } from './checkpoint-schemas.ts';
+import { ACTIVE_CHAPTER_SQL } from './active-chapter-sql.ts';
 import { createCognitiveAiGate } from './cognitive-ai-gate.ts';
 import { createReviewLedger } from './review-ledger.ts';
 import {
@@ -97,7 +98,7 @@ export function createReviewService(
  i.updated_at AS judgedAt,i.last_judged_local_day AS judgedDay,i.due_at AS dueAt,i.fsrs_state_json AS state,
  i.last_rating AS lastRating,i.first_reviewed_at AS firstReviewedAt
  FROM knowledge_objects k JOIN books b ON b.id=k.book_id JOIN review_items i ON i.knowledge_object_id=k.id AND i.book_id=k.book_id
- JOIN book_chapters ch ON ch.id=k.chapter_id AND ch.book_id=k.book_id AND ch.section_kind='content'
+ JOIN book_chapters ch ON ch.id=k.chapter_id AND ch.book_id=k.book_id AND ${ACTIVE_CHAPTER_SQL}
  WHERE b.deleted_at IS NULL AND b.reading_mode='cognitive' AND k.is_orphaned=0 AND k.status IN ('judged','scheduled')
  AND NOT EXISTS(SELECT 1 FROM review_deferrals d WHERE d.object_id=k.id AND d.local_day=?)`,
       )
@@ -105,7 +106,7 @@ export function createReviewService(
     const byId = new Map(candidates.map((point) => [point.id, point]));
     const clusters: Cluster[] = db
       .prepare(
-        `SELECT ac.id,ac.book_id,ac.importance,ac.child_object_ids_json FROM argument_clusters ac JOIN book_chapters ch ON ch.id=ac.chapter_id AND ch.book_id=ac.book_id AND ch.section_kind='content' WHERE ac.stale=0 AND ac.is_orphaned=0`,
+        `SELECT ac.id,ac.book_id,ac.importance,ac.child_object_ids_json FROM argument_clusters ac JOIN book_chapters ch ON ch.id=ac.chapter_id AND ch.book_id=ac.book_id AND ${ACTIVE_CHAPTER_SQL} WHERE ac.stale=0 AND ac.is_orphaned=0`,
       )
       .all()
       .map((row) => ({
@@ -217,7 +218,7 @@ export function createReviewService(
  i.due_at AS dueAt,i.fsrs_state_json AS state,i.last_rating AS lastRating
  FROM knowledge_objects k JOIN books b ON b.id=k.book_id
  JOIN review_items i ON i.knowledge_object_id=k.id AND i.book_id=k.book_id
- JOIN book_chapters ch ON ch.id=k.chapter_id AND ch.book_id=k.book_id AND ch.section_kind='content'
+ JOIN book_chapters ch ON ch.id=k.chapter_id AND ch.book_id=k.book_id AND ${ACTIVE_CHAPTER_SQL}
  WHERE b.deleted_at IS NULL AND b.reading_mode='cognitive' AND b.allow_outbound_content=1
  AND k.is_orphaned=0 AND k.status IN ('judged','scheduled')`,
       )
@@ -600,7 +601,7 @@ export function createReviewService(
     const rows = db
       .prepare(
         `SELECT ko.id AS objectId,statement,object_type AS objectType,status,anchors_json AS anchors,chapter_id AS chapterId
-         FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id AND ch.section_kind='content'
+         FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id AND ${ACTIVE_CHAPTER_SQL}
          WHERE ko.book_id=? AND ko.id IN (SELECT value FROM json_each(?)) AND ko.is_orphaned=0`,
       )
       .all(bookId, JSON.stringify(ids)) as Array<{
@@ -677,7 +678,7 @@ export function createReviewService(
       stage === 'variant'
         ? (db
             .prepare(
-              `SELECT q.id,stem,answer_points_json AS answerPoints,coverage_object_ids_json AS coverage,evidence_anchors_json AS evidence FROM questions q JOIN json_each(?) target ON target.value=json_extract(q.coverage_object_ids_json,'$[0]') JOIN book_chapters ch ON ch.id=q.chapter_id AND ch.book_id=q.book_id AND ch.section_kind='content' WHERE q.book_id=? AND q.question_type='variant' AND q.qc_status='passed' AND q.used_count=0 AND json_array_length(q.coverage_object_ids_json)=1 ORDER BY target.key,q.id LIMIT 1`,
+              `SELECT q.id,stem,answer_points_json AS answerPoints,coverage_object_ids_json AS coverage,evidence_anchors_json AS evidence FROM questions q JOIN json_each(?) target ON target.value=json_extract(q.coverage_object_ids_json,'$[0]') JOIN book_chapters ch ON ch.id=q.chapter_id AND ch.book_id=q.book_id AND ${ACTIVE_CHAPTER_SQL} WHERE q.book_id=? AND q.question_type='variant' AND q.qc_status='passed' AND q.used_count=0 AND json_array_length(q.coverage_object_ids_json)=1 ORDER BY target.key,q.id LIMIT 1`,
             )
             .get(JSON.stringify(targetIds), bookId) as
             | {

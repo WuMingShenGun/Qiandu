@@ -54,6 +54,7 @@ export {
 
 export {
   LIBRARY_API_ROUTES,
+  PREP_STRATEGIES,
   READING_MODES,
   REFLECTIVE_SUB_GENRES,
   SECTION_KINDS,
@@ -90,6 +91,7 @@ export {
   type ParseJobSummary,
   type ParseStage,
   type PdfParagraph,
+  type PrepStrategy,
   type ClearTrashRequest,
   type ClearTrashResponse,
   type PurgeExpiredBooksResponse,

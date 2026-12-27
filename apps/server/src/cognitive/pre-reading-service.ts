@@ -5,6 +5,7 @@ import type {
   SubmitPreReadingRequest,
 } from '@qiandu/shared';
 import { withImmediateTransaction } from '../db/database.ts';
+import { ACTIVE_CHAPTER_SQL } from './active-chapter-sql.ts';
 import { createLearningSessionService } from './learning-session-service.ts';
 import {
   activeBook,
@@ -35,7 +36,7 @@ export function createPreReadingService(context: SessionContext) {
         `SELECT q.id,stem,question_version,answer_points_json,coverage_object_ids_json,evidence_anchors_json,
       (SELECT answer_text FROM learning_events WHERE book_id=q.book_id AND chapter_id=q.chapter_id
         AND event_type='pre_reading' AND question_id=q.id ORDER BY created_at DESC,rowid DESC LIMIT 1) AS guess
-      FROM questions q JOIN book_chapters ch ON ch.id=q.chapter_id AND ch.book_id=q.book_id AND ch.section_kind='content'
+      FROM questions q JOIN book_chapters ch ON ch.id=q.chapter_id AND ch.book_id=q.book_id AND ${ACTIVE_CHAPTER_SQL}
       WHERE q.book_id=? AND q.chapter_id=? AND q.question_type='pre_reading' AND q.qc_status='passed'
       ORDER BY q.created_at, q.rowid`,
       )

@@ -133,7 +133,7 @@ async function setup() {
   }
   async function upload(
     bytes: Uint8Array,
-    query = 'readingMode=cognitive&allowOutboundContent=true',
+    query = 'readingMode=cognitive&prepStrategy=full_book&allowOutboundContent=true',
   ) {
     const response = await fetch(`${url}/v1/books?${query}`, {
       method: 'POST',

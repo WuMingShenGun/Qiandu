@@ -1,20 +1,26 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import {
   isTerminalJobStatus,
   type BookChapterSummary,
-  type BookPrepResponse,
   type BookSummary,
   type CapabilitiesResponse,
   type ParseJobSummary,
   type PrepRerunStrategy,
+  type PrepStrategy,
   type SectionKind,
 } from '@qiandu/shared';
+import { libraryClient } from '../../lib/library-client.ts';
 import { prepClient } from '../../lib/prep-client.ts';
 import {
   AiUnavailableInlineCard,
   needsModelSetup,
 } from '../AiUnavailableInlineCard.tsx';
+import {
+  PrepStrategySwitch,
+  ReclassifyChaptersButton,
+} from './BookPrepControls.tsx';
 import { PrepChapterListSection } from './PrepChapterListSection.tsx';
+import { usePreparation } from './usePreparation.ts';
 import { PrepRerunDialog } from './PrepRerunDialog.tsx';
 import { BookLearningRecordsSection } from './BookLearningRecordsSection.tsx';
 import {
@@ -33,6 +39,8 @@ interface Props {
   redetectNotice?: string | null;
   redetectError?: string | null;
   onRedetectChapters?: (clearExistingPrep: boolean) => void;
+  onChaptersUpdated?: (chapters: readonly BookChapterSummary[]) => void;
+  onBookUpdated?: (book: BookSummary) => void;
   onJump: (page: number) => void;
 }
 
@@ -62,127 +70,6 @@ export function PrepJobProgress({
   );
 }
 
-export function usePreparation(bookId: string) {
-  const [trackedBookId, setTrackedBookId] = useState(bookId);
-  const [prep, setPrep] = useState<BookPrepResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
-  const [revision, setRevision] = useState(0);
-  const [refreshToken, setRefreshToken] = useState(0);
-  const previousJob = useRef<ParseJobSummary | null | undefined>(undefined);
-  const mutation = useRef<AbortController | null>(null);
-  const refresh = () => setRevision((previous) => previous + 1);
-  if (trackedBookId !== bookId) {
-    setTrackedBookId(bookId);
-    setPrep(null);
-    setError(null);
-    setPending(false);
-  }
-  useEffect(
-    () => () => {
-      mutation.current?.abort();
-      mutation.current = null;
-      previousJob.current = undefined;
-    },
-    [bookId],
-  );
-  useEffect(() => {
-    if (pending) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    let sequence = 0;
-    function observeJob(job: ParseJobSummary | null) {
-      const previous = previousJob.current;
-      previousJob.current = job;
-      if (
-        previous !== undefined &&
-        job &&
-        isTerminalJobStatus(job.status) &&
-        (previous?.id !== job.id ||
-          previous.attempt !== job.attempt ||
-          !isTerminalJobStatus(previous.status))
-      )
-        setRefreshToken((token) => token + 1);
-    }
-    async function load(chaptersOnly = false) {
-      const current = ++sequence;
-      const snapshot = await prepClient.getBookPrep(bookId, signal);
-      if (signal.aborted || current !== sequence || mutation.current) return;
-      if (!chaptersOnly) observeJob(snapshot.latestPrepJob);
-      setPrep((previous) =>
-        chaptersOnly && previous
-          ? { ...snapshot, latestPrepJob: previous.latestPrepJob }
-          : snapshot,
-      );
-      return snapshot.latestPrepJob;
-    }
-    async function follow() {
-      const active = await load();
-      if (!active || isTerminalJobStatus(active.status)) return;
-      let completed = active.processedPages;
-      const last = await prepClient.streamJobEvents(active.id, {
-        signal,
-        onEvent: ({ job }) => {
-          if (signal.aborted || mutation.current) return;
-          observeJob(job);
-          setPrep(
-            (previous) => previous && { ...previous, latestPrepJob: job },
-          );
-          if (
-            job.processedPages !== completed &&
-            !isTerminalJobStatus(job.status)
-          ) {
-            completed = job.processedPages;
-            void load(true).catch(() => undefined);
-          }
-        },
-      });
-      if (signal.aborted || mutation.current) return;
-      await load();
-      if (!last || !isTerminalJobStatus(last.status))
-        throw new Error('进度连接已断开。');
-    }
-    void follow().catch((error) => {
-      if (!signal.aborted && !mutation.current)
-        setError(
-          error instanceof Error ? error.message : '无法获取最新备课进度。',
-        );
-    });
-    return () => controller.abort();
-  }, [bookId, revision, pending]);
-
-  async function submit(action: (signal: AbortSignal) => Promise<unknown>) {
-    if (mutation.current) return;
-    const controller = new AbortController();
-    mutation.current = controller;
-    setPending(true);
-    setError(null);
-    try {
-      await action(controller.signal);
-    } catch (error) {
-      if (!controller.signal.aborted)
-        setError(error instanceof Error ? error.message : '操作失败，请重试。');
-    } finally {
-      if (!controller.signal.aborted) {
-        mutation.current = null;
-        setPending(false);
-        refresh();
-      }
-    }
-  }
-  return {
-    prep,
-    refreshToken,
-    pending,
-    error,
-    submit,
-    refresh: () => {
-      setError(null);
-      refresh();
-    },
-  };
-}
-
 export function BookPrepProgressSection({
   book,
   chapters,
@@ -191,6 +78,8 @@ export function BookPrepProgressSection({
   redetectNotice = null,
   redetectError = null,
   onRedetectChapters,
+  onChaptersUpdated,
+  onBookUpdated,
   onJump,
 }: Props) {
   const { id } = book;
@@ -200,10 +89,19 @@ export function BookPrepProgressSection({
     readonly bookId: string;
     readonly overrides: ReadonlyMap<string, BookChapterSummary>;
   }>(() => ({ bookId: id, overrides: new Map() }));
+  const [prepEnabledOverridesState, setPrepEnabledOverridesState] = useState<{
+    readonly bookId: string;
+    readonly overrides: ReadonlyMap<string, boolean>;
+  }>(() => ({ bookId: id, overrides: new Map() }));
+  const [reclassifying, setReclassifying] = useState(false);
   const kindOverrides =
     kindOverridesState.bookId === id
       ? kindOverridesState.overrides
       : new Map<string, BookChapterSummary>();
+  const prepEnabledOverrides =
+    prepEnabledOverridesState.bookId === id
+      ? prepEnabledOverridesState.overrides
+      : new Map<string, boolean>();
   const job = prep?.latestPrepJob;
   const active = job && !isTerminalJobStatus(job.status);
   const failedChapters =
@@ -247,6 +145,65 @@ export function BookPrepProgressSection({
       });
     });
   }
+  function changeChapterPrepEnabled(chapterId: string, prepEnabled: boolean) {
+    const previous =
+      prepEnabledOverrides.get(chapterId) ??
+      chapters.find((item) => item.id === chapterId)?.prepEnabled ??
+      true;
+    setPrepEnabledOverridesState((current) => {
+      const next = new Map(current.bookId === id ? current.overrides : []);
+      next.set(chapterId, prepEnabled);
+      return { bookId: id, overrides: next };
+    });
+    void submit(async (signal) => {
+      try {
+        const response = await prepClient.updateChapterPrepEnabled(
+          id,
+          chapterId,
+          prepEnabled,
+          signal,
+        );
+        if (signal.aborted) return;
+        setKindOverridesState((current) => {
+          const next = new Map(current.bookId === id ? current.overrides : []);
+          next.set(chapterId, response.chapter);
+          return { bookId: id, overrides: next };
+        });
+      } catch (err) {
+        if (!signal.aborted) {
+          setPrepEnabledOverridesState((current) => {
+            const next = new Map(
+              current.bookId === id ? current.overrides : [],
+            );
+            next.set(chapterId, previous);
+            return { bookId: id, overrides: next };
+          });
+        }
+        throw err;
+      }
+    });
+  }
+  function changePrepStrategy(strategy: PrepStrategy) {
+    void submit(async (signal) => {
+      const updated = await libraryClient.updateBookMetadata(
+        id,
+        { prepStrategy: strategy },
+        signal,
+      );
+      if (!signal.aborted) onBookUpdated?.(updated);
+    });
+  }
+  function reclassifyChapters() {
+    setReclassifying(true);
+    void submit(async (signal) => {
+      try {
+        const result = await libraryClient.reclassifyBookChapters(id, signal);
+        if (!signal.aborted) onChaptersUpdated?.(result.chapters);
+      } finally {
+        setReclassifying(false);
+      }
+    });
+  }
   const hint =
     prep && languageHint(prep.chapters, prep.qaLanguage, prep.sourceLanguage);
   const questionsOnlyAvailable = !!prep?.chapters.some(
@@ -286,15 +243,32 @@ export function BookPrepProgressSection({
       <section className="space-y-3 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-4 text-xs text-[var(--qiandu-ink)]">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="font-serif text-sm font-bold">认知备课</h2>
-          <span role="status" className="text-[var(--qiandu-sage)]">
-            {active
-              ? '备课中'
-              : job?.status === 'canceled'
-                ? '备课已取消'
-                : prep
-                  ? bookStatusLabels[prep.prepStatus]
-                  : '正在获取进度…'}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {prep && (
+              <PrepStrategySwitch
+                value={prep.prepStrategy}
+                disabled={pending}
+                onChange={changePrepStrategy}
+              />
+            )}
+            <ReclassifyChaptersButton
+              disabled={redetectDisabled}
+              disabledReason={
+                active ? '备课进行中，完成后可重新归类章节。' : null
+              }
+              pending={reclassifying}
+              onClick={reclassifyChapters}
+            />
+            <span role="status" className="text-[var(--qiandu-sage)]">
+              {active
+                ? '备课中'
+                : job?.status === 'canceled'
+                  ? '备课已取消'
+                  : prep
+                    ? bookStatusLabels[prep.prepStatus]
+                    : '正在获取进度…'}
+            </span>
+          </div>
         </div>
         {prep && (
           <>
@@ -401,6 +375,7 @@ export function BookPrepProgressSection({
         chapters={chapters}
         prep={prep}
         kindOverrides={kindOverrides}
+        prepEnabledOverrides={prepEnabledOverrides}
         blocked={blocked}
         disabled={disabled}
         pending={pending}
@@ -412,6 +387,7 @@ export function BookPrepProgressSection({
         redetectError={redetectError}
         onRedetectChapters={onRedetectChapters}
         onChapterSectionKindChange={changeChapterSectionKind}
+        onChapterPrepEnabledChange={changeChapterPrepEnabled}
         onRerun={rerun}
         onJump={onJump}
       />

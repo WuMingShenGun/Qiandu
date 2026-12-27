@@ -165,16 +165,61 @@ it('weights partial verdicts at half credit in whole-question suggested ratings'
   expect(suggest(['partial', 'partial'], 'full_answer')).toBeNull();
 });
 
-it('enforces the hard cap independently of denominator lock', () => {
-  const quota = (currentActiveCount: number, denominatorLocked: boolean) =>
+it('computes dynamic quota from bookDenominator, perBookRatio and hardCap', () => {
+  expect(
     resolvePostJudgmentStatus({
-      currentActiveCount,
-      denominatorLocked,
+      currentActiveCount: 0,
+      bookDenominator: 0,
+      perBookRatio: 0.75,
+    }),
+  ).toBe('paused_quota');
+  expect(
+    resolvePostJudgmentStatus({
+      currentActiveCount: 0,
+      bookDenominator: 1,
+      perBookRatio: 0.75,
+    }),
+  ).toBe('judged');
+  expect(
+    resolvePostJudgmentStatus({
+      currentActiveCount: 1,
+      bookDenominator: 1,
+      perBookRatio: 0.75,
+    }),
+  ).toBe('paused_quota');
+  expect(
+    resolvePostJudgmentStatus({
+      currentActiveCount: 3,
       bookDenominator: 5,
       perBookRatio: 0.75,
-    });
-  expect(quota(499, false)).toBe('judged');
-  expect(quota(500, false)).toBe('paused_quota');
-  expect(quota(3, true)).toBe('judged');
-  expect(quota(4, true)).toBe('paused_quota');
+    }),
+  ).toBe('judged');
+  expect(
+    resolvePostJudgmentStatus({
+      currentActiveCount: 4,
+      bookDenominator: 5,
+      perBookRatio: 0.75,
+    }),
+  ).toBe('paused_quota');
+  expect(
+    resolvePostJudgmentStatus({
+      currentActiveCount: 499,
+      bookDenominator: 1000,
+      perBookRatio: 0.75,
+    }),
+  ).toBe('judged');
+  expect(
+    resolvePostJudgmentStatus({
+      currentActiveCount: 500,
+      bookDenominator: 1000,
+      perBookRatio: 0.75,
+    }),
+  ).toBe('paused_quota');
+  expect(
+    resolvePostJudgmentStatus({
+      currentActiveCount: 5,
+      bookDenominator: 10,
+      perBookRatio: 0.75,
+    }),
+  ).toBe('judged');
 });

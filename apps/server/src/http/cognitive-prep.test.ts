@@ -157,7 +157,7 @@ async function setup(maxRetries = 0) {
   }
   async function upload(
     count = 1,
-    query = 'readingMode=cognitive&allowOutboundContent=true',
+    query = 'readingMode=cognitive&prepStrategy=full_book&allowOutboundContent=true',
     blank: number[] = [],
     outline = true,
   ) {
@@ -1310,7 +1310,7 @@ it('reuses C27 ids and preserves history across identical, shifted and fingerpri
   expect(await finish(id)).toMatchObject({
     prepStatus: 'completed',
     activeL2Denominator: 3,
-    prepDenominatorLocked: true,
+    prepDenominatorLocked: false,
   });
   expect(history()).toEqual([[], [], []]);
   expect(
@@ -1370,7 +1370,7 @@ it.each(['clear_history', 'keep_history'])(
       prepStatus: 'completed',
       latestPrepJob: { totalPages: 1, status: 'succeeded' },
       activeL2Denominator: 6,
-      prepDenominatorLocked: true,
+      prepDenominatorLocked: false,
     });
     expect(hits.length).toBeGreaterThan(count);
     expect(
@@ -1979,7 +1979,7 @@ it('overlaps three extractions, finishes chapter one while three waits and reads
   const summary = await finish(id);
   expect(summary).toMatchObject({
     prepStatus: 'completed',
-    prepDenominatorLocked: true,
+    prepDenominatorLocked: false,
     activeL2Denominator: 9,
     sourceLanguage: 'en',
     qaLanguage: 'zh',
@@ -2137,7 +2137,7 @@ it.each(['cancel', 'restart'])(
     expect(result).toMatchObject({
       prepStatus: 'completed',
       activeL2Denominator: 6,
-      prepDenominatorLocked: true,
+      prepDenominatorLocked: false,
       latestPrepJob: { attempt: 2, status: 'succeeded' },
     });
     expect(
@@ -2586,7 +2586,7 @@ it('locks the empty denominator for an entirely scanned book without model traff
   expect(result).toMatchObject({
     prepStatus: 'partial',
     activeL2Denominator: 0,
-    prepDenominatorLocked: true,
+    prepDenominatorLocked: false,
   });
   expect(
     result.chapters.map((chapter) => chapter.chapterPrepState.status),
@@ -2930,16 +2930,12 @@ it('trims globally on a single-chapter rerun and refreshes the locked denominato
   const first = await finish(id);
   expect(first).toMatchObject({
     prepStatus: 'completed',
-    prepDenominatorLocked: true,
+    prepDenominatorLocked: false,
     activeL2Denominator: 800,
   });
   expect(
-    db
-      .prepare(
-        'SELECT prep_denominator_locked,active_l2_denominator FROM books WHERE id=?',
-      )
-      .get(id),
-  ).toEqual({ prep_denominator_locked: 1, active_l2_denominator: 800 });
+    db.prepare('SELECT active_l2_denominator FROM books WHERE id=?').get(id),
+  ).toEqual({ active_l2_denominator: 800 });
   expect(
     db
       .prepare(
@@ -2996,16 +2992,12 @@ it('trims globally on a single-chapter rerun and refreshes the locked denominato
   // D75: enforceL2Budget atomically resyncs affected chapters whose questions were deleted to partial_available.
   expect(result).toMatchObject({
     prepStatus: 'partial',
-    prepDenominatorLocked: true,
+    prepDenominatorLocked: false,
     activeL2Denominator: 800,
   });
   expect(
-    db
-      .prepare(
-        'SELECT prep_denominator_locked,active_l2_denominator FROM books WHERE id=?',
-      )
-      .get(id),
-  ).toEqual({ prep_denominator_locked: 1, active_l2_denominator: 800 });
+    db.prepare('SELECT active_l2_denominator FROM books WHERE id=?').get(id),
+  ).toEqual({ active_l2_denominator: 800 });
   expect(
     db
       .prepare(
