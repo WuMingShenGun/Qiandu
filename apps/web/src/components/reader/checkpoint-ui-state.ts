@@ -106,7 +106,7 @@ export const reasonText: Record<CapabilityReasonCode, string> = {
   provider_not_configured: '尚未配置模型接入点',
   acp_auth_required: 'ACP 接入点需要登录',
   model_unavailable: '当前模型不可用',
-  feature_disabled: '检查点功能未启用',
+  feature_disabled: '回顾功能未启用',
   auth_missing: '请先登录',
 };
 

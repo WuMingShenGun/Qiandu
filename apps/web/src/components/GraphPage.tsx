@@ -6,6 +6,7 @@ import { libraryClient } from '../lib/library-client.ts';
 import { AiUnavailableInlineCard } from './AiUnavailableInlineCard.tsx';
 import { GraphCanvas } from './graph/GraphCanvas.tsx';
 import { GraphDetails } from './graph/GraphDetails.tsx';
+import { TermHint } from './shared/TermHint.tsx';
 import {
   allExpanded,
   defaultExpanded,
@@ -218,7 +219,7 @@ export function GraphView({ graph }: { graph: BookGraphResponse }) {
           <h1>知识图谱</h1>
           <p>
             {graph.mode === 'reflective' ? '阅读体悟' : '认知理解'} ·{' '}
-            {graph.clusters.length} 个论证簇 · {graph.objects.length} 个知识对象
+            {graph.clusters.length} 个论点 · {graph.objects.length} 个知识点
           </p>
         </div>
       </header>
@@ -236,6 +237,7 @@ export function GraphView({ graph }: { graph: BookGraphResponse }) {
       {graph.chapters.some((ch) => ch.structureState !== 'available') && (
         <div className="graph-missing">
           <strong>未备课</strong>
+          <TermHint term="orphan" />
           <span>
             {
               graph.chapters.filter((ch) => ch.structureState !== 'available')
@@ -286,7 +288,7 @@ export function GraphView({ graph }: { graph: BookGraphResponse }) {
             onExpandAll={() => setExpanded(allExpanded(graph))}
             onShowClustersOnly={() => setExpanded(defaultExpanded(graph))}
           />
-          {graph.clusters.length === 0 && <p>暂无论证簇</p>}
+          {graph.clusters.length === 0 && <p>暂无论点</p>}
         </section>
         <GraphDetails
           graph={graph}

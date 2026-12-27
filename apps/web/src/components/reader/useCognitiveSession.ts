@@ -284,7 +284,7 @@ type PreReadingAction = Pick<
 
 const stageLabels = new Map([
   ['pre_reading', '读前'],
-  ['checkpoint', '检查点'],
+  ['checkpoint', '回顾'],
   ['post_reading', '读后'],
   ['reading', '阅读中'],
 ]);

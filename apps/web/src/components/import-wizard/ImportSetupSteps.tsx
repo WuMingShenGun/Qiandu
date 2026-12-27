@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import type { BookSummary, PrepStrategy, ReadingMode } from '@qiandu/shared';
 import type { ImportWizardStep } from '../../lib/library-client.ts';
+import { TermHint } from '../shared/TermHint.tsx';
 
 interface ImportSetupStepsProps {
   readonly step: ImportWizardStep;
@@ -165,7 +166,7 @@ export function ImportSetupSteps({
           >
             <p className="text-xs font-semibold">认知理解</p>
             <p className="mt-1 text-xs text-[var(--qiandu-muted)]">
-              适合非虚构与专业书籍：支持章节备课、论证簇检查点与间隔复习。
+              适合非虚构与专业书籍：支持章节备课、论点回顾与间隔复习。
             </p>
           </button>
 
@@ -188,7 +189,7 @@ export function ImportSetupSteps({
         {readingMode === 'cognitive' && (
           <fieldset className="space-y-2 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-3 text-xs">
             <legend className="px-1 font-medium text-[var(--qiandu-ink)]">
-              认知备课策略
+              认知备课策略 <TermHint term="prep" />
             </legend>
             <div className="flex flex-wrap gap-3">
               <label className="flex cursor-pointer items-center gap-1.5">
@@ -264,7 +265,7 @@ export function ImportSetupSteps({
                 允许本书原文片段外发（默认）
               </div>
               <p className="mt-1 text-[var(--qiandu-muted)]">
-                可完整使用 OCR 识别、章节备课、检查点判定与基于原文的 AI 对话。
+                可完整使用 OCR 识别、章节备课、回顾判定与基于原文的 AI 对话。
               </p>
             </div>
           </label>
@@ -286,7 +287,7 @@ export function ImportSetupSteps({
                 禁止本书原文外发（纯本地隐私模式）
               </div>
               <p className="mt-1 text-[var(--qiandu-muted)]">
-                代价说明：本书的 OCR、备课、检查点与 AI
+                代价说明：本书的 OCR、备课、回顾与 AI
                 对话将被禁用（能力表显式返回 <code>book_not_authorized</code>
                 ），但本地阅读、划线与笔记完整可用。
               </p>
