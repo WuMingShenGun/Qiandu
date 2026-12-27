@@ -19,6 +19,7 @@ export * from './reflective-domain.ts';
 export * from './pdf-crop-domain.ts';
 export * from './piece-table-domain.ts';
 export * from './synthesis-contracts.ts';
+export * from './offline-contracts.ts';
 
 export { createManualClock, createSystemClock, type Clock } from './clock.ts';
 

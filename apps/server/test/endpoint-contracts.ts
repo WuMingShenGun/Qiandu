@@ -1102,6 +1102,27 @@ group('quiz-router.ts', [
   ],
 ]);
 
+group('offline-router.ts', [
+  [
+    'GET /v1/books/:bookId/offline-pack',
+    'none',
+    '200 BookOfflinePackResponse',
+    '400 401 404 409 503',
+  ],
+  [
+    'GET /v1/review/offline-snapshot',
+    'none; query:limit',
+    '200 ReviewOfflineSnapshotResponse',
+    '400 401 503',
+  ],
+  [
+    'POST /v1/offline/replay',
+    'OfflineReplayRequest',
+    '200 OfflineReplayResponse',
+    '400 401 503',
+  ],
+]);
+
 export const ENDPOINT_CONTRACTS: readonly EndpointContract[] = contracts;
 
 // P3 graph and review endpoints are live.

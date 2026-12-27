@@ -71,6 +71,10 @@ import { createRegionCropService } from '../notes/region-crop-service.ts';
 import type { rasterizePdfPage } from '../ocr/pdf-rasterizer.ts';
 import { createNoteService, type NoteService } from '../notes/note-service.ts';
 import {
+  createOfflineSyncService,
+  type OfflineSyncService,
+} from '../offline/offline-sync-service.ts';
+import {
   createNoteBackgroundAiService,
   type NoteBackgroundAiService,
 } from '../notes/note-background-ai-service.ts';
@@ -498,6 +502,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
   let ocrConfigService: OcrConfigService | null = null;
   let noteService: NoteService | null = null;
   let noteBackground: NoteBackgroundAiService | null = null;
+  let offlineSyncService: OfflineSyncService | null = null;
   let retrieval: HybridRetrievalService | null = null;
   let embedding: EmbeddingService | null = null;
   let webSearch: WebSearchService | null = null;
@@ -771,6 +776,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     getSseHub: () => sseHub,
     getOcrConfigService: () => ocrConfigService,
     getNoteService: () => noteService,
+    getOfflineSyncService: () => offlineSyncService,
     getHostUpdateStore: () => hostUpdateStore,
     maxUploadBytes: options.maxUploadBytes,
     handleModelsRoute,
@@ -875,6 +881,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     capabilitiesService = null;
     bookService = null;
     noteService = null;
+    offlineSyncService = null;
     retrieval = null;
     parseJobQueue = null;
     ocrConfigService = null;
@@ -1116,6 +1123,12 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
           rasterize: options.regionRasterizer,
           logger,
         }),
+      });
+      offlineSyncService = createOfflineSyncService({
+        db: database.db,
+        clock,
+        bookService,
+        noteBackground,
       });
       embedding.resume();
 
