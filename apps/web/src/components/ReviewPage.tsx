@@ -323,7 +323,7 @@ export function ReviewPage({
             今天 {summary.dueCount} 个到期 · {summary.newCount} 个新 · 分{' '}
             {summary.groupCount} 组 · 待安排复习 {summary.backlogCount}
             <br />
-            另有 {summary.waitingCount} 个已判定等等待排入复习 ·{' '}
+            另有 {summary.waitingCount} 个已学完，等待排入每日复习 ·{' '}
             {summary.unauthorizedCount} 个因未授权暂不可复习
             <br />
             今日还可加入：新增 {summary.remainingNew} · 总量{' '}

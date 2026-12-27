@@ -245,7 +245,7 @@ it.skipIf(!hasBrowser())(
         await wait(`one('[data-cluster-tab="1"]') !== null`);
         await run(`one('[data-cluster-tab="1"]').click()`);
         await wait(
-          `!!one('section[aria-label="簇 1 · 检查点"]') && !!one('article[data-physical-page="2"] [data-cluster-bracket]')`,
+          `!!one('section[aria-label="论点 1 · 回顾"]') && !!one('article[data-physical-page="2"] [data-cluster-bracket]')`,
         );
 
         const maxRenderedSidebar =
@@ -339,7 +339,7 @@ it.skipIf(!hasBrowser())(
         );
         await pause(120);
         await dragSidebar(280);
-        await wait(`!!one('section[aria-label="簇 1 · 检查点"]')`);
+        await wait(`!!one('section[aria-label="论点 1 · 回顾"]')`);
 
         // Sidebar cluster pills and PDF margin brackets select without auto-jumping.
         // `ratio` is the reader's vertical position within physical page 2; it stays
@@ -354,7 +354,7 @@ it.skipIf(!hasBrowser())(
             `const pane = one('.qiandu-zen-workbench'); const pageEl = one('article[data-physical-page="2"]'); const stageEl = pageEl.querySelector('.qiandu-pdf-stage'); return { page: one('form[title*="物理页"]').getAttribute('title') || '', scrollTop: pane.scrollTop, ratio: (pane.scrollTop + 56 - pageEl.offsetTop) / Math.max(1, stageEl.offsetHeight), highlight: !!one('[data-reader-jump-highlight]') };`,
           );
         const requireSelected = async (cluster: 1 | 2) => {
-          await wait(`!!one('section[aria-label="簇 ${cluster} · 检查点"]')`);
+          await wait(`!!one('section[aria-label="论点 ${cluster} · 回顾"]')`);
           await wait(
             `one('[data-cluster-tab="${cluster}"]')?.getAttribute('aria-pressed') === 'true'`,
           );
@@ -418,11 +418,11 @@ it.skipIf(!hasBrowser())(
         expect(beforeJump.page).toContain('物理页 2');
         expect(
           await run(
-            `return one('section[aria-label="簇 2 · 检查点"] [data-checkpoint-start-jump]')?.textContent.includes('跳转至对应部分起点') === true;`,
+            `return one('section[aria-label="论点 2 · 回顾"] [data-checkpoint-start-jump]')?.textContent.includes('跳转至对应部分起点') === true;`,
           ),
         ).toBe(true);
         await run(
-          `one('section[aria-label="簇 2 · 检查点"] [data-checkpoint-start-jump]').click()`,
+          `one('section[aria-label="论点 2 · 回顾"] [data-checkpoint-start-jump]').click()`,
         );
         await wait(`one('form[title*="物理页 3 /"]') !== null`);
         await wait(
