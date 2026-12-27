@@ -15,7 +15,7 @@ export interface DatabaseMigration {
   up(db: DatabaseSync, appliedAt?: string): void;
 }
 
-export const LATEST_SCHEMA_VERSION = 19;
+export const LATEST_SCHEMA_VERSION = 20;
 
 export const DEFAULT_MIGRATIONS: readonly DatabaseMigration[] = [
   {
@@ -1620,6 +1620,66 @@ export const DEFAULT_MIGRATIONS: readonly DatabaseMigration[] = [
           ON model_usage_logs(book_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_usage_logs_task_created
           ON model_usage_logs(task_type, created_at);
+      `);
+    },
+  },
+  {
+    version: 20,
+    name: 'cognitive_archetype_review_freeze_and_graph_corrections',
+    up(db) {
+      // Q12A / D78a: learning_events.answer_mode 已存在且无 CHECK，本迁移不新增列、不加 CHECK；
+      // answer_mode 值集由共享层与服务层校验，见 spec §3.1。
+      db.exec(`
+        ALTER TABLE books
+          ADD COLUMN cognitive_archetype TEXT NOT NULL DEFAULT 'general'
+          CHECK (cognitive_archetype IN ('system_tech', 'argument_history', 'methodology', 'conceptual_theory', 'general'));
+
+        ALTER TABLE books
+          ADD COLUMN archetype_confirmed INTEGER NOT NULL DEFAULT 0
+          CHECK (archetype_confirmed IN (0, 1));
+
+        ALTER TABLE chapter_prep_states ADD COLUMN pre_reading_map_json TEXT;
+
+        ALTER TABLE learning_events ADD COLUMN takeaway_json TEXT;
+
+        CREATE INDEX IF NOT EXISTS idx_learning_events_book_takeaway
+          ON learning_events(book_id, event_type)
+          WHERE takeaway_json IS NOT NULL;
+
+        ALTER TABLE runtime_settings ADD COLUMN vacation_paused_at TEXT;
+        ALTER TABLE runtime_settings ADD COLUMN backlog_soft_landing_until_day TEXT;
+        ALTER TABLE review_items ADD COLUMN postponed_until_at TEXT;
+
+        CREATE TABLE review_freeze_logs (
+          id TEXT PRIMARY KEY,
+          action_kind TEXT NOT NULL CHECK (action_kind IN ('pause_start', 'pause_resume', 'postpone_due')),
+          scope TEXT NOT NULL CHECK (scope IN ('all', 'book')),
+          book_id TEXT,
+          shifted_days INTEGER NOT NULL DEFAULT 0 CHECK (shifted_days >= 0 AND shifted_days <= 365),
+          affected_items INTEGER NOT NULL DEFAULT 0,
+          note TEXT,
+          created_at TEXT NOT NULL
+        ) STRICT;
+
+        CREATE TABLE graph_corrections (
+          id TEXT PRIMARY KEY,
+          book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+          action_type TEXT NOT NULL CHECK (action_type IN ('hide_node', 'merge_node', 'delete_edge')),
+          target_layer TEXT NOT NULL CHECK (target_layer IN ('l1', 'l2')),
+          target_id TEXT NOT NULL,
+          secondary_id TEXT,
+          anchor_fingerprint_json TEXT NOT NULL,
+          statement_snapshot TEXT,
+          payload_json TEXT NOT NULL,
+          review_status TEXT NOT NULL DEFAULT 'applied'
+            CHECK (review_status IN ('applied', 'needs_confirm', 'revoked')),
+          revoked_at TEXT,
+          created_at TEXT NOT NULL
+        ) STRICT;
+
+        CREATE INDEX idx_graph_corrections_book_active
+          ON graph_corrections(book_id, action_type, review_status)
+          WHERE revoked_at IS NULL;
       `);
     },
   },

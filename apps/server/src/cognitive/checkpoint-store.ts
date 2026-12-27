@@ -1,20 +1,21 @@
 import { ACTIVE_CHAPTER_SQL } from './active-chapter-sql.ts';
-import type {
-  CheckpointHint,
-  CheckpointItemView,
-  CheckpointJudgment,
-  CheckpointMessageIntent,
-  CheckpointMessageRecord,
-  CheckpointModelMeta,
-  CheckpointPointResult,
-  CheckpointRating,
-  CheckpointStatus,
-  CheckpointThreadView,
-  CoverageObjectView,
-  FsrsCardState,
-  PendingCheckpointVerdict,
-  QuestionSnapshot,
-  QuoteAnchor,
+import {
+  normalizeAnswerMode,
+  type CheckpointHint,
+  type CheckpointItemView,
+  type CheckpointJudgment,
+  type CheckpointMessageIntent,
+  type CheckpointMessageRecord,
+  type CheckpointModelMeta,
+  type CheckpointPointResult,
+  type CheckpointRating,
+  type CheckpointStatus,
+  type CheckpointThreadView,
+  type CoverageObjectView,
+  type FsrsCardState,
+  type PendingCheckpointVerdict,
+  type QuestionSnapshot,
+  type QuoteAnchor,
 } from '@qiandu/shared';
 import { compareAnchorStart } from './anchor-order.ts';
 import { masteryAt } from './fsrs-write-service.ts';
@@ -183,6 +184,7 @@ export function createCheckpointStore(context: SessionContext) {
     const latest =
       db.prepare(`SELECT * FROM learning_events WHERE book_id=? AND chapter_id=? AND question_id=? AND event_type='checkpoint'
       ORDER BY confirmed_at IS NOT NULL DESC,superseded_by IS NULL DESC,confirmed_at DESC,created_at DESC,rowid DESC LIMIT 1`);
+    // SQL 仅筛选 event_type='checkpoint'；stance_choice(读前) 与 mental_self_check(复习) 不会出现在此，故不改 SQL。
     const latestPending =
       db.prepare(`SELECT * FROM learning_events WHERE book_id=? AND chapter_id=? AND question_id=? AND event_type='checkpoint'
       AND confirmed_at IS NULL AND answer_mode='free_text' AND pending_draft_json IS NOT NULL
@@ -264,7 +266,8 @@ export function createCheckpointStore(context: SessionContext) {
         const hintsReceived = trace.map(({ at: _at, ...hint }) => hint);
         const last = hintsReceived.at(-1);
         const rescueExplanation: CheckpointHint | null =
-          event?.pending_draft_json && event.answer_mode === 'rescued'
+          event?.pending_draft_json &&
+          normalizeAnswerMode(event.answer_mode) === 'rescued'
             ? JSON.parse(event.pending_draft_json).rescueExplanation
             : last?.level === 'full_answer'
               ? last
@@ -304,7 +307,7 @@ export function createCheckpointStore(context: SessionContext) {
             activeEvent?.pending_draft_json &&
             !activeEvent.confirmed_at &&
             !activeEvent.superseded_by &&
-            activeEvent.answer_mode === 'free_text'
+            normalizeAnswerMode(activeEvent.answer_mode) === 'free_text'
               ? JSON.parse(activeEvent.pending_draft_json)
               : null;
           const threadConfirmed = threadRow.is_confirmed
@@ -369,14 +372,17 @@ export function createCheckpointStore(context: SessionContext) {
               : ''
             : (event?.answer_text ?? '');
         let status: CheckpointStatus = states?.[row.id] ?? 'not_reached';
-        if (confirmedSummary)
+        if (confirmedSummary) {
+          const normalizedMode = event
+            ? normalizeAnswerMode(event.answer_mode)
+            : null;
           status =
-            event?.answer_mode === 'rescued'
+            normalizedMode === 'rescued'
               ? 'rescued'
-              : event?.answer_mode === 'skipped'
+              : normalizedMode === 'skipped'
                 ? 'skipped'
                 : 'answered';
-        else if (pendingVerdict) status = 'answering';
+        } else if (pendingVerdict) status = 'answering';
         const view: CheckpointItemView = {
           questionId: row.id,
           questionType: row.question_type,

@@ -88,6 +88,7 @@ export function readLearningRecords(
       summary: String(row.summary),
       weakStatements: JSON.parse(String(row.weaknesses)) as string[],
     }));
+  // SQL 仅筛选 event_type='post_apply'；stance_choice(读前) 与 mental_self_check(复习) 不会出现在此，故不改 SQL。
   const implementationIntentions = db
     .prepare(
       `SELECT e.id,e.chapter_id,ch.title,e.answer_text,e.created_at,
