@@ -1781,4 +1781,177 @@ describe('unified HTTP model gateway service', () => {
       fixture.database.close();
     }
   });
+
+  it('holds the SemaphorePermit across all slow SSE chunks, queues competing background work at maxConcurrency=1, and releases idempotently on completion or abort', async () => {
+    const createGate = () => {
+      let release!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { promise, release };
+    };
+
+    let requestCount = 0;
+    let firstGates = { chunk2: createGate(), chunk3: createGate() };
+    let secondGates = { chunk2: createGate(), chunk3: createGate() };
+    const chunk2AbortObserved = createGate();
+
+    const stub = await startStub(async (_req, res) => {
+      requestCount += 1;
+      const hit = requestCount;
+      const gates = hit === 1 ? firstGates : secondGates;
+      let closed = false;
+      res.on('close', () => {
+        closed = true;
+        if (hit === 3) {
+          chunk2AbortObserved.release();
+        }
+      });
+
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: `hit${hit}-c1` } }] })}\n\n`,
+      );
+      await gates.chunk2.promise;
+      if (closed || res.destroyed) return;
+      res.write(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: `hit${hit}-c2` } }] })}\n\n`,
+      );
+      await gates.chunk3.promise;
+      if (closed || res.destroyed) return;
+      res.write(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: `hit${hit}-c3` }, finish_reason: 'stop' }], usage: { prompt_tokens: 4, completion_tokens: 3 } })}\n\n`,
+      );
+      res.end('data: [DONE]\n\n');
+    });
+
+    const fixture = makeGatewayFixture({ maxRetries: 0 });
+    try {
+      fixture.catalog.createProvider({
+        id: 'prov-slow',
+        displayName: 'Slow SSE Provider',
+        defaultProtocol: 'openai-chat',
+        baseUrl: `${stub.url}/slow`,
+        maxConcurrency: 1,
+      });
+      fixture.catalog.createModel({
+        providerId: 'prov-slow',
+        modelId: 'slow-model',
+        contextWindow: 128_000,
+        maxOutput: 4_096,
+        enabled: true,
+      });
+
+      // 1. Slow stream holds slot from chunk 1 through chunk 3 while a 2nd background call stays queued.
+      const chunk1Arrived = createGate();
+      const receivedChunks: string[] = [];
+      const firstCall = fixture.gateway.invoke(
+        {
+          requestId: 'slow-bg-1',
+          model: 'slow-model',
+          taskType: 'prep',
+          messages: [{ role: 'user', content: 'slow stream' }],
+        },
+        {
+          onEvent(event) {
+            if (event.type === 'text_delta') {
+              receivedChunks.push(event.text);
+              if (receivedChunks.length === 1) {
+                chunk1Arrived.release();
+              }
+            }
+          },
+        },
+      );
+
+      await chunk1Arrived.promise;
+      expect(
+        fixture.gateway.getConcurrencySnapshot().activeByProvider['prov-slow'],
+      ).toBe(1);
+
+      let secondStarted = false;
+      const secondCall = fixture.gateway
+        .invoke({
+          requestId: 'slow-bg-2',
+          model: 'slow-model',
+          taskType: 'prep',
+          messages: [{ role: 'user', content: 'queued behind slow' }],
+        })
+        .then((res) => {
+          secondStarted = true;
+          return res;
+        });
+
+      expect(fixture.gateway.getConcurrencySnapshot().queued).toBe(1);
+      expect(
+        fixture.gateway.getConcurrencySnapshot().activeByProvider['prov-slow'],
+      ).toBe(1);
+      expect(secondStarted).toBe(false);
+
+      // Release chunk 2: slot MUST still be occupied and 2nd request still queued.
+      firstGates.chunk2.release();
+      while (receivedChunks.length < 2) {
+        await new Promise((r) => setImmediate(r));
+      }
+      expect(
+        fixture.gateway.getConcurrencySnapshot().activeByProvider['prov-slow'],
+      ).toBe(1);
+      expect(fixture.gateway.getConcurrencySnapshot().queued).toBe(1);
+      expect(secondStarted).toBe(false);
+
+      // Finish first stream -> second call acquires and completes after its gates open.
+      firstGates.chunk3.release();
+      const firstResult = await firstCall;
+      expect(firstResult.text).toBe('hit1-c1hit1-c2hit1-c3');
+
+      secondGates.chunk2.release();
+      secondGates.chunk3.release();
+      const secondResult = await secondCall;
+      expect(secondStarted).toBe(true);
+      expect(secondResult.text).toBe('hit2-c1hit2-c2hit2-c3');
+      expect(fixture.gateway.getConcurrencySnapshot().activeByProvider).toEqual(
+        {},
+      );
+      expect(fixture.gateway.getConcurrencySnapshot().queued).toBe(0);
+
+      // 2. Mid-stream abort releases the permit immediately and idempotently.
+      firstGates = { chunk2: createGate(), chunk3: createGate() };
+      secondGates = { chunk2: createGate(), chunk3: createGate() };
+      const abortCtrl = new AbortController();
+      const abortChunk1 = createGate();
+      const abortCall = fixture.gateway.invoke(
+        {
+          requestId: 'slow-abort-1',
+          model: 'slow-model',
+          taskType: 'chat',
+          messages: [{ role: 'user', content: 'abort mid stream' }],
+        },
+        {
+          signal: abortCtrl.signal,
+          onEvent(event) {
+            if (event.type === 'text_delta') {
+              abortChunk1.release();
+            }
+          },
+        },
+      );
+
+      await abortChunk1.promise;
+      expect(
+        fixture.gateway.getConcurrencySnapshot().activeByProvider['prov-slow'],
+      ).toBe(1);
+
+      abortCtrl.abort(new Error('client closed'));
+      await expect(abortCall).rejects.toMatchObject({ code: 'TASK_FAILED' });
+      expect(fixture.gateway.getConcurrencySnapshot().activeByProvider).toEqual(
+        {},
+      );
+      expect(fixture.gateway.getConcurrencySnapshot().activeByTaskType).toEqual(
+        {},
+      );
+      await chunk2AbortObserved.promise;
+    } finally {
+      fixture.database.close();
+    }
+  });
 });

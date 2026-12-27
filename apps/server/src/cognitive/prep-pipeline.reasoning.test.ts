@@ -135,6 +135,15 @@ function makeGateway(calls: Call[], onCall?: (call: Call) => void) {
         idempotentReplay: false,
       };
     },
+    getConcurrencySnapshot: () => ({
+      activeByTaskType: {},
+      activeByProvider: {},
+      backgroundActiveByProvider: {},
+      reservedForegroundByProvider: {},
+      queued: 0,
+      queuedForeground: 0,
+    }),
+    waitForForegroundDrain: async () => undefined,
   } as unknown as ModelGatewayService;
 }
 
