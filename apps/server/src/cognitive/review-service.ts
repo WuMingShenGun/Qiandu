@@ -29,6 +29,7 @@ import {
   type ReviewUpcomingResponse,
   mapVerdictToBaseRating,
   getReviewRatingSource,
+  assertAnswerMode,
 } from '@qiandu/shared';
 import type { CapabilitiesService } from '../capabilities/capabilities-service.ts';
 import type { PrepRuntime } from './prep-pipeline.ts';
@@ -56,6 +57,7 @@ interface Candidate {
 function emptyDraft(): ReviewDraft {
   return {
     answerText: '',
+    interactionMode: 'typed',
     judgments: [],
     keywords: [],
     keywordAnswerText: '',
@@ -829,14 +831,82 @@ export function createReviewService(
       );
       keywords = generated.value;
     }
-    const draft = {
+    const allMature =
+      pending.question.coverage.length > 0 &&
+      pending.question.coverage.every((point) => point.reps >= 1);
+    const ratings =
+      miss.length === 0 && allMature
+        ? judgments.map((point) => ({
+            objectId: point.objectId,
+            verdict: 'hit' as const,
+            suggestedRating: mapVerdictToBaseRating('hit'),
+            finalRating: 'good' as const,
+            ratingSource: 'user_confirmed' as const,
+          }))
+        : [];
+    const draft: ReviewDraft = {
       ...emptyDraft(),
       answerText: input.answerText,
       judgments,
       keywords,
       evidence: judgments.flatMap((point) => point.evidenceAnchors),
+      ratings,
+      ...(miss.length === 0 && allMature && { variantSkippedByMastery: true }),
     };
-    return advance(id, pending, miss.length ? 'keywords' : 'variant', draft);
+    return advance(
+      id,
+      pending,
+      miss.length ? 'keywords' : allMature ? 'rating' : 'variant',
+      draft,
+    );
+  }
+  function mentalReveal(id: string, leaseToken: string) {
+    return withImmediateTransaction(db, () => {
+      const pending = readStage(id, leaseToken, 'recall');
+      const anchors = [
+        ...pending.question.snapshot.evidenceAnchors,
+        ...pending.question.coverage.flatMap((point) => point.anchors),
+      ];
+      const evidence = [
+        ...new Map(
+          anchors.map((anchor) => [
+            `${anchor.physicalPage}:${anchor.quote}`,
+            anchor,
+          ]),
+        ).values(),
+      ];
+      const ratings = pending.question.coverage.map((point) => ({
+        objectId: point.objectId,
+        verdict: 'hit' as const,
+        suggestedRating: 'good' as const,
+        finalRating: 'good' as const,
+        ratingSource: 'user_self_rated' as const,
+      }));
+      const draft: ReviewDraft = {
+        ...emptyDraft(),
+        interactionMode: 'mental_flash',
+        evidence,
+        ratings,
+      };
+      const updated = { ...pending, stage: 'rating' as const, draft };
+      const written = db
+        .prepare(
+          'UPDATE learning_events SET answer_mode=?,answer_text=?,pending_draft_json=? WHERE id=? AND confirmed_at IS NULL AND review_lease_token=?',
+        )
+        .run(
+          assertAnswerMode('mental_self_check'),
+          '',
+          JSON.stringify(updated),
+          pending.eventId,
+          leaseToken,
+        );
+      if (written.changes !== 1) sessionError(409, 'Review is unavailable.');
+      db.prepare('UPDATE review_sessions SET updated_at=? WHERE id=?').run(
+        runtime.clock.toIsoString(),
+        id,
+      );
+      return { session: session(id) };
+    });
   }
   async function keywordSubmit(id: string, input: Answer) {
     const pending = readStage(id, input.leaseToken, 'keywords');
@@ -930,13 +1000,22 @@ export function createReviewService(
           value.suggestedRating !== model.suggestedRating
         )
           sessionError(400, 'Invalid suggestion.');
+        const verdict =
+          pending.draft!.interactionMode === 'mental_flash'
+            ? value.finalRating === 'again'
+              ? ('missed' as const)
+              : value.finalRating === 'hard'
+                ? ('partial' as const)
+                : ('hit' as const)
+            : model.verdict;
         return {
           ...model,
+          verdict,
           finalRating: value.finalRating,
-          ratingSource: getReviewRatingSource(
-            value.finalRating,
-            model.suggestedRating,
-          ),
+          ratingSource:
+            pending.draft!.interactionMode === 'mental_flash'
+              ? ('user_self_rated' as const)
+              : getReviewRatingSource(value.finalRating, model.suggestedRating),
         };
       });
       if (ids.size) sessionError(400, 'Incomplete coverage.');
@@ -964,6 +1043,7 @@ export function createReviewService(
   return {
     activeSession,
     gradeRecall,
+    mentalReveal,
     keywordSubmit,
     advanceEvidenceToVariant,
     variantSubmit,

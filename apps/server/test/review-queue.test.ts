@@ -28,6 +28,7 @@ async function setup() {
   const secret = randomUUID();
   const calls = {
     qc: 0,
+    generatedVariants: 0,
     keywords: [] as string[][],
     grades: [] as string[][],
     canonicalTerms: {
@@ -40,6 +41,8 @@ async function setup() {
   let rejectVariantQuality = false;
   let leakOnlyKeywords = false;
   const upstream = await startLlmUpstreamStub(secret, (prompt) => {
+    if (typeof prompt !== 'string' || !prompt.includes('INPUT JSON\n'))
+      return {};
     const input = JSON.parse(
       prompt.split('INPUT JSON\n')[1]!.split('\n')[0]!,
     ) as {
@@ -61,6 +64,7 @@ async function setup() {
     }
     if (prompt.includes('Review variant quality check v1')) calls.qc++;
     if (prompt.includes('Review variant v1')) {
+      calls.generatedVariants++;
       const variantInput = JSON.parse(
         prompt.split('INPUT JSON\n')[1]!.split('\n')[0]!,
       ) as { objects: Array<{ objectId: string; statement: string }> };
@@ -190,12 +194,13 @@ async function setup() {
         past,
         past,
       );
-      const { after } = scheduleFsrsReview({
+      const { after: scheduled } = scheduleFsrsReview({
         state: createInitialFsrsCardState(past),
         rating,
         targetRetention: 0.8,
         nowIso: past,
       });
+      const after = { ...scheduled, reps: 0 };
       db.prepare(
         `INSERT INTO review_items(id,book_id,knowledge_object_id,fsrs_state_json,last_judged_local_day,due_at,last_rating,created_at,updated_at) VALUES(?,?,?,?,'2026-12-01',?,?,?,?)`,
       ).run(
@@ -229,16 +234,17 @@ async function setup() {
     });
   const submit = async (id: string, question: ReviewQuestion, status = 200) => {
     const path = '/v1/review/sessions/' + id;
-    await request(path + '/grade', {
+    const graded = await request<ReviewSessionResponse>(path + '/grade', {
       requestId: randomUUID(),
       leaseToken: question.leaseToken,
       answerText: '我记得这个原理。',
     });
-    await request(path + '/variant', {
-      requestId: randomUUID(),
-      leaseToken: question.leaseToken,
-      answerText: '把这个原理应用到另一个例子。',
-    });
+    if (graded.session.stage === 'variant')
+      await request(path + '/variant', {
+        requestId: randomUUID(),
+        leaseToken: question.leaseToken,
+        answerText: '把这个原理应用到另一个例子。',
+      });
     const state = await request<{
       session: {
         draft: NonNullable<ReviewSessionResponse['session']['draft']>;
@@ -848,6 +854,248 @@ it('uses canonicalTerms fallback without leaking a short single-term answer', as
   );
   expect(session.draft?.keywords).toEqual(['原文依据']);
   expect(session.draft?.keywords).not.toContain('AI');
+});
+it('skips the variant for a mature all-hit review and reveals a mental flash without model calls', async () => {
+  const { db, seed, start, next, request, calls } = await setup();
+  seed('a', 'scheduled');
+  const matureItem = db
+    .prepare(
+      'SELECT id,fsrs_state_json FROM review_items WHERE knowledge_object_id=?',
+    )
+    .get('a') as { id: string; fsrs_state_json: string };
+  const matureState = JSON.parse(matureItem.fsrs_state_json) as {
+    reps: number;
+  };
+  matureState.reps = 1;
+  db.prepare('UPDATE review_items SET fsrs_state_json=? WHERE id=?').run(
+    JSON.stringify(matureState),
+    matureItem.id,
+  );
+  const id = await start();
+  const question = (await next(id)).question!;
+  const path = '/v1/review/sessions/' + id;
+  const before = calls.generatedVariants;
+  const graded = await request<ReviewSessionResponse>(path + '/grade', {
+    requestId: randomUUID(),
+    leaseToken: question.leaseToken,
+    answerText: '记得。',
+  });
+  expect(graded.session.stage).toBe('rating');
+  expect(graded.session.draft?.variantSkippedByMastery).toBe(true);
+  expect(calls.generatedVariants).toBe(before);
+  seed('b', 'scheduled');
+  const mentalId = await start();
+  const mentalQuestion = (await next(mentalId)).question!;
+  const modelCalls = calls.grades.length + calls.generatedVariants;
+  const revealed = await request<ReviewSessionResponse>(
+    '/v1/review/sessions/' + mentalId + '/mental-reveal',
+    { requestId: randomUUID(), leaseToken: mentalQuestion.leaseToken },
+  );
+  expect(revealed.session.stage).toBe('rating');
+  expect(revealed.session.draft?.interactionMode).toBe('mental_flash');
+  expect(calls.grades.length + calls.generatedVariants).toBe(modelCalls);
+  const event = db
+    .prepare(
+      'SELECT answer_mode,answer_text FROM learning_events WHERE review_session_id=?',
+    )
+    .get(mentalId) as { answer_mode: string; answer_text: string };
+  expect(event).toEqual({ answer_mode: 'mental_self_check', answer_text: '' });
+  const mentalRatings = revealed.session.draft!.ratings.map((rating) => ({
+    ...rating,
+    finalRating: 'good' as const,
+  }));
+  await request('/v1/review/sessions/' + mentalId + '/rating', {
+    requestId: randomUUID(),
+    leaseToken: mentalQuestion.leaseToken,
+    ratings: mentalRatings,
+  });
+  await request('/v1/review/sessions/' + mentalId + '/submit', {
+    requestId: randomUUID(),
+    leaseToken: mentalQuestion.leaseToken,
+    ratings: mentalRatings,
+  });
+  await request('/v1/review/sessions/' + mentalId + '/close', {
+    requestId: randomUUID(),
+  });
+  const savedEvent = db
+    .prepare(
+      'SELECT id,answer_mode,answer_text FROM learning_events WHERE review_session_id=?',
+    )
+    .get(mentalId) as { id: string; answer_mode: string; answer_text: string };
+  expect(savedEvent).toMatchObject({
+    answer_mode: 'mental_self_check',
+    answer_text: '',
+  });
+  expect(
+    db
+      .prepare(
+        'SELECT rating_source FROM review_logs WHERE learning_event_id=?',
+      )
+      .get(savedEvent.id),
+  ).toEqual({ rating_source: 'user_self_rated' });
+  expect(
+    db
+      .prepare(
+        'SELECT last_verdict FROM review_items WHERE knowledge_object_id=?',
+      )
+      .get(mentalQuestion.coverage[0]!.objectId),
+  ).toEqual({ last_verdict: 'hit' });
+});
+it('keeps a first-review all-hit item in the variant stage', async () => {
+  const { db, seed, start, next, request } = await setup();
+  seed('a', 'scheduled');
+  const item = db
+    .prepare(
+      'SELECT id,fsrs_state_json FROM review_items WHERE knowledge_object_id=?',
+    )
+    .get('a') as { id: string; fsrs_state_json: string };
+  const state = JSON.parse(item.fsrs_state_json) as { reps: number };
+  state.reps = 0;
+  db.prepare('UPDATE review_items SET fsrs_state_json=? WHERE id=?').run(
+    JSON.stringify(state),
+    item.id,
+  );
+  const id = await start();
+  const question = (await next(id)).question!;
+  const result = await request<ReviewSessionResponse>(
+    '/v1/review/sessions/' + id + '/grade',
+    {
+      requestId: randomUUID(),
+      leaseToken: question.leaseToken,
+      answerText: '想起来。',
+    },
+  );
+  expect(result.session.stage).toBe('variant');
+  expect(result.session.draft?.variantSkippedByMastery).toBeUndefined();
+});
+it('keeps a mixed mature and first-review group in the variant stage', async () => {
+  const { db, seed, cluster, start, next, request } = await setup();
+  seed('ab', 'scheduled');
+  cluster('ab');
+  const item = db
+    .prepare(
+      'SELECT id,knowledge_object_id,fsrs_state_json FROM review_items ORDER BY knowledge_object_id',
+    )
+    .all() as Array<{
+    id: string;
+    knowledge_object_id: string;
+    fsrs_state_json: string;
+  }>;
+  for (const row of item) {
+    const state = JSON.parse(row.fsrs_state_json) as { reps: number };
+    db.prepare('UPDATE review_items SET fsrs_state_json=? WHERE id=?').run(
+      JSON.stringify({
+        ...state,
+        reps: row.knowledge_object_id === 'a' ? 2 : 0,
+      }),
+      row.id,
+    );
+  }
+  const id = await start();
+  const question = (await next(id)).question!;
+  expect(question.coverage.map((point) => point.reps)).toEqual([2, 0]);
+  const result = await request<ReviewSessionResponse>(
+    '/v1/review/sessions/' + id + '/grade',
+    {
+      requestId: randomUUID(),
+      leaseToken: question.leaseToken,
+      answerText: '都记得。',
+    },
+  );
+  expect(result.session.stage).toBe('variant');
+});
+it('rejects mental reveal outside recall stage', async () => {
+  const { seed, start, next, request, setMiss } = await setup();
+  seed('a', 'scheduled');
+  setMiss(true);
+  const id = await start();
+  const question = (await next(id)).question!;
+  await request('/v1/review/sessions/' + id + '/grade', {
+    requestId: randomUUID(),
+    leaseToken: question.leaseToken,
+    answerText: '暂时想不起来。',
+  });
+  const response = await request<{ error: { code: string } }>(
+    '/v1/review/sessions/' + id + '/mental-reveal',
+    { requestId: randomUUID(), leaseToken: question.leaseToken },
+    409,
+  );
+  expect(response.error.code).toBe('SUBMISSION_CONFLICT');
+});
+it('keeps an imperfect mature recall in the keyword recovery stage', async () => {
+  const { db, seed, start, next, request, setMiss } = await setup();
+  seed('a', 'scheduled');
+  const item = db
+    .prepare(
+      'SELECT id,fsrs_state_json FROM review_items WHERE knowledge_object_id=?',
+    )
+    .get('a') as { id: string; fsrs_state_json: string };
+  const state = JSON.parse(item.fsrs_state_json) as { reps: number };
+  db.prepare('UPDATE review_items SET fsrs_state_json=? WHERE id=?').run(
+    JSON.stringify({ ...state, reps: 2 }),
+    item.id,
+  );
+  setMiss(true);
+  const id = await start();
+  const question = (await next(id)).question!;
+  const result = await request<ReviewSessionResponse>(
+    '/v1/review/sessions/' + id + '/grade',
+    {
+      requestId: randomUUID(),
+      leaseToken: question.leaseToken,
+      answerText: '想不起来。',
+    },
+  );
+  expect(result.session.stage).toBe('keywords');
+  expect(result.session.draft?.variantSkippedByMastery).toBeUndefined();
+});
+it('stores an again mental self-rating as missed and increments lapses', async () => {
+  const { db, seed, start, next, request } = await setup();
+  seed('a', 'scheduled');
+  const id = await start();
+  const question = (await next(id)).question!;
+  const item = db
+    .prepare(
+      'SELECT fsrs_state_json FROM review_items WHERE knowledge_object_id=?',
+    )
+    .get('a') as { fsrs_state_json: string };
+  const before = JSON.parse(item.fsrs_state_json) as { lapses: number };
+  const path = '/v1/review/sessions/' + id;
+  const revealed = await request<ReviewSessionResponse>(
+    path + '/mental-reveal',
+    { requestId: randomUUID(), leaseToken: question.leaseToken },
+  );
+  const ratings = revealed.session.draft!.ratings.map((rating) => ({
+    ...rating,
+    finalRating: 'again' as const,
+  }));
+  const saved = await request<ReviewSessionResponse>(path + '/rating', {
+    requestId: randomUUID(),
+    leaseToken: question.leaseToken,
+    ratings,
+  });
+  const finalRatings = saved.session.draft!.ratings;
+  await request(path + '/submit', {
+    requestId: randomUUID(),
+    leaseToken: question.leaseToken,
+    ratings: finalRatings,
+  });
+  await request(path + '/close', { requestId: randomUUID() });
+  expect(
+    db
+      .prepare(
+        'SELECT last_verdict FROM review_items WHERE knowledge_object_id=?',
+      )
+      .get('a'),
+  ).toEqual({ last_verdict: 'missed' });
+  const afterRow = db
+    .prepare(
+      'SELECT fsrs_state_json FROM review_items WHERE knowledge_object_id=?',
+    )
+    .get('a') as { fsrs_state_json: string };
+  expect(
+    (JSON.parse(afterRow.fsrs_state_json) as { lapses: number }).lapses,
+  ).toBe(before.lapses + 1);
 });
 it('keeps recovery in the server ordered stages and derives keywords from saved answer points', async () => {
   const { seed, start, next, request, setMiss } = await setup();

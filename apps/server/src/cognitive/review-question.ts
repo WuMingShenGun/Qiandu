@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { assertAnswerMode } from '@qiandu/shared';
 import type { DatabaseSync } from 'node:sqlite';
 import type {
   ReviewCoverage,
@@ -11,6 +12,17 @@ interface PendingReview {
   question: ReviewQuestion;
   stage: ReviewSession['stage'];
   draft: ReviewSession['draft'];
+}
+function readReps(value: unknown): number {
+  if (typeof value !== 'string' || value.length === 0) return 0;
+  try {
+    const reps = (JSON.parse(value) as { reps?: unknown }).reps;
+    return typeof reps === 'number' && Number.isSafeInteger(reps)
+      ? Math.max(0, reps)
+      : 0;
+  } catch {
+    return 0;
+  }
 }
 export function pendingReview(db: DatabaseSync, sessionId: string) {
   const row = db
@@ -32,7 +44,7 @@ export function issueQuestion(
 ) {
   const { nowIso, localDay, tzOffset } = time;
   const read = db.prepare(
-    `SELECT k.statement,k.anchors_json,k.chapter_id,k.state_version,i.state_version AS item_version,i.first_reviewed_at FROM knowledge_objects k JOIN review_items i ON i.knowledge_object_id=k.id WHERE k.id=? AND k.book_id=?`,
+    `SELECT k.statement,k.anchors_json,k.chapter_id,k.state_version,i.state_version AS item_version,i.first_reviewed_at,i.fsrs_state_json FROM knowledge_objects k JOIN review_items i ON i.knowledge_object_id=k.id WHERE k.id=? AND k.book_id=?`,
   );
   const coverage: ReviewCoverage[] = ids.map((objectId) => {
     const row = read.get(objectId, bookId)!;
@@ -43,6 +55,7 @@ export function issueQuestion(
       anchors: JSON.parse(String(row.anchors_json)),
       stateVersion: Number(row.state_version),
       itemVersion: Number(row.item_version),
+      reps: readReps(row.fsrs_state_json),
     };
   });
   const original = db
@@ -81,8 +94,8 @@ export function issueQuestion(
   };
   const pending: PendingReview = { question, stage: 'recall', draft: null };
   db.prepare(
-    `INSERT INTO learning_events(id,review_session_id,review_lease_token,book_id,chapter_id,cluster_id,object_ids_json,event_type,trigger_reason,question_id,question_snapshot_json,question_version,pending_draft_json,started_at,local_day,tz_offset,created_at)
- VALUES (?,?,?,?,?,?,?,'review','due',?,?,?,?,?,?,?,?)`,
+    `INSERT INTO learning_events(id,review_session_id,review_lease_token,book_id,chapter_id,cluster_id,object_ids_json,event_type,trigger_reason,question_id,question_snapshot_json,question_version,pending_draft_json,answer_mode,answer_text,started_at,local_day,tz_offset,created_at)
+ VALUES (?,?,?,?,?,?,?,'review','due',?,?,?,?,?,?,?,?,?,?)`,
   ).run(
     randomUUID(),
     sessionId,
@@ -95,6 +108,8 @@ export function issueQuestion(
     JSON.stringify(snapshot),
     original?.question_version ?? 1,
     JSON.stringify(pending),
+    assertAnswerMode('free_text'),
+    '',
     nowIso,
     localDay,
     tzOffset,

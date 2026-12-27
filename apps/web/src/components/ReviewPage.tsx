@@ -12,8 +12,8 @@ import { buildBookReadHashUrl } from '../lib/hash-route.ts';
 import { authClient } from '../lib/auth-client.ts';
 import { ReviewSessionFlow } from './ReviewSessionFlow.tsx';
 import { TermHint } from './shared/TermHint.tsx';
-import { ReviewUpcomingSection } from './ReviewUpcomingSection.tsx';
-import { VacationBufferBar } from './VacationBufferBar.tsx';
+import { ReviewQueueOverview } from './ReviewQueueOverview.tsx';
+import { ReviewSessionControls } from './ReviewSessionControls.tsx';
 import {
   applyReviewRatingChoice,
   resolveReviewRatings,
@@ -214,22 +214,23 @@ export function ReviewPage({
     if (!session || !current) return;
     const chosen = ratingsForCurrentQuestion();
     await run(async () => {
-      await reviewClient.ratings(
+      const saved = await reviewClient.ratings(
         session.id,
         requestId(),
         current.leaseToken,
         chosen,
       );
+      const finalRatings = saved.session.draft?.ratings ?? chosen;
       const response = await reviewClient.submit(
         session.id,
         requestId(),
         current.leaseToken,
-        chosen,
+        finalRatings,
       );
       if (mounted.current) {
         setSession(response.session);
         setResults(response.results);
-        setRatings(chosen);
+        setRatings(finalRatings);
       }
     });
   }
@@ -315,18 +316,15 @@ export function ReviewPage({
           </p>
         )}
       </header>
-      {!current && summary && !isOffline && (
-        <VacationBufferBar
-          freezeState={summary.freezeState}
-          busy={busy}
-          onRefresh={() => run(async () => undefined)}
-          onError={setError}
-        />
-      )}
-      {!current && (
-        <ReviewUpcomingSection
+      {!isOffline && (
+        <ReviewQueueOverview
+          summary={summary}
           upcoming={upcoming}
+          currentQuestionOpen={Boolean(current)}
+          busy={busy}
           tzOffset={-new Date().getTimezoneOffset()}
+          onRefresh={() => void run(async () => undefined)}
+          onError={setError}
         />
       )}
       {isOffline ? <p role="status">复习需要连接个人服务端。</p> : null}
@@ -338,58 +336,23 @@ export function ReviewPage({
         summary.freezeState.vacationPausedAt === null && (
           <p role="status">今天没有到期的复习</p>
         )}
-      {!session && !isOffline && (
-        <button
-          disabled={busy || !summary?.groupCount}
-          onClick={() => void run(start)}
-          className="rounded-lg bg-[var(--qiandu-accent)] px-4 py-2 text-[var(--qiandu-contrast)] disabled:opacity-50"
-        >
-          开始复习
-        </button>
-      )}
-      {session && !current && !session.closedAt && summary?.groupCount ? (
-        <>
-          <button
-            disabled={busy}
-            onClick={() => void run(() => loadNext(session.id))}
-          >
-            下一题
-          </button>
-          <button disabled={busy} onClick={() => void exitReview()}>
-            结束复习
-          </button>
-        </>
-      ) : null}
-      {session && !current && summary?.groupCount === 0 && (
-        <section className="space-y-3">
-          <p role="status">本次复习已完成</p>
-          {!session.closedAt && (
-            <button
-              disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  const response = await reviewClient.close(
-                    session.id,
-                    requestId(),
-                  );
-                  setSession(null);
-                  setResults(response.results ?? []);
-                })
-              }
-            >
-              结束复习
-            </button>
-          )}
-        </section>
-      )}
-      {session?.closedAt && !isOffline && (
-        <button
-          disabled={busy || !summary?.groupCount}
-          onClick={() => void run(start)}
-        >
-          继续复习
-        </button>
-      )}
+      <ReviewSessionControls
+        session={session}
+        hasCurrentQuestion={Boolean(current)}
+        groupCount={summary?.groupCount ?? 0}
+        busy={busy}
+        isOffline={isOffline}
+        onStart={() => void run(start)}
+        onNext={() => void run(() => loadNext(session!.id))}
+        onExit={() => void exitReview()}
+        onClose={() =>
+          void run(async () => {
+            const response = await reviewClient.close(session!.id, requestId());
+            setSession(null);
+            setResults(response.results ?? []);
+          })
+        }
+      />
       <TermHint term="retrieval-probability" />
       {session && current && draft && (
         <ReviewSessionFlow
@@ -407,6 +370,15 @@ export function ReviewPage({
                 requestId(),
                 current.leaseToken,
                 draft.answerText,
+              ),
+            )
+          }
+          onMentalReveal={() =>
+            run(() =>
+              reviewClient.mentalReveal(
+                session.id,
+                requestId(),
+                current.leaseToken,
               ),
             )
           }

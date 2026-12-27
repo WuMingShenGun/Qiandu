@@ -42,6 +42,7 @@ interface ScheduleInput {
 }
 
 interface ReviewJudgment extends Omit<Judgment, 'adjustmentAction'> {
+  ratingSource?: RatingSource;
   stateVersion: number;
   itemVersion: number;
   explanation: string;
@@ -370,10 +371,11 @@ export function createFsrsWriteService(db: DatabaseSync) {
             ? row.baseline_easy
             : row.consecutive_easy;
         const consecutiveEasy = finalRating === 'easy' ? Number(prior) + 1 : 0;
-        const ratingSource: RatingSource = getReviewRatingSource(
-          finalRating,
-          suggestedRating,
-        );
+        const ratingSource: RatingSource =
+          points.find((point) => point.objectId === objectId)!.ratingSource ===
+          'user_self_rated'
+            ? 'user_self_rated'
+            : getReviewRatingSource(finalRating, suggestedRating);
         return {
           objectId,
           statement: String(row.statement),
@@ -440,10 +442,10 @@ export function createFsrsWriteService(db: DatabaseSync) {
         verdict: point.verdict,
         suggestedRating: point.suggestedRating,
         finalRating: point.finalRating,
-        ratingSource: getReviewRatingSource(
-          point.finalRating,
-          point.suggestedRating,
-        ),
+        ratingSource:
+          point.ratingSource === 'user_self_rated'
+            ? 'user_self_rated'
+            : getReviewRatingSource(point.finalRating, point.suggestedRating),
         consecutiveEasy,
         isStabilized: consecutiveEasy >= 3 && after.scheduledDays > 90,
         stateWrite: false as const,
