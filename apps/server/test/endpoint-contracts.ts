@@ -582,6 +582,12 @@ group('reflective-prep-router.ts', [
 group('cognitive-session-router.ts', [
   ['GET /v1/books/:bookId/graph', 'none', '200 BookGraphResponse', '400 404'],
   [
+    'GET /v1/books/:bookId/takeaways',
+    'none',
+    '200 BookTakeawaysResponse',
+    '400 404',
+  ],
+  [
     'GET /v1/books/:bookId/progress',
     'none',
     '200 ReadingProgressResponse',

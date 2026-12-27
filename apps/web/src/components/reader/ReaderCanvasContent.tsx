@@ -1,3 +1,5 @@
+import { useMemo } from 'react';
+import { ChapterQuestionsContext } from './ChapterQuestionsCallout.tsx';
 import { ReaderPdfPages } from './ReaderPdfPages.tsx';
 import { ClusterTrackContext } from './OuterClusterTrack.tsx';
 import { NoteDeleteDialog } from './NoteDeleteDialog.tsx';
@@ -84,6 +86,10 @@ export function ReaderCanvasContent({
     dismissToast,
   } = annotations;
   const readingMode = bookMeta?.readingMode ?? 'cognitive';
+  const chapterQuestionsValue = useMemo(
+    () => ({ readingMode, notes: document.notes, isOffline: offlineMode }),
+    [readingMode, document.notes, offlineMode],
+  );
   return (
     <>
       {bookMeta && (
@@ -113,31 +119,33 @@ export function ReaderCanvasContent({
         />
       ) : (
         <ClusterTrackContext.Provider value={tracks}>
-          <ReaderPdfPages
-            capability={capabilities?.features.prep}
-            chapters={chapters}
-            currentPage={currentPage}
-            totalPages={totalPages}
-            containerWidth={containerWidth}
-            viewportWidth={viewportWidth}
-            pdfDocument={pdfDocument}
-            nativeLayerByPhysical={nativeLayerByPhysical}
-            ocrLayerByPhysical={ocrLayerByPhysical}
-            measuredRatios={measuredRatios}
-            getPrintedPageLabel={getPrintedPageLabel}
-            zoom={zoom}
-            layersLoaded={layersLoaded}
-            notesByPhysicalPage={notesByPhysicalPage}
-            activeNoteId={activeNoteId}
-            rebindingNoteId={rebindingNoteId}
-            handleMeasuredAspectRatio={handleMeasuredAspectRatio}
-            handleSelectNoteFromPage={handleSelectNoteFromPage}
-            handleCreateChapterThought={handleCreateChapterThought}
-            bookId={bookId}
-            readingMode={bookMeta?.readingMode ?? 'cognitive'}
-            onOpenReflectiveDialogue={onOpenReflectiveDialogue}
-            postReading={tracks.postReading}
-          />
+          <ChapterQuestionsContext.Provider value={chapterQuestionsValue}>
+            <ReaderPdfPages
+              capability={capabilities?.features.prep}
+              chapters={chapters}
+              currentPage={currentPage}
+              totalPages={totalPages}
+              containerWidth={containerWidth}
+              viewportWidth={viewportWidth}
+              pdfDocument={pdfDocument}
+              nativeLayerByPhysical={nativeLayerByPhysical}
+              ocrLayerByPhysical={ocrLayerByPhysical}
+              measuredRatios={measuredRatios}
+              getPrintedPageLabel={getPrintedPageLabel}
+              zoom={zoom}
+              layersLoaded={layersLoaded}
+              notesByPhysicalPage={notesByPhysicalPage}
+              activeNoteId={activeNoteId}
+              rebindingNoteId={rebindingNoteId}
+              handleMeasuredAspectRatio={handleMeasuredAspectRatio}
+              handleSelectNoteFromPage={handleSelectNoteFromPage}
+              handleCreateChapterThought={handleCreateChapterThought}
+              bookId={bookId}
+              readingMode={bookMeta?.readingMode ?? 'cognitive'}
+              onOpenReflectiveDialogue={onOpenReflectiveDialogue}
+              postReading={tracks.postReading}
+            />
+          </ChapterQuestionsContext.Provider>
         </ClusterTrackContext.Provider>
       )}
       <ReaderSelectionToolbar

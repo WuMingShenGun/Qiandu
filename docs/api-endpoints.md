@@ -491,6 +491,10 @@ GET /v1/books/:bookId/graph
   Request  none
   Success  200 BookGraphResponse
   Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
+GET /v1/books/:bookId/takeaways
+  Request  none
+  Success  200 BookTakeawaysResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
 GET /v1/books/:bookId/progress
   Request  none
   Success  200 ReadingProgressResponse

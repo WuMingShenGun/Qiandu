@@ -389,6 +389,46 @@ it('recovers full mode, confirms only recall and surfaces explanations, intentio
     implementationIntentions: [{ intentionText: implementationIntention }],
     explanations: [{ summary: 'Clearer now', weakStatements: ['Point two'] }],
   });
+  const applyRow = db
+    .prepare(
+      "SELECT takeaway_json FROM learning_events WHERE event_type = 'post_apply'",
+    )
+    .get() as { takeaway_json: string | null };
+  expect(JSON.parse(applyRow.takeaway_json!)).toEqual({
+    schemaVer: 1,
+    kind: 'if_then',
+    title: '行动意图',
+    body: implementationIntention,
+    source: {
+      chapterId: 'chapter',
+      objectIds: ['one', 'two', 'three'],
+      noteId: null,
+      anchorPage: null,
+    },
+  });
+  expect(await request('/v1/books/book/takeaways')).toMatchObject({
+    bookId: 'book',
+    countsByKind: {
+      if_then: 1,
+      belief_reversal: 0,
+      synthesis: 0,
+      insight: 0,
+    },
+    items: [
+      {
+        kind: 'if_then',
+        title: '行动意图',
+        body: implementationIntention,
+        chapterTitle: 'Retrieval',
+        source: {
+          chapterId: 'chapter',
+          objectIds: ['one', 'two', 'three'],
+          noteId: null,
+          anchorPage: null,
+        },
+      },
+    ],
+  });
   expect(applied.reclaim.guesses).toMatchObject([
     { answerText: 'My guess', evidenceAnchors: [anchor] },
   ]);
@@ -512,6 +552,13 @@ it('does not extract an intention from an apply answer with no explicit intentio
   expect(await request('/v1/books/book/learning-records')).toMatchObject({
     implementationIntentions: [],
   });
+  expect(
+    db
+      .prepare(
+        "SELECT takeaway_json FROM learning_events WHERE event_type = 'post_apply'",
+      )
+      .get(),
+  ).toEqual({ takeaway_json: null });
 });
 
 it('restores pending recall after a restart and applies the locked quota and point exclusions', async () => {

@@ -5,6 +5,7 @@ import {
   type LearningSessionResponse,
   type ReadingProgressResponse,
 } from '@qiandu/shared';
+import { readBookTakeaways } from '../cognitive/book-takeaways-service.ts';
 import { readBookGraph } from '../cognitive/graph-service.ts';
 import { createLearningSessionService } from '../cognitive/learning-session-service.ts';
 import { createPreReadingService } from '../cognitive/pre-reading-service.ts';
@@ -58,12 +59,24 @@ export async function handleCognitiveSessionRequest(
   },
 ) {
   const graph = matchRoute(pathname, GRAPH_API_ROUTES.bookGraph);
+  const takeaways = matchRoute(
+    pathname,
+    COGNITIVE_SESSION_API_ROUTES.bookTakeaways,
+  );
   const progress = matchRoute(pathname, COGNITIVE_SESSION_API_ROUTES.progress);
   const start = matchRoute(pathname, COGNITIVE_SESSION_API_ROUTES.sessions);
   const active = matchRoute(pathname, COGNITIVE_SESSION_API_ROUTES.active);
   const update = matchRoute(pathname, COGNITIVE_SESSION_API_ROUTES.session);
   const chapter = matchRoute(pathname, COGNITIVE_SESSION_API_ROUTES.preReading);
-  if (!graph && !progress && !start && !active && !update && !chapter)
+  if (
+    !graph &&
+    !takeaways &&
+    !progress &&
+    !start &&
+    !active &&
+    !update &&
+    !chapter
+  )
     return false;
   if (search.size) sessionError(400, 'Unexpected query parameters.');
   const read = method === 'GET' || method === 'HEAD';
@@ -75,6 +88,9 @@ export async function handleCognitiveSessionRequest(
   if (graph) {
     if (!read) unsupported();
     send(readBookGraph(context, graph[0]!));
+  } else if (takeaways) {
+    if (!read) unsupported();
+    send(readBookTakeaways(context.db, takeaways[0]!));
   } else if (progress) {
     const service = createReadingProgressService(context);
     let record: ReadingProgressResponse['progress'];
