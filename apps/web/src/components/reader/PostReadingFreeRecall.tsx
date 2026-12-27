@@ -20,6 +20,11 @@ export function PostReadingFreeRecall({
     const sections = ['记住了', '遗漏或不完整', '理解偏差'] as const;
     return (
       <div className="space-y-4">
+        {verdict.recallMode === 'skeleton' && (
+          <p className="text-xs text-[var(--qiandu-muted)]">
+            读中已确认的 {verdict.exemptObjectIds.length} 个点本次不重考
+          </p>
+        )}
         <p className="whitespace-pre-wrap text-[var(--qiandu-muted)]">
           我的回忆 · {answerText}
         </p>
@@ -66,9 +71,35 @@ export function PostReadingFreeRecall({
     )
   )
     return <p>没有需要判定的知识点，可以跳过。</p>;
+  const { plan } = freeRecall;
+  const coveragePercent = Math.round(plan.checkpointCoverage * 100);
   return (
     <>
-      <p>先合上书。用自己的话写下本章的主张、依据和它们之间的联系。</p>
+      <p className="text-xs text-[var(--qiandu-muted)]">
+        读中已确认 {coveragePercent}%
+      </p>
+      {plan.mode === 'skeleton' ? (
+        <>
+          <p>用 2–3 句话串讲本章几个论点之间的推进关系。</p>
+          {plan.remediationTargets.length > 0 && (
+            <section
+              className="space-y-1.5 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-3 text-sm"
+              aria-label="读中没抓牢的点"
+            >
+              <p className="text-xs text-[var(--qiandu-muted)]">
+                读中没抓牢的点（这些点会单独判）
+              </p>
+              <ul className="space-y-1">
+                {plan.remediationTargets.map((target) => (
+                  <li key={target.objectId}>· {target.statement}</li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </>
+      ) : (
+        <p>先合上书。用自己的话写下本章的主张、依据和它们之间的联系。</p>
+      )}
       <AnswerComposer
         label="自由回忆"
         allowPaste={allowPaste}
