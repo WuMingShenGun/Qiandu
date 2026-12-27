@@ -39,6 +39,8 @@ export function useQuizWorkshop(bookId: string) {
       quizClient.listQuizSessions(bookId, abort.signal),
     ])
       .then(([result, privacy, capabilities, list]) => {
+        if (abort.signal.aborted) return;
+        setError('');
         setBook(result.book);
         setChapters(result.chapters);
         setAllowNotes(privacy.allowAiReadNotes);
@@ -49,15 +51,16 @@ export function useQuizWorkshop(bookId: string) {
         );
         setSessions(list.sessions);
       })
-      .catch((e: unknown) =>
+      .catch((e: unknown) => {
+        if (abort.signal.aborted) return;
         setError(
           formatApiErrorMessage({
             status: (e as { status?: number }).status,
             code: (e as { code?: string }).code,
             fallback: '无法加载演练工坊',
           }).userMessage,
-        ),
-      );
+        );
+      });
     return () => abort.abort();
   }, [bookId]);
   async function create(request: CreateQuizSessionRequest) {

@@ -23,11 +23,13 @@ const lenses: readonly [QuizLens, string, string][] = [
 export function QuizConfigForm({
   chapters,
   allowAiReadNotes,
+  loading = false,
   disabled = false,
   onCreate,
 }: {
   chapters: readonly BookChapterSummary[];
   allowAiReadNotes: boolean;
+  loading?: boolean;
   disabled?: boolean;
   onCreate: (request: CreateQuizSessionRequest) => void;
 }) {
@@ -128,20 +130,34 @@ export function QuizConfigForm({
           );
         })}
       </fieldset>
-      <label className="block space-y-2">
-        题目数量{' '}
-        <select
-          value={count}
-          onChange={(event) => setCount(Number(event.target.value))}
-          className="ml-2 rounded border p-1"
-        >
-          {[3, 5, 10, 15].map((n) => (
-            <option key={n} value={n}>
-              {n} 题
-            </option>
-          ))}
-        </select>
-      </label>
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="flex items-center gap-2">
+          题目数量
+          <input
+            type="number"
+            min={1}
+            max={15}
+            value={count}
+            onChange={(event) => {
+              const next = Number(event.target.value);
+              if (Number.isInteger(next) && next >= 1 && next <= 15) {
+                setCount(next);
+              }
+            }}
+            className="w-20 rounded border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-2 py-1"
+          />
+        </label>
+        {[3, 5, 10].map((n) => (
+          <button
+            key={n}
+            type="button"
+            onClick={() => setCount(n)}
+            className="rounded border border-[var(--qiandu-border)] px-2.5 py-1 text-xs"
+          >
+            {n} 题
+          </button>
+        ))}
+      </div>
       <button
         type="submit"
         disabled={
@@ -151,7 +167,7 @@ export function QuizConfigForm({
         }
         className="rounded-lg bg-[var(--qiandu-accent)] px-4 py-2 text-white disabled:opacity-50"
       >
-        {disabled ? '正在生成…' : '开始生成演练'}
+        {loading ? '正在生成…' : '开始生成演练'}
       </button>
     </form>
   );
