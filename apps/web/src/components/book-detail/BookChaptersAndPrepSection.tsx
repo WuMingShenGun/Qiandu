@@ -1,0 +1,130 @@
+import type { BookChapterSummary } from '@qiandu/shared';
+import { BookPrepProgressSection } from './BookPrepProgressSection.tsx';
+import {
+  RedetectChaptersDialog,
+  type useRedetectChapters,
+} from './RedetectChaptersDialog.tsx';
+import { ReflectiveStructureSection } from './ReflectiveStructureSection.tsx';
+import type { BookDetailState } from './useBookDetailController.ts';
+
+interface BookChaptersAndPrepSectionProps {
+  readonly state: Extract<BookDetailState, { status: 'ready' | 'offline' }>;
+  readonly bookId: string;
+  readonly isOffline: boolean;
+  readonly readUrl: string;
+  readonly revision: number;
+  readonly redetect: Readonly<ReturnType<typeof useRedetectChapters>>;
+  readonly handlePrepareChapter: (physicalPage: number) => void;
+}
+
+export function BookChaptersAndPrepSection({
+  state,
+  bookId,
+  isOffline,
+  readUrl,
+  revision,
+  redetect,
+  handlePrepareChapter,
+}: BookChaptersAndPrepSectionProps) {
+  const book = state.book;
+  const chapters = state.status === 'ready' ? state.chapters : [];
+
+  return (
+    <>
+      {state.status === 'ready' &&
+        state.book.readingMode === 'cognitive' &&
+        !isOffline &&
+        state.book.id === bookId && (
+          <BookPrepProgressSection
+            key={`${bookId}:${revision}`}
+            book={state.book}
+            chapters={state.chapters}
+            capabilities={state.capabilities}
+            redetectPending={redetect.pending}
+            redetectNotice={redetect.notice}
+            redetectError={redetect.error}
+            onRedetectChapters={redetect.run}
+            onJump={handlePrepareChapter}
+          />
+        )}
+      {state.status === 'ready' &&
+        state.book.readingMode === 'reflective' &&
+        !isOffline && (
+          <ReflectiveStructureSection
+            key={`${book.id}:${revision}`}
+            book={state.book}
+            capabilities={state.capabilities}
+          />
+        )}
+      {book.readingMode !== 'cognitive' && chapters.length > 0 && (
+        <section className="space-y-2.5 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-serif text-sm font-bold text-[var(--qiandu-ink)]">
+              目录与章节
+            </h2>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-[var(--qiandu-muted)]">
+                点击章节直达对应页码
+              </span>
+              {state.status === 'ready' && !isOffline && (
+                <RedetectChaptersDialog
+                  disabled={state.book.importStatus !== 'readable'}
+                  pending={redetect.pending}
+                  hasExistingPrep={redetect.needsClearPrep}
+                  hasLearningHistory={false}
+                  onConfirm={redetect.run}
+                />
+              )}
+            </div>
+          </div>
+          {redetect.notice && (
+            <p role="status" className="text-[var(--qiandu-sage)]">
+              {redetect.notice}
+            </p>
+          )}
+          {redetect.error && (
+            <p role="alert" className="text-[var(--qiandu-warn-text)]">
+              {redetect.error}
+            </p>
+          )}
+          <BookChapterLinks
+            chapters={chapters}
+            readUrl={readUrl}
+            handlePrepareChapter={handlePrepareChapter}
+          />
+        </section>
+      )}
+    </>
+  );
+}
+
+function BookChapterLinks({
+  chapters,
+  readUrl,
+  handlePrepareChapter,
+}: {
+  readonly chapters: readonly BookChapterSummary[];
+  readonly readUrl: string;
+  readonly handlePrepareChapter: (physicalPage: number) => void;
+}) {
+  return (
+    <ol className="space-y-1.5">
+      {chapters.map((chapter) => (
+        <li key={chapter.id}>
+          <a
+            href={readUrl}
+            onClick={() => handlePrepareChapter(chapter.startPhysicalPage)}
+            className="flex w-full items-center justify-between gap-2 rounded-lg bg-[var(--qiandu-surface)] px-3 py-2 text-left transition hover:bg-[var(--qiandu-wash)]"
+          >
+            <span className="truncate font-serif text-[13px] font-medium text-[var(--qiandu-ink)]">
+              {chapter.title}
+            </span>
+            <span className="shrink-0 font-mono text-[11px] text-[var(--qiandu-muted)]">
+              p.{chapter.startPrintedPage}–{chapter.endPrintedPage}
+            </span>
+          </a>
+        </li>
+      ))}
+    </ol>
+  );
+}
