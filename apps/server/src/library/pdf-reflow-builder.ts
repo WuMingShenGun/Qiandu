@@ -796,7 +796,7 @@ function splitSentenceRangesByPage(
   return { sentences, nextCounter: counter };
 }
 
-function splitPreSplitSentences(
+export function splitPreSplitSentences(
   blockId: string,
   text: string,
   pieces: readonly SpanPiece[],

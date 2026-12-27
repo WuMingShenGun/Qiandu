@@ -1062,6 +1062,7 @@ function successShape(text: string) {
   if (inline) shape = inline.replace(/\s/g, '');
   else if (/application\/pdf/.test(text)) shape = 'pdf';
   else if (/image\/png/.test(text)) shape = 'image/png';
+  else if (/\bbinary\b/.test(text)) shape = 'binary';
   else if (/text\/event-stream/.test(text)) {
     const stream = names.find((name) => /(?:Event|Payload)$/.test(name));
     shape =

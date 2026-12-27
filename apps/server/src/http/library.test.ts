@@ -17,6 +17,7 @@ import {
   API_ROUTES,
   LIBRARY_API_ROUTES,
   SOFT_DELETE_RETENTION_MS,
+  buildBookMediaAssetsRoute,
   buildBookPageBlocksRoute,
   buildBookPagesRoute,
   buildBookRestoreRoute,
@@ -24,6 +25,8 @@ import {
   createManualClock,
   type ApiErrorBody,
   type BookDetailResponse,
+  type BookMediaAssetsResponse,
+  type BookPagesResponse,
   type BookSummary,
   type BooksListResponse,
   type CapabilitiesResponse,
@@ -33,6 +36,7 @@ import {
   type SoftDeleteBookResponse,
   type UploadBookResponse,
 } from '@qiandu/shared';
+import { writeZipArchive } from '../../../../scripts/lib/zip-archive.ts';
 import { openDatabase } from '../db/database.ts';
 import { createBookService } from '../library/book-service.ts';
 import { initializeDataDir } from '../storage/data-dir.ts';
@@ -250,7 +254,7 @@ describe('PDF library upload, SHA-256 dedup, read-only storage, per-book capabil
     runningServers.push(server);
     const { url } = await server.start();
 
-    // 1. Reject non-PDF extension (.epub / .txt)
+    // 1. Reject non-PDF/EPUB extension (.txt) and forged/corrupt .epub archive
     const txtRes = await fetch(`${url}${LIBRARY_API_ROUTES.booksUpload}`, {
       method: 'POST',
       body: makePdfFormData({
@@ -264,16 +268,19 @@ describe('PDF library upload, SHA-256 dedup, read-only storage, per-book capabil
       'VALIDATION_ERROR',
     );
 
-    const epubRes = await fetch(`${url}${LIBRARY_API_ROUTES.booksUpload}`, {
-      method: 'POST',
-      body: makePdfFormData({
-        bytes: new TextEncoder().encode('PK\x03\x04fake-epub-zip'),
-        filename: 'book.epub',
-        mimeType: 'application/epub+zip',
-      }),
-    });
-    expect(epubRes.status).toBe(400);
-    expect(((await epubRes.json()) as ApiErrorBody).error.code).toBe(
+    const forgedEpubRes = await fetch(
+      `${url}${LIBRARY_API_ROUTES.booksUpload}`,
+      {
+        method: 'POST',
+        body: makePdfFormData({
+          bytes: new TextEncoder().encode('PK\x03\x04fake-epub-zip'),
+          filename: 'book.epub',
+          mimeType: 'application/epub+zip',
+        }),
+      },
+    );
+    expect(forgedEpubRes.status).toBe(400);
+    expect(((await forgedEpubRes.json()) as ApiErrorBody).error.code).toBe(
       'VALIDATION_ERROR',
     );
 
@@ -1339,5 +1346,216 @@ describe('PDF library upload, SHA-256 dedup, read-only storage, per-book capabil
       await fetch(`${url}${buildBookRoute(upload.book.id)}`)
     ).json()) as BookDetailResponse;
     expect(detailAfter.book.preferredRenderMode).toBe('reflow');
+  });
+
+  it('uploads a valid EPUB, parses spines into virtual pages with media assets & FTS index, and hard-purges with zero residue', async () => {
+    const TINY_PNG = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex',
+    );
+    const repeatTo = (seed: string, n: number) =>
+      seed.repeat(Math.ceil(n / seed.length)).slice(0, n);
+    const p600 = repeatTo('系统动力学中的延迟反馈会放大震荡。', 600);
+    const epubBytes = writeZipArchive([
+      { path: 'mimetype', content: 'application/epub+zip' },
+      {
+        path: 'META-INF/container.xml',
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`,
+      },
+      {
+        path: 'OEBPS/content.opf',
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:http-epub-test</dc:identifier>
+    <dc:title>EPUB 集成测试书</dc:title>
+    <dc:language>zh-CN</dc:language>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="sp1" href="text/s1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="sp2" href="text/s2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="sp3" href="text/s3.xhtml" media-type="application/xhtml+xml"/>
+    <item id="img1" href="images/fig.png" media-type="image/png"/>
+  </manifest>
+  <spine>
+    <itemref idref="sp1"/>
+    <itemref idref="sp2"/>
+    <itemref idref="sp3"/>
+  </spine>
+</package>`,
+      },
+      {
+        path: 'OEBPS/nav.xhtml',
+        content: `<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol><li><a href="text/s1.xhtml">第一章 序幕</a></li><li><a href="text/s2.xhtml">第二章 核心</a></li><li><a href="text/s3.xhtml">第三章 结语</a></li></ol></nav></body></html>`,
+      },
+      {
+        path: 'OEBPS/text/s1.xhtml',
+        content: `<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><body><h1>第一章 序幕</h1><p>${repeatTo('短章引子独特锚点词。', 200)}</p></body></html>`,
+      },
+      {
+        path: 'OEBPS/text/s2.xhtml',
+        content: `<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><h1>第二章 核心</h1><p>${p600}<a epub:type="noteref" href="#fn1">[1]</a></p><figure><img src="../images/fig.png" alt="反馈图"/><figcaption>图 1 反馈回路</figcaption></figure><p>${p600}</p><p>${p600}</p><p>${p600}</p><p>${p600}</p><p>${p600}</p><p>${p600}</p><aside id="fn1" epub:type="footnote"><p>页内脚注内容验证。</p></aside></body></html>`,
+      },
+      {
+        path: 'OEBPS/text/s3.xhtml',
+        content: `<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><body><h1>第三章 结语</h1><p>${repeatTo('尾声总结文本。', 600)}</p></body></html>`,
+      },
+      { path: 'OEBPS/images/fig.png', content: TINY_PNG },
+    ]);
+
+    const dataDir = makeTempDir('qiandu-lib-epub-');
+    const webDistDir = makeTempDir('qiandu-lib-epub-web-');
+    const clock = createManualClock('2026-12-27T10:00:00.000Z');
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir,
+      webDistDir,
+      authMode: 'none',
+      clock,
+    });
+    runningServers.push(server);
+    const { url } = await server.start();
+
+    const uploadRes = await fetch(`${url}${LIBRARY_API_ROUTES.booksUpload}`, {
+      method: 'POST',
+      body: makePdfFormData({
+        bytes: epubBytes,
+        filename: 'feedback-systems.epub',
+        mimeType: 'application/epub+zip',
+      }),
+    });
+    expect(uploadRes.status).toBe(201);
+    const uploaded = (await uploadRes.json()) as UploadBookResponse;
+    expect(uploaded.book.fileFormat).toBe('epub');
+    expect(uploaded.book.preferredRenderMode).toBe('reflow');
+    expect(uploaded.book.originalPdfPath).toBe(
+      `books/${uploaded.book.id}/original.epub`,
+    );
+    expect(uploaded.job?.jobType).toBe('epub_parse');
+
+    if (process.platform !== 'win32') {
+      const diskPath = join(dataDir, uploaded.book.originalPdfPath);
+      expect(statSync(diskPath).mode & 0o777).toBe(0o444);
+    }
+
+    let detail = (await (
+      await fetch(`${url}${buildBookRoute(uploaded.book.id)}`)
+    ).json()) as BookDetailResponse;
+    for (
+      let i = 0;
+      i < 60 &&
+      detail.book.importStatus !== 'readable' &&
+      detail.latestJob?.status !== 'failed';
+      i += 1
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      detail = (await (
+        await fetch(`${url}${buildBookRoute(uploaded.book.id)}`)
+      ).json()) as BookDetailResponse;
+    }
+    expect(detail.book.importStatus).toBe('readable');
+    expect(detail.book.pageCount).toBe(5);
+    expect(
+      detail.chapters.map((c) => [
+        c.title,
+        c.startPhysicalPage,
+        c.endPhysicalPage,
+      ]),
+    ).toEqual([
+      ['第一章 序幕', 1, 1],
+      ['第二章 核心', 2, 4],
+      ['第三章 结语', 5, 5],
+    ]);
+
+    // Verify page-blocks match native canonical_text slice-for-slice.
+    const pagesPayload = (await (
+      await fetch(`${url}${buildBookPagesRoute(uploaded.book.id, 'native')}`)
+    ).json()) as BookPagesResponse;
+    const blocksPayload = (await (
+      await fetch(
+        `${url}${buildBookPageBlocksRoute(uploaded.book.id, { from: 1, to: 5 })}`,
+      )
+    ).json()) as GetBookPageBlocksResponse;
+    expect(blocksPayload.pages).toHaveLength(5);
+    expect(blocksPayload.pages[1]!.hasVisualFigures).toBe(true);
+    for (const pageBlocks of blocksPayload.pages) {
+      const pageRow = pagesPayload.pages.find(
+        (p) => p.physicalPage === pageBlocks.physicalPage,
+      )!;
+      for (const blk of pageBlocks.blocks) {
+        if ('pieces' in blk && 'text' in blk) {
+          for (const piece of blk.pieces) {
+            expect(blk.text.slice(piece.renderedStart, piece.renderedEnd)).toBe(
+              pageRow.canonicalText.slice(
+                piece.rawStartOffset,
+                piece.rawEndOffset,
+              ),
+            );
+          }
+        }
+      }
+    }
+
+    // Verify media assets list & CSP-protected image binary endpoint.
+    const mediaPayload = (await (
+      await fetch(`${url}${buildBookMediaAssetsRoute(uploaded.book.id)}`)
+    ).json()) as BookMediaAssetsResponse;
+    expect(mediaPayload.images).toHaveLength(1);
+    expect(mediaPayload.footnotes).toHaveLength(1);
+    expect(mediaPayload.footnotes[0]!.footnoteText).toContain(
+      '页内脚注内容验证',
+    );
+
+    const filteredEmpty = (await (
+      await fetch(
+        `${url}${buildBookMediaAssetsRoute(uploaded.book.id, { from: 5, to: 5 })}`,
+      )
+    ).json()) as BookMediaAssetsResponse;
+    expect(filteredEmpty.images).toHaveLength(0);
+    expect(filteredEmpty.footnotes).toHaveLength(0);
+
+    const imgAsset = mediaPayload.images[0]!;
+    const imgRes = await fetch(`${url}${imgAsset.fileUrl}`);
+    expect(imgRes.status).toBe(200);
+    expect(imgRes.headers.get('content-type')).toBe('image/png');
+    expect(imgRes.headers.get('content-security-policy')).toBe(
+      "default-src 'none'",
+    );
+    expect(imgRes.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(Buffer.from(await imgRes.arrayBuffer()).equals(TINY_PNG)).toBe(true);
+
+    // Verify FTS chunk indexing ran automatically via onParseFinished.
+    const ftsRow = server
+      .getDatabase()!
+      .db.prepare(
+        `SELECT COUNT(*) AS cnt FROM book_chunks_fts WHERE book_id = ?`,
+      )
+      .get(uploaded.book.id) as { cnt: number };
+    expect(ftsRow.cnt).toBeGreaterThan(0);
+
+    // Verify soft delete + 7-day purge cleans derived/epub-assets/<bookId> with zero residue.
+    const assetDir = join(dataDir, 'derived', 'epub-assets', uploaded.book.id);
+    expect(existsSync(assetDir)).toBe(true);
+
+    const delRes = await fetch(`${url}${buildBookRoute(uploaded.book.id)}`, {
+      method: 'DELETE',
+    });
+    expect(delRes.status).toBe(200);
+
+    clock.advanceBy(SOFT_DELETE_RETENTION_MS + 1000);
+    const purgeRes = await fetch(
+      `${url}${LIBRARY_API_ROUTES.booksPurgeExpired}`,
+      { method: 'POST' },
+    );
+    expect(purgeRes.status).toBe(200);
+    const purged = (await purgeRes.json()) as PurgeExpiredBooksResponse;
+    expect(purged.purgedBookIds).toContain(uploaded.book.id);
+    expect(purged.verifiedZeroResidue).toBe(true);
+    expect(existsSync(assetDir)).toBe(false);
   });
 });

@@ -148,6 +148,8 @@ export const LIBRARY_API_ROUTES = {
   booksTrash: '/v1/books/trash',
   booksPurgeExpired: '/v1/books/purge-expired',
   bookPageBlocks: '/v1/books/:id/page-blocks',
+  bookMediaAssets: '/v1/books/:id/media-assets',
+  bookMediaAssetFile: '/v1/books/:id/media-assets/:assetId/file',
   jobs: '/v1/jobs',
 } as const;
 
@@ -178,6 +180,28 @@ export function buildBookPageBlocksRoute(
   return options.layer !== undefined
     ? `${base}&layer=${encodeURIComponent(options.layer)}`
     : base;
+}
+
+export function buildBookMediaAssetsRoute(
+  bookId: string,
+  options?: { readonly from?: number; readonly to?: number },
+): string {
+  const base = `${buildBookRoute(bookId)}/media-assets`;
+  const parts: string[] = [];
+  if (options?.from !== undefined) {
+    parts.push(`from=${encodeURIComponent(String(options.from))}`);
+  }
+  if (options?.to !== undefined) {
+    parts.push(`to=${encodeURIComponent(String(options.to))}`);
+  }
+  return parts.length > 0 ? `${base}?${parts.join('&')}` : base;
+}
+
+export function buildBookMediaAssetFileRoute(
+  bookId: string,
+  assetId: string,
+): string {
+  return `${buildBookRoute(bookId)}/media-assets/${encodeURIComponent(assetId)}/file`;
 }
 
 export function buildBookChaptersRoute(bookId: string): string {
@@ -369,6 +393,32 @@ export interface GetBookPageBlocksResponse {
   readonly fromPage: number;
   readonly toPage: number;
   readonly pages: readonly PageBlocksEntry[];
+}
+
+export interface BookImageAssetSummary {
+  readonly id: string;
+  readonly assetKind: 'image';
+  readonly logicalKey: string;
+  readonly physicalPage: number;
+  readonly mimeType: string;
+  readonly width: number | null;
+  readonly height: number | null;
+  readonly altOrCaption: string | null;
+  readonly fileUrl: string;
+}
+
+export interface BookFootnoteAssetSummary {
+  readonly id: string;
+  readonly assetKind: 'footnote';
+  readonly logicalKey: string;
+  readonly physicalPage: number;
+  readonly footnoteText: string;
+}
+
+export interface BookMediaAssetsResponse {
+  readonly bookId: string;
+  readonly images: readonly BookImageAssetSummary[];
+  readonly footnotes: readonly BookFootnoteAssetSummary[];
 }
 
 export interface BookChaptersResponse {

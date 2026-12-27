@@ -491,6 +491,18 @@ group('library-router.ts', [
     '200 GetBookPageBlocksResponse',
     '400 404',
   ],
+  [
+    'GET /v1/books/:bookId/media-assets',
+    'none; query:from,to',
+    '200 BookMediaAssetsResponse',
+    '400 404',
+  ],
+  [
+    'GET /v1/books/:bookId/media-assets/:assetId/file',
+    'none',
+    '200 binary',
+    '401 404',
+  ],
   ['GET /v1/books/:bookId/chapters', 'none', '200 BookChaptersResponse', '404'],
   [
     'POST /v1/books/:bookId/chapters/redetect',
