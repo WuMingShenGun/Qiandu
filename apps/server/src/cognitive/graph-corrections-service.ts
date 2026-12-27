@@ -1286,6 +1286,10 @@ export function resolveGraphCorrection(
         409,
         'Pending merge confirmation does not have distinct candidate nodes.',
       );
+    const hidden = getHiddenGraphIds(db, bookId);
+    const hiddenSet = row.target_layer === 'l1' ? hidden.l1 : hidden.l2;
+    if (hiddenSet.has(primaryId) || hiddenSet.has(secondaryId))
+      sessionError(409, 'Cannot merge a hidden or already merged node.');
 
     const merged =
       row.target_layer === 'l2'

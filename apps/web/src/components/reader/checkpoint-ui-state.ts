@@ -97,7 +97,7 @@ export function companionViewState({
 
 export const consequences = {
   later: '保留待办，稍后可继续',
-  skip: '放弃本次作答，节点保持灰色不写状态',
+  skip: '放弃本次作答，这次不计入掌握度',
 };
 
 export const reasonText: Record<CapabilityReasonCode, string> = {

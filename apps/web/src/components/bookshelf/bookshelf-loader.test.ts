@@ -182,6 +182,6 @@ describe('bookshelf loader stale-offline race & HTTP error guards', () => {
 
     expect(offlineDetected).toBe(false);
     expect(offlineReads).toBe(0);
-    expect(errors).toEqual(['请求失败，请稍后重试']);
+    expect(errors).toEqual(['登录状态已失效，请重新登录']);
   });
 });

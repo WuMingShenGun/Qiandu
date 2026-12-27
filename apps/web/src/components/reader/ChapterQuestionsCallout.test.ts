@@ -242,7 +242,6 @@ describe('ChapterQuestionsCallout rendering', () => {
       expect(show).toHaveBeenCalledWith({
         kind: 'free_chat',
         prefillDraft: expectedDraft,
-        chapterId: 'ch-1',
       });
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {

@@ -16,6 +16,7 @@ import {
   useTheme,
 } from '../lib/theme.ts';
 import { reasoningLabels } from './shared/reasoning-labels.ts';
+import { TermHint } from './shared/TermHint.tsx';
 
 const PREP_IDLE_TIMEOUT_VALUES = Array.from(
   {
@@ -332,7 +333,12 @@ export function CognitiveSettingsSection() {
               key={field}
               className="flex flex-wrap items-center justify-between gap-2"
             >
-              {label}
+              <span className="inline-flex items-center gap-1">
+                {label}
+                {field === 'targetRetention' && (
+                  <TermHint term="target-retention" />
+                )}
+              </span>
               <select
                 name={field}
                 className="rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-3 py-1.5"

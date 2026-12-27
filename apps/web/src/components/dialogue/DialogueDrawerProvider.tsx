@@ -16,7 +16,7 @@ import type {
 import { SharedDialogueDrawer } from './SharedDialogueDrawer.tsx';
 
 export type Destination =
-  | { kind: 'free_chat'; prefillDraft?: string; chapterId?: string }
+  | { kind: 'free_chat'; prefillDraft?: string }
   | ({ kind: 'reflective_dialogue' } & ReflectiveDialogueContext)
   | ({ kind: 'selection_query'; bookId: string } & SelectionContext)
   | { kind: 'history'; threadId: string };

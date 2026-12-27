@@ -441,7 +441,7 @@ it.skipIf(!hasBrowser())(
       );
       await browser.waitFor(
         'rating error',
-        "document.querySelector('[role=alert]')?.innerText.includes('请求失败，请稍后重试')",
+        "document.querySelector('[role=alert]')?.innerText.includes('服务暂时不可用，请稍后重试')",
         5000,
       );
       expect(

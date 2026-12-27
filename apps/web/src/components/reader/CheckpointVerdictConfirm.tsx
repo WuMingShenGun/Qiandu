@@ -10,6 +10,7 @@ import type {
 } from '@qiandu/shared';
 import { checkpointClient } from '../../lib/checkpoint-client.ts';
 import { CitationBlock } from '../shared/CitationBlock.tsx';
+import { reasoningLabels } from '../shared/reasoning-labels.ts';
 import { SafeMarkdown } from '../shared/SafeMarkdown.tsx';
 import { ThoughtBlock } from '../shared/ThoughtBlock.tsx';
 import {
@@ -200,7 +201,9 @@ export function CheckpointVerdictConfirm({
             <SafeMarkdown>{verdict.overallFeedback}</SafeMarkdown>
             <p className="rounded-lg bg-[var(--qiandu-wash)] px-2 py-1 text-xs text-[var(--qiandu-muted)]">
               {verdict.providerName} · {verdict.modelUsed} · 推理{' '}
-              {verdict.reasoningLevel ?? '默认'}
+              {verdict.reasoningLevel
+                ? reasoningLabels[verdict.reasoningLevel]
+                : '默认'}
             </p>
           </>
         )}

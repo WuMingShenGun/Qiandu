@@ -166,7 +166,9 @@ export function ImportSetupSteps({
           >
             <p className="text-xs font-semibold">认知理解</p>
             <p className="mt-1 text-xs text-[var(--qiandu-muted)]">
-              适合非虚构与专业书籍：支持章节备课、论点回顾与间隔复习。
+              适合非虚构与专业书籍：支持章节备课、论点回顾与间隔复习，覆盖读前{' '}
+              <TermHint term="pre-reading" /> 与读后{' '}
+              <TermHint term="post-reading" />。
             </p>
           </button>
 
@@ -287,9 +289,8 @@ export function ImportSetupSteps({
                 禁止本书原文外发（纯本地隐私模式）
               </div>
               <p className="mt-1 text-[var(--qiandu-muted)]">
-                代价说明：本书的 OCR、备课、回顾与 AI
-                对话将被禁用（能力表显式返回 <code>book_not_authorized</code>
-                ），但本地阅读、划线与笔记完整可用。
+                代价说明：本书将关闭文字识别、备课、回顾与 AI
+                对话，但本地阅读、划线与笔记完整可用。
               </p>
             </div>
           </label>

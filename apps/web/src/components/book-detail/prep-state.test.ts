@@ -84,7 +84,7 @@ it('shows all chapter states and usable counts', () => {
     '备课中',
     '备课中',
     '已备课',
-    '部分可用 (3/5)',
+    '部分可用（3/5 个论点已就绪）',
     '需先 OCR',
     '失败',
   ]);

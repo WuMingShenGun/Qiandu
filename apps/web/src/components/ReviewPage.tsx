@@ -198,7 +198,13 @@ export function ReviewPage({
   ) {
     if (!draft) return;
     setRatings((old) =>
-      applyReviewRatingChoice(old, draft.ratings, rating, finalRating),
+      applyReviewRatingChoice(
+        old,
+        draft.ratings,
+        rating,
+        finalRating,
+        draft.interactionMode === 'mental_flash',
+      ),
     );
   }
   function ratingsForCurrentQuestion() {
@@ -312,7 +318,8 @@ export function ReviewPage({
             {summary.unauthorizedCount} 个因未授权暂不可复习
             <br />
             今日还可加入：新增 {summary.remainingNew} · 总量{' '}
-            {summary.remainingTotal}
+            {summary.remainingTotal} · 目标保持率{' '}
+            <TermHint term="target-retention" />
           </p>
         )}
       </header>
@@ -323,7 +330,7 @@ export function ReviewPage({
           currentQuestionOpen={Boolean(current)}
           busy={busy}
           tzOffset={-new Date().getTimezoneOffset()}
-          onRefresh={() => void run(async () => undefined)}
+          onRefresh={() => run(async () => undefined)}
           onError={setError}
         />
       )}

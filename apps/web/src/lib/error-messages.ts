@@ -53,14 +53,38 @@ const messages: Record<string, string> = {
   INVALID_REQUEST: '请求内容有误，请检查后重试',
   NOT_AUTHORIZED: '当前账号没有权限执行此操作',
 };
+function formatLockedUntil(lockedUntil: string): string {
+  const parsed = new Date(lockedUntil);
+  if (Number.isNaN(parsed.getTime())) return lockedUntil;
+  return parsed.toLocaleString('zh-CN', { hour12: false });
+}
+function statusFallbackKey(status?: number): string | null {
+  if (status == null) return null;
+  if (status >= 500) return 'HTTP_5XX';
+  if (status === 400 || status === 401 || status === 403 || status === 429)
+    return `HTTP_${status}`;
+  return null;
+}
 export function formatApiErrorMessage(input: ApiErrorMessageInput): {
   userMessage: string;
   rawDetail: string | null;
 } {
   const key = input.code || input.reason || '';
   let userMessage = messages[key];
-  if (key === 'RATE_LIMITED' && input.retryAfterSeconds != null)
+  if (
+    key === 'SUBMISSION_CONFLICT' &&
+    input.rawMessage?.includes('5-second undo window has expired')
+  ) {
+    userMessage = '5 秒撤销窗口已过期，无法撤销删除';
+  } else if (key === 'RATE_LIMITED' && input.retryAfterSeconds != null) {
     userMessage = '请求太频繁，请等待 ' + input.retryAfterSeconds + ' 秒后再试';
+  } else if (key === 'ACCOUNT_LOCKED' && input.lockedUntil) {
+    userMessage = `账号暂时锁定，请在 ${formatLockedUntil(input.lockedUntil)} 后再试`;
+  }
+  if (!userMessage) {
+    const statusKey = statusFallbackKey(input.status);
+    if (statusKey) userMessage = messages[statusKey];
+  }
   if (!userMessage) userMessage = input.fallback ?? '请求失败，请稍后重试';
   const raw = [input.code, input.reason, input.rawMessage]
     .filter(Boolean)

@@ -1,6 +1,7 @@
 import type { ChapterConsolidationSummary, QuoteAnchor } from '@qiandu/shared';
 import { CitationBlock } from '../shared/CitationBlock.tsx';
 import { MasteryBadge } from '../shared/MasteryBadge.tsx';
+import { TermHint } from '../shared/TermHint.tsx';
 import { VerdictBadge } from './VerdictBadge.tsx';
 import { formatVerdicts } from './post-reading-ui-state.ts';
 
@@ -24,7 +25,10 @@ export function ChapterConsolidationCard({
       aria-label="本章沉淀"
     >
       <header className="space-y-2 rounded-xl bg-[var(--qiandu-wash)] p-3">
-        <h3 className="font-serif text-lg font-semibold">本章沉淀</h3>
+        <h3 className="flex items-center gap-1 font-serif text-lg font-semibold">
+          本章沉淀
+          <TermHint term="consolidation" />
+        </h3>
         <p>{formatVerdicts(summary.verdictCounts)}</p>
         {summary.implementationIntention && (
           <p className="text-[var(--qiandu-accent)]">
@@ -43,7 +47,15 @@ export function ChapterConsolidationCard({
           {evidence(cluster.anchors)}
         </article>
       ))}
-      <h4 className="font-semibold">知识点 · {summary.objects.length}</h4>
+      <h4 className="flex items-center gap-1 font-semibold">
+        知识点 · {summary.objects.length}
+        <span className="ml-2 inline-flex items-center gap-0.5 text-xs font-normal text-[var(--qiandu-muted)]">
+          掌握度 <TermHint term="mastery" />
+        </span>
+        <span className="ml-1 inline-flex items-center gap-0.5 text-xs font-normal text-[var(--qiandu-muted)]">
+          原文出处 <TermHint term="source" />
+        </span>
+      </h4>
       {summary.objects.map((object) => (
         <article
           key={object.objectId}

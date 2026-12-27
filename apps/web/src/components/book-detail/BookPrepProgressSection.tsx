@@ -23,6 +23,7 @@ import { PrepChapterListSection } from './PrepChapterListSection.tsx';
 import { usePreparation } from './usePreparation.ts';
 import { PrepRerunDialog } from './PrepRerunDialog.tsx';
 import { BookLearningRecordsSection } from './BookLearningRecordsSection.tsx';
+import { TermHint } from '../shared/TermHint.tsx';
 import {
   blockedReasons,
   bookStatusLabels,
@@ -255,7 +256,10 @@ export function BookPrepProgressSection({
     <>
       <section className="space-y-3 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-4 text-xs text-[var(--qiandu-ink)]">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="font-serif text-sm font-bold">认知备课</h2>
+          <h2 className="flex items-center gap-1 font-serif text-sm font-bold">
+            认知备课
+            <TermHint term="prep" />
+          </h2>
           <div className="flex flex-wrap items-center gap-2">
             {prep && (
               <PrepStrategySwitch

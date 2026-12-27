@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyReviewRatingChoice,
   reviewRatingLabels,
   reviewResultStatement,
 } from './review-ui-state.ts';
@@ -29,6 +30,44 @@ describe('review settlement display state', () => {
       hard: '吃力',
       good: '良好',
       easy: '轻松',
+    });
+  });
+
+  it('maps self-rated verdict and ratingSource in mental flash mode', () => {
+    const base = {
+      objectId: 'obj-1',
+      verdict: 'hit' as const,
+      suggestedRating: 'good' as const,
+      finalRating: 'good' as const,
+      ratingSource: 'user_self_rated' as const,
+    };
+    expect(
+      applyReviewRatingChoice([], [base], base, 'again', true)[0],
+    ).toMatchObject({
+      finalRating: 'again',
+      verdict: 'missed',
+      ratingSource: 'user_self_rated',
+    });
+    expect(
+      applyReviewRatingChoice([], [base], base, 'hard', true)[0],
+    ).toMatchObject({
+      finalRating: 'hard',
+      verdict: 'partial',
+      ratingSource: 'user_self_rated',
+    });
+    expect(
+      applyReviewRatingChoice([], [base], base, 'good', true)[0],
+    ).toMatchObject({
+      finalRating: 'good',
+      verdict: 'hit',
+      ratingSource: 'user_self_rated',
+    });
+    expect(
+      applyReviewRatingChoice([], [base], base, 'easy', true)[0],
+    ).toMatchObject({
+      finalRating: 'easy',
+      verdict: 'hit',
+      ratingSource: 'user_self_rated',
     });
   });
 });

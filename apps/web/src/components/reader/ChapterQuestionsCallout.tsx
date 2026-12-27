@@ -98,7 +98,6 @@ export function triggerChapterQuestionsPrefill(
   showDialogue({
     kind: 'free_chat',
     prefillDraft: buildChapterQuestionsDraft(chapter.title, notes),
-    chapterId: chapter.id,
   });
   return true;
 }
