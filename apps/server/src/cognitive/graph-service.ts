@@ -16,6 +16,13 @@ import {
   ACTIVE_CHAPTER_SQL,
   INACTIVE_CHAPTER_SQL,
 } from './active-chapter-sql.ts';
+import {
+  getDeletedEdgeKeys,
+  getHiddenGraphIds,
+  readPendingMergeConfirmations,
+  visibleL1Sql,
+  visibleL2Sql,
+} from './graph-corrections-service.ts';
 import { createCognitiveSettingsService } from './cognitive-settings.ts';
 import { readStructureStates } from './prep-artifacts.ts';
 import {
@@ -89,12 +96,15 @@ export function readBookGraph(
       a.chapterIndex - b.chapterIndex || a.chapterId.localeCompare(b.chapterId),
   );
   const members = new Map(objects.map((o) => [o.id, o]));
-  const clusters = readClusters(db, bookId, members, cognitive);
+  const hidden = getHiddenGraphIds(db, bookId);
+  const deletedEdges = getDeletedEdgeKeys(db, bookId);
+  const clusters = readClusters(db, bookId, members, cognitive, hidden);
   const edges = readEdges(
     db,
     bookId,
     new Set(clusters.map((c) => c.id)),
     new Set(members.keys()),
+    deletedEdges,
   );
   return {
     bookId,
@@ -105,6 +115,7 @@ export function readBookGraph(
     clusters,
     objects,
     edges,
+    pendingMergeConfirmations: readPendingMergeConfirmations(db, bookId),
   };
 }
 
@@ -124,7 +135,7 @@ function readObjects(
  k.is_orphaned AS orphaned,k.state_version AS stateVersion,k.created_at AS createdAt,k.updated_at AS updatedAt,
  r.id AS itemId,r.fsrs_state_json AS stateJson,r.last_verdict AS lastVerdict,r.last_rating AS lastRating,r.due_at AS dueAt
  FROM knowledge_objects k LEFT JOIN book_chapters ch ON ch.id=k.chapter_id
- LEFT JOIN review_items r ON r.book_id=k.book_id AND r.knowledge_object_id=k.id WHERE k.book_id=? AND k.status!='disabled' AND (ch.id IS NULL OR (${ACTIVE_CHAPTER_SQL})) ORDER BY ch.chapter_index,k.chapter_seq,k.id`,
+ LEFT JOIN review_items r ON r.book_id=k.book_id AND r.knowledge_object_id=k.id WHERE k.book_id=? AND k.status!='disabled' AND (ch.id IS NULL OR (${ACTIVE_CHAPTER_SQL})) AND ${visibleL2Sql('k')} ORDER BY ch.chapter_index,k.chapter_seq,k.id`,
     )
     .all(bookId) as Array<
     Omit<KnowledgeObjectRecord, 'anchors' | 'isOrphaned'> & {
@@ -203,6 +214,7 @@ function readClusters(
   bookId: string,
   members: Map<string, GraphObject>,
   cognitive: boolean,
+  hidden: { l1: Set<string>; l2: Set<string> },
 ): GraphCluster[] {
   const disabled = new Set(
     db
@@ -227,7 +239,7 @@ function readClusters(
  c.claim,c.anchors_json AS anchorsJson,c.unit_ids_json AS unitsJson,c.child_object_ids_json AS childrenJson,
  c.child_snapshots_json AS snapshotsJson,c.importance,c.stale AS outdated,c.is_orphaned AS orphaned,
  c.created_at AS createdAt,c.updated_at AS updatedAt FROM argument_clusters c JOIN book_chapters ch ON ch.id=c.chapter_id
- WHERE c.book_id=? AND ${ACTIVE_CHAPTER_SQL} ORDER BY ch.chapter_index,c.cluster_seq,c.id`,
+ WHERE c.book_id=? AND ${ACTIVE_CHAPTER_SQL} AND ${visibleL1Sql('c')} ORDER BY ch.chapter_index,c.cluster_seq,c.id`,
     )
     .all(bookId) as Array<
     Omit<
@@ -261,7 +273,7 @@ function readClusters(
         ...record
       }) => {
         const excluded = (id: string) =>
-          disabled.has(id) || hiddenBySectionKind.has(id);
+          disabled.has(id) || hiddenBySectionKind.has(id) || hidden.l2.has(id);
         const ids = [...new Set<string>(JSON.parse(childrenJson))].filter(
           (id) => !excluded(id),
         );
@@ -339,6 +351,7 @@ function readEdges(
   bookId: string,
   clusters: Set<string>,
   objects: Set<string>,
+  deletedEdges: Set<string>,
 ): KnowledgeEdgeRecord[] {
   const rows = db
     .prepare(
@@ -351,7 +364,10 @@ function readEdges(
     const endpoints = edge.layer === 'l1' ? clusters : objects;
     if (
       !endpoints.has(String(edge.sourceId)) ||
-      !endpoints.has(String(edge.targetId))
+      !endpoints.has(String(edge.targetId)) ||
+      deletedEdges.has(
+        `${String(edge.layer)}\0${String(edge.sourceId)}\0${String(edge.targetId)}\0${String(edge.edgeType)}`,
+      )
     )
       return [];
     return [

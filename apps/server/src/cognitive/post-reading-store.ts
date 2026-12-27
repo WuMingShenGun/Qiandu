@@ -15,6 +15,8 @@ import {
   ACTIVE_CHAPTER_SQL,
   INACTIVE_CHAPTER_SQL,
 } from './active-chapter-sql.ts';
+import { getHiddenGraphIds } from './graph-corrections-service.ts';
+import { visibleL1Sql, visibleL2Sql } from './graph-corrections-sql.ts';
 import { chapterSources } from './checkpoint-model.ts';
 import { createCognitiveSettingsService } from './cognitive-settings.ts';
 import { masteryAt } from './fsrs-write-service.ts';
@@ -108,7 +110,7 @@ export function readPost(
       `SELECT ko.id,ko.object_type,ko.statement,ko.status,ko.importance,ko.is_orphaned,ko.anchors_json,ri.last_verdict,ri.last_rating,ri.due_at,ri.fsrs_state_json
     FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id AND ${ACTIVE_CHAPTER_SQL}
     LEFT JOIN review_items ri ON ri.knowledge_object_id=ko.id AND ri.book_id=ko.book_id
-    WHERE ko.book_id=? AND ko.chapter_id=? ORDER BY ko.chapter_seq,ko.rowid`,
+    WHERE ko.book_id=? AND ko.chapter_id=? AND ${visibleL2Sql('ko')} ORDER BY ko.chapter_seq,ko.rowid`,
     )
     .all(bookId, chapterId)
     .map((row): ConsolidatedObject => {
@@ -139,18 +141,21 @@ export function readPost(
   const active = objects
     .filter((object) => !object.isOrphaned && object.status !== 'disabled')
     .sort((left, right) => right.importance - left.importance);
-  const hiddenChildIds = new Set(
-    db
-      .prepare(
-        `SELECT ko.id FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id
-         WHERE ko.book_id=? AND ${INACTIVE_CHAPTER_SQL}`,
-      )
-      .all(bookId)
-      .map((row) => String(row.id)),
-  );
+  const hiddenGraph = getHiddenGraphIds(db, bookId);
+  const hiddenChildIds = new Set([
+    ...(
+      db
+        .prepare(
+          `SELECT ko.id FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id
+           WHERE ko.book_id=? AND ${INACTIVE_CHAPTER_SQL}`,
+        )
+        .all(bookId) as Array<{ id: string }>
+    ).map((row) => String(row.id)),
+    ...hiddenGraph.l2,
+  ]);
   const clusters = db
     .prepare(
-      `SELECT ac.id,ac.cluster_seq,ac.claim,ac.importance,ac.stale,ac.child_object_ids_json,ac.anchors_json FROM argument_clusters ac JOIN book_chapters ch ON ch.id=ac.chapter_id AND ch.book_id=ac.book_id AND ${ACTIVE_CHAPTER_SQL} WHERE ac.book_id=? AND ac.chapter_id=? AND ac.is_orphaned=0 ORDER BY ac.cluster_seq,ac.rowid`,
+      `SELECT ac.id,ac.cluster_seq,ac.claim,ac.importance,ac.stale,ac.child_object_ids_json,ac.anchors_json FROM argument_clusters ac JOIN book_chapters ch ON ch.id=ac.chapter_id AND ch.book_id=ac.book_id AND ${ACTIVE_CHAPTER_SQL} WHERE ac.book_id=? AND ac.chapter_id=? AND ac.is_orphaned=0 AND ${visibleL1Sql('ac')} ORDER BY ac.cluster_seq,ac.rowid`,
     )
     .all(bookId, chapterId)
     .map((row) => {

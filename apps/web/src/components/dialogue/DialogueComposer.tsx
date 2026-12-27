@@ -1,5 +1,5 @@
 import { Send, Square } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import {
   AiUnavailableInlineCard,
   needsModelSetup,
@@ -30,7 +30,18 @@ export function DialogueComposer({
   children: ReactNode;
   allowInput: boolean;
 }) {
-  const { busy, error, blocked, draft, send, setDraft } = dialogue;
+  const { busy, error, blocked, draft, focusDraftSeq, send, setDraft } =
+    dialogue;
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const lastFocusedSeqRef = useRef(0);
+  const disabled = !!busy || !!blocked;
+  useEffect(() => {
+    if (!allowInput || disabled || focusDraftSeq <= lastFocusedSeqRef.current) {
+      return;
+    }
+    lastFocusedSeqRef.current = focusDraftSeq;
+    textareaRef.current?.focus();
+  }, [allowInput, disabled, focusDraftSeq]);
   if (
     needsModelSetup(dialogue.free?.reason) ||
     (dialogue.free?.available && dialogue.models.length === 0)
@@ -42,7 +53,6 @@ export function DialogueComposer({
       </div>
     );
   }
-  const disabled = !!busy || !!blocked;
   return (
     <div className={panel}>
       {children}
@@ -84,6 +94,7 @@ export function DialogueComposer({
       )}
       {allowInput && (
         <textarea
+          ref={textareaRef}
           aria-label="对话输入"
           rows={3}
           placeholder="写下想法或问题…"

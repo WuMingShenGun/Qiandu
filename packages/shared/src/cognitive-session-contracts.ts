@@ -12,6 +12,7 @@ export const COGNITIVE_SESSION_API_ROUTES = {
   active: '/v1/books/:bookId/sessions/active',
   session: '/v1/sessions/:sessionId',
   preReading: '/v1/books/:bookId/chapters/:chapterId/pre-reading',
+  bookTakeaways: '/v1/books/:bookId/takeaways',
 } as const;
 
 export const buildReadingProgressRoute = (bookId: string) =>
@@ -38,6 +39,47 @@ export const buildPreReadingRoute = (bookId: string, chapterId: string) =>
   COGNITIVE_SESSION_API_ROUTES.preReading
     .replace(':bookId', encodeURIComponent(bookId))
     .replace(':chapterId', encodeURIComponent(chapterId));
+export const buildBookTakeawaysRoute = (bookId: string) =>
+  COGNITIVE_SESSION_API_ROUTES.bookTakeaways.replace(
+    ':bookId',
+    encodeURIComponent(bookId),
+  );
+
+export const TAKEAWAY_KINDS = [
+  'if_then',
+  'belief_reversal',
+  'synthesis',
+  'insight',
+] as const;
+export type TakeawayKind = (typeof TAKEAWAY_KINDS)[number];
+
+export interface TakeawayPayload {
+  readonly schemaVer: 1;
+  readonly kind: TakeawayKind;
+  readonly title: string;
+  readonly body: string;
+  readonly source: {
+    readonly chapterId: string | null;
+    readonly objectIds: readonly string[];
+    readonly noteId: string | null;
+    readonly anchorPage: number | null;
+  };
+}
+
+export interface BookTakeawayItem extends TakeawayPayload {
+  readonly id: string;
+  readonly chapterTitle: string | null;
+  readonly createdAt: string;
+}
+
+/**
+ * Aggregated book takeaways ordered by `createdAt DESC` (tie-broken by `id DESC`).
+ */
+export interface BookTakeawaysResponse {
+  readonly bookId: string;
+  readonly items: readonly BookTakeawayItem[];
+  readonly countsByKind: Readonly<Record<TakeawayKind, number>>;
+}
 
 interface ChapterProgressState {
   chapterGoal: string | null;

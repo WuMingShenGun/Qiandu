@@ -491,6 +491,22 @@ GET /v1/books/:bookId/graph
   Request  none
   Success  200 BookGraphResponse
   Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
+GET /v1/books/:bookId/takeaways
+  Request  none
+  Success  200 BookTakeawaysResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
+POST /v1/books/:bookId/graph/corrections
+  Request  ApplyGraphCorrectionRequest
+  Success  200 ApplyGraphCorrectionResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 422 VALIDATION_ERROR
+POST /v1/books/:bookId/graph/corrections/:correctionId/resolve
+  Request  ResolveMergeCorrectionRequest
+  Success  200 ResolveMergeCorrectionResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT
+GET /v1/books/:bookId/graph/hidden
+  Request  none
+  Success  200 HiddenGraphItemsResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
 GET /v1/books/:bookId/progress
   Request  none
   Success  200 ReadingProgressResponse
@@ -713,6 +729,22 @@ GET /v1/review/upcoming
   Request  none; query:limit,tzOffset
   Success  200 ReviewUpcomingResponse
   Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED
+POST /v1/review/vacation/pause
+  Request  PauseVacationRequest
+  Success  200 PauseVacationResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 409 SUBMISSION_CONFLICT
+POST /v1/review/vacation/resume
+  Request  ResumeVacationRequest
+  Success  200 ResumeVacationResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 409 SUBMISSION_CONFLICT
+POST /v1/review/vacation/clear-soft-landing
+  Request  none
+  Success  200 ClearSoftLandingResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED
+POST /v1/review/postpone
+  Request  PostponeReviewDueRequest
+  Success  200 PostponeReviewDueResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 404 NOT_FOUND
 GET /v1/review/sessions/active
   Request  none
   Success  200 ActiveReviewSessionResponse

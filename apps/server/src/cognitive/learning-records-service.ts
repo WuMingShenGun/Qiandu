@@ -7,7 +7,7 @@ import type {
   QuoteAnchor,
 } from '@qiandu/shared';
 
-function intentionText(answer: string) {
+export function extractIntentionText(answer: string) {
   const text = answer.trim();
   if (text.startsWith('{')) {
     try {
@@ -101,7 +101,7 @@ export function readLearningRecords(
     )
     .all(bookId)
     .flatMap((row) => {
-      const intention = intentionText(String(row.answer_text));
+      const intention = extractIntentionText(String(row.answer_text));
       if (!intention) return [];
       const evidence = JSON.parse(
         String(row.evidence ?? '[]'),

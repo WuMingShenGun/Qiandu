@@ -16,7 +16,7 @@ import type {
 import { SharedDialogueDrawer } from './SharedDialogueDrawer.tsx';
 
 export type Destination =
-  | { kind: 'free_chat' }
+  | { kind: 'free_chat'; prefillDraft?: string; chapterId?: string }
   | ({ kind: 'reflective_dialogue' } & ReflectiveDialogueContext)
   | ({ kind: 'selection_query'; bookId: string } & SelectionContext)
   | { kind: 'history'; threadId: string };
@@ -40,6 +40,9 @@ type Controls = {
   request: Request;
 };
 const Context = createContext<Controls | null>(null);
+export function useOptionalDialogueDrawer() {
+  return useContext(Context);
+}
 export function useDialogueDrawer() {
   const controls = useContext(Context);
   if (!controls) throw new Error('DialogueDrawerProvider missing');

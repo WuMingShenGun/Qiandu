@@ -14,6 +14,11 @@ import {
 import type { ChapterPage } from '../library/chapter-pages.ts';
 import { compareAnchorEnd, compareAnchorStart } from './anchor-order.ts';
 import { ACTIVE_CHAPTER_SQL } from './active-chapter-sql.ts';
+import {
+  replayGraphCorrectionsForLayer,
+  visibleL1Sql,
+  visibleL2Sql,
+} from './graph-corrections-service.ts';
 import { createAnchorResolver } from './prep-anchor-resolver.ts';
 import { QC_REPAIR_FAILED, STRUCTURE_ANCHOR_INVALID } from '@qiandu/shared';
 import { MIN_OBJECT_IMPORTANCE } from './prep-quality-gate.ts';
@@ -174,6 +179,9 @@ export function storeExtraction(
     objectIds.set(object.objectKey, objectId);
   }
   reconciliation?.finish();
+  if (keepHistory) {
+    replayGraphCorrectionsForLayer(db, bookId, chapter, 'l2', now);
+  }
   for (const edge of data.edges) {
     const source = objectIds.get(edge.source);
     const target = objectIds.get(edge.target);
@@ -305,7 +313,7 @@ export function loadStructure(
     (
       db
         .prepare(
-          `SELECT id FROM knowledge_objects WHERE book_id=? AND is_orphaned=0 AND status!='disabled'`,
+          `SELECT id FROM knowledge_objects ko WHERE ko.book_id=? AND ko.is_orphaned=0 AND ko.status!='disabled' AND ${visibleL2Sql('ko')}`,
         )
         .all(bookId) as Array<{ id: string }>
     ).map((row) => String(row.id)),
@@ -348,7 +356,7 @@ export function readStructureStates(db: DatabaseSync, bookId: string) {
     .prepare(
       `SELECT ch.id, s.prepared_at, s.error_code,
     EXISTS(SELECT 1 FROM knowledge_objects ko WHERE ko.chapter_id=ch.id AND ko.is_orphaned=0
-      AND ko.status!='disabled' AND json_extract(ko.anchors_json,'$[0].physicalPage')>0) AS navigable,
+      AND ko.status!='disabled' AND ${visibleL2Sql('ko')} AND json_extract(ko.anchors_json,'$[0].physicalPage')>0) AS navigable,
     EXISTS(SELECT 1 FROM book_pages p WHERE p.book_id=ch.book_id
       AND p.physical_page BETWEEN ch.prep_start_physical_page AND ch.prep_end_physical_page
       AND (p.has_native_text=1 OR p.layer_type='ocr') AND trim(p.canonical_text, char(9,10,13,32))!='') AS readable
@@ -382,7 +390,7 @@ export function readOutline(
   >();
   for (const row of db
     .prepare(
-      `SELECT ko.id,ko.chapter_id,ko.statement,ch.title,json_extract(ko.anchors_json,'$[0].physicalPage') AS page FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id WHERE ko.book_id=? AND ko.is_orphaned=0 AND ko.status!='disabled' AND ch.section_kind='content' ORDER BY ch.chapter_index,ko.chapter_seq`,
+      `SELECT ko.id,ko.chapter_id,ko.statement,ch.title,json_extract(ko.anchors_json,'$[0].physicalPage') AS page FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id WHERE ko.book_id=? AND ko.is_orphaned=0 AND ko.status!='disabled' AND ch.section_kind='content' AND ${visibleL2Sql('ko')} ORDER BY ch.chapter_index,ko.chapter_seq`,
     )
     .iterate(bookId)) {
     if (row.page) {
@@ -408,7 +416,7 @@ export function readOutline(
   const clustered = new Set<string>();
   for (const row of db
     .prepare(
-      `SELECT ac.id,claim,child_object_ids_json,json_extract(anchors_json,'$[0].physicalPage') AS page FROM argument_clusters ac JOIN book_chapters ch ON ch.id=ac.chapter_id WHERE ac.book_id=? AND ac.is_orphaned=0 AND stale=0 AND ch.section_kind='content' ORDER BY ch.chapter_index,cluster_seq`,
+      `SELECT ac.id,claim,child_object_ids_json,json_extract(anchors_json,'$[0].physicalPage') AS page FROM argument_clusters ac JOIN book_chapters ch ON ch.id=ac.chapter_id WHERE ac.book_id=? AND ac.is_orphaned=0 AND stale=0 AND ch.section_kind='content' AND ${visibleL1Sql('ac')} ORDER BY ch.chapter_index,cluster_seq`,
     )
     .iterate(bookId)) {
     const ids: string[] = JSON.parse(String(row.child_object_ids_json));
@@ -513,6 +521,9 @@ export function storeQualityResult(
     }
   }
   reconciliation?.finish();
+  if (keepHistory && !reuseStructure) {
+    replayGraphCorrectionsForLayer(db, bookId, chapter, 'l1', now);
+  }
   for (const edge of result.edges) {
     if (
       result.clusters.some(

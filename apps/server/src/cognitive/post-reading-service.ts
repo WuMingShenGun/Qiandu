@@ -11,6 +11,7 @@ import {
   type SubmitFreeRecallRequest,
 } from '@qiandu/shared';
 import { withImmediateTransaction } from '../db/database.ts';
+import { serializeTakeawayJson } from './book-takeaways-service.ts';
 import {
   createJudgmentService,
   decisions,
@@ -123,15 +124,33 @@ export function createPostReadingService(
       }),
       reclaim: reclaim.draftAnswerText,
     }[step];
-    const takeawayJson =
-      step === 'reclaim' &&
-      kind === 'completed' &&
-      reclaim.draftAnswerText.trim()
-        ? JSON.stringify({
+    const trimmedIntention =
+      step === 'apply' && kind === 'completed'
+        ? (apply.implementationIntention?.trim() ?? '')
+        : '';
+    const trimmedReclaim =
+      step === 'reclaim' && kind === 'completed'
+        ? reclaim.draftAnswerText.trim()
+        : '';
+    const takeawayJson = trimmedIntention
+      ? serializeTakeawayJson({
+          schemaVer: 1,
+          kind: 'if_then',
+          title: '行动意图',
+          body: trimmedIntention,
+          source: {
+            chapterId,
+            objectIds: ids,
+            noteId: null,
+            anchorPage: null,
+          },
+        })
+      : trimmedReclaim
+        ? serializeTakeawayJson({
             schemaVer: 1,
             kind: 'belief_reversal',
             title: '读前直觉 → 读后结论',
-            body: reclaim.draftAnswerText.trim(),
+            body: trimmedReclaim,
             source: {
               chapterId,
               objectIds: [],

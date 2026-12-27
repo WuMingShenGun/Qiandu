@@ -11,6 +11,13 @@ import {
   buildReviewSessionRoute,
   buildReviewSubmitRoute,
   buildReviewVariantRoute,
+  type ClearSoftLandingResponse,
+  type PauseVacationRequest,
+  type PauseVacationResponse,
+  type PostponeReviewDueRequest,
+  type PostponeReviewDueResponse,
+  type ResumeVacationRequest,
+  type ResumeVacationResponse,
   type ReviewQueueSummaryResponse,
   type ReviewUpcomingResponse,
   type NextReviewQuestionResponse,
@@ -153,5 +160,33 @@ export const reviewClient = {
       undefined,
       'PATCH',
       { requestId, leaseToken, stage, draft },
+    ),
+  pauseVacation: (body: PauseVacationRequest = {}) =>
+    cognitiveRequest<PauseVacationResponse>(
+      REVIEW_API_ROUTES.vacationPause,
+      undefined,
+      'POST',
+      body,
+    ),
+  resumeVacation: (body: ResumeVacationRequest) =>
+    cognitiveRequest<ResumeVacationResponse>(
+      REVIEW_API_ROUTES.vacationResume,
+      undefined,
+      'POST',
+      body,
+    ),
+  clearSoftLanding: () =>
+    cognitiveRequest<ClearSoftLandingResponse>(
+      REVIEW_API_ROUTES.vacationClearSoftLanding,
+      undefined,
+      'POST',
+      {},
+    ),
+  postponeDue: (body: PostponeReviewDueRequest) =>
+    cognitiveRequest<PostponeReviewDueResponse>(
+      REVIEW_API_ROUTES.postponeDue,
+      undefined,
+      'POST',
+      body,
     ),
 };

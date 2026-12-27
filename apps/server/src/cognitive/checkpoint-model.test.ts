@@ -358,3 +358,111 @@ it('normalizes non-thinking follow-up thought to null and keeps the streamed fal
       .join(''),
   ).toBe('streamed only');
 });
+
+it('injects canonicalTerms from answerPoints, L2 statements, and active L1 cluster claims into grading prompts without flagging homophone paraphrases as verbatim copies', async () => {
+  const chineseSource =
+    '认知负荷理论指出，工作记忆的容量十分有限，减少无关的外在负荷才能把注意资源留给核心图式建构与长期记忆巩固。';
+  const dir = mkdtempSync(join(tmpdir(), 'qiandu-checkpoint-model-'));
+  dirs.push(dir);
+  const clock = createManualClock('2026-12-20T12:00:00.000Z');
+  const database = openDatabase({ dataDir: initializeDataDir(dir), clock });
+  openDatabases.push(database);
+  const { db } = database;
+  const anchor = {
+    kind: 'quote',
+    physicalPage: 1,
+    printedPage: '1',
+    layerType: 'native',
+    quote: chineseSource,
+    startOffset: 0,
+    endOffset: chineseSource.length,
+    contextBefore: '',
+    contextAfter: '',
+  };
+  db.exec(`
+    INSERT INTO books (id,file_hash,title,original_filename,file_size_bytes,original_pdf_path,created_at,updated_at)
+    VALUES ('book','hash','Recall','book.pdf',1,'books/book.pdf','now','now');
+    INSERT INTO book_chapters(id,book_id,chapter_index,title,start_physical_page,end_physical_page,start_printed_page,end_printed_page,source,confidence,created_at)
+    VALUES ('chapter','book',0,'One',1,1,'1','1','outline',1,'now');
+    INSERT INTO book_pages(book_id,physical_page,layer_type,printed_page,canonical_text,paragraphs_json,has_native_text,extracted_at)
+    VALUES ('book',1,'native','1','${chineseSource}','[]',1,'now');
+    INSERT INTO knowledge_objects(id,book_id,chapter_id,object_type,statement,anchors_json,created_at,updated_at)
+    VALUES ('obj-1','book','chapter','claim','「工作记忆」容量有限，需控外在负荷','${JSON.stringify([anchor])}','now','now');
+    INSERT INTO argument_clusters(id,book_id,chapter_id,cluster_seq,claim,anchors_json,unit_ids_json,child_object_ids_json,child_snapshots_json,is_orphaned,created_at,updated_at)
+    VALUES
+      ('c-active','book','chapter',0,'「认知负荷」决定图式建构效率','[]','[]','["obj-1"]','[]',0,'now','now'),
+      ('c-orphan','book','chapter',1,'孤立废簇术语不应注入','[]','[]','["obj-1"]','[]',1,'now','now'),
+      ('c-other','book','chapter',2,'其他对象术语不应注入','[]','[]','["other"]','[]',0,'now','now');
+    INSERT INTO questions(id,book_id,chapter_id,cluster_id,question_type,stem,answer_points_json,coverage_object_ids_json,evidence_anchors_json,created_at)
+    VALUES ('q1','book','chapter','c-active','single_checkpoint','为什么要减少外在负荷？','[{"objectId":"obj-1","text":"降低「外在负荷」与 FSRS 无关干扰"}]','["obj-1"]','${JSON.stringify([anchor])}','now');
+  `);
+  const prompts: string[] = [];
+  const gateway = {
+    invoke: async (request: {
+      readonly requestId: string;
+      readonly messages: readonly { readonly content: unknown }[];
+    }) => {
+      prompts.push(String(request.messages[0]?.content ?? ''));
+      return {
+        requestId: request.requestId,
+        text: JSON.stringify({
+          overallFeedback: '理解准确，注：书中标准写法为『认知负荷』。',
+          pointJudgments: [
+            {
+              objectId: 'obj-1',
+              verdict: 'hit',
+              feedback: '抓住了工作记忆容量受限的因果关系。',
+              verbatimCopyDetected: false,
+              evidenceAnchors: [{ physicalPage: 1, quote: chineseSource }],
+            },
+          ],
+        }),
+        usage: {
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheHitTokens: 0,
+          cacheWriteTokens: 0,
+          usageEstimated: true,
+        },
+        execution: {
+          modelId: 'reader',
+          providerName: 'Local',
+          reasoningLevel: null,
+        },
+        latencyMs: 1,
+        idempotentReplay: false,
+      };
+    },
+  } as unknown as ModelGatewayService;
+  const runtime = {
+    db,
+    clock,
+    gateway,
+    appRoot: resolve(import.meta.dirname, '../..'),
+  };
+  const item = createCheckpointStore(runtime).get('book', 'q1');
+  const model = checkpointModel(runtime, 'book', item, { requestId: 'req-h1' });
+  const graded = await model.grade(
+    '因为工作记忆装不下太多东西，降低多余的认知富荷才能让大脑把力气花在真正建立知识框架上。',
+  );
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toContain('# Learn checkpoint grade v2');
+  expect(prompts[0]).toContain('canonicalTerms');
+  const input = JSON.parse(prompts[0]!.split('INPUT JSON\n')[1]!);
+  expect(input.canonicalTerms).toContain('外在负荷');
+  expect(input.canonicalTerms).toContain('FSRS');
+  expect(input.canonicalTerms).toContain('工作记忆');
+  expect(input.canonicalTerms).toContain('认知负荷');
+  expect(input.canonicalTerms).not.toContain('孤立废簇术语不应注入');
+  expect(input.canonicalTerms).not.toContain('其他对象术语不应注入');
+  expect(input.canonicalTerms.indexOf('外在负荷')).toBeLessThan(
+    input.canonicalTerms.indexOf('工作记忆'),
+  );
+  expect(input.canonicalTerms.indexOf('工作记忆')).toBeLessThan(
+    input.canonicalTerms.indexOf('认知负荷'),
+  );
+  expect(graded.pointJudgments[0]).toMatchObject({
+    verdict: 'hit',
+    verbatimCopyDetected: false,
+  });
+});

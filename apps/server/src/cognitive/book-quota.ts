@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { BookQuotaSnapshot } from '@qiandu/shared';
 import { ACTIVE_CHAPTER_SQL } from './active-chapter-sql.ts';
+import { visibleL2Sql } from './graph-corrections-sql.ts';
 
 const BOOK_QUOTA_HARD_CAP = 500;
 
@@ -20,6 +21,7 @@ export function computeActiveL2Denominator(
        JOIN chapter_prep_states s ON s.chapter_id=ch.id AND s.book_id=ko.book_id
        WHERE ko.book_id=? AND ko.is_orphaned=0 AND ko.status!='disabled'
          AND ${ACTIVE_CHAPTER_SQL}
+         AND ${visibleL2Sql('ko')}
          AND s.status IN ('ready','partial_available')`,
     )
     .get(bookId) as { readonly n: number } | undefined;
@@ -49,7 +51,7 @@ function readQuotaCounts(db: DatabaseSync, bookId: string) {
          count(*) FILTER (WHERE ko.status='candidate') AS candidate_count
        FROM knowledge_objects ko
        JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id
-       WHERE ko.book_id=? AND ko.is_orphaned=0 AND ${ACTIVE_CHAPTER_SQL}`,
+       WHERE ko.book_id=? AND ko.is_orphaned=0 AND ${ACTIVE_CHAPTER_SQL} AND ${visibleL2Sql('ko')}`,
     )
     .get(bookId) as
     | {
@@ -96,6 +98,7 @@ export function rebalanceBookQuota(
          JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id
          WHERE ko.book_id=? AND ko.is_orphaned=0 AND ko.status='paused_quota'
            AND ${ACTIVE_CHAPTER_SQL}
+           AND ${visibleL2Sql('ko')}
            AND NOT EXISTS (SELECT 1 FROM review_items ri WHERE ri.book_id=? AND ri.knowledge_object_id=ko.id)
            AND NOT EXISTS (SELECT 1 FROM learning_events ev, json_each(ev.object_ids_json) member WHERE ev.book_id=? AND member.value=ko.id)
          ORDER BY ko.importance DESC, ch.chapter_index ASC, ko.chapter_seq ASC, ko.id ASC
