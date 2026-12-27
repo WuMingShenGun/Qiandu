@@ -13,6 +13,7 @@ function requestId(): string {
 
 export async function enqueueOfflineCreateNote(
   action: Omit<OfflineCreateNoteAction, 'requestId' | 'noteId'>,
+  cache: typeof offlineCache = offlineCache,
 ): Promise<OfflineCreateNoteAction> {
   const id = requestId();
   const queued: OfflineCreateNoteAction = {
@@ -20,18 +21,19 @@ export async function enqueueOfflineCreateNote(
     requestId: id,
     noteId: `offline-note-${id}`,
   };
-  await offlineCache.enqueueOfflineAction(queued);
+  await cache.enqueueOfflineAction(queued);
   return queued;
 }
 
 export async function enqueueOfflineMentalReview(
   action: Omit<OfflineMentalReviewAction, 'requestId'>,
+  cache: typeof offlineCache = offlineCache,
 ): Promise<OfflineMentalReviewAction> {
   const queued: OfflineMentalReviewAction = {
     ...action,
     requestId: requestId(),
   };
-  await offlineCache.enqueueOfflineAction(queued);
-  await offlineCache.completeOfflineReview(action.objectId);
+  await cache.enqueueOfflineAction(queued);
+  await cache.completeOfflineReview(action.objectId);
   return queued;
 }

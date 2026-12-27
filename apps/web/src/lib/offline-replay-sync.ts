@@ -3,6 +3,8 @@ import { offlineCache } from './offline-cache.ts';
 
 let replayInFlight: Promise<{
   applied: number;
+  appliedNotes: number;
+  appliedReviews: number;
   appliedReanchor: number;
   superseded: number;
 }> | null = null;
@@ -10,27 +12,49 @@ let replayInFlight: Promise<{
 export function syncOfflineReplayQueue(
   notify: (message: string) => void = () => undefined,
   refreshBookNotes: (bookId: string) => void = () => undefined,
-): Promise<{ applied: number; appliedReanchor: number; superseded: number }> {
+  options: {
+    readonly cache?: typeof offlineCache;
+    readonly baseUrl?: string;
+    readonly onBatch?: () => void;
+    readonly onResponse?: (status: number) => void;
+    readonly isOnline?: () => boolean;
+  } = {},
+): Promise<{
+  applied: number;
+  appliedNotes: number;
+  appliedReviews: number;
+  appliedReanchor: number;
+  superseded: number;
+}> {
   if (replayInFlight) return replayInFlight;
+  const cache = options.cache ?? offlineCache;
   replayInFlight = (async () => {
-    const summary = { applied: 0, appliedReanchor: 0, superseded: 0 };
-    while (navigator.onLine) {
-      const queued = await offlineCache.listOfflineActions();
+    const summary = {
+      applied: 0,
+      appliedNotes: 0,
+      appliedReviews: 0,
+      appliedReanchor: 0,
+      superseded: 0,
+    };
+    while (options.isOnline?.() ?? navigator.onLine) {
+      const queued = await cache.listOfflineActions();
       if (!queued.length) break;
       const batch = queued.slice(0, 50);
       let response: Response;
       try {
-        response = await fetch('/v1/offline/replay', {
+        options.onBatch?.();
+        response = await fetch((options.baseUrl ?? '') + '/v1/offline/replay', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ items: batch }),
         });
+        options.onResponse?.(response.status);
       } catch {
         break;
       }
       if (response.status >= 500) break;
       if (response.status >= 400) {
-        await offlineCache.deleteOfflineActions(
+        await cache.deleteOfflineActions(
           batch.map((action) => action.requestId),
         );
         continue;
@@ -50,7 +74,11 @@ export function syncOfflineReplayQueue(
           ].includes(item.itemStatus)
         ) {
           resolved.add(item.requestId);
-          if (item.itemStatus === 'applied') summary.applied += 1;
+          if (item.itemStatus === 'applied') {
+            summary.applied += 1;
+            if (item.actionType === 'create_note') summary.appliedNotes += 1;
+            else summary.appliedReviews += 1;
+          }
           if (item.itemStatus === 'applied_reanchor') {
             summary.appliedReanchor += 1;
             reanchors += 1;
@@ -66,7 +94,7 @@ export function syncOfflineReplayQueue(
             refreshBookNotes(action.bookId);
         }
       }
-      await offlineCache.deleteOfflineActions([...resolved]);
+      await cache.deleteOfflineActions([...resolved]);
       if (reanchors)
         notify(
           `离线期间本书排版有更新，${reanchors} 条离线笔记已完整保留正文，可在笔记页重新绑定位置`,

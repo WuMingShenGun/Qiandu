@@ -6,6 +6,13 @@ import type {
 import { libraryClient } from '../../lib/library-client.ts';
 import { offlineCache } from '../../lib/offline-cache.ts';
 
+export function resolveOfflineFootnoteText(
+  footnotes: Readonly<Record<string, string>>,
+  logicalKey: string,
+): string | null {
+  return footnotes[logicalKey] ?? null;
+}
+
 export function computeReflowBlockWindow(
   targetPage: number,
   totalPages: number,
@@ -28,6 +35,9 @@ export function useReflowPageBlocks(
   const [cache] = useState(() => new Map<string, GetBookPageBlocksResponse>());
   const [loaded, setLoaded] = useState<GetBookPageBlocksResponse>();
   const [failed, setFailed] = useState<string>();
+  const [offlineFootnotes, setOfflineFootnotes] = useState<
+    Readonly<Record<string, string>>
+  >({});
   const [attempt, retry] = useState(0);
   const requestKey = JSON.stringify([bookId, key, attempt]);
   useEffect(() => {
@@ -35,7 +45,9 @@ export function useReflowPageBlocks(
     const controller = new AbortController();
     if (offlineMode) {
       void offlineCache.getOfflinePackPages(bookId).then((cached) => {
-        if (controller.signal.aborted || !cached.length) return;
+        if (controller.signal.aborted) return;
+        setOfflineFootnotes(cached[0]?.footnotes ?? {});
+        if (!cached.length) return;
         const pages = cached
           .filter(
             (page) =>
@@ -105,6 +117,7 @@ export function useReflowPageBlocks(
   );
   return {
     pages,
+    offlineFootnotes,
     ready:
       !!preloadedPages ||
       (loaded?.bookId === bookId &&
