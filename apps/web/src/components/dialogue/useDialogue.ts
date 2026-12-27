@@ -42,6 +42,18 @@ function describe(error: unknown) {
     return '所选模型不支持该思考档，请更换后重试。';
   return error instanceof Error ? error.message : '请求失败，请重试。';
 }
+export function mergePrefillDraft(
+  currentDraft: string,
+  prefillDraft: string,
+): string {
+  const incoming = prefillDraft.trim();
+  if (!incoming) return currentDraft;
+  const existing = currentDraft.trim();
+  if (!existing) return incoming;
+  if (existing === incoming) return currentDraft;
+  return `${existing}\n\n${incoming}`;
+}
+
 export type Dialogue = ReturnType<typeof useDialogue>;
 
 export function useDialogue(
@@ -65,6 +77,7 @@ export function useDialogue(
   const [notes, setNotes] = useState(false);
   const [web, setWeb] = useState(false);
   const [draft, setDraft] = useState('');
+  const [focusDraftSeq, setFocusDraftSeq] = useState(0);
   const [partial, setPartial] = useState('');
   const [partialThought, setPartialThought] = useState('');
   const [searchingQueries, setSearchingQueries] = useState<readonly string[]>(
@@ -367,8 +380,16 @@ export function useDialogue(
     setRoutingDefaults(routing.slots);
     return { capabilities, available };
   }
+  function applyPrefillDraft(prefillDraft: string) {
+    if (!prefillDraft.trim()) return;
+    setDraft((previous) => mergePrefillDraft(previous, prefillDraft));
+    setFocusDraftSeq((previous) => previous + 1);
+  }
   function open() {
     const current = destinationRef.current;
+    if (current.kind === 'free_chat' && current.prefillDraft?.trim()) {
+      applyPrefillDraft(current.prefillDraft);
+    }
     void run('opening', async (signal) => {
       const history =
         current.kind === 'history'
@@ -435,6 +456,25 @@ export function useDialogue(
     );
   }
   function startDestination(next: Destination) {
+    const prefillDraft =
+      next.kind === 'free_chat' ? (next.prefillDraft?.trim() ?? '') : '';
+    if (prefillDraft) {
+      if (kind !== 'free_chat') {
+        const preservedDraft = draft;
+        resetConversation(next);
+        setDraft(mergePrefillDraft(preservedDraft, prefillDraft));
+      } else {
+        applyDestination(next);
+        setDraft((previous) => mergePrefillDraft(previous, prefillDraft));
+      }
+      setFocusDraftSeq((previous) => previous + 1);
+      if (!caps && !active.current) {
+        void run('opening', async (signal) => {
+          await loadBootstrap(signal);
+        });
+      }
+      return;
+    }
     void run(
       'opening',
       async (signal) => {
@@ -607,6 +647,7 @@ export function useDialogue(
     },
     draft,
     setDraft,
+    focusDraftSeq,
     partial,
     partialThought,
     searchingQueries,
