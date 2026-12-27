@@ -23,6 +23,7 @@ const colorLabels = {
   red: '需复习',
   yellow: '接近阈值',
   green: '掌握良好',
+  exempt: '顺延豁免',
 } as const;
 const verdictLabels = {
   hit: '掌握',
@@ -47,13 +48,24 @@ export function GraphNodeView({
   onKeyDown,
 }: Props) {
   const cluster = node.cluster;
+  // Stale coverage can include historical members missing from the visible tree.
+  const judged =
+    cluster &&
+    !cluster.stale &&
+    graph.mode === 'cognitive' &&
+    node.childCount > 0
+      ? Math.round(cluster.coverage * node.childCount)
+      : null;
   const object = node.object;
-  const relearn = !!object && graph.mode === 'cognitive' && object.needsRelearn;
-  const color = relearn
-    ? 'red'
-    : object && graph.mode === 'cognitive' && chapter?.read === true
-      ? object.masteryColor
-      : 'gray';
+  const exempt = graph.mode === 'cognitive' && object?.exempt === true;
+  const relearn = !exempt && graph.mode === 'cognitive' && object?.needsRelearn;
+  const color = exempt
+    ? 'exempt'
+    : relearn
+      ? 'red'
+      : object && graph.mode === 'cognitive' && chapter?.read === true
+        ? object.masteryColor
+        : 'gray';
   const unprepared = chapter ? chapter.structureState !== 'available' : false;
   const read = chapter?.read === true;
   const className = [
@@ -135,7 +147,11 @@ export function GraphNodeView({
             <small>
               {cluster.stale ? '结构待更新' : '论点'}
               {unprepared ? ' · 未备课' : ''}
-              {node.childCount ? ` · ${node.childCount} 个知识点` : ''}
+              {judged !== null
+                ? ` · 已判定 ${judged}/${node.childCount} 个知识点`
+                : node.childCount
+                  ? ` · ${node.childCount} 个知识点`
+                  : ''}
             </small>
           </span>
           {graph.mode === 'cognitive' &&
@@ -172,7 +188,12 @@ export function GraphNodeView({
               </span>
             )}
           </span>
-          {object.lastVerdict && graph.mode === 'cognitive' && (
+          {exempt && (
+            <span role="img" aria-label="顺延豁免中">
+              ⏳
+            </span>
+          )}
+          {!exempt && object.lastVerdict && graph.mode === 'cognitive' && (
             <span
               className={`graph-quality graph-quality--${object.lastVerdict}`}
               aria-label={`上次作答质量：${verdictAria[object.lastVerdict]}`}

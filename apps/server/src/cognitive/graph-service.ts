@@ -1,6 +1,10 @@
 import { computeRetrievability, type ReviewLogRecord } from '@qiandu/shared';
 import type { DatabaseSync } from 'node:sqlite';
-import { clusterCoverage, graphMastery } from './graph-domain.ts';
+import {
+  clusterCoverage,
+  graphMastery,
+  type CoverageMember,
+} from './graph-domain.ts';
 import type {
   BookGraphResponse,
   FsrsRating,
@@ -36,7 +40,7 @@ export function readBookGraph(
   bookId: string,
 ): BookGraphResponse {
   const { reading_mode: mode } = activeBook(db, bookId);
-  const { targetRetention } = createCognitiveSettingsService(
+  const { targetRetention, vacationPausedAt } = createCognitiveSettingsService(
     db,
     clock,
   ).getCognitiveSettings();
@@ -46,6 +50,7 @@ export function readBookGraph(
     bookId,
     targetRetention,
     cognitive ? clock.toIsoString() : null,
+    vacationPausedAt !== null,
   );
   const progress = createReadingProgressService({ db, clock }).getProgress(
     bookId,
@@ -111,6 +116,7 @@ export function readBookGraph(
     mode,
     targetRetention,
     redThreshold: 0.75 * targetRetention,
+    vacationPausedAt,
     chapters,
     clusters,
     objects,
@@ -124,6 +130,7 @@ function readObjects(
   bookId: string,
   targetRetention: number,
   now: string | null,
+  vacationPaused: boolean,
 ): GraphObject[] {
   const history = now
     ? readHistory(db, bookId)
@@ -133,7 +140,8 @@ function readObjects(
       `SELECT k.id,k.book_id AS bookId,k.chapter_id AS chapterId,k.chapter_seq AS chapterSeq,
  k.object_type AS objectType,k.statement,k.anchors_json AS anchorsJson,k.status,k.importance,
  k.is_orphaned AS orphaned,k.state_version AS stateVersion,k.created_at AS createdAt,k.updated_at AS updatedAt,
- r.id AS itemId,r.fsrs_state_json AS stateJson,r.last_verdict AS lastVerdict,r.last_rating AS lastRating,r.due_at AS dueAt
+ r.id AS itemId,r.fsrs_state_json AS stateJson,r.last_verdict AS lastVerdict,r.last_rating AS lastRating,
+ r.due_at AS dueAt,r.postponed_until_at AS postponedUntilAt
  FROM knowledge_objects k LEFT JOIN book_chapters ch ON ch.id=k.chapter_id
  LEFT JOIN review_items r ON r.book_id=k.book_id AND r.knowledge_object_id=k.id WHERE k.book_id=? AND k.status!='disabled' AND (ch.id IS NULL OR (${ACTIVE_CHAPTER_SQL})) AND ${visibleL2Sql('k')} ORDER BY ch.chapter_index,k.chapter_seq,k.id`,
     )
@@ -146,6 +154,7 @@ function readObjects(
       lastVerdict: GraphObject['lastVerdict'];
       lastRating: FsrsRating | null;
       dueAt: string | null;
+      postponedUntilAt: string | null;
     }
   >;
   return rows.map(
@@ -157,6 +166,7 @@ function readObjects(
       lastVerdict,
       lastRating,
       dueAt,
+      postponedUntilAt,
       ...record
     }) => {
       const value =
@@ -168,6 +178,9 @@ function readObjects(
         value,
         targetRetention,
         now ? lastRating : null,
+        now
+          ? { nowIso: now, dueAt, postponedUntilAt, vacationPaused }
+          : undefined,
       );
       return {
         ...record,
@@ -177,6 +190,7 @@ function readObjects(
         waitingForAdmission: !!now && mastery.waitingForAdmission,
         lastVerdict: now ? lastVerdict : null,
         dueAt: now ? dueAt : null,
+        postponedUntilAt: now ? postponedUntilAt : null,
         reviewHistory: itemId ? (history.get(itemId) ?? []) : [],
       };
     },
@@ -284,15 +298,14 @@ function readClusters(
           (point: GraphCluster['childSnapshots'][number]) =>
             !excluded(point.id),
         );
-        const coverageMembers = new Map<
-          string,
-          Pick<GraphObject, 'status' | 'masteryColor'>
-        >(members);
+        const coverageMembers = new Map<string, CoverageMember>(members);
         for (const point of snapshots) {
           if (!members.has(point.id))
             coverageMembers.set(point.id, {
               status: 'candidate',
               masteryColor: 'gray',
+              exempt: false,
+              inFreezeWindow: false,
             });
         }
         return {

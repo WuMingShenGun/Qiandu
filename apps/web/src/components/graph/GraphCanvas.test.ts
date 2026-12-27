@@ -42,6 +42,9 @@ const object: GraphObject = {
   masteryScore: 42,
   masteryColor: 'red',
   needsRelearn: false,
+  postponedUntilAt: null,
+  inFreezeWindow: false,
+  exempt: false,
   retrievability: 0.42,
   lastVerdict: 'partial',
   dueAt: null,
@@ -109,6 +112,7 @@ function makeGraph(
     mode: 'cognitive',
     targetRetention: 0.8,
     redThreshold: 0.6,
+    vacationPausedAt: null,
     chapters: [chapter],
     clusters: [cluster],
     objects: [object],
@@ -210,6 +214,81 @@ it('uses learned mastery colors after reading and neutral reflective nodes witho
   expect(reflective).not.toContain('graph-node--red');
   expect(reflective).not.toContain('graph-coverage');
   expect(reflective).not.toContain('graph-risk');
+});
+
+const frozen = {
+  ...object,
+  dueAt: '2026-01-03T00:00:00.000Z',
+  postponedUntilAt: '2026-01-03T00:00:00.000Z',
+  inFreezeWindow: true,
+  exempt: true,
+};
+
+it('marks exempt points with an accessible hourglass and keeps the coverage ring without warnings', () => {
+  const graph = makeGraph({
+    chapters: [{ ...chapter, read: true }],
+    objects: [frozen],
+    clusters: [{ ...cluster, hasRed: false, coverage: 1 }],
+  });
+  const html = canvas(graph, {
+    expanded: new Set([...defaultExpanded(graph), viewIds.cluster('cluster')]),
+  });
+  const point = nodeMarkup(html, 'data-graph-node="object"');
+  expect(point).toContain('graph-node--exempt');
+  expect(point).toContain('aria-label="顺延豁免中"');
+  expect(point).toContain('⏳');
+  expect(point).not.toMatch(
+    /graph-node--red|graph-node--yellow|graph-quality--partial|需复习/,
+  );
+  const parent = nodeMarkup(html, 'data-graph-node="cluster"');
+  expect(parent).toContain('100%');
+  expect(parent).toContain('已判定 1/1');
+  expect(parent).not.toContain('graph-risk');
+});
+
+function pointDetails(
+  selected: GraphObject,
+  vacationPausedAt: string | null = null,
+) {
+  return renderToStaticMarkup(
+    createElement(GraphDetails, {
+      graph: makeGraph({ objects: [selected], vacationPausedAt }),
+      selected,
+      onExpand: noop,
+      onSelect: noop,
+    }),
+  );
+}
+
+it('shows live retrieval beside the postponement date even when relearning hides the score', () => {
+  const html = pointDetails({
+    ...frozen,
+    masteryScore: null,
+    needsRelearn: true,
+  });
+  expect(html).toContain('当前回忆概率：42%');
+  expect(html).toContain('⏳ 已顺延豁免至 2026-01-03');
+  expect(html).toContain('到期后自动恢复复习');
+});
+
+it('prioritizes vacation over a stored postponement date', () => {
+  const html = pointDetails(frozen, '2026-01-02T00:00:00.000Z');
+  expect(html).toContain('当前回忆概率：42%');
+  expect(html).toContain('⏳ 休假免扰中');
+  expect(html).not.toContain('已顺延豁免至');
+});
+
+it('shows a non-exempt buffer only while the server marks it active', () => {
+  const green = {
+    ...frozen,
+    masteryColor: 'green' as const,
+    masteryScore: 95,
+    retrievability: 0.95,
+    exempt: false,
+  };
+  expect(pointDetails(green)).toContain('当前回忆概率：95%');
+  expect(pointDetails(green)).toContain('⏳ 已顺延至 2026-01-03');
+  expect(pointDetails({ ...green, inFreezeWindow: false })).not.toContain('⏳');
 });
 
 it('labels again objects as red needs-relearn in the node and details without a score', () => {
@@ -352,6 +431,7 @@ it('renders the tree inside GraphView with toolbar controls, precise legend and 
   });
   const html = renderToStaticMarkup(createElement(GraphView, { graph }));
   expect(html).toContain('56.25%');
+  expect(html).toContain('⏳ 顺延豁免');
   expect(html).toContain('显示全部关系线');
   expect(html).toContain('aria-pressed="false"');
   expect(html).toContain('放大');

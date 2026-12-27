@@ -232,6 +232,9 @@ export function GraphView({ graph }: { graph: BookGraphResponse }) {
             {percent.format(graph.targetRetention)}
           </span>
           <span>掌握良好 &gt; {percent.format(graph.targetRetention)}</span>
+          <span className="graph-legend-exempt">
+            ⏳ 顺延豁免 · 暂停复习提醒
+          </span>
         </div>
       )}
       {graph.chapters.some((ch) => ch.structureState !== 'available') && (

@@ -16,6 +16,7 @@ const graph: BookGraphResponse = {
   mode: 'cognitive',
   targetRetention: 0.8,
   redThreshold: 0.6,
+  vacationPausedAt: null,
   chapters: [
     {
       chapterId: 'ch-1',
@@ -75,6 +76,9 @@ const graph: BookGraphResponse = {
       masteryScore: 48,
       masteryColor: 'red',
       needsRelearn: false,
+      postponedUntilAt: null,
+      inFreezeWindow: false,
+      exempt: false,
       retrievability: 0.48,
       lastVerdict: 'partial',
       dueAt: null,
@@ -98,6 +102,9 @@ const graph: BookGraphResponse = {
       masteryScore: 88,
       masteryColor: 'green',
       needsRelearn: false,
+      postponedUntilAt: null,
+      inFreezeWindow: false,
+      exempt: false,
       retrievability: 0.88,
       lastVerdict: 'hit',
       dueAt: null,
