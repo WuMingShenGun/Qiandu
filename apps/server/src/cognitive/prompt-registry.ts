@@ -34,6 +34,12 @@ export const PROMPT_REGISTRY = [
     taskType: 'parse',
   },
   {
+    promptId: 'cognitive-infer-archetype',
+    promptVersion: 'v1',
+    filename: 'cognitive-infer-archetype.v1.md',
+    taskType: 'parse',
+  },
+  {
     promptId: 'prep-structure',
     promptVersion: 'v3',
     filename: 'prep-structure.v3.md',
@@ -41,8 +47,8 @@ export const PROMPT_REGISTRY = [
   },
   {
     promptId: 'prep-questions',
-    promptVersion: 'v3',
-    filename: 'prep-questions.v3.md',
+    promptVersion: 'v4',
+    filename: 'prep-questions.v4.md',
     taskType: 'prep',
   },
   {
@@ -65,8 +71,8 @@ export const PROMPT_REGISTRY = [
   },
   {
     promptId: 'post-free-recall-grade',
-    promptVersion: 'v1',
-    filename: 'post-free-recall-grade.v1.md',
+    promptVersion: 'v2',
+    filename: 'post-free-recall-grade.v2.md',
     taskType: 'post',
   },
   {
@@ -77,14 +83,14 @@ export const PROMPT_REGISTRY = [
   },
   {
     promptId: 'review-variant-grade',
-    promptVersion: 'v1',
-    filename: 'review-variant-grade.v1.md',
+    promptVersion: 'v2',
+    filename: 'review-variant-grade.v2.md',
     taskType: 'review',
   },
   {
     promptId: 'review-grade',
-    promptVersion: 'v1',
-    filename: 'review-grade.v1.md',
+    promptVersion: 'v2',
+    filename: 'review-grade.v2.md',
     taskType: 'review',
   },
   {
@@ -101,20 +107,20 @@ export const PROMPT_REGISTRY = [
   },
   {
     promptId: 'post-explain-followup',
-    promptVersion: 'v1',
-    filename: 'post-explain-followup.v1.md',
+    promptVersion: 'v2',
+    filename: 'post-explain-followup.v2.md',
     taskType: 'post',
   },
   {
     promptId: 'post-apply-scenario',
-    promptVersion: 'v1',
-    filename: 'post-apply-scenario.v1.md',
+    promptVersion: 'v2',
+    filename: 'post-apply-scenario.v2.md',
     taskType: 'post',
   },
   {
     promptId: 'learn-checkpoint-grade',
-    promptVersion: 'v1',
-    filename: 'learn-checkpoint-grade.v1.md',
+    promptVersion: 'v2',
+    filename: 'learn-checkpoint-grade.v2.md',
     taskType: 'learn',
   },
   {
@@ -143,8 +149,8 @@ export const PROMPT_REGISTRY = [
   },
   {
     promptId: 'prep-qc-chapter',
-    promptVersion: 'v1',
-    filename: 'prep-qc-chapter.v1.md',
+    promptVersion: 'v2',
+    filename: 'prep-qc-chapter.v2.md',
     taskType: 'prep',
   },
   {

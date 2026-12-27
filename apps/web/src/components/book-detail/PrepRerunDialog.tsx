@@ -19,7 +19,7 @@ const OPTIONS: readonly {
     value: 'questions_only',
     label: '仅重新出题',
     description:
-      '复用已有阅读单元、论证簇与知识对象，只用新版提示词重新生成题目；完整保留笔记、复习进度与掌握度。',
+      '复用已有阅读单元、论点与知识点，只用新版提示词重新生成题目；完整保留笔记、复习进度与掌握度。',
   },
   {
     value: 'stage2_only',
@@ -30,7 +30,7 @@ const OPTIONS: readonly {
     value: 'keep_history',
     label: '保留学习历史重跑',
     description:
-      '重新抽取知识对象并重建论证簇，尽量接上已学过的部分；抽点变化较大时可能需要对不上的点手动合并。',
+      '重新抽取知识点并重建论点，尽量接上已学过的部分；抽点变化较大时可能需要对不上的点手动合并。',
   },
   {
     value: 'clear_history',

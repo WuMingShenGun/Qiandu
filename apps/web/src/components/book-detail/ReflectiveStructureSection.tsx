@@ -117,13 +117,13 @@ export function ReflectiveStructureSection({
       )}
       {!available.length && !waitingForOcr && (
         <p className="text-[var(--qiandu-muted)]">
-          尚无可展示的全书结构。生成后可沿论证簇与要点直达原文。
+          尚无可展示的全书结构。生成后可沿论点与要点直达原文。
         </p>
       )}
       {prep?.chapters.some(
         (chapter) =>
           chapter.chapterPrepState.errorCode === STRUCTURE_ANCHOR_INVALID,
-      ) && <p>部分论证簇的原文锚点校验失败，可重试生成。</p>}
+      ) && <p>部分论点的原文出处校验失败，可重试生成。</p>}
       <ReflectiveOutline bookId={book.id} outline={available} />
       {active ? (
         <button

@@ -624,9 +624,9 @@ it('grows chapter and object cards dynamically for long text, caps cluster cards
     '智人并非孤立于动物界之外，而是属于人科巨猿家族，与黑猩猩的血缘最接近，两者在远古时期拥有共同的母猿祖先，并且这段演化分支塑造了后续全部社会合作能力的基础。';
   const longChapterTitle =
     '第一部分：认知革命与虚构故事如何让大规模陌生人合作成为可能（修订扩展完整版章节标题）';
-  const longClusterClaim = '这是一个极长的论证簇核心主张，'.repeat(16);
+  const longClusterClaim = '这是一个极长的论点核心主张，'.repeat(16);
   const mediumClusterClaim =
-    '这是一个中等长度的论证簇核心主张，需要超过两行才能完整显示。'.repeat(2);
+    '这是一个中等长度的论点核心主张，需要超过两行才能完整显示。'.repeat(2);
   const shortCluster = cluster('c_short', 'ch_short', 0, ['o_short']);
   const mediumCluster = {
     ...cluster('c_medium', 'ch_long', 0, ['o_long']),

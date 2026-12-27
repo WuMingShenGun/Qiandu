@@ -329,7 +329,7 @@ it.skipIf(!browserAvailable())(
       );
       await browser.waitFor(
         'HTTP error',
-        `document.querySelector('[data-notes-page] [role="alert"]')?.innerText.includes('500')`,
+        `document.querySelector('[data-notes-page] [role="alert"]')?.innerText.includes('请求失败，请稍后重试')`,
       );
       expect(
         await browser.evaluate(`document.body.innerText.includes('离线只读')`),

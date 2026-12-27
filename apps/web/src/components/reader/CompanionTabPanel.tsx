@@ -33,7 +33,7 @@ const statusIcons = {
   待确认: ListChecks,
   已作答: CheckCircle2,
   已跳过: SkipForward,
-  已救援: LifeBuoy,
+  已看讲解: LifeBuoy,
   暂不可用: Circle,
 };
 
@@ -45,7 +45,7 @@ function status(
     case 'answered':
       return '已作答';
     case 'rescued':
-      return '已救援';
+      return '已看讲解';
     case 'skipped':
       return '已跳过';
     case 'pending':
@@ -180,7 +180,8 @@ function Stages({
               title={state}
               onClick={() => select(item.questionId)}
             >
-              <Icon size={13} aria-hidden />簇 {index + 1}
+              <Icon size={13} aria-hidden />
+              论点 {index + 1}
               <span className="sr-only">{state}</span>
             </button>
           );

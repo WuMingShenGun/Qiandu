@@ -30,6 +30,7 @@ import {
   type OfflineCache,
 } from './offline-cache.ts';
 import { endNoteWriteSession } from './note-write-lifecycle.ts';
+import { formatApiErrorMessage } from './error-messages.ts';
 import {
   readingPositionStore as defaultReadingPositionStore,
   type ReadingPositionStore,
@@ -45,6 +46,9 @@ export class ApiClientError extends Error {
   readonly requestId?: string;
   readonly canSwitchModel?: boolean;
   readonly reason?: ApiErrorBody['error']['reason'];
+  readonly rawMessage: string;
+  readonly rawDetail: string | null;
+  readonly userMessage: string;
 
   constructor(options: {
     readonly status: number;
@@ -58,7 +62,15 @@ export class ApiClientError extends Error {
     readonly canSwitchModel?: boolean;
     readonly reason?: ApiErrorBody['error']['reason'];
   }) {
-    super(options.message);
+    const formatted = formatApiErrorMessage({
+      code: options.code,
+      reason: options.reason,
+      status: options.status,
+      rawMessage: options.message,
+      retryAfterSeconds: options.retryAfterSeconds,
+      lockedUntil: options.lockedUntil,
+    });
+    super(formatted.userMessage);
     this.name = 'ApiClientError';
     this.status = options.status;
     this.code = options.code;
@@ -69,6 +81,9 @@ export class ApiClientError extends Error {
     this.requestId = options.requestId;
     this.canSwitchModel = options.canSwitchModel;
     this.reason = options.reason;
+    this.rawMessage = options.message;
+    this.userMessage = formatted.userMessage;
+    this.rawDetail = formatted.rawDetail;
   }
 }
 
@@ -144,6 +159,7 @@ export function createAuthClient(options?: AuthClientOptions) {
           code: parsedError.error.code,
           category: parsedError.error.category,
           message: parsedError.error.message,
+          reason: parsedError.error.reason,
           retryable: parsedError.error.retryable,
           retryAfterSeconds: parsedError.error.retryAfterSeconds,
           lockedUntil: parsedError.error.lockedUntil,
