@@ -14,6 +14,7 @@ interface SearchOptions {
   limit?: number;
   signal?: AbortSignal;
   isCurrent?: () => boolean;
+  extraLexicalTerms?: readonly string[];
 }
 interface Location {
   rank: number;
@@ -179,7 +180,32 @@ export function createHybridRetrievalService(
     )
       return [];
     const fullOptions = { ...options, limit: 100 };
-    const lexicalHits = lexical<T>(query, kind, fullOptions);
+    const lexicalMap = new Map<string, T>();
+    const addLexicalHits = (rows: T[]) => {
+      for (const row of rows) {
+        const existing = lexicalMap.get(row.id);
+        if (!existing || row.rank < existing.rank) {
+          lexicalMap.set(row.id, row);
+        }
+      }
+    };
+    addLexicalHits(lexical<T>(query, kind, fullOptions));
+    const extraTerms = [
+      ...new Set(
+        (options.extraLexicalTerms ?? [])
+          .map((term) => term.trim())
+          .filter(
+            (term) =>
+              term.length > 0 && term.length <= 2048 && term !== query.trim(),
+          ),
+      ),
+    ];
+    for (const term of extraTerms) {
+      addLexicalHits(lexical<T>(term, kind, fullOptions));
+    }
+    const lexicalHits = [...lexicalMap.values()]
+      .sort((left, right) => left.rank - right.rank)
+      .slice(0, fullOptions.limit);
     const eligible = new Map(
       (ranked.length
         ? lexical<T>(

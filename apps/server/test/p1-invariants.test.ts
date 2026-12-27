@@ -1070,6 +1070,7 @@ it('applies review limits, retention and local timezone immediately over HTTP', 
     timezone: 'UTC',
     prepIdleTimeoutSeconds: 90,
     prepHardTimeoutSeconds: 900,
+    interactiveIdleTimeoutSeconds: 90,
     prepReasoningLevel: 'medium',
   });
   const patch = {
@@ -1080,6 +1081,7 @@ it('applies review limits, retention and local timezone immediately over HTTP', 
     timezone: 'Asia/Shanghai',
     prepIdleTimeoutSeconds: 45,
     prepHardTimeoutSeconds: 300,
+    interactiveIdleTimeoutSeconds: 120,
     prepReasoningLevel: 'high',
   };
   await request(route, patch, 200, 'PATCH');
@@ -1098,6 +1100,9 @@ it('applies review limits, retention and local timezone immediately over HTTP', 
     { prepIdleTimeoutSeconds: 1.5 },
     { prepHardTimeoutSeconds: 119 },
     { prepHardTimeoutSeconds: 3601 },
+    { interactiveIdleTimeoutSeconds: 14 },
+    { interactiveIdleTimeoutSeconds: 601 },
+    { interactiveIdleTimeoutSeconds: 1.5 },
     { prepReasoningLevel: 'minimum' },
     { prepReasoningLevel: 'invalid' },
   ])

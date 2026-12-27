@@ -154,9 +154,15 @@ it('keeps local quote search independent of note consent and restricts every pri
     useNoteSearch: true,
     requestId: randomUUID(),
   });
-  expect(prompts).toHaveLength(1);
-  expect(prompts[0]).toContain('读者感悟');
-  expect(prompts[0]).not.toMatch(/privatephrase|unpublished/);
+  const mainPrompts = prompts.filter(
+    (prompt) => !prompt.includes('local-search-query.v1'),
+  );
+  expect(prompts).toHaveLength(2);
+  expect(mainPrompts).toHaveLength(1);
+  expect(mainPrompts[0]).toContain('读者感悟');
+  for (const prompt of prompts) {
+    expect(prompt).not.toMatch(/privatephrase|unpublished/);
+  }
 });
 
 it('carries a real trace through drafting, insight search and library chat, then purges only its book after seven days', async () => {

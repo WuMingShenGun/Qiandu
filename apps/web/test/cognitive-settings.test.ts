@@ -38,7 +38,7 @@ it.skipIf(!hasBrowser())(
  import {createElement} from 'react';
  import {createRoot} from 'react-dom/client';
  import {CognitiveSettingsSection} from '/src/components/CognitiveSettingsSection.tsx';
- window.settings={dailyNew:15,dailyTotal:30,targetRetention:0.825,perBookRatio:0.75,timezone:'UTC',prepMaxParallel:3,prepIdleTimeoutSeconds:90,prepHardTimeoutSeconds:900,prepReasoningLevel:'medium',allowAnswerPaste:false};
+ window.settings={dailyNew:15,dailyTotal:30,targetRetention:0.825,perBookRatio:0.75,timezone:'UTC',prepMaxParallel:3,prepIdleTimeoutSeconds:90,prepHardTimeoutSeconds:900,interactiveIdleTimeoutSeconds:90,prepReasoningLevel:'medium',allowAnswerPaste:false};
  window.fetch=async (url,init)=>{
  if(url!=='/v1/settings/cognitive')throw Error(url);
  if(init.method==='PATCH')Object.assign(settings,JSON.parse(init.body));
@@ -76,6 +76,7 @@ it.skipIf(!hasBrowser())(
           targetRetention: 0.9,
           prepIdleTimeoutSeconds: 120,
           prepHardTimeoutSeconds: 600,
+          interactiveIdleTimeoutSeconds: 150,
           prepReasoningLevel: 'high',
         };
         for (const [field, value] of Object.entries(patch)) {
@@ -86,7 +87,7 @@ it.skipIf(!hasBrowser())(
             field,
           ).toBe(true);
           await browser.evaluate(
-            `(()=>{const select=document.getElementsByName('${field}')[0];select.value='${value}';select.dispatchEvent(new Event('change',{bubbles:true}))})()`,
+            `(()=>{const el=document.getElementsByName('${field}')[0];const setter=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value')?.set;if(el.tagName==='INPUT'&&setter){setter.call(el,${JSON.stringify(String(value))});el.dispatchEvent(new Event('input',{bubbles:true}));}else{el.value=${JSON.stringify(String(value))};}el.dispatchEvent(new Event('change',{bubbles:true}));})()`,
           );
           await browser.waitFor(
             field,
