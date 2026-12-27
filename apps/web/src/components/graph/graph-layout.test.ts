@@ -42,6 +42,9 @@ function object(
     masteryScore: null,
     masteryColor: 'gray',
     needsRelearn: false,
+    postponedUntilAt: null,
+    inFreezeWindow: false,
+    exempt: false,
     retrievability: null,
     lastVerdict: null,
     dueAt: null,
@@ -83,6 +86,7 @@ function sampleGraph(): BookGraphResponse {
     mode: 'cognitive',
     targetRetention: 0.8,
     redThreshold: 0.6,
+    vacationPausedAt: null,
     chapters: [
       {
         chapterId: 'ch2',
@@ -364,6 +368,7 @@ it('clips an 800 point expanded tree to the 2D viewport under pan and zoom trans
     mode: 'cognitive',
     targetRetention: 0.8,
     redThreshold: 0.6,
+    vacationPausedAt: null,
     chapters: [
       {
         chapterId: 'ch',
@@ -642,6 +647,7 @@ it('grows chapter and object cards dynamically for long text, caps cluster cards
     mode: 'cognitive',
     targetRetention: 0.8,
     redThreshold: 0.6,
+    vacationPausedAt: null,
     chapters: [
       {
         chapterId: 'ch_short',
@@ -727,6 +733,7 @@ it('expands dynamic object card height for shared badge and explicit newlines', 
     mode: 'cognitive',
     targetRetention: 0.8,
     redThreshold: 0.6,
+    vacationPausedAt: null,
     chapters: [
       {
         chapterId: 'ch1',

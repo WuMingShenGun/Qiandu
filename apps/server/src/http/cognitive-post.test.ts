@@ -189,7 +189,11 @@ beforeEach(async () => {
           ? { text: 'An explanation.', evidenceAnchors: [anchor] }
           : {
               overallFeedback: 'Recall',
-              misconceptionObjectIds: ['three'],
+              misconceptionObjectIds: input.coverageObjects.some(
+                (object: { objectId: string }) => object.objectId === 'three',
+              )
+                ? ['three']
+                : [],
               pointJudgments: input.coverageObjects.map(
                 ({ objectId }: { objectId: string }) => ({
                   objectId,
@@ -885,4 +889,457 @@ it('keeps reclaim open for stance A, surfaces map questions+stance, and writes b
       anchorPage: null,
     },
   });
+});
+
+it('switches free_recall to skeleton mode at 60% coverage, protects exempt objects byte-for-byte, and records covered_in_reading exclusions', async () => {
+  // Replace seeded chapter objects with 5 active objects (one..five)
+  db.exec(
+    `DELETE FROM questions WHERE chapter_id='chapter';
+     DELETE FROM knowledge_objects WHERE chapter_id='chapter';
+     DELETE FROM argument_clusters WHERE chapter_id='chapter';
+     INSERT INTO argument_clusters(id,book_id,chapter_id,cluster_seq,claim,importance,anchors_json,unit_ids_json,child_object_ids_json,child_snapshots_json,created_at,updated_at)
+     VALUES ('c1','book','chapter',1,'First claim',5,'${JSON.stringify([anchor])}','[]','["p1","p2","p3"]','[]','now','now'),
+            ('c2','book','chapter',2,'Second claim',4,'${JSON.stringify([anchor])}','[]','["p4","p5"]','[]','now','now');`,
+  );
+  const items = [
+    { id: 'p1', importance: 5, seq: 1 },
+    { id: 'p2', importance: 4, seq: 2 },
+    { id: 'p3', importance: 3, seq: 3 },
+    { id: 'p4', importance: 2, seq: 4 },
+    { id: 'p5', importance: 5, seq: 5 },
+  ];
+  for (const item of items) {
+    db.prepare(
+      `INSERT INTO knowledge_objects(id,book_id,chapter_id,chapter_seq,object_type,statement,anchors_json,status,importance,is_orphaned,created_at,updated_at)
+       VALUES (?,'book','chapter',?,'claim',?,?,'candidate',?,0,'now','now')`,
+    ).run(
+      item.id,
+      item.seq,
+      `Statement ${item.id}`,
+      JSON.stringify([anchor]),
+      item.importance,
+    );
+    db.prepare(
+      `INSERT INTO questions(id,book_id,chapter_id,question_type,stem,answer_points_json,coverage_object_ids_json,evidence_anchors_json,created_at)
+       VALUES (?,'book','chapter','single_checkpoint','Why?',?,?,?,'now')`,
+    ).run(
+      item.id,
+      JSON.stringify([{ objectId: item.id, text: 'Recall' }]),
+      JSON.stringify([item.id]),
+      JSON.stringify([anchor]),
+    );
+  }
+  const confirmInReading = async (id: string) => {
+    const { eventId } = await request<PendingRecallVerdict>(
+      `${checkpoint}/${id}/submit`,
+      { requestId: randomUUID(), answerText: `Answer for ${id}` },
+    );
+    await request(`${checkpoint}/${id}/confirm`, {
+      eventId,
+      requestId: randomUUID(),
+    });
+  };
+
+  // 2/5 = 0.4 -> full mode
+  await confirmInReading('p1');
+  await confirmInReading('p2');
+  const fullState = await state();
+  expect(fullState.checkpointCoverage).toBe(0.4);
+  expect(fullState.freeRecall.plan).toEqual({
+    mode: 'full',
+    checkpointCoverage: 0.4,
+    remediationTargets: [],
+    skeletonClaims: [],
+  });
+
+  // Confirm 3rd hit -> 3/5 = 0.6 -> skeleton mode
+  await confirmInReading('p3');
+  const skeletonState = await state();
+  expect(skeletonState.checkpointCoverage).toBe(0.6);
+  expect(skeletonState.freeRecall.plan).toEqual({
+    mode: 'skeleton',
+    checkpointCoverage: 0.6,
+    remediationTargets: [
+      { objectId: 'p5', statement: 'Statement p5', readInVerdict: null },
+      { objectId: 'p4', statement: 'Statement p4', readInVerdict: null },
+    ],
+    skeletonClaims: [
+      { clusterId: 'c1', claim: 'First claim' },
+      { clusterId: 'c2', claim: 'Second claim' },
+    ],
+  });
+
+  // Snapshot exempt rows before free recall
+  const snapshotExempt = () =>
+    db
+      .prepare(
+        `SELECT ko.id, ko.state_version AS ko_version, ri.fsrs_state_json, ri.last_verdict, ri.state_version AS ri_version
+         FROM knowledge_objects ko
+         JOIN review_items ri ON ri.knowledge_object_id = ko.id AND ri.book_id = ko.book_id
+         WHERE ko.book_id = 'book' AND ko.id IN ('p1','p2','p3')
+         ORDER BY ko.id`,
+      )
+      .all();
+  const exemptBefore = snapshotExempt();
+  expect(exemptBefore).toHaveLength(3);
+
+  await mode('fast');
+  const hitsBeforeSubmit = hits.length;
+  const verdict = await submit();
+  const recallPrompt = hits.slice(hitsBeforeSubmit).at(-1)!;
+  const recallInput = JSON.parse(
+    recallPrompt.split('INPUT JSON\n')[1]!.split('\n')[0]!,
+  ) as {
+    coverageObjects: Array<{ objectId: string }>;
+    data: {
+      recallMode: string;
+      skeletonClaims: Array<{
+        clusterId: string;
+        claim: string;
+        importance: number;
+      }>;
+      remediationTargets: Array<{
+        objectId: string;
+        statement: string;
+        readInVerdict: string | null;
+      }>;
+      exemptObjectIds: string[];
+    };
+  };
+  expect(recallInput.coverageObjects.map((o) => o.objectId)).toEqual([
+    'p5',
+    'p4',
+  ]);
+  expect(recallInput.data.recallMode).toBe('skeleton');
+  expect(recallInput.data.skeletonClaims).toEqual([
+    { clusterId: 'c1', claim: 'First claim', importance: 5 },
+    { clusterId: 'c2', claim: 'Second claim', importance: 4 },
+  ]);
+  expect(recallInput.data.remediationTargets).toEqual([
+    { objectId: 'p5', statement: 'Statement p5', readInVerdict: null },
+    { objectId: 'p4', statement: 'Statement p4', readInVerdict: null },
+  ]);
+  expect(recallInput.data.exemptObjectIds).toEqual(['p1', 'p2', 'p3']);
+  expect(verdict.recallMode).toBe('skeleton');
+  expect(verdict.exemptObjectIds).toEqual(['p1', 'p2', 'p3']);
+  expect(verdict.pointJudgments.map((p) => p.objectId)).toEqual(['p5', 'p4']);
+
+  // Attempting to adjust an exempt object must be rejected with 400
+  await request(
+    previewPath,
+    { eventId: verdict.eventId, adjustments: { p1: 'downgrade_one' } },
+    400,
+  );
+
+  // Confirm skeleton recall
+  await request<ConfirmFreeRecallResponse>(confirmPath, {
+    eventId: verdict.eventId,
+    requestId: 'skeleton-confirm',
+  });
+
+  // Exempt objects must be byte-for-byte unchanged
+  expect(snapshotExempt()).toEqual(exemptBefore);
+
+  // Remediation targets must be written to review_items
+  const remediated = db
+    .prepare(
+      `SELECT knowledge_object_id FROM review_items WHERE book_id='book' AND knowledge_object_id IN ('p4','p5') ORDER BY knowledge_object_id`,
+    )
+    .all() as Array<{ knowledge_object_id: string }>;
+  expect(remediated.map((r) => r.knowledge_object_id)).toEqual(['p4', 'p5']);
+
+  // explicit_exclusions_json records exempt objects with reason 'covered_in_reading'
+  const eventRow = db
+    .prepare(
+      `SELECT object_ids_json, explicit_exclusions_json FROM learning_events WHERE event_type='post_free_recall'`,
+    )
+    .get() as { object_ids_json: string; explicit_exclusions_json: string };
+  expect(JSON.parse(eventRow.object_ids_json)).toEqual(['p5', 'p4']);
+  expect(JSON.parse(eventRow.explicit_exclusions_json)).toEqual([
+    { objectId: 'p1', reason: 'covered_in_reading' },
+    { objectId: 'p2', reason: 'covered_in_reading' },
+    { objectId: 'p3', reason: 'covered_in_reading' },
+  ]);
+});
+
+it('retries and rejects with 422 when model emits judgments for exempt objects in skeleton mode', async () => {
+  // Replace stub to return 'hit' for checkpoint confirmations, then rogue partial for 'one' during free recall
+  let rogueHits = 0;
+  const roguePrompts: string[] = [];
+  let rogueMode = false;
+  stub.removeAllListeners('request');
+  stub.on('request', async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const prompt: string = JSON.parse(body).messages[0].content;
+    const input = JSON.parse(prompt.split('INPUT JSON\n')[1]!.split('\n')[0]!);
+    if (rogueMode) {
+      roguePrompts.push(prompt);
+      rogueHits++;
+    }
+    const result = rogueMode
+      ? {
+          overallFeedback: 'Trying to downgrade exempt',
+          misconceptionObjectIds: [],
+          pointJudgments: [
+            {
+              objectId: 'one',
+              verdict: 'partial',
+              feedback: 'Should be rejected',
+              verbatimCopyDetected: false,
+              evidenceAnchors: [anchor],
+            },
+          ],
+        }
+      : {
+          overallFeedback: 'Good',
+          misconceptionObjectIds: [],
+          pointJudgments: input.coverageObjects.map(
+            ({ objectId }: { objectId: string }) => ({
+              objectId,
+              verdict: 'hit',
+              feedback: 'Evidence',
+              verbatimCopyDetected: false,
+              evidenceAnchors: [anchor],
+            }),
+          ),
+        };
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        choices: [
+          {
+            message: { role: 'assistant', content: JSON.stringify(result) },
+            finish_reason: 'stop',
+          },
+        ],
+      }),
+    );
+  });
+
+  // Make 'one' and 'two' hit -> coverage 2/3 >= 0.6 -> skeleton mode with remediationTargets = [three], exempt = [one, two]
+  for (const id of ['one', 'two']) {
+    const { eventId } = await request<PendingRecallVerdict>(
+      `${checkpoint}/${id}/submit`,
+      { requestId: randomUUID(), answerText: `Answer ${id}` },
+    );
+    await request(`${checkpoint}/${id}/confirm`, {
+      eventId,
+      requestId: randomUUID(),
+    });
+  }
+  rogueMode = true;
+  await mode('fast');
+  const skeletonState = await state();
+  expect(skeletonState.freeRecall.plan.mode).toBe('skeleton');
+  expect(skeletonState.freeRecall.plan.remediationTargets).toEqual([
+    { objectId: 'three', statement: 'Point three', readInVerdict: null },
+  ]);
+
+  const response = await fetch(url + submitPath, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      answerText: 'Skeleton summary',
+      requestId: randomUUID(),
+    }),
+  });
+  const body = await response.json();
+  expect(response.status, JSON.stringify(body)).toBe(422);
+  expect(body).toMatchObject({ error: { code: 'QUALITY_GATE_FAILED' } });
+  expect(rogueHits).toBe(2);
+  expect(roguePrompts[1]).toContain('Correct validation errors:');
+  expect(
+    db
+      .prepare(
+        `SELECT pending_draft_json, confirmed_at FROM learning_events WHERE event_type='post_free_recall'`,
+      )
+      .get(),
+  ).toEqual({ pending_draft_json: null, confirmed_at: null });
+});
+
+it('allows empty remediationTargets submit and confirm when all active objects are hit in reading', async () => {
+  stub.removeAllListeners('request');
+  stub.on('request', async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const prompt: string = JSON.parse(body).messages[0].content;
+    const input = JSON.parse(prompt.split('INPUT JSON\n')[1]!.split('\n')[0]!);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: JSON.stringify({
+                overallFeedback: 'Great skeleton synthesis',
+                misconceptionObjectIds: [],
+                pointJudgments: input.coverageObjects.map(
+                  ({ objectId }: { objectId: string }) => ({
+                    objectId,
+                    verdict: 'hit',
+                    feedback: 'Evidence',
+                    verbatimCopyDetected: false,
+                    evidenceAnchors: [anchor],
+                  }),
+                ),
+              }),
+            },
+            finish_reason: 'stop',
+          },
+        ],
+      }),
+    );
+  });
+  for (const id of ['one', 'two', 'three']) {
+    const { eventId } = await request<PendingRecallVerdict>(
+      `${checkpoint}/${id}/submit`,
+      { requestId: randomUUID(), answerText: `Answer ${id}` },
+    );
+    await request(`${checkpoint}/${id}/confirm`, {
+      eventId,
+      requestId: randomUUID(),
+    });
+  }
+  const before = db
+    .prepare(
+      `SELECT knowledge_object_id, fsrs_state_json, last_verdict, state_version FROM review_items ORDER BY knowledge_object_id`,
+    )
+    .all();
+  const s = await state();
+  expect(s.checkpointCoverage).toBe(1);
+  expect(s.freeRecall.plan).toEqual({
+    mode: 'skeleton',
+    checkpointCoverage: 1,
+    remediationTargets: [],
+    skeletonClaims: [{ clusterId: 'cluster', claim: 'Practice retrieval' }],
+  });
+
+  await mode('fast');
+  const verdict = await submit();
+  expect(verdict.recallMode).toBe('skeleton');
+  expect(verdict.pointJudgments).toEqual([]);
+  expect(verdict.exemptObjectIds).toEqual(['one', 'two', 'three']);
+
+  const confirmed = await request<ConfirmFreeRecallResponse>(confirmPath, {
+    eventId: verdict.eventId,
+    requestId: 'empty-skeleton-confirm',
+  });
+  expect(confirmed.results).toEqual([]);
+
+  const after = db
+    .prepare(
+      `SELECT knowledge_object_id, fsrs_state_json, last_verdict, state_version FROM review_items ORDER BY knowledge_object_id`,
+    )
+    .all();
+  expect(after).toEqual(before);
+
+  const eventRow = db
+    .prepare(
+      `SELECT state_write, object_ids_json, point_judgments_json, explicit_exclusions_json FROM learning_events WHERE event_type='post_free_recall'`,
+    )
+    .get() as {
+    state_write: number;
+    object_ids_json: string;
+    point_judgments_json: string;
+    explicit_exclusions_json: string;
+  };
+  expect(eventRow.state_write).toBe(0);
+  expect(JSON.parse(eventRow.object_ids_json)).toEqual([]);
+  expect(JSON.parse(eventRow.point_judgments_json)).toEqual([]);
+  expect(JSON.parse(eventRow.explicit_exclusions_json)).toEqual([
+    { objectId: 'one', reason: 'covered_in_reading' },
+    { objectId: 'two', reason: 'covered_in_reading' },
+    { objectId: 'three', reason: 'covered_in_reading' },
+  ]);
+});
+
+it('caps skeleton remediation targets at 3 ordered by importance DESC, chapter_seq ASC, id ASC', async () => {
+  db.exec(
+    `DELETE FROM questions WHERE chapter_id='chapter';
+     DELETE FROM knowledge_objects WHERE chapter_id='chapter';`,
+  );
+  // 10 active objects: 6 hit (0.6), 4 unjudged with varying importance & seq
+  for (let i = 1; i <= 10; i++) {
+    const id = `o${String(i).padStart(2, '0')}`;
+    const importance = i === 9 ? 5 : i === 8 ? 4 : i === 7 ? 4 : 3;
+    db.prepare(
+      `INSERT INTO knowledge_objects(id,book_id,chapter_id,chapter_seq,object_type,statement,anchors_json,status,importance,is_orphaned,created_at,updated_at)
+       VALUES (?,'book','chapter',?,'claim',?,?,'candidate',?,0,'now','now')`,
+    ).run(id, i, `Statement ${id}`, JSON.stringify([anchor]), importance);
+    db.prepare(
+      `INSERT INTO questions(id,book_id,chapter_id,question_type,stem,answer_points_json,coverage_object_ids_json,evidence_anchors_json,created_at)
+       VALUES (?,'book','chapter','single_checkpoint','Why?',?,?,?,'now')`,
+    ).run(
+      id,
+      JSON.stringify([{ objectId: id, text: 'Recall' }]),
+      JSON.stringify([id]),
+      JSON.stringify([anchor]),
+    );
+  }
+  for (let i = 1; i <= 6; i++) {
+    const id = `o${String(i).padStart(2, '0')}`;
+    const { eventId } = await request<PendingRecallVerdict>(
+      `${checkpoint}/${id}/submit`,
+      { requestId: randomUUID(), answerText: `Answer ${id}` },
+    );
+    await request(`${checkpoint}/${id}/confirm`, {
+      eventId,
+      requestId: randomUUID(),
+    });
+  }
+  const s = await state();
+  expect(s.checkpointCoverage).toBe(0.6);
+  expect(s.freeRecall.plan.mode).toBe('skeleton');
+  // Unjudged: o07(4,7), o08(4,8), o09(5,9), o10(3,10) -> top 3: o09, o07, o08
+  expect(s.freeRecall.plan.remediationTargets.map((t) => t.objectId)).toEqual([
+    'o09',
+    'o07',
+    'o08',
+  ]);
+});
+
+it('switches plan from full to skeleton when a later in-reading checkpoint raises coverage from 0.4 to 0.8', async () => {
+  db.exec(
+    `DELETE FROM questions WHERE chapter_id='chapter';
+     DELETE FROM knowledge_objects WHERE chapter_id='chapter';`,
+  );
+  for (let i = 1; i <= 5; i++) {
+    const id = `k${i}`;
+    db.prepare(
+      `INSERT INTO knowledge_objects(id,book_id,chapter_id,chapter_seq,object_type,statement,anchors_json,status,importance,is_orphaned,created_at,updated_at)
+       VALUES (?,'book','chapter',?,'claim',?,?,'candidate',3,0,'now','now')`,
+    ).run(id, i, `Statement ${id}`, JSON.stringify([anchor]));
+    db.prepare(
+      `INSERT INTO questions(id,book_id,chapter_id,question_type,stem,answer_points_json,coverage_object_ids_json,evidence_anchors_json,created_at)
+       VALUES (?,'book','chapter','single_checkpoint','Why?',?,?,?,'now')`,
+    ).run(
+      id,
+      JSON.stringify([{ objectId: id, text: 'Recall' }]),
+      JSON.stringify([id]),
+      JSON.stringify([anchor]),
+    );
+  }
+  const confirmOne = async (id: string) => {
+    const { eventId } = await request<PendingRecallVerdict>(
+      `${checkpoint}/${id}/submit`,
+      { requestId: randomUUID(), answerText: `Answer ${id}` },
+    );
+    await request(`${checkpoint}/${id}/confirm`, {
+      eventId,
+      requestId: randomUUID(),
+    });
+  };
+  await confirmOne('k1');
+  await confirmOne('k2');
+  expect((await state()).freeRecall.plan.mode).toBe('full');
+  await confirmOne('k3');
+  await confirmOne('k4');
+  const updated = await state();
+  expect(updated.checkpointCoverage).toBe(0.8);
+  expect(updated.freeRecall.plan.mode).toBe('skeleton');
+  expect(
+    updated.freeRecall.plan.remediationTargets.map((t) => t.objectId),
+  ).toEqual(['k5']);
 });

@@ -4,6 +4,9 @@ import {
   postReadingSteps,
   type ChapterConsolidationSummary,
   type ConsolidatedObject,
+  type FreeRecallMode,
+  type FreeRecallPlan,
+  type PendingRecallVerdict,
   type PostReadingMode,
   type PostReadingStateResponse,
   type PostReadingStep,
@@ -15,6 +18,12 @@ import {
   ACTIVE_CHAPTER_SQL,
   INACTIVE_CHAPTER_SQL,
 } from './active-chapter-sql.ts';
+import {
+  readChapterReadCoverage,
+  selectRemediationTargets,
+  SKELETON_COVERAGE_THRESHOLD,
+  type ChapterReadCoverage,
+} from './checkpoint-coverage.ts';
 import { getHiddenGraphIds } from './graph-corrections-service.ts';
 import { visibleL1Sql, visibleL2Sql } from './graph-corrections-sql.ts';
 import { chapterSources } from './checkpoint-model.ts';
@@ -105,15 +114,18 @@ export function readPost(
     skippedOrUnassessed: 0,
     disabled: 0,
   };
+  const chapterSeqById = new Map<string, number>();
   const objects = db
     .prepare(
-      `SELECT ko.id,ko.object_type,ko.statement,ko.status,ko.importance,ko.is_orphaned,ko.anchors_json,ri.last_verdict,ri.last_rating,ri.due_at,ri.fsrs_state_json
+      `SELECT ko.id,ko.chapter_seq,ko.object_type,ko.statement,ko.status,ko.importance,ko.is_orphaned,ko.anchors_json,ri.last_verdict,ri.last_rating,ri.due_at,ri.fsrs_state_json
     FROM knowledge_objects ko JOIN book_chapters ch ON ch.id=ko.chapter_id AND ch.book_id=ko.book_id AND ${ACTIVE_CHAPTER_SQL}
     LEFT JOIN review_items ri ON ri.knowledge_object_id=ko.id AND ri.book_id=ko.book_id
     WHERE ko.book_id=? AND ko.chapter_id=? AND ${visibleL2Sql('ko')} ORDER BY ko.chapter_seq,ko.rowid`,
     )
     .all(bookId, chapterId)
     .map((row): ConsolidatedObject => {
+      const objectId = String(row.id);
+      chapterSeqById.set(objectId, Number(row.chapter_seq));
       const lastVerdict = row.last_verdict as ConsolidatedObject['lastVerdict'];
       if (!row.is_orphaned)
         counts[
@@ -125,7 +137,7 @@ export function readPost(
         ? JSON.parse(String(row.fsrs_state_json))
         : null;
       return {
-        objectId: String(row.id),
+        objectId,
         objectType: row.object_type as ConsolidatedObject['objectType'],
         statement: String(row.statement),
         status: row.status as ConsolidatedObject['status'],
@@ -141,6 +153,30 @@ export function readPost(
   const active = objects
     .filter((object) => !object.isOrphaned && object.status !== 'disabled')
     .sort((left, right) => right.importance - left.importance);
+  const readCoverage: ChapterReadCoverage = readChapterReadCoverage(
+    db,
+    bookId,
+    chapterId,
+    objects
+      .filter((object) => !object.isOrphaned && object.status !== 'disabled')
+      .map((object) => object.objectId),
+  );
+  const recallMode: FreeRecallMode =
+    readCoverage.checkpointCoverage >= SKELETON_COVERAGE_THRESHOLD
+      ? 'skeleton'
+      : 'full';
+  const remediationTargets =
+    recallMode === 'skeleton'
+      ? selectRemediationTargets(
+          readCoverage,
+          active.map((object) => ({
+            objectId: object.objectId,
+            statement: object.statement,
+            importance: object.importance,
+            chapterSeq: chapterSeqById.get(object.objectId) ?? 0,
+          })),
+        )
+      : [];
   const hiddenGraph = getHiddenGraphIds(db, bookId);
   const hiddenChildIds = new Set([
     ...(
@@ -153,11 +189,17 @@ export function readPost(
     ).map((row) => String(row.id)),
     ...hiddenGraph.l2,
   ]);
-  const clusters = db
+  const clusterRows = db
     .prepare(
       `SELECT ac.id,ac.cluster_seq,ac.claim,ac.importance,ac.stale,ac.child_object_ids_json,ac.anchors_json FROM argument_clusters ac JOIN book_chapters ch ON ch.id=ac.chapter_id AND ch.book_id=ac.book_id AND ${ACTIVE_CHAPTER_SQL} WHERE ac.book_id=? AND ac.chapter_id=? AND ac.is_orphaned=0 AND ${visibleL1Sql('ac')} ORDER BY ac.cluster_seq,ac.rowid`,
     )
-    .all(bookId, chapterId)
+    .all(bookId, chapterId);
+  const skeletonClaims = clusterRows.map((row) => ({
+    clusterId: String(row.id),
+    claim: String(row.claim),
+    importance: Number(row.importance),
+  }));
+  const clusters = clusterRows
     .map((row) => {
       const ids: string[] = JSON.parse(String(row.child_object_ids_json));
       const visibleIds = ids.filter((id) => !hiddenChildIds.has(id));
@@ -249,6 +291,28 @@ export function readPost(
       statuses.apply === 'completed' ? apply.implementationIntention : null,
     completedMode: currentStep === 'consolidation' ? mode : null,
   };
+  const rawPending = JSON.parse(recall?.pending_draft_json ?? 'null') as
+    | (Omit<PendingRecallVerdict, 'recallMode' | 'exemptObjectIds'> & {
+        recallMode?: FreeRecallMode;
+        exemptObjectIds?: readonly string[];
+      })
+    | null;
+  const pendingVerdict: PendingRecallVerdict | null = rawPending
+    ? {
+        ...rawPending,
+        recallMode: rawPending.recallMode ?? 'full',
+        exemptObjectIds: rawPending.exemptObjectIds ?? [],
+      }
+    : null;
+  const plan: FreeRecallPlan = {
+    mode: recallMode,
+    checkpointCoverage: readCoverage.checkpointCoverage,
+    remediationTargets,
+    skeletonClaims:
+      recallMode === 'skeleton'
+        ? skeletonClaims.map(({ clusterId, claim }) => ({ clusterId, claim }))
+        : [],
+  };
   const state: PostReadingStateResponse = {
     bookId,
     chapterId,
@@ -256,6 +320,7 @@ export function readPost(
     currentStep,
     statuses,
     consolidation,
+    checkpointCoverage: readCoverage.checkpointCoverage,
     prepared: !!db
       .prepare(
         `SELECT 1 FROM chapter_prep_states s JOIN book_chapters ch ON ch.id=s.chapter_id AND ch.book_id=s.book_id AND ${ACTIVE_CHAPTER_SQL} WHERE s.book_id=? AND s.chapter_id=? AND s.status IN ('ready','partial_available')`,
@@ -263,7 +328,8 @@ export function readPost(
       .get(bookId, chapterId),
     freeRecall: {
       draftAnswerText: recall?.answer_text ?? '',
-      pendingVerdict: JSON.parse(recall?.pending_draft_json ?? 'null'),
+      pendingVerdict,
+      plan,
     },
     explain: snapshot('explain')?.explain ?? {
       targets,
@@ -307,6 +373,9 @@ export function readPost(
     pre.stanceAnswer,
     exempt,
     pre.map?.questions ?? [],
+    readCoverage.checkpointCoverage,
+    recallMode,
+    readCoverage.hitObjectIds,
   ]);
-  return { state, events, revision };
+  return { state, events, revision, readCoverage, skeletonClaims };
 }

@@ -93,6 +93,12 @@ it('only recovers a pending recall using the saved chapter step or the matching 
     },
     freeRecall: {
       draftAnswerText: 'answer',
+      plan: {
+        mode: 'full',
+        checkpointCoverage: 0,
+        remediationTargets: [],
+        skeletonClaims: [],
+      },
       pendingVerdict: {
         eventId: 'recall',
         modelUsed: 'model',
@@ -102,6 +108,8 @@ it('only recovers a pending recall using the saved chapter step or the matching 
         overallFeedback: 'feedback',
         pointJudgments: [],
         misconceptionObjectIds: [],
+        recallMode: 'full',
+        exemptObjectIds: [],
         previewDueByObjectId: {},
       },
     },

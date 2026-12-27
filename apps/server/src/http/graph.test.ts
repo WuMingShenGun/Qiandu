@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import {
   createManualClock,
   buildBookGraphRoute,
+  REVIEW_API_ROUTES,
   type BookGraphResponse,
   createInitialFsrsCardState,
   scheduleFsrsReview,
@@ -17,6 +18,7 @@ const path = buildBookGraphRoute('book');
 const clock = createManualClock('2026-01-01T00:00:00Z');
 let url: string, db: import('node:sqlite').DatabaseSync;
 beforeEach(async () => {
+  clock.set('2026-01-01T00:00:00Z');
   const root = mkdtempSync(join(tmpdir(), 'graph-'));
   const server = createQianduServer({
     clock,
@@ -180,6 +182,94 @@ it('keeps unread structure, shared members, isolated points and directed evidenc
       evidenceAnchor: anchor,
     },
   ]);
+});
+
+function prepareOverduePoint() {
+  prepare();
+  const reviewedAt = '2025-01-01T00:00:00.000Z';
+  const { after, dueAt } = scheduleFsrsReview({
+    state: createInitialFsrsCardState(reviewedAt),
+    rating: 'good',
+    nowIso: reviewedAt,
+  });
+  db.exec("UPDATE knowledge_objects SET status='scheduled' WHERE id='a'");
+  db.prepare(
+    `INSERT INTO review_items(id,book_id,knowledge_object_id,fsrs_state_json,due_at,last_verdict,last_rating,created_at,updated_at) VALUES ('a','book','a',?,?,'hit','good',?,?)`,
+  ).run(JSON.stringify(after), dueAt, reviewedAt, reviewedAt);
+}
+
+it('keeps coverage and retrieval while postponing a shared point until the deadline', async () => {
+  prepareOverduePoint();
+  const before = await graph();
+  const point = before.objects.find((o) => o.id === 'a')!;
+  expect(point.retrievability).toBeLessThan(0.6);
+  expect(before.clusters).toMatchObject([
+    { coverage: 1, hasRed: true },
+    { coverage: 0.5, hasRed: true },
+  ]);
+  const response = await fetch(url + REVIEW_API_ROUTES.postponeDue, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      scope: 'objects',
+      bookId: 'book',
+      objectIds: ['a'],
+      days: 2,
+      localDay: '2026-01-01',
+      tzOffsetMinutes: 0,
+    }),
+  });
+  expect(response.status).toBe(200);
+  const postponedUntilAt = '2026-01-03T00:00:00.000Z';
+  expect(await response.json()).toMatchObject({
+    affectedItems: 1,
+    postponedUntilAt,
+  });
+  const after = await graph();
+  expect(after.objects.find((o) => o.id === 'a')).toMatchObject({
+    exempt: true,
+    inFreezeWindow: true,
+    postponedUntilAt,
+    retrievability: point.retrievability,
+    masteryScore: point.masteryScore,
+  });
+  expect(after.clusters).toMatchObject([
+    { coverage: 1, hasRed: false, hasYellow: false },
+    { coverage: 0.5, hasRed: false, hasYellow: false },
+  ]);
+  clock.set(postponedUntilAt);
+  const expired = await graph();
+  expect(expired.objects.find((o) => o.id === 'a')).toMatchObject({
+    exempt: false,
+    inFreezeWindow: false,
+    postponedUntilAt,
+  });
+  expect(expired.clusters[0]?.hasRed).toBe(true);
+});
+
+it('projects vacation immunity without a per-point date and keeps reflective graphs neutral', async () => {
+  prepareOverduePoint();
+  expect((await graph()).vacationPausedAt).toBeNull();
+  const response = await fetch(url + REVIEW_API_ROUTES.vacationPause, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  expect(response.status).toBe(200);
+  const paused = await graph();
+  expect(paused.vacationPausedAt).toBe(clock.toIsoString());
+  expect(paused.objects.find((o) => o.id === 'a')).toMatchObject({
+    exempt: true,
+    postponedUntilAt: null,
+  });
+  expect(paused.clusters[0]?.hasRed).toBe(false);
+  db.exec("UPDATE books SET reading_mode='reflective'");
+  const neutral = await graph();
+  expect(neutral.objects.find((o) => o.id === 'a')).toMatchObject({
+    exempt: false,
+    inFreezeWindow: false,
+    postponedUntilAt: null,
+  });
 });
 
 it('recomputes mastery at read time, keeps paused judgments and restores history after reflective navigation', async () => {

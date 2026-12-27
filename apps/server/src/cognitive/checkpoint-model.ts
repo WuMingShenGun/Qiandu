@@ -19,6 +19,7 @@ import {
   type CheckpointStreamEvent,
   type CoverageObjectView,
   type GatewayStreamEvent,
+  type PointVerdict,
   type QuoteAnchor,
   type QuestionSnapshot,
 } from '@qiandu/shared';
@@ -42,6 +43,21 @@ const VERBATIM_COPY_NUDGE = '回答大段接近原文摘抄，试着用自己的
 export interface CheckpointStreamOptions {
   readonly signal?: AbortSignal;
   readonly onEvent?: (event: CheckpointStreamEvent) => void;
+}
+
+interface FreeRecallGradeData {
+  readonly recallMode: 'full' | 'skeleton';
+  readonly skeletonClaims?: readonly {
+    clusterId: string;
+    claim: string;
+    importance: number;
+  }[];
+  readonly remediationTargets?: readonly {
+    objectId: string;
+    statement: string;
+    readInVerdict: PointVerdict | null;
+  }[];
+  readonly exemptObjectIds?: readonly string[];
 }
 
 interface ConversationTurn {
@@ -404,6 +420,7 @@ export function learningModel(
     answerText: string,
     conversationHistory?: readonly ConversationTurn[],
     options?: CheckpointStreamOptions,
+    freeRecallData?: FreeRecallGradeData,
   ) {
     const { value, execution, leadIn, thought } = item
       ? await invoke(
@@ -436,7 +453,15 @@ export function learningModel(
               objects.map((object) => object.objectId),
               true,
             ),
-            { answerText },
+            freeRecallData?.recallMode === 'skeleton'
+              ? {
+                  answerText,
+                  recallMode: 'skeleton',
+                  skeletonClaims: freeRecallData.skeletonClaims ?? [],
+                  remediationTargets: freeRecallData.remediationTargets ?? [],
+                  exemptObjectIds: freeRecallData.exemptObjectIds ?? [],
+                }
+              : { answerText, recallMode: 'full' },
           );
     const pageSources = [...sources.values()];
     const pointJudgments = value.points.map(
@@ -487,10 +512,11 @@ export function learningModel(
       overallFeedback: leadIn || value.overallFeedback,
       misconceptionObjectIds: value.misconceptionObjectIds,
       pointJudgments,
-      wholeSuggestedRating: computeWholeQuestionSuggestedRating(
-        pointJudgments.map((point) => point.verdict),
-        hintLevel,
-      )!,
+      wholeSuggestedRating:
+        computeWholeQuestionSuggestedRating(
+          pointJudgments.map((point) => point.verdict),
+          hintLevel,
+        ) ?? 'good',
     };
   }
   async function hint(

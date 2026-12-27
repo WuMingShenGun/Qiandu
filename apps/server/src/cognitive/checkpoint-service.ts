@@ -1372,6 +1372,7 @@ export function finalizeInTx(
   },
   input: ConfirmCheckpointRequest,
   hash: string,
+  extraExclusions?: readonly { objectId: string; reason: string }[],
 ): ConfirmCheckpointResponse {
   const scheduler = createFsrsWriteService(db);
   const { eventId, nowIso, localDay, tzOffset, targetRetention } = schedule;
@@ -1396,9 +1397,12 @@ export function finalizeInTx(
       return { ...point, ...judgment, result, targetRetention };
     },
   );
-  const exclusions = results
-    .filter((point) => !point.stateWrite)
-    .map(({ objectId }) => ({ objectId, reason: 'disabled' }));
+  const exclusions = [
+    ...results
+      .filter((point) => !point.stateWrite)
+      .map(({ objectId }) => ({ objectId, reason: 'disabled' })),
+    ...(extraExclusions ?? []),
+  ];
   const writes = results.some((point) => point.stateWrite);
   const lowered = judgments.some(
     ({ finalRating, suggestedRating }) =>
