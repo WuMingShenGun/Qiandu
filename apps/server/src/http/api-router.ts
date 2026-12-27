@@ -21,6 +21,11 @@ import type { CapabilitiesService } from '../capabilities/capabilities-service.t
 import { handleSettingsRequest } from './settings-router.ts';
 import { handleHostUpdateRequest } from './host-update-router.ts';
 import type { HostUpdateStore } from '../system/host-update-store.ts';
+import {
+  handleProtectedSystemTlsRequest,
+  handlePublicSystemTlsRequest,
+} from './system-tls-router.ts';
+import type { LocalTlsCa } from '../secrets/local-tls-ca.ts';
 import type { ParseJobQueue } from '../jobs/parse-job-queue.ts';
 import type { PrepOrchestrator } from '../cognitive/prep-orchestrator.ts';
 import { handlePrepRequest } from './cognitive-prep-router.ts';
@@ -95,6 +100,11 @@ interface ApiRouterDeps {
   readonly getNoteService?: () => NoteService | null;
   readonly getOfflineSyncService?: () => OfflineSyncService | null;
   readonly getHostUpdateStore?: () => HostUpdateStore | null;
+  readonly getLocalTlsCa?: () => LocalTlsCa | null;
+  readonly getTlsStatusContext?: () => {
+    readonly port: number;
+    readonly externalHttpsOrigin: string | null;
+  };
   readonly maxUploadBytes?: number;
   readonly getReflectiveEntryService?: () => ReflectiveEntryService | null;
   readonly getChatService?: () => ChatService | null;
@@ -403,6 +413,21 @@ export function createApiRouter(deps: ApiRouterDeps) {
       return;
     }
 
+    const localTlsCa = deps.getLocalTlsCa?.();
+    if (
+      localTlsCa &&
+      (await handlePublicSystemTlsRequest(
+        req,
+        res,
+        method,
+        pathname,
+        headOnly,
+        localTlsCa,
+        () => sendMethodNotAllowed(res, method, pathname, headOnly),
+      ))
+    )
+      return;
+
     // Fail-closed auth gate for all remaining /v1/* routes under AUTH_MODE=password.
     let currentSession: AuthenticatedSession | null = null;
     if (deps.authMode === 'password') {
@@ -578,6 +603,23 @@ export function createApiRouter(deps: ApiRouterDeps) {
         pathname,
         headOnly,
         hostUpdateStore,
+        respond,
+        () => sendMethodNotAllowed(res, method, pathname, headOnly),
+      ))
+    )
+      return;
+
+    if (
+      localTlsCa &&
+      deps.getTlsStatusContext &&
+      (await handleProtectedSystemTlsRequest(
+        req,
+        res,
+        method,
+        pathname,
+        headOnly,
+        localTlsCa,
+        deps.getTlsStatusContext,
         respond,
         () => sendMethodNotAllowed(res, method, pathname, headOnly),
       ))
