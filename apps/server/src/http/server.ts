@@ -6,7 +6,16 @@ import {
   type Server,
   type ServerResponse,
 } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import {
+  createServer as createHttpsServer,
+  type Server as HttpsServer,
+} from 'node:https';
+import {
+  createServer as createNetServer,
+  type AddressInfo,
+  type Server as NetServer,
+  type Socket,
+} from 'node:net';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import {
   createSystemClock,
@@ -125,6 +134,11 @@ import {
   type MasterKeyHandle,
 } from '../secrets/master-key.ts';
 import {
+  createLocalTlsCa,
+  type LocalTlsCa,
+  type LocalTlsCaOptions,
+} from '../secrets/local-tls-ca.ts';
+import {
   createSecretRedactor,
   type SecretRedactor,
 } from '../secrets/redaction.ts';
@@ -170,6 +184,8 @@ export type QianduServerOptions = Pick<
   readonly masterKey?: string;
   readonly ownerUsername?: string;
   readonly ownerPassword?: string;
+  readonly externalHttpsUrl?: string;
+  readonly localTlsCa?: Omit<LocalTlsCaOptions, 'dataDir'>;
   readonly sessionTtlMs?: number;
   readonly logger?: ServerLogger;
   readonly extraRedactedSecrets?: readonly string[];
@@ -273,7 +289,13 @@ const DEFAULT_PURGE_SWEEP_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
 const DEFAULT_ACP_USAGE_REFRESH_INTERVAL_MS = 20 * 60 * 1000; // 20 minutes
 const DEFAULT_HTTP_CLOSE_GRACE_MS = 1000;
 
-function closeHttpServer(server: Server, graceMs: number): Promise<void> {
+function closeMuxServer(
+  muxServer: NetServer,
+  plainHttpServer: Server | null,
+  tlsServer: HttpsServer | null,
+  sockets: Set<Socket>,
+  graceMs: number,
+): Promise<void> {
   return new Promise<void>((resolveClose, rejectClose) => {
     let settled = false;
     let graceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -292,12 +314,18 @@ function closeHttpServer(server: Server, graceMs: number): Promise<void> {
       }
     };
 
-    server.close((error) => {
+    muxServer.close((error) => {
       settle(error);
     });
-    server.closeIdleConnections?.();
+    plainHttpServer?.closeIdleConnections?.();
+    tlsServer?.closeIdleConnections?.();
     const closeRemainingConnections = (): void => {
-      server.closeAllConnections?.();
+      plainHttpServer?.closeAllConnections?.();
+      tlsServer?.closeAllConnections?.();
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      sockets.clear();
     };
     if (graceMs <= 0) {
       closeRemainingConnections();
@@ -485,6 +513,10 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
   };
 
   let httpServer: Server | null = null;
+  let httpsServer: HttpsServer | null = null;
+  let muxServer: NetServer | null = null;
+  const muxSockets = new Set<Socket>();
+  let localTlsCa: LocalTlsCa | null = null;
   let dataDir: DataDirLayout | null = null;
   let database: QianduDatabase | null = null;
   let authService: AuthService | null = null;
@@ -779,6 +811,11 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     getNoteService: () => noteService,
     getOfflineSyncService: () => offlineSyncService,
     getHostUpdateStore: () => hostUpdateStore,
+    getLocalTlsCa: () => localTlsCa,
+    getTlsStatusContext: () => ({
+      port: boundAddress?.port ?? options.port,
+      externalHttpsOrigin: options.externalHttpsUrl ?? null,
+    }),
     maxUploadBytes: options.maxUploadBytes,
     handleModelsRoute,
     handleAcpRoute,
@@ -877,6 +914,9 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     const dbToClose = database;
 
     httpServer = null;
+    httpsServer = null;
+    muxServer = null;
+    muxSockets.clear();
     boundAddress = null;
     authService = null;
     capabilitiesService = null;
@@ -893,6 +933,8 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     gatewayService = null;
     acpAuthService = null;
     acpProcessManager = null;
+    localTlsCa?.detachHttpsServer();
+    localTlsCa = null;
     secretCipher = null;
     masterKeyHandle = null;
     database = null;
@@ -915,7 +957,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
   }
 
   async function start(): Promise<ServerAddress> {
-    if (httpServer !== null && boundAddress !== null) {
+    if (muxServer !== null && boundAddress !== null) {
       return boundAddress;
     }
 
@@ -930,6 +972,12 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
       redactor.register(masterKeyHandle.key.toString('base64'));
       redactor.register(masterKeyHandle.key.toString('base64url'));
       secretCipher = createSecretCipher(masterKeyHandle.key);
+      localTlsCa = createLocalTlsCa({
+        dataDir,
+        ...options.localTlsCa,
+      });
+      const initialTlsState = await localTlsCa.ensureFreshLeafCertificate();
+      redactor.register(initialTlsState.leafKeyPem);
 
       database = openDatabase({
         dataDir,
@@ -1479,7 +1527,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         );
       }
 
-      const server = createServer((req, res) => {
+      const requestListener = (req: IncomingMessage, res: ServerResponse) => {
         void handleRequest(req, res).catch((error: unknown) => {
           logger.error(
             `[qiandu] unhandled request error: ${redactor.redactError(error)}`,
@@ -1497,18 +1545,59 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
             res.end();
           }
         });
+      };
+
+      const plainServer = createServer(requestListener);
+      const tlsServer = createHttpsServer(
+        {
+          key: initialTlsState.leafKeyPem,
+          cert: `${initialTlsState.leafCertPem}\n${initialTlsState.rootCaPem}`,
+        },
+        requestListener,
+      );
+      tlsServer.on('tlsClientError', (tlsError, tlsSocket) => {
+        logger.debug?.(
+          `[qiandu] TLS client error: ${redactor.redactError(tlsError)}`,
+        );
+        tlsSocket.destroy();
       });
-      httpServer = server;
+      localTlsCa.attachHttpsServer(tlsServer);
+
+      const listener = createNetServer((socket) => {
+        muxSockets.add(socket);
+        socket.once('close', () => {
+          muxSockets.delete(socket);
+        });
+        socket.on('error', () => {
+          socket.destroy();
+        });
+        socket.once('data', (chunk) => {
+          socket.pause();
+          socket.unshift(chunk);
+          if (chunk[0] === 0x16) {
+            tlsServer.emit('connection', socket);
+          } else {
+            plainServer.emit('connection', socket);
+          }
+          process.nextTick(() => {
+            socket.resume();
+          });
+        });
+      });
+
+      httpServer = plainServer;
+      httpsServer = tlsServer;
+      muxServer = listener;
 
       await new Promise<void>((resolveListen, rejectListen) => {
-        server.once('error', rejectListen);
-        server.listen(options.port, options.host, () => {
-          server.off('error', rejectListen);
+        listener.once('error', rejectListen);
+        listener.listen(options.port, options.host, () => {
+          listener.off('error', rejectListen);
           resolveListen();
         });
       });
 
-      const addr = server.address() as AddressInfo;
+      const addr = listener.address() as AddressInfo;
       const displayHost =
         addr.address === '::' || addr.address === '0.0.0.0'
           ? '127.0.0.1'
@@ -1540,12 +1629,16 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     await noteBackground?.stop();
     await prepOrchestrator?.shutdown();
     prepOrchestrator = null;
-    const serverToClose = httpServer;
+    const httpServerToClose = httpServer;
+    const httpsServerToClose = httpsServer;
+    const muxServerToClose = muxServer;
     const queueToStop = parseJobQueue;
     const hubToClose = sseHub;
     const acpAuthToStop = acpAuthService;
     const acpProcToStop = acpProcessManager;
     httpServer = null;
+    httpsServer = null;
+    muxServer = null;
     boundAddress = null;
     sseHub = null;
     acpAuthService = null;
@@ -1555,7 +1648,8 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     if (hubToClose !== null) {
       hubToClose.closeAll();
     }
-    serverToClose?.closeIdleConnections?.();
+    httpServerToClose?.closeIdleConnections?.();
+    httpsServerToClose?.closeIdleConnections?.();
 
     if (acpAuthToStop !== null) {
       await acpAuthToStop.shutdown();
@@ -1569,8 +1663,14 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
       await queueToStop.shutdown();
     }
 
-    if (serverToClose !== null) {
-      await closeHttpServer(serverToClose, httpCloseGraceMs);
+    if (muxServerToClose !== null) {
+      await closeMuxServer(
+        muxServerToClose,
+        httpServerToClose,
+        httpsServerToClose,
+        muxSockets,
+        httpCloseGraceMs,
+      );
     }
 
     await resetRuntimeState();
