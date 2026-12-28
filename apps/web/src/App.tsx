@@ -14,6 +14,7 @@ import {
   SettingsSectionNav,
   type SettingsSectionKey,
 } from './components/settings/SettingsSectionNav.tsx';
+import { UsageAnalyticsDashboard } from './components/settings/UsageAnalyticsDashboard.tsx';
 import { AuthGatePanel } from './components/AuthGatePanel.tsx';
 import { BookDetailPanel } from './components/BookDetailPanel.tsx';
 import { GraphPage } from './components/GraphPage.tsx';
@@ -199,6 +200,7 @@ export function App() {
   const showBackupSettings = route === '/settings/backup';
   const showGlossarySettings = route === '/settings/glossary';
   const showModelSettings = route === '/settings/models';
+  const showUsageSettings = route === '/settings/usage';
   const showOcrSettings = route === '/settings/ocr';
   const showImport = route === '/import';
   const showBookRead = readBookId !== null;
@@ -208,15 +210,17 @@ export function App() {
   const showReview = route === '/review';
   const settingsSection: SettingsSectionKey | null = showModelSettings
     ? 'models'
-    : showAccessSettings
-      ? 'access'
-      : showBackupSettings
-        ? 'backup'
-        : showGlossarySettings
-          ? 'glossary'
-          : showOcrSettings
-            ? 'ocr'
-            : null;
+    : showUsageSettings
+      ? 'usage'
+      : showAccessSettings
+        ? 'access'
+        : showBackupSettings
+          ? 'backup'
+          : showGlossarySettings
+            ? 'glossary'
+            : showOcrSettings
+              ? 'ocr'
+              : null;
   const showBookshelf = !(
     settingsSection !== null ||
     showImport ||
@@ -440,6 +444,8 @@ export function App() {
                   </>
                 ) : showModelSettings ? (
                   <ModelSettingsPanel />
+                ) : showUsageSettings ? (
+                  <UsageAnalyticsDashboard />
                 ) : showBackupSettings ? (
                   <ExportAndBackupPanel
                     onRestoreCompleted={handleRestoreCompleted}

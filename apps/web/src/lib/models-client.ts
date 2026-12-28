@@ -27,6 +27,8 @@ import {
   type UpdateModelRequest,
   type UpdateProviderRequest,
   type UpstreamModelsResponse,
+  type UsageAnalyticsQuery,
+  type UsageAnalyticsResponse,
   type UsageLogStatus,
   type UsageLogsResponse,
 } from '@qiandu/shared';
@@ -42,10 +44,99 @@ interface ModelsClientOptions {
   readonly capabilities?: CapabilitiesClient;
 }
 
+function buildUsageFilterParams(
+  query?: Omit<UsageAnalyticsQuery, 'dimension'>,
+): URLSearchParams {
+  const search = new URLSearchParams();
+  if (query?.from) {
+    search.set('from', query.from);
+  }
+  if (query?.to) {
+    search.set('to', query.to);
+  }
+  if (query?.providerId) {
+    search.set('providerId', query.providerId);
+  }
+  if (query?.bookId) {
+    search.set('bookId', query.bookId);
+  }
+  if (query?.taskType) {
+    search.set('taskType', query.taskType);
+  }
+  const rawOffset =
+    query?.tzOffsetMinutes !== undefined
+      ? query.tzOffsetMinutes
+      : -new Date().getTimezoneOffset();
+  search.set('tzOffsetMinutes', String(rawOffset === 0 ? 0 : rawOffset));
+  return search;
+}
+
+function parseContentDispositionFilename(
+  header: string | null,
+  fallback = 'qiandu-usage.csv',
+): string {
+  if (!header) {
+    return fallback;
+  }
+  const utf8Match = /filename\*\s*=\s*UTF-8''([^;\r\n]+)/i.exec(header);
+  if (utf8Match?.[1]) {
+    try {
+      const decoded = decodeURIComponent(utf8Match[1].trim()).replace(
+        /[/\\"\r\n\0]/g,
+        '_',
+      );
+      if (decoded.length > 0) {
+        return decoded;
+      }
+    } catch {
+      // Fall through to plain filename parsing.
+    }
+  }
+  const plainMatch = /filename\s*=\s*(?:"([^"\r\n]+)"|([^;\r\n]+))/i.exec(
+    header,
+  );
+  const candidate = (plainMatch?.[1] ?? plainMatch?.[2] ?? '')
+    .trim()
+    .replace(/[/\\"\r\n\0]/g, '_');
+  return candidate.length > 0 ? candidate : fallback;
+}
+
 export function createModelsClient(options?: ModelsClientOptions) {
   const fetchImpl: FetchLike =
     options?.fetchImpl ?? ((input, init) => fetch(input, init));
   const capabilities = options?.capabilities ?? capabilitiesClient;
+
+  async function throwApiClientError(response: Response): Promise<never> {
+    if (response.status === 401) {
+      capabilities.invalidate();
+    }
+
+    let parsedError: ApiErrorBody | null;
+    try {
+      parsedError = (await response.json()) as ApiErrorBody;
+    } catch {
+      parsedError = null;
+    }
+
+    if (parsedError && parsedError.error) {
+      throw new ApiClientError({
+        status: response.status,
+        code: parsedError.error.code,
+        category: parsedError.error.category,
+        message: parsedError.error.message,
+        retryable: parsedError.error.retryable,
+        retryAfterSeconds: parsedError.error.retryAfterSeconds,
+        lockedUntil: parsedError.error.lockedUntil,
+        requestId: parsedError.error.requestId,
+        canSwitchModel: parsedError.error.canSwitchModel,
+      });
+    }
+
+    throw new ApiClientError({
+      status: response.status,
+      message: `Request failed with HTTP ${response.status}`,
+    });
+  }
 
   async function requestJson<T>(
     url: string,
@@ -73,35 +164,7 @@ export function createModelsClient(options?: ModelsClientOptions) {
     });
 
     if (!response.ok) {
-      if (response.status === 401) {
-        capabilities.invalidate();
-      }
-
-      let parsedError: ApiErrorBody | null;
-      try {
-        parsedError = (await response.json()) as ApiErrorBody;
-      } catch {
-        parsedError = null;
-      }
-
-      if (parsedError && parsedError.error) {
-        throw new ApiClientError({
-          status: response.status,
-          code: parsedError.error.code,
-          category: parsedError.error.category,
-          message: parsedError.error.message,
-          retryable: parsedError.error.retryable,
-          retryAfterSeconds: parsedError.error.retryAfterSeconds,
-          lockedUntil: parsedError.error.lockedUntil,
-          requestId: parsedError.error.requestId,
-          canSwitchModel: parsedError.error.canSwitchModel,
-        });
-      }
-
-      throw new ApiClientError({
-        status: response.status,
-        message: `Request failed with HTTP ${response.status}`,
-      });
+      return throwApiClientError(response);
     }
 
     return (await response.json()) as T;
@@ -355,6 +418,49 @@ export function createModelsClient(options?: ModelsClientOptions) {
         `${MODEL_API_ROUTES.usageLogs}${query ? `?${query}` : ''}`,
         { signal },
       );
+    },
+
+    getUsageAnalytics(
+      query: UsageAnalyticsQuery,
+      signal?: AbortSignal,
+    ): Promise<UsageAnalyticsResponse> {
+      const search = buildUsageFilterParams(query);
+      search.set('dimension', query.dimension);
+      return requestJson<UsageAnalyticsResponse>(
+        `${MODEL_API_ROUTES.usageAnalytics}?${search.toString()}`,
+        { signal },
+      );
+    },
+
+    buildUsageExportCsvUrl(
+      query?: Omit<UsageAnalyticsQuery, 'dimension'>,
+    ): string {
+      const search = buildUsageFilterParams(query);
+      return `${MODEL_API_ROUTES.usageExportCsv}?${search.toString()}`;
+    },
+
+    async downloadUsageExportCsv(
+      query?: Omit<UsageAnalyticsQuery, 'dimension'>,
+      signal?: AbortSignal,
+    ): Promise<{ readonly filename: string; readonly bytes: Uint8Array }> {
+      const search = buildUsageFilterParams(query);
+      const url = `${MODEL_API_ROUTES.usageExportCsv}?${search.toString()}`;
+      const response = await fetchImpl(url, {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { accept: 'text/csv, application/json' },
+        signal,
+      });
+
+      if (!response.ok) {
+        return throwApiClientError(response);
+      }
+
+      const filename = parseContentDispositionFilename(
+        response.headers.get('content-disposition'),
+      );
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      return { filename, bytes };
     },
   };
 }
