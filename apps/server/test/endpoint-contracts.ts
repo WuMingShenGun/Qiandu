@@ -1168,6 +1168,22 @@ group('offline-router.ts', [
   ],
 ]);
 
+group('backup-router.ts', [
+  [
+    'POST /v1/backup/create',
+    'CreateBackupRequest',
+    '200 application/zip',
+    '400 401 503:MAINTENANCE_RESTORING',
+  ],
+  [
+    'POST /v1/backup/restore',
+    'application/zip',
+    '200 RestoreBackupResponse',
+    '400 401 413 422 422:BACKUP_NEWER_THAN_APP 503:MAINTENANCE_RESTORING',
+  ],
+  ['GET /v1/backup/restore/status', 'none', '200 RestoreStatusResponse', '401'],
+]);
+
 export const ENDPOINT_CONTRACTS: readonly EndpointContract[] = contracts;
 
 // P3 graph and review endpoints are live.

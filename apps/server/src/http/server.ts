@@ -18,6 +18,8 @@ import {
 } from 'node:net';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import {
+  API_ROUTES,
+  BACKUP_API_ROUTES,
   createSystemClock,
   type ApiErrorBody,
   type Clock,
@@ -60,11 +62,22 @@ import {
 } from '../cognitive/reflective-entry-service.ts';
 import { createChatService, type ChatService } from '../chat/chat-service.ts';
 import {
+  BackupRestoreError,
+  createBackupRestoreService,
+  type BackupRestoreService,
+  type BackupRestoreTestHooks,
+} from '../backup/backup-restore-service.ts';
+import {
   openDatabase,
   type DatabaseMigration,
   type QianduDatabase,
   withImmediateTransaction,
 } from '../db/database.ts';
+import {
+  createDatabaseHolder,
+  type DatabaseHolder,
+} from '../db/database-holder.ts';
+import { LATEST_SCHEMA_VERSION } from '../db/migrations.ts';
 import {
   createParseJobQueue,
   type ParseJobQueue,
@@ -191,6 +204,8 @@ export type QianduServerOptions = Pick<
   readonly logger?: ServerLogger;
   readonly extraRedactedSecrets?: readonly string[];
   readonly maxUploadBytes?: number;
+  readonly maxBackupUploadBytes?: number;
+  readonly backupTestHooks?: BackupRestoreTestHooks;
   readonly parseQueueHooks?: ParseQueueHooks;
   readonly regionRasterizer?: typeof rasterizePdfPage;
   readonly noteAiDebounceMs?: number;
@@ -256,6 +271,7 @@ export interface QianduServer {
   getAcpProcessManager(): AcpProcessManager | null;
   getCapabilityCatalogService(): CapabilityCatalogService | null;
   getHostUpdateStore(): HostUpdateStore;
+  getBackupRestoreService(): BackupRestoreService | null;
   sweepIdleAcpProcesses(): Promise<string[]>;
   purgeExpiredBooks(): PurgeExpiredBooksResponse;
 }
@@ -520,6 +536,10 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
   let localTlsCa: LocalTlsCa | null = null;
   let dataDir: DataDirLayout | null = null;
   let database: QianduDatabase | null = null;
+  let dbHolder: DatabaseHolder | null = null;
+  let backupRestoreService: BackupRestoreService | null = null;
+  let activeNonRestoreRequests = 0;
+  const drainWaiters: Array<() => void> = [];
   let authService: AuthService | null = null;
   let capabilitiesService: CapabilitiesService | null = null;
   let bookService: BookService | null = null;
@@ -723,6 +743,23 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
       return;
     }
 
+    if (error instanceof BackupRestoreError) {
+      sendError(
+        res,
+        error.statusCode,
+        {
+          error: {
+            code: error.code,
+            category: error.category,
+            message: error.message,
+            retryable: error.retryable,
+          },
+        },
+        { headOnly },
+      );
+      return;
+    }
+
     if (error instanceof JsonBodyError) {
       sendError(
         res,
@@ -812,6 +849,8 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     getNoteService: () => noteService,
     getOfflineSyncService: () => offlineSyncService,
     getHostUpdateStore: () => hostUpdateStore,
+    getBackupRestoreService: () => backupRestoreService,
+    maxBackupUploadBytes: options.maxBackupUploadBytes,
     getLocalTlsCa: () => localTlsCa,
     getTlsStatusContext: () => ({
       port: boundAddress?.port ?? options.port,
@@ -861,6 +900,13 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     const pathname = url.pathname;
 
     if (pathname === '/v1' || pathname.startsWith('/v1/')) {
+      const exemptFromDrain =
+        pathname === API_ROUTES.health ||
+        pathname === BACKUP_API_ROUTES.restoreStatus ||
+        pathname === BACKUP_API_ROUTES.restoreBackup;
+      if (!exemptFromDrain) {
+        activeNonRestoreRequests += 1;
+      }
       try {
         await handleApiRequest(
           req,
@@ -872,6 +918,15 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         );
       } catch (error) {
         sendDomainError(res, error, headOnly);
+      } finally {
+        if (!exemptFromDrain) {
+          activeNonRestoreRequests = Math.max(0, activeNonRestoreRequests - 1);
+          if (activeNonRestoreRequests === 0) {
+            while (drainWaiters.length > 0) {
+              drainWaiters.shift()!();
+            }
+          }
+        }
       }
       return;
     }
@@ -888,7 +943,28 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     serveStaticAsset(res, webDistRoot, rawPathPart, headOnly);
   }
 
-  async function resetRuntimeState(): Promise<void> {
+  function waitForActiveRequestsToDrain(timeoutMs = 5000): Promise<void> {
+    if (activeNonRestoreRequests === 0) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolveDrain) => {
+      const timer = setTimeout(() => {
+        const idx = drainWaiters.indexOf(onDrained);
+        if (idx >= 0) {
+          drainWaiters.splice(idx, 1);
+        }
+        resolveDrain();
+      }, timeoutMs);
+      timer.unref?.();
+      const onDrained = () => {
+        clearTimeout(timer);
+        resolveDrain();
+      };
+      drainWaiters.push(onDrained);
+    });
+  }
+
+  async function quiesceRuntimeServices(): Promise<void> {
     stopPurgeSweepTimer();
     stopAcpUsageRefreshTimer();
     const catalogToStop = capabilityCatalogService;
@@ -907,19 +983,36 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     reflectiveEntryService = null;
     await cognitiveArchetypeService?.shutdown();
     cognitiveArchetypeService = null;
+    chatService?.shutdown();
+    chatService = null;
     await prepOrchestrator?.shutdown();
     prepOrchestrator = null;
+
     const hubToClose = sseHub;
     const acpAuthToStop = acpAuthService;
     const acpProcToStop = acpProcessManager;
     const queueToStop = parseJobQueue;
-    const dbToClose = database;
 
-    httpServer = null;
-    httpsServer = null;
-    muxServer = null;
-    muxSockets.clear();
-    boundAddress = null;
+    sseHub = null;
+    acpAuthService = null;
+    acpProcessManager = null;
+    parseJobQueue = null;
+
+    if (hubToClose !== null) {
+      hubToClose.closeAll();
+    }
+    if (acpAuthToStop !== null) {
+      await acpAuthToStop.shutdown().catch(() => undefined);
+    }
+    if (acpProcToStop !== null) {
+      await acpProcToStop.shutdownAll().catch(() => undefined);
+    }
+    if (queueToStop !== null) {
+      await queueToStop.shutdown().catch(() => undefined);
+    }
+  }
+
+  function clearServiceReferences(): void {
     authService = null;
     capabilitiesService = null;
     bookService = null;
@@ -935,27 +1028,31 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     gatewayService = null;
     acpAuthService = null;
     acpProcessManager = null;
-    localTlsCa?.detachHttpsServer();
-    localTlsCa = null;
-    secretCipher = null;
-    masterKeyHandle = null;
-    database = null;
+  }
 
-    if (hubToClose !== null) {
-      hubToClose.closeAll();
-    }
-    if (acpAuthToStop !== null) {
-      await acpAuthToStop.shutdown().catch(() => undefined);
-    }
-    if (acpProcToStop !== null) {
-      await acpProcToStop.shutdownAll().catch(() => undefined);
-    }
-    if (queueToStop !== null) {
-      await queueToStop.shutdown().catch(() => undefined);
-    }
+  function closeDatabaseHandle(): void {
+    const dbToClose = database;
+    clearServiceReferences();
+    database = null;
     if (dbToClose !== null) {
       dbToClose.close();
     }
+  }
+
+  async function resetRuntimeState(): Promise<void> {
+    await quiesceRuntimeServices();
+    httpServer = null;
+    httpsServer = null;
+    muxServer = null;
+    muxSockets.clear();
+    boundAddress = null;
+    localTlsCa?.detachHttpsServer();
+    localTlsCa = null;
+    backupRestoreService = null;
+    secretCipher = null;
+    masterKeyHandle = null;
+    dbHolder = null;
+    closeDatabaseHandle();
   }
 
   async function start(): Promise<ServerAddress> {
@@ -992,421 +1089,467 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         hooks: options.migrationHooks,
       });
 
-      authService = createAuthService({
-        db: database.db,
+      backupRestoreService = createBackupRestoreService({
+        appVersion,
+        latestSchemaVersion: LATEST_SCHEMA_VERSION,
         clock,
-        authMode: options.authMode,
-        sessionTtlMs: options.sessionTtlMs,
+        runtime: {
+          getDataDir: () => dataDir,
+          getDatabase: () => database,
+          quiesceAndDrain: async () => {
+            await quiesceRuntimeServices();
+            await waitForActiveRequestsToDrain(5000);
+          },
+          closeDatabase: () => {
+            closeDatabaseHandle();
+          },
+          openAndMigrateDatabase: () => {
+            if (!dataDir) {
+              throw new Error('Data directory is not initialized.');
+            }
+            return openDatabase({
+              dataDir,
+              clock,
+              migrations: options.migrations,
+              hooks: options.migrationHooks,
+            });
+          },
+          mountServices: (openedDb) => {
+            mountRuntimeServices(openedDb);
+          },
+          resumeAfterFailedRestore: (restoredDb) => {
+            mountRuntimeServices(restoredDb);
+          },
+        },
+        testHooks: options.backupTestHooks,
       });
 
-      catalogService = createModelCatalogService({
-        db: database.db,
-        clock,
-        cipher: secretCipher,
-        redactor,
-        resolveModelCapabilities: (modelId) =>
-          capabilityCatalogService?.resolveCapabilities(modelId) ??
-          knownModelCapabilities(modelId),
-        onBeforeProviderDelete: (provider) => {
-          if (provider.kind === 'acp') {
-            void acpAuthService
-              ?.cleanupProviderResources(provider.id)
+      function mountRuntimeServices(openedDb: QianduDatabase): void {
+        if (!dataDir || !secretCipher) {
+          throw new Error('Server runtime storage/cipher is not initialized.');
+        }
+        database = openedDb;
+        if (dbHolder === null) {
+          dbHolder = createDatabaseHolder(openedDb.db);
+        } else {
+          dbHolder.swap(openedDb.db);
+        }
+
+        authService = createAuthService({
+          db: database.db,
+          clock,
+          authMode: options.authMode,
+          sessionTtlMs: options.sessionTtlMs,
+        });
+
+        catalogService = createModelCatalogService({
+          db: database.db,
+          clock,
+          cipher: secretCipher,
+          redactor,
+          resolveModelCapabilities: (modelId) =>
+            capabilityCatalogService?.resolveCapabilities(modelId) ??
+            knownModelCapabilities(modelId),
+          onBeforeProviderDelete: (provider) => {
+            if (provider.kind === 'acp') {
+              void acpAuthService
+                ?.cleanupProviderResources(provider.id)
+                .catch(() => undefined);
+            }
+          },
+          onProviderDeleted: (providerId) => {
+            void acpProcessManager
+              ?.stopProvider(providerId)
               .catch(() => undefined);
-          }
-        },
-        onProviderDeleted: (providerId) => {
-          void acpProcessManager
-            ?.stopProvider(providerId)
-            .catch(() => undefined);
-        },
-      });
+          },
+        });
 
-      const envRegistryUrl =
-        process.env.QIANDU_PI_CATALOG_REGISTRY_URL?.trim() || undefined;
-      const catalogRegistryUrl =
-        options.capabilityCatalog?.registryUrl ?? envRegistryUrl;
-      capabilityCatalogService = createCapabilityCatalogService({
-        dataDir: dataDir.rootDir,
-        clock,
-        ...(catalogRegistryUrl !== undefined
-          ? { registryUrl: catalogRegistryUrl }
-          : {}),
-        autoCheck:
-          options.capabilityCatalog?.autoCheck ??
-          catalogRegistryUrl !== undefined,
-        ...(options.capabilityCatalog?.checkIntervalMs !== undefined
-          ? { checkIntervalMs: options.capabilityCatalog.checkIntervalMs }
-          : {}),
-        ...(options.capabilityCatalog?.staleAfterMs !== undefined
-          ? { staleAfterMs: options.capabilityCatalog.staleAfterMs }
-          : {}),
-        ...(options.capabilityCatalog?.requestTimeoutMs !== undefined
-          ? { requestTimeoutMs: options.capabilityCatalog.requestTimeoutMs }
-          : {}),
-        logger,
-        onCatalogUpdated: () =>
-          catalogService?.recomputeModelCapabilities() ?? 0,
-      });
+        const envRegistryUrl =
+          process.env.QIANDU_PI_CATALOG_REGISTRY_URL?.trim() || undefined;
+        const catalogRegistryUrl =
+          options.capabilityCatalog?.registryUrl ?? envRegistryUrl;
+        capabilityCatalogService = createCapabilityCatalogService({
+          dataDir: dataDir.rootDir,
+          clock,
+          ...(catalogRegistryUrl !== undefined
+            ? { registryUrl: catalogRegistryUrl }
+            : {}),
+          autoCheck:
+            options.capabilityCatalog?.autoCheck ??
+            catalogRegistryUrl !== undefined,
+          ...(options.capabilityCatalog?.checkIntervalMs !== undefined
+            ? { checkIntervalMs: options.capabilityCatalog.checkIntervalMs }
+            : {}),
+          ...(options.capabilityCatalog?.staleAfterMs !== undefined
+            ? { staleAfterMs: options.capabilityCatalog.staleAfterMs }
+            : {}),
+          ...(options.capabilityCatalog?.requestTimeoutMs !== undefined
+            ? { requestTimeoutMs: options.capabilityCatalog.requestTimeoutMs }
+            : {}),
+          logger,
+          onCatalogUpdated: () =>
+            catalogService?.recomputeModelCapabilities() ?? 0,
+        });
 
-      capabilitiesService = createCapabilitiesService({
-        db: database.db,
-        clock,
-        authMode: options.authMode,
-        listConfiguredModels: () =>
-          catalogService?.listCapabilityModels() ?? [],
-      });
+        capabilitiesService = createCapabilitiesService({
+          db: database.db,
+          clock,
+          authMode: options.authMode,
+          listConfiguredModels: () =>
+            catalogService?.listCapabilityModels() ?? [],
+        });
 
-      probeService = createProtocolProbeService({
-        catalogService,
-        clock,
-        redactor,
-        defaultTimeoutMs: options.gateway?.probeTimeoutMs,
-      });
+        probeService = createProtocolProbeService({
+          catalogService,
+          clock,
+          redactor,
+          defaultTimeoutMs: options.gateway?.probeTimeoutMs,
+        });
 
-      acpProcessManager = createAcpProcessManager({
-        dataDir,
-        clock,
-        redactor,
-        resolveSpec: (providerId) =>
-          acpAuthService?.getRuntimeSpec(providerId) ?? null,
-        idleSweepIntervalMs: options.acp?.idleSweepIntervalMs,
-        killGraceMs: options.acp?.killGraceMs,
-        initializeTimeoutMs: options.acp?.initializeTimeoutMs,
-        onAuthError: (providerId) => {
-          acpAuthService?.markAuthError(providerId);
-        },
-      });
+        acpProcessManager = createAcpProcessManager({
+          dataDir,
+          clock,
+          redactor,
+          resolveSpec: (providerId) =>
+            acpAuthService?.getRuntimeSpec(providerId) ?? null,
+          idleSweepIntervalMs: options.acp?.idleSweepIntervalMs,
+          killGraceMs: options.acp?.killGraceMs,
+          initializeTimeoutMs: options.acp?.initializeTimeoutMs,
+          onAuthError: (providerId) => {
+            acpAuthService?.markAuthError(providerId);
+          },
+        });
 
-      acpAuthService = createAcpAuthService({
-        db: database.db,
-        dataDir,
-        clock,
-        cipher: secretCipher,
-        redactor,
-        catalogService,
-        getProcessManager: () => acpProcessManager!,
-        loginSessionTtlMs: options.acp?.loginSessionTtlMs,
-        killGraceMs: options.acp?.killGraceMs,
-        resolveLoginInvocation: options.acp?.resolveLoginInvocation,
-        usageTimeoutMs: options.acp?.usageTimeoutMs,
-        resolveUsageInvocation: options.acp?.resolveUsageInvocation,
-      });
-
-      gatewayService = createModelGatewayService({
-        db: database.db,
-        catalogService,
-        clock,
-        redactor,
-        acpExecutor: {
-          execute: (callOpts) =>
-            executeAcpModelCall({
-              processManager: acpProcessManager!,
-              providerId: callOpts.providerId,
-              modelId: callOpts.modelId,
-              messages: callOpts.messages,
-              reasoningLevel: callOpts.reasoningLevel,
-              beforeSend: callOpts.beforeSend,
-              singleAttempt: callOpts.singleAttempt,
-              idleTimeoutMs: callOpts.idleTimeoutMs,
-              hardTimeoutMs: callOpts.hardTimeoutMs,
-              signal: callOpts.signal,
-              onEvent: callOpts.onEvent,
-            }),
-        },
-        isAiEnabled: () =>
-          capabilitiesService?.readRuntimeSettings().aiEnabled ?? true,
-        defaultTimeoutMs: options.gateway?.defaultTimeoutMs,
-        maxRetries: options.gateway?.maxRetries,
-        baseRetryDelayMs: options.gateway?.baseRetryDelayMs,
-        maxRetryDelayMs: options.gateway?.maxRetryDelayMs,
-        sleep: options.gateway?.sleep,
-        defaultTaskTypeLimit: options.gateway?.defaultTaskTypeLimit,
-        taskTypeLimits: { prep: 10 },
-      });
-
-      const ocrEngine = options.ocrEngine ?? createPaddleOcrAdapter();
-      ocrConfigService = createOcrConfigService({
-        db: database.db,
-        clock,
-        secretCipher,
-        redactor,
-        ocrEngine,
-      });
-      ocrConfigService.registerSavedSecrets();
-
-      bookService = createBookService({
-        db: database.db,
-        dataDir,
-        clock,
-        pdfjsAssetsDir: options.pdfjsAssetsDir,
-      });
-
-      const retrievalDeps = {
-        db: database.db,
-        clock,
-        cipher: secretCipher,
-        redactor,
-        logger,
-      };
-      embedding = createEmbeddingService(retrievalDeps);
-      webSearch = createWebSearchService(retrievalDeps);
-      retrieval = createHybridRetrievalService(database.db, clock, embedding);
-      noteBackground = createNoteBackgroundAiService({
-        db: database.db,
-        clock,
-        dataDir,
-        appRoot,
-        promptsDir: options.promptsDir,
-        pdftoppmPath: options.pdftoppmPath,
-        books: bookService,
-        gateway: gatewayService,
-        retrieval,
-        debounceMs: options.noteAiDebounceMs,
-      });
-      noteService = createNoteService({
-        db: database.db,
-        clock,
-        background: noteBackground,
-        regions: createRegionCropService({
+        acpAuthService = createAcpAuthService({
           db: database.db,
           dataDir,
+          clock,
+          cipher: secretCipher,
+          redactor,
+          catalogService,
+          getProcessManager: () => acpProcessManager!,
+          loginSessionTtlMs: options.acp?.loginSessionTtlMs,
+          killGraceMs: options.acp?.killGraceMs,
+          resolveLoginInvocation: options.acp?.resolveLoginInvocation,
+          usageTimeoutMs: options.acp?.usageTimeoutMs,
+          resolveUsageInvocation: options.acp?.resolveUsageInvocation,
+        });
+
+        gatewayService = createModelGatewayService({
+          db: database.db,
+          catalogService,
+          clock,
+          redactor,
+          acpExecutor: {
+            execute: (callOpts) =>
+              executeAcpModelCall({
+                processManager: acpProcessManager!,
+                providerId: callOpts.providerId,
+                modelId: callOpts.modelId,
+                messages: callOpts.messages,
+                reasoningLevel: callOpts.reasoningLevel,
+                beforeSend: callOpts.beforeSend,
+                singleAttempt: callOpts.singleAttempt,
+                idleTimeoutMs: callOpts.idleTimeoutMs,
+                hardTimeoutMs: callOpts.hardTimeoutMs,
+                signal: callOpts.signal,
+                onEvent: callOpts.onEvent,
+              }),
+          },
+          isAiEnabled: () =>
+            capabilitiesService?.readRuntimeSettings().aiEnabled ?? true,
+          defaultTimeoutMs: options.gateway?.defaultTimeoutMs,
+          maxRetries: options.gateway?.maxRetries,
+          baseRetryDelayMs: options.gateway?.baseRetryDelayMs,
+          maxRetryDelayMs: options.gateway?.maxRetryDelayMs,
+          sleep: options.gateway?.sleep,
+          defaultTaskTypeLimit: options.gateway?.defaultTaskTypeLimit,
+          taskTypeLimits: { prep: 10 },
+        });
+
+        const ocrEngine = options.ocrEngine ?? createPaddleOcrAdapter();
+        ocrConfigService = createOcrConfigService({
+          db: database.db,
+          clock,
+          secretCipher,
+          redactor,
+          ocrEngine,
+        });
+        ocrConfigService.registerSavedSecrets();
+
+        bookService = createBookService({
+          db: database.db,
+          dataDir,
+          clock,
+          pdfjsAssetsDir: options.pdfjsAssetsDir,
+        });
+
+        const retrievalDeps = {
+          db: database.db,
+          clock,
+          cipher: secretCipher,
+          redactor,
+          logger,
+        };
+        embedding = createEmbeddingService(retrievalDeps);
+        webSearch = createWebSearchService(retrievalDeps);
+        retrieval = createHybridRetrievalService(database.db, clock, embedding);
+        noteBackground = createNoteBackgroundAiService({
+          db: database.db,
+          clock,
+          dataDir,
           appRoot,
+          promptsDir: options.promptsDir,
+          pdftoppmPath: options.pdftoppmPath,
           books: bookService,
           gateway: gatewayService,
-          pdftoppmPath: options.pdftoppmPath,
+          retrieval,
+          debounceMs: options.noteAiDebounceMs,
+        });
+        noteService = createNoteService({
+          db: database.db,
+          clock,
+          background: noteBackground,
+          regions: createRegionCropService({
+            db: database.db,
+            dataDir,
+            appRoot,
+            books: bookService,
+            gateway: gatewayService,
+            pdftoppmPath: options.pdftoppmPath,
+            promptsDir: options.promptsDir,
+            rasterize: options.regionRasterizer,
+            logger,
+          }),
+        });
+        offlineSyncService = createOfflineSyncService({
+          db: database.db,
+          clock,
+          bookService,
+          noteBackground,
+        });
+        embedding.resume();
+
+        sseHub = createSseHub({
+          clock,
+          redact: (text) => redactor.redact(text),
+        });
+
+        cognitiveArchetypeService = createCognitiveArchetypeService({
+          db: database.db,
+          clock,
+          gateway: gatewayService,
+          appRoot,
           promptsDir: options.promptsDir,
-          rasterize: options.regionRasterizer,
           logger,
-        }),
-      });
-      offlineSyncService = createOfflineSyncService({
-        db: database.db,
-        clock,
-        bookService,
-        noteBackground,
-      });
-      embedding.resume();
+        });
 
-      sseHub = createSseHub({
-        clock,
-        redact: (text) => redactor.redact(text),
-      });
-
-      cognitiveArchetypeService = createCognitiveArchetypeService({
-        db: database.db,
-        clock,
-        gateway: gatewayService,
-        appRoot,
-        promptsDir: options.promptsDir,
-        logger,
-      });
-
-      prepOrchestrator = createPrepOrchestrator({
-        capabilities: capabilitiesService,
-        db: database.db,
-        books: bookService,
-        gateway: gatewayService,
-        clock,
-        sseHub,
-        appRoot,
-        promptsDir: options.promptsDir,
-        archetypeService: cognitiveArchetypeService,
-      });
-      reflectiveEntryService = createReflectiveEntryService({
-        db: database.db,
-        books: bookService,
-        gateway: gatewayService,
-        clock,
-        appRoot,
-        promptsDir: options.promptsDir,
-      });
-      chatService = createChatService({
-        retrieval,
-        webSearch,
-        db: database.db,
-        clock,
-        gateway: gatewayService,
-        notes: noteService,
-        appRoot,
-        promptsDir: options.promptsDir,
-      });
-      const userParseQueueHooks = options.parseQueueHooks;
-      function indexFinishedBook(bookId: string) {
-        try {
-          retrieval?.indexBook(bookId);
-        } catch {
-          logger.warn('原文索引更新失败，将在下次检索时重试。');
-        }
-      }
-      const composedParseQueueHooks: ParseQueueHooks = {
-        ...userParseQueueHooks,
-        onParseFinished: async (ctx) => {
+        prepOrchestrator = createPrepOrchestrator({
+          capabilities: capabilitiesService,
+          db: database.db,
+          books: bookService,
+          gateway: gatewayService,
+          clock,
+          sseHub,
+          appRoot,
+          promptsDir: options.promptsDir,
+          archetypeService: cognitiveArchetypeService,
+        });
+        reflectiveEntryService = createReflectiveEntryService({
+          db: database.db,
+          books: bookService,
+          gateway: gatewayService,
+          clock,
+          appRoot,
+          promptsDir: options.promptsDir,
+        });
+        chatService = createChatService({
+          retrieval,
+          webSearch,
+          db: database.db,
+          clock,
+          gateway: gatewayService,
+          notes: noteService,
+          appRoot,
+          promptsDir: options.promptsDir,
+        });
+        const userParseQueueHooks = options.parseQueueHooks;
+        function indexFinishedBook(bookId: string) {
           try {
-            indexFinishedBook(ctx.bookId);
-            const formatRow = database
-              ? (database.db
-                  .prepare('SELECT file_format FROM books WHERE id = ?')
-                  .get(ctx.bookId) as
-                  { readonly file_format?: string } | undefined)
-              : undefined;
-            const isEpub = formatRow?.file_format === 'epub';
-            if (!isEpub) {
+            retrieval?.indexBook(bookId);
+          } catch {
+            logger.warn('原文索引更新失败，将在下次检索时重试。');
+          }
+        }
+        const composedParseQueueHooks: ParseQueueHooks = {
+          ...userParseQueueHooks,
+          onParseFinished: async (ctx) => {
+            try {
+              indexFinishedBook(ctx.bookId);
+              const formatRow = database
+                ? (database.db
+                    .prepare('SELECT file_format FROM books WHERE id = ?')
+                    .get(ctx.bookId) as
+                    { readonly file_format?: string } | undefined)
+                : undefined;
+              const isEpub = formatRow?.file_format === 'epub';
+              if (!isEpub) {
+                try {
+                  if (database) {
+                    rebuildBookPageBlocks(database.db, ctx.bookId, {
+                      layer: 'native',
+                      updatedAt: clock.toIsoString(),
+                    });
+                  }
+                } catch (reflowErr) {
+                  logger.warn(
+                    `重排块构建失败，首次打开重排模式时将按需回填：${reflowErr instanceof Error ? reflowErr.message : String(reflowErr)}`,
+                  );
+                }
+                if (bookService) {
+                  try {
+                    await bookService.recomputeBookCropMargins(ctx.bookId);
+                  } catch (cropErr) {
+                    logger.warn(
+                      `裁白边分析失败，阅读时可手动重试计算：${cropErr instanceof Error ? cropErr.message : String(cropErr)}`,
+                    );
+                  }
+                }
+              }
+              if (cognitiveArchetypeService) {
+                await cognitiveArchetypeService.inferBookArchetypeIfNeeded(
+                  ctx.bookId,
+                );
+              }
+              prepOrchestrator?.autoEnqueue(ctx.bookId);
+            } finally {
+              await userParseQueueHooks?.onParseFinished?.(ctx);
+            }
+          },
+          onOcrFinished: (ctx) => {
+            try {
+              indexFinishedBook(ctx.bookId);
               try {
                 if (database) {
                   rebuildBookPageBlocks(database.db, ctx.bookId, {
-                    layer: 'native',
+                    layer: ctx.layerType,
                     updatedAt: clock.toIsoString(),
                   });
                 }
               } catch (reflowErr) {
                 logger.warn(
-                  `重排块构建失败，首次打开重排模式时将按需回填：${reflowErr instanceof Error ? reflowErr.message : String(reflowErr)}`,
+                  `OCR 重排块构建失败，首次打开重排模式时将按需回填：${reflowErr instanceof Error ? reflowErr.message : String(reflowErr)}`,
                 );
               }
-              if (bookService) {
-                try {
-                  await bookService.recomputeBookCropMargins(ctx.bookId);
-                } catch (cropErr) {
-                  logger.warn(
-                    `裁白边分析失败，阅读时可手动重试计算：${cropErr instanceof Error ? cropErr.message : String(cropErr)}`,
-                  );
-                }
-              }
+              noteService?.relocateBookNotes(ctx.bookId, ctx.layerType);
+              prepOrchestrator?.resumeQueued();
+            } finally {
+              userParseQueueHooks?.onOcrFinished?.(ctx);
             }
-            if (cognitiveArchetypeService) {
-              await cognitiveArchetypeService.inferBookArchetypeIfNeeded(
-                ctx.bookId,
-              );
-            }
-            prepOrchestrator?.autoEnqueue(ctx.bookId);
-          } finally {
-            await userParseQueueHooks?.onParseFinished?.(ctx);
-          }
-        },
-        onOcrFinished: (ctx) => {
-          try {
-            indexFinishedBook(ctx.bookId);
-            try {
-              if (database) {
-                rebuildBookPageBlocks(database.db, ctx.bookId, {
-                  layer: ctx.layerType,
-                  updatedAt: clock.toIsoString(),
-                });
-              }
-            } catch (reflowErr) {
-              logger.warn(
-                `OCR 重排块构建失败，首次打开重排模式时将按需回填：${reflowErr instanceof Error ? reflowErr.message : String(reflowErr)}`,
-              );
-            }
-            noteService?.relocateBookNotes(ctx.bookId, ctx.layerType);
-            prepOrchestrator?.resumeQueued();
-          } finally {
-            userParseQueueHooks?.onOcrFinished?.(ctx);
-          }
-        },
-      };
+          },
+        };
 
-      parseJobQueue = createParseJobQueue({
-        db: database.db,
-        clock,
-        bookService,
-        sseHub,
-        dataDir,
-        capabilitiesService,
-        ocrConfigService,
-        ocrEngine,
-        redactor,
-        hooks: composedParseQueueHooks,
-        epubParseHandler: async ({ jobId, bookId, signal }) => {
-          if (signal.aborted || !database || !bookService || !dataDir) {
-            return;
-          }
-          const db = database.db;
-          const startedAt = clock.toIsoString();
-          db.prepare(
-            `UPDATE books
+        parseJobQueue = createParseJobQueue({
+          db: database.db,
+          clock,
+          bookService,
+          sseHub,
+          dataDir,
+          capabilitiesService,
+          ocrConfigService,
+          ocrEngine,
+          redactor,
+          hooks: composedParseQueueHooks,
+          epubParseHandler: async ({ jobId, bookId, signal }) => {
+            if (signal.aborted || !database || !bookService || !dataDir) {
+              return;
+            }
+            const db = database.db;
+            const startedAt = clock.toIsoString();
+            db.prepare(
+              `UPDATE books
              SET import_status = CASE WHEN import_status = 'readable' THEN 'readable' ELSE 'parsing' END,
                  updated_at = ?
              WHERE id = ? AND deleted_at IS NULL`,
-          ).run(startedAt, bookId);
-          db.prepare(
-            `UPDATE async_jobs
+            ).run(startedAt, bookId);
+            db.prepare(
+              `UPDATE async_jobs
              SET status = 'running',
                  stage = 'parse',
                  progress_percent = MAX(10, progress_percent),
                  started_at = COALESCE(started_at, ?),
                  updated_at = ?
              WHERE id = ?`,
-          ).run(startedAt, startedAt, jobId);
-          if (parseJobQueue && sseHub) {
-            sseHub.publish(parseJobQueue.getJobSnapshot(jobId).job);
-          }
+            ).run(startedAt, startedAt, jobId);
+            if (parseJobQueue && sseHub) {
+              sseHub.publish(parseJobQueue.getJobSnapshot(jobId).job);
+            }
 
-          const epubBytes = bookService.readActiveBookPdfBytes(bookId);
-          if (signal.aborted) {
-            return;
-          }
+            const epubBytes = bookService.readActiveBookPdfBytes(bookId);
+            if (signal.aborted) {
+              return;
+            }
 
-          const parsed = parseAndPersistEpubBook({
-            db,
-            dataDir,
-            bookId,
-            epubBytes,
-            nowIso: clock.toIsoString(),
-            onSpineProgress: (processedSpines, totalSpines) => {
-              if (signal.aborted) {
-                return;
-              }
-              const ratio =
-                totalSpines > 0
-                  ? Math.max(0, Math.min(1, processedSpines / totalSpines))
-                  : 1;
-              const pct = 10 + Math.round(ratio * 75);
-              db.prepare(
-                `UPDATE async_jobs
+            const parsed = parseAndPersistEpubBook({
+              db,
+              dataDir,
+              bookId,
+              epubBytes,
+              nowIso: clock.toIsoString(),
+              onSpineProgress: (processedSpines, totalSpines) => {
+                if (signal.aborted) {
+                  return;
+                }
+                const ratio =
+                  totalSpines > 0
+                    ? Math.max(0, Math.min(1, processedSpines / totalSpines))
+                    : 1;
+                const pct = 10 + Math.round(ratio * 75);
+                db.prepare(
+                  `UPDATE async_jobs
                  SET progress_percent = ?,
                      processed_pages = ?,
                      total_pages = ?,
                      updated_at = ?
                  WHERE id = ?`,
-              ).run(
-                pct,
-                processedSpines,
-                totalSpines,
-                clock.toIsoString(),
-                jobId,
-              );
-              if (parseJobQueue && sseHub) {
-                sseHub.publish(parseJobQueue.getJobSnapshot(jobId).job);
-              }
-            },
-          });
+                ).run(
+                  pct,
+                  processedSpines,
+                  totalSpines,
+                  clock.toIsoString(),
+                  jobId,
+                );
+                if (parseJobQueue && sseHub) {
+                  sseHub.publish(parseJobQueue.getJobSnapshot(jobId).job);
+                }
+              },
+            });
 
-          if (signal.aborted) {
-            return;
-          }
-
-          const finishedAt = clock.toIsoString();
-          const committed = withImmediateTransaction(db, () => {
-            const active = db
-              .prepare(
-                'SELECT id FROM books WHERE id = ? AND deleted_at IS NULL',
-              )
-              .get(bookId);
-            if (!active) {
-              return false;
+            if (signal.aborted) {
+              return;
             }
 
-            db.prepare(
-              `UPDATE books
+            const finishedAt = clock.toIsoString();
+            const committed = withImmediateTransaction(db, () => {
+              const active = db
+                .prepare(
+                  'SELECT id FROM books WHERE id = ? AND deleted_at IS NULL',
+                )
+                .get(bookId);
+              if (!active) {
+                return false;
+              }
+
+              db.prepare(
+                `UPDATE books
                SET import_status = 'readable',
                    page_count = ?,
                    updated_at = ?
                WHERE id = ? AND deleted_at IS NULL`,
-            ).run(parsed.pageCount, finishedAt, bookId);
+              ).run(parsed.pageCount, finishedAt, bookId);
 
-            db.prepare(
-              `INSERT INTO parse_checkpoints (
+              db.prepare(
+                `INSERT INTO parse_checkpoints (
                  job_id, book_id, stage, item_key, status, payload_json, updated_at
                )
                VALUES (?, ?, 'chapterize', 'chapters', 'completed', ?, ?)
@@ -1415,19 +1558,19 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
                  status = excluded.status,
                  payload_json = excluded.payload_json,
                  updated_at = excluded.updated_at`,
-            ).run(
-              jobId,
-              bookId,
-              JSON.stringify({
-                chapterCount: parsed.chapters.length,
-                imageCount: parsed.imageCount,
-                footnoteCount: parsed.footnoteCount,
-              }),
-              finishedAt,
-            );
+              ).run(
+                jobId,
+                bookId,
+                JSON.stringify({
+                  chapterCount: parsed.chapters.length,
+                  imageCount: parsed.imageCount,
+                  footnoteCount: parsed.footnoteCount,
+                }),
+                finishedAt,
+              );
 
-            db.prepare(
-              `UPDATE async_jobs
+              db.prepare(
+                `UPDATE async_jobs
                SET status = 'succeeded',
                    stage = 'chapterize',
                    processed_pages = ?,
@@ -1438,99 +1581,103 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
                    finished_at = ?,
                    updated_at = ?
                WHERE id = ?`,
-            ).run(
-              parsed.pageCount,
-              parsed.pageCount,
-              finishedAt,
-              finishedAt,
-              jobId,
-            );
-            return true;
-          });
+              ).run(
+                parsed.pageCount,
+                parsed.pageCount,
+                finishedAt,
+                finishedAt,
+                jobId,
+              );
+              return true;
+            });
 
-          if (!committed) {
-            return;
-          }
-
-          try {
-            await composedParseQueueHooks.onParseFinished?.({ bookId });
-          } catch {
-            // Hook errors must not suppress terminal SSE delivery.
-          }
-          if (parseJobQueue && sseHub) {
-            sseHub.publish(parseJobQueue.getJobSnapshot(jobId).job);
-          }
-        },
-        gateway: gatewayService,
-        appRoot,
-        promptsDir: options.promptsDir,
-        pdfjsAssetsDir: options.pdfjsAssetsDir,
-        pdftoppmPath: options.pdftoppmPath,
-      });
-
-      bookService.setHooks({
-        onBookUploaded: (bookId) => parseJobQueue!.enqueueParseJob(bookId),
-        onBeforeBookDelete: (bookId) => {
-          noteBackground?.cancelBook(bookId);
-          prepOrchestrator?.cancelJobsForBook(bookId);
-          parseJobQueue!.cancelJobsForBook(bookId);
-        },
-        onFindLatestJob: (bookId) => parseJobQueue!.getLatestJobForBook(bookId),
-      });
-
-      bookService.purgeExpiredBooks();
-      noteService.purgeExpiredUndoRows();
-      parseJobQueue.recoverInterruptedJobs();
-      prepOrchestrator.recoverInterruptedJobs();
-
-      const sweepIntervalMs =
-        options.purgeSweepIntervalMs ?? DEFAULT_PURGE_SWEEP_INTERVAL_MS;
-      if (sweepIntervalMs > 0) {
-        purgeSweepTimer = setInterval(() => {
-          try {
-            bookService?.purgeExpiredBooks();
-            noteService?.purgeExpiredUndoRows();
-          } catch (sweepError) {
-            logger.error(
-              `[qiandu] periodic trash purge failed: ${redactor.redactError(sweepError)}`,
-            );
-          }
-        }, sweepIntervalMs);
-        purgeSweepTimer.unref();
-      }
-
-      const usageRefreshIntervalMs =
-        options.acpUsageRefreshIntervalMs ??
-        DEFAULT_ACP_USAGE_REFRESH_INTERVAL_MS;
-      if (usageRefreshIntervalMs > 0) {
-        acpUsageRefreshTimer = setInterval(() => {
-          try {
-            const service = acpAuthService;
-            if (!service) {
+            if (!committed) {
               return;
             }
-            void service
-              .refreshActiveAccountUsageIfEligible()
-              .catch((refreshError: unknown) => {
-                logger.error(
-                  `[qiandu] periodic ACP usage refresh failed: ${redactor.redactError(refreshError)}`,
-                );
-              });
-          } catch (refreshError) {
-            logger.error(
-              `[qiandu] periodic ACP usage refresh failed: ${redactor.redactError(refreshError)}`,
-            );
-          }
-        }, usageRefreshIntervalMs);
-        acpUsageRefreshTimer.unref();
+
+            try {
+              await composedParseQueueHooks.onParseFinished?.({ bookId });
+            } catch {
+              // Hook errors must not suppress terminal SSE delivery.
+            }
+            if (parseJobQueue && sseHub) {
+              sseHub.publish(parseJobQueue.getJobSnapshot(jobId).job);
+            }
+          },
+          gateway: gatewayService,
+          appRoot,
+          promptsDir: options.promptsDir,
+          pdfjsAssetsDir: options.pdfjsAssetsDir,
+          pdftoppmPath: options.pdftoppmPath,
+        });
+
+        bookService.setHooks({
+          onBookUploaded: (bookId) => parseJobQueue!.enqueueParseJob(bookId),
+          onBeforeBookDelete: (bookId) => {
+            noteBackground?.cancelBook(bookId);
+            prepOrchestrator?.cancelJobsForBook(bookId);
+            parseJobQueue!.cancelJobsForBook(bookId);
+          },
+          onFindLatestJob: (bookId) =>
+            parseJobQueue!.getLatestJobForBook(bookId),
+        });
+
+        bookService.purgeExpiredBooks();
+        noteService.purgeExpiredUndoRows();
+        parseJobQueue.recoverInterruptedJobs();
+        prepOrchestrator.recoverInterruptedJobs();
+
+        const sweepIntervalMs =
+          options.purgeSweepIntervalMs ?? DEFAULT_PURGE_SWEEP_INTERVAL_MS;
+        if (sweepIntervalMs > 0) {
+          purgeSweepTimer = setInterval(() => {
+            try {
+              bookService?.purgeExpiredBooks();
+              noteService?.purgeExpiredUndoRows();
+            } catch (sweepError) {
+              logger.error(
+                `[qiandu] periodic trash purge failed: ${redactor.redactError(sweepError)}`,
+              );
+            }
+          }, sweepIntervalMs);
+          purgeSweepTimer.unref();
+        }
+
+        const usageRefreshIntervalMs =
+          options.acpUsageRefreshIntervalMs ??
+          DEFAULT_ACP_USAGE_REFRESH_INTERVAL_MS;
+        if (usageRefreshIntervalMs > 0) {
+          acpUsageRefreshTimer = setInterval(() => {
+            try {
+              const service = acpAuthService;
+              if (!service) {
+                return;
+              }
+              void service
+                .refreshActiveAccountUsageIfEligible()
+                .catch((refreshError: unknown) => {
+                  logger.error(
+                    `[qiandu] periodic ACP usage refresh failed: ${redactor.redactError(refreshError)}`,
+                  );
+                });
+            } catch (refreshError) {
+              logger.error(
+                `[qiandu] periodic ACP usage refresh failed: ${redactor.redactError(refreshError)}`,
+              );
+            }
+          }, usageRefreshIntervalMs);
+          acpUsageRefreshTimer.unref();
+        }
       }
+
+      mountRuntimeServices(database);
 
       if (
         options.authMode === 'password' &&
         options.ownerPassword !== undefined &&
         options.ownerPassword.length > 0
       ) {
-        await authService.seedOwnerFromEnvIfEmpty({
+        await authService!.seedOwnerFromEnvIfEmpty({
           password: options.ownerPassword,
           username: options.ownerUsername,
         });
@@ -1707,7 +1854,14 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     stop,
     getAddress: () => boundAddress,
     getDataDir: () => dataDir,
-    getDatabase: () => database,
+    getDatabase: () =>
+      database && dbHolder
+        ? {
+            ...database,
+            db: dbHolder.proxy,
+            close: () => database?.close(),
+          }
+        : database,
     getClock: () => clock,
     getSecretCipher: () => secretCipher,
     getMasterKeyMeta: () =>
@@ -1731,6 +1885,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     getAcpProcessManager: () => acpProcessManager,
     getCapabilityCatalogService: () => capabilityCatalogService,
     getHostUpdateStore: () => hostUpdateStore,
+    getBackupRestoreService: () => backupRestoreService,
     sweepIdleAcpProcesses: async () => {
       if (acpProcessManager === null) {
         return [];

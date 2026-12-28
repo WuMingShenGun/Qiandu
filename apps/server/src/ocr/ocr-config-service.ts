@@ -24,7 +24,7 @@ import {
   type TestOcrConnectionResponse,
   type UpdateOcrSettingsRequest,
 } from '@qiandu/shared';
-import type { SecretCipher } from '../secrets/crypto.ts';
+import { SecretDecryptionError, type SecretCipher } from '../secrets/crypto.ts';
 import {
   maskSecretTail4,
   redactSecrets,
@@ -222,9 +222,19 @@ export function createOcrConfigService(options: OcrConfigServiceOptions) {
     if (!row || !row.api_key_encrypted) {
       return null;
     }
-    const plaintext = secretCipher.decrypt(row.api_key_encrypted, OCR_KEY_AAD);
-    redactor.register(plaintext);
-    return plaintext;
+    try {
+      const plaintext = secretCipher.decrypt(
+        row.api_key_encrypted,
+        OCR_KEY_AAD,
+      );
+      redactor.register(plaintext);
+      return plaintext;
+    } catch (error) {
+      if (error instanceof SecretDecryptionError) {
+        return null;
+      }
+      throw error;
+    }
   }
 
   function registerSavedSecrets(): void {
@@ -255,7 +265,7 @@ export function createOcrConfigService(options: OcrConfigServiceOptions) {
       };
     }
 
-    const hasApiKey =
+    let hasApiKey =
       row.api_key_encrypted !== null && row.api_key_encrypted.length > 0;
     let apiKeyMasked: string | null = null;
     if (hasApiKey) {
@@ -263,7 +273,13 @@ export function createOcrConfigService(options: OcrConfigServiceOptions) {
         apiKeyMasked = row.api_key_masked;
       } else {
         const decrypted = decryptStoredKey(row);
-        apiKeyMasked = decrypted ? maskSecretTail4(decrypted) : '****';
+        if (decrypted) {
+          apiKeyMasked = maskSecretTail4(decrypted);
+        } else {
+          // Cross-machine master.key mismatch: prompt user to re-enter API key.
+          hasApiKey = false;
+          apiKeyMasked = null;
+        }
       }
     }
 
