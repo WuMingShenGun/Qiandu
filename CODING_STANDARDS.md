@@ -1,13 +1,13 @@
 # Coding Standards
 
-> Read during `/code-review` (Standards axis). Mechanical checks (`eslint`, `scripts/check-architecture.ts`, `scripts/check-build-artifacts.ts`, `p0-contract-parity.test.ts`, TypeScript strict) already guard imports, `< 500` LOC TSX files, native dialogs, ratio anchors, unused exports (including `apps/desktop`), unfiltered child-process `env`, new `fetch` doubles in `apps/web/test`, scattered `process.env.QIANDU_*` reads, OSS privacy hygiene, double-casts in HTTP routers, and build artifacts — do not re-flag what tooling enforces.
+> Read during `/code-review` (Standards axis). Mechanical checks (`eslint`, `scripts/check-architecture.ts`, `scripts/check-build-artifacts.ts`, `p0-contract-parity.test.ts`, TypeScript strict) already guard imports, `< 500` LOC TSX files, native dialogs, ratio anchors, unused exports (including `apps/desktop`), unfiltered child-process `env`, new `fetch` doubles in `apps/web/test`, scattered `process.env.QIANDU_*` reads, forbidden reader terminology, new bare E2E `setTimeout` sleeps, OSS privacy hygiene, double-casts in HTTP routers, and build artifacts — do not re-flag what tooling enforces.
 
 ## 1. End-to-End Wiring Over Dead Helpers
 
 - Every new algorithm, service method, or client helper introduced in a ticket must be wired to its live caller/UI path in the same change. Flag orphaned helpers, unused hooks, or unmounted panels as blocking.
 - Every visible interactive button or control must perform real work or reflect a real capability gate. Hide unfinished future-stage entries instead of rendering placeholder toasts or internal milestone labels.
 - When extracting interactive inputs or selects into shared components, verify every existing `useRef` focus/scroll caller stays attached to the rendered element and keeps its focus and scroll behavior.
-- Check new reader-facing UI copy against [GLOSSARY.md](GLOSSARY.md) avoided terms (for example, never use single-character 「簇」 in reader UI unless explicitly exempted by `GLOSSARY.md` or the feature spec for compact badges).
+- Check new reader-facing UI copy against [GLOSSARY.md](GLOSSARY.md) for conceptual/tone alignment beyond the statically banned terms.
 
 ## 2. HTTP Boundary & Persistence Discipline
 
@@ -24,6 +24,7 @@
 - Spawn long-lived or external child processes in their own POSIX process group (`detached: true` on non-Windows) and wait briefly for process-group exit (`ESRCH`) after escalation to `SIGKILL` so grandchildren never leak.
 - Periodic timers and fire-and-forget background tasks that spawn subprocesses, write SQLite, mutate local disk state, or open native desktop dialogs (such as auto-update checks or close prompts) must accept the shutdown `AbortSignal`, be tracked in an active set with error handling, and be aborted and awaited (`Promise.allSettled`) in `shutdown()`/`quit()` before teardown completes; flag fixed teardown sleeps in tests as shutdown-leak smells.
 - Register signal/IPC shutdown handlers before awaiting async startup, and bind readiness/health polling loops to a shutdown `AbortSignal` so early termination never stalls on timeouts.
+- When adding or reading columns encrypted with `master.key`, degrade decrypt mismatches cleanly (for example `hasApiKey: false` or empty env) without trusting stale masked previews.
 
 ## 4. React State, Async Races & Offline Separation
 

@@ -39,6 +39,8 @@ function harness(ci = true) {
     'verify.ts',
     'lib/cdp-browser.ts',
     'lib/build-fingerprint.ts',
+    'lib/child-env.ts',
+    'lib/verify-helpers.ts',
   ])
     copyFileSync(join(import.meta.dirname, name), join(root, 'scripts', name));
   for (const name of [
@@ -1084,4 +1086,75 @@ fi`,
     true,
   );
   expect(dirs.some((name) => name.startsWith('qiandu-build-apps-'))).toBe(true);
+});
+
+it('keeps deleted prompt files narrow and includes new prompt tests and terminology guard', () => {
+  const { root, run, git } = harness();
+  mkdirSync(join(root, 'apps/server/prompts'), { recursive: true });
+  mkdirSync(join(root, 'apps/server/src/cognitive'), { recursive: true });
+  mkdirSync(join(root, 'apps/server/src/http'), { recursive: true });
+  mkdirSync(join(root, 'apps/web/src/lib'), { recursive: true });
+  const oldPrompt = 'apps/server/prompts/old.v1.md';
+  const newPrompt = 'apps/server/prompts/old.v2.md';
+  writeFileSync(join(root, oldPrompt), '# v1\n');
+  for (const testFile of [
+    'apps/server/src/cognitive/prompt-registry.test.ts',
+    'apps/server/src/cognitive/wave3-prompts.test.ts',
+    'apps/server/src/http/section-classification.test.ts',
+    'apps/web/src/lib/terminology-guard.test.ts',
+  ]) {
+    writeFileSync(join(root, testFile), '// test\n');
+  }
+  git('add', '.');
+  git(
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    '-c',
+    'core.hooksPath=/dev/null',
+    'commit',
+    '--quiet',
+    '-m',
+    'add prompt',
+  );
+
+  git('rm', oldPrompt);
+  mkdirSync(join(root, 'apps/server/prompts'), { recursive: true });
+  writeFileSync(join(root, newPrompt), '# v2\n');
+  git('add', newPrompt);
+  const promptRename = run(['commit']);
+  expect(promptRename.status, promptRename.stderr).toBe(0);
+  const promptStep = promptRename.steps.at(-1) ?? '';
+  expect(promptStep).toContain('pnpm exec vitest related');
+  expect(promptStep).toContain(
+    './apps/server/src/cognitive/prompt-registry.test.ts',
+  );
+  expect(promptStep).toContain(
+    './apps/server/src/cognitive/wave3-prompts.test.ts',
+  );
+  expect(promptStep).toContain(
+    './apps/server/src/http/section-classification.test.ts',
+  );
+
+  writeFileSync(join(root, 'apps/web/src/lib/example.ts'), '// web\n');
+  git('add', 'apps/web/src/lib/example.ts');
+  const webEdit = run(['commit']);
+  expect(webEdit.status, webEdit.stderr).toBe(0);
+  expect(webEdit.steps.at(-1)).toContain(
+    './apps/web/src/lib/terminology-guard.test.ts',
+  );
+});
+
+it('emits GitHub Actions error annotations when E2E smoke fails in CI', () => {
+  const { root, run } = harness(true);
+  expect(run(['build']).status).toBe(0);
+  writeFileSync(
+    join(root, 'scripts/e2e-p2-smoke.ts'),
+    `console.error('\\u001b[31mboom 100%\\u001b[0m\\nsecond line'); process.exit(1);`,
+  );
+  const failed = run(['review', '--e2e=p2'], { GITHUB_ACTIONS: 'true' });
+  expect(failed.status).not.toBe(0);
+  expect(failed.stderr).toContain('::error title=verify (review)::');
+  expect(failed.stderr).toContain('boom 100%25%0Asecond line');
 });

@@ -19,6 +19,12 @@ import {
   verifyArtifacts,
 } from './lib/build-fingerprint.ts';
 import { detectChromiumBinary } from './lib/cdp-browser.ts';
+import {
+  acquireHostVerifyLock,
+  formatGitHubErrorAnnotation,
+  VerifyCommandError,
+  type HostVerifyLockHandle,
+} from './lib/verify-helpers.ts';
 
 const suites = ['p0', 'p1', 'p2', 'p3'];
 
@@ -177,7 +183,12 @@ function runTee(command: string, params: string[]): Promise<string> {
     child.once('close', (code, signal) => {
       if (activeChild === child) activeChild = null;
       if (code !== 0) {
-        rejectRun(new Error(command + ' failed (' + (signal ?? code) + ')'));
+        rejectRun(
+          new VerifyCommandError(
+            command + ' failed (' + (signal ?? code) + ')',
+            output,
+          ),
+        );
         return;
       }
       resolveRun(output);
@@ -226,10 +237,13 @@ const VERSION_SYNC_SCRIPT_PATH =
 const SERVER_PROMPT_TESTS = [
   'apps/server/src/cognitive/prep-prompts.test.ts',
   'apps/server/src/cognitive/prep-pipeline.checkpoint.test.ts',
+  'apps/server/src/cognitive/prompt-registry.test.ts',
+  'apps/server/src/cognitive/wave3-prompts.test.ts',
   'apps/server/src/http/cognitive-prep.test.ts',
   'apps/server/src/http/cognitive-checkpoint.test.ts',
   'apps/server/src/http/cognitive-post.test.ts',
   'apps/server/src/http/review-session.test.ts',
+  'apps/server/src/http/section-classification.test.ts',
 ] as const;
 
 const WIN_PACKAGING_TESTS = [
@@ -243,6 +257,10 @@ const VERSION_SYNC_TESTS = [
 ] as const;
 
 function isNarrowPath(path: string): boolean {
+  // Prompt renames delete old *.vN.md while adding *.v(N+1).md; keep them narrow.
+  if (SERVER_PROMPT_PATH.test(path)) {
+    return true;
+  }
   if (!existsSync(resolve(root, path))) {
     return false;
   }
@@ -254,11 +272,7 @@ function isNarrowPath(path: string): boolean {
   ) {
     return true;
   }
-  return (
-    SERVER_PROMPT_PATH.test(path) ||
-    WIN_PACKAGING_PATH.test(path) ||
-    VERSION_SYNC_SCRIPT_PATH.test(path)
-  );
+  return WIN_PACKAGING_PATH.test(path) || VERSION_SYNC_SCRIPT_PATH.test(path);
 }
 
 async function quickChecks() {
@@ -371,6 +385,9 @@ function runRelatedTests(paths: string[]) {
   }
   if (touchedVersionSync) {
     addExistingTests(related, VERSION_SYNC_TESTS);
+  }
+  if (paths.some((path) => path.startsWith('apps/web/'))) {
+    addExistingTests(related, ['apps/web/src/lib/terminology-guard.test.ts']);
   }
   if (paths.some((path) => path.startsWith('apps/'))) {
     // Server integration suites load app modules via Vite or scan source files
@@ -692,7 +709,7 @@ async function verify() {
   }
   const testedArtifacts = verifyArtifacts(allArtifacts);
   for (const suite of selected)
-    run(process.execPath, 'scripts/e2e-' + suite + '-smoke.ts');
+    await runTee(process.execPath, ['scripts/e2e-' + suite + '-smoke.ts']);
   if (
     verificationInputs() !== source ||
     verifyArtifacts(allArtifacts) !== testedArtifacts ||
@@ -730,8 +747,10 @@ async function verify() {
 
 async function main() {
   let acquired = false;
+  let hostLock: HostVerifyLockHandle | null = null;
   let cleaned = false;
   let terminating = false;
+  const lockAbort = new AbortController();
 
   const cleanupResources = () => {
     if (cleaned) return;
@@ -741,11 +760,16 @@ async function main() {
       acquired = false;
     }
     rmSync(temporary, { recursive: true, force: true, maxRetries: 3 });
+    if (hostLock) {
+      hostLock.release();
+      hostLock = null;
+    }
   };
 
   const handleSignal = (signal: 'SIGINT' | 'SIGTERM') => {
     if (terminating) return;
     terminating = true;
+    lockAbort.abort();
     const code = signal === 'SIGINT' ? 130 : 143;
     const child = activeChild;
     const finish = () => {
@@ -774,6 +798,17 @@ async function main() {
   process.on('SIGTERM', onSigterm);
 
   try {
+    const needsHostLock =
+      (fast || mode === 'core' || mode === 'worker' || mode === 'full') &&
+      !process.env.CI &&
+      process.env.QIANDU_VERIFY_NO_HOST_LOCK !== '1';
+    if (needsHostLock) {
+      hostLock = await acquireHostVerifyLock({
+        root,
+        mode,
+        signal: lockAbort.signal,
+      });
+    }
     mkdirSync(locks, { recursive: true });
     try {
       writeFileSync(lease, process.pid + '\n', { flag: 'wx' });
@@ -796,6 +831,11 @@ async function main() {
     }
     await verify();
     console.info('[verify] ' + mode + ' passed');
+  } catch (error) {
+    if (process.env.GITHUB_ACTIONS === 'true') {
+      console.error(formatGitHubErrorAnnotation(mode, error));
+    }
+    throw error;
   } finally {
     process.off('SIGINT', onSigint);
     process.off('SIGTERM', onSigterm);

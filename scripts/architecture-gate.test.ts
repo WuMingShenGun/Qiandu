@@ -837,6 +837,128 @@ describe('static architecture and OSS hygiene gate', () => {
     expect(violations.map((v) => v.line)).toEqual([2, 3]);
   });
 
+  it('flags forbidden reader terms and raw book_not_authorized in apps/web/src while ignoring tests and property access (no-forbidden-reader-terms)', () => {
+    const root = createCleanFixtureRepo();
+    writeFixtureFile(
+      root,
+      'apps/web/src/components/good-types.ts',
+      'export interface GoodProps { book_not_authorized: string; }\n',
+    );
+    writeFixtureFile(
+      root,
+      'apps/web/src/components/GoodPanel.tsx',
+      'import type { GoodProps } from "./good-types.ts";\nexport function GoodPanel(r: GoodProps) { return r.book_not_authorized; }\n',
+    );
+    writeFixtureFile(
+      root,
+      'apps/web/src/components/GoodPanel.test.ts',
+      'export const fixture = "能力表 论证簇 book_not_authorized";\n',
+    );
+    writeFixtureFile(
+      root,
+      'apps/web/src/App.tsx',
+      [
+        'import { APP } from "@qiandu/shared";',
+        'import type { GoodProps } from "./components/good-types.ts";',
+        'import { GoodPanel } from "./components/GoodPanel.tsx";',
+        'export function App(r: GoodProps) { return [APP, GoodPanel(r)]; }',
+      ].join('\n') + '\n',
+    );
+    expect(
+      runArchitectureGate(root).violations.filter(
+        (v) => v.rule === 'no-forbidden-reader-terms',
+      ),
+    ).toEqual([]);
+
+    writeFixtureFile(
+      root,
+      'apps/web/src/components/BadTerms.tsx',
+      [
+        'export const a = "能力表";',
+        'export const b = "论证簇";',
+        'export const c = "book_not_authorized";',
+      ].join('\n') + '\n',
+    );
+    writeFixtureFile(
+      root,
+      'apps/web/src/App.tsx',
+      [
+        'import { APP } from "@qiandu/shared";',
+        'import { a, b, c } from "./components/BadTerms.tsx";',
+        'export function App() { return [APP, a, b, c]; }',
+      ].join('\n') + '\n',
+    );
+
+    const result = runArchitectureGate(root);
+    const violations = result.violations.filter(
+      (v) => v.rule === 'no-forbidden-reader-terms',
+    );
+    expect(
+      violations.filter(
+        (v) => v.file === 'apps/web/src/components/BadTerms.tsx',
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          line: 1,
+          message: expect.stringContaining('能力表'),
+        }),
+        expect.objectContaining({
+          line: 2,
+          message: expect.stringContaining('论证簇'),
+        }),
+        expect.objectContaining({
+          line: 3,
+          message: expect.stringContaining('book_not_authorized'),
+        }),
+      ]),
+    );
+  });
+
+  it('blocks new bare setTimeout sleeps in E2E scripts unless annotated with e2e-sleep-ok (no-uncommented-e2e-sleep)', () => {
+    const root = createCleanFixtureRepo();
+    writeFixtureFile(
+      root,
+      'scripts/e2e-sample.ts',
+      [
+        'export async function wait() {',
+        '  // e2e-sleep-ok: poll interval',
+        '  await new Promise((r) => setTimeout(r, 25));',
+        '  await new Promise((r) => setTimeout(r, 30));',
+        '}',
+      ].join('\n') + '\n',
+    );
+
+    const result = runArchitectureGate(root);
+    const violations = result.violations.filter(
+      (v) => v.rule === 'no-uncommented-e2e-sleep',
+    );
+    expect(violations).toEqual([
+      expect.objectContaining({
+        rule: 'no-uncommented-e2e-sleep',
+        file: 'scripts/e2e-sample.ts',
+        line: 4,
+      }),
+    ]);
+
+    writeFixtureFile(
+      root,
+      'scripts/e2e-sample.ts',
+      [
+        'export async function wait() {',
+        '  // e2e-sleep-ok: poll interval',
+        '  await new Promise((r) => setTimeout(r, 25));',
+        '  await new Promise((r) => setTimeout(r, 30)); // e2e-sleep-ok: inline note',
+        '}',
+      ].join('\n') + '\n',
+    );
+    expect(
+      runArchitectureGate(root).violations.filter(
+        (v) => v.rule === 'no-uncommented-e2e-sleep',
+      ),
+    ).toEqual([]);
+  });
+
   it('passes cleanly on the actual qiandu repository', () => {
     const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
     const result = runArchitectureGate(repoRoot);

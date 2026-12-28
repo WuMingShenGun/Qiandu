@@ -32,7 +32,9 @@ type GateRule =
   | 'no-new-fetch-double-tests'
   | 'no-scattered-qiandu-env'
   | 'version-sync'
-  | 'no-ps51-utf8-bom';
+  | 'no-ps51-utf8-bom'
+  | 'no-forbidden-reader-terms'
+  | 'no-uncommented-e2e-sleep';
 
 interface GateViolation {
   readonly rule: GateRule;
@@ -1562,6 +1564,43 @@ function checkUnusedExports(
 const PS51_UTF8_BOM_PATTERN =
   /\b(?:Set-Content|Out-File)\b[^\r\n]*-Encoding\s+UTF8\b/i;
 
+const FORBIDDEN_READER_TERMS = [
+  '论证簇',
+  '簇',
+  '知识对象',
+  'FSRS',
+  '检查点',
+  '能力表',
+] as const;
+
+const FORBIDDEN_BOOK_NOT_AUTHORIZED_PATTERN = /(?<!\.)book_not_authorized/;
+
+const E2E_SCRIPT_PATTERN = /^scripts\/(?:e2e-.*\.ts|lib\/.*smoke.*\.ts)$/;
+const BARE_E2E_SLEEP_PATTERN = /\bsetTimeout\s*\([^\n]*,\s*\d+/;
+const E2E_SLEEP_OK_MARKER = '// e2e-sleep-ok:';
+
+// Frozen legacy budgets for existing E2E scripts predating no-uncommented-e2e-sleep.
+// New E2E files have a budget of 0; lower counts here as legacy sleeps are removed.
+const LEGACY_E2E_SLEEP_BUDGET: ReadonlyMap<string, number> = new Map([
+  ['scripts/e2e-dialogue-regressions.ts', 12],
+  ['scripts/e2e-p0-smoke.ts', 6],
+  ['scripts/e2e-p1-smoke.ts', 9],
+]);
+
+function hasE2eSleepMarker(lines: readonly string[], index: number): boolean {
+  if (lines[index]?.includes(E2E_SLEEP_OK_MARKER)) {
+    return true;
+  }
+  for (let prev = index - 1; prev >= 0; prev -= 1) {
+    const text = lines[prev] ?? '';
+    if (text.trim().length === 0) {
+      continue;
+    }
+    return text.includes(E2E_SLEEP_OK_MARKER);
+  }
+  return false;
+}
+
 function checkVersionSync(rootDir: string, violations: GateViolation[]): void {
   const entries = readWorkspaceVersions(rootDir);
   if (entries.length < 2) {
@@ -1646,6 +1685,60 @@ export function runArchitectureGate(
       relPath.endsWith('.test.tsx') ||
       /\/test\//.test(relPath);
     const isDeclFile = relPath.endsWith('.d.ts');
+
+    if (
+      !relPath.endsWith('.test.ts') &&
+      !relPath.endsWith('.test.tsx') &&
+      !isDeclFile &&
+      (ext === '.ts' || ext === '.tsx') &&
+      relPath.startsWith('apps/web/src/')
+    ) {
+      lines.forEach((line, index) => {
+        for (const term of FORBIDDEN_READER_TERMS) {
+          if (line.includes(term)) {
+            violations.push({
+              rule: 'no-forbidden-reader-terms',
+              file: relPath,
+              line: index + 1,
+              message: `Forbidden internal term "${term}" in reader-facing web source; check GLOSSARY.md for reader terminology.`,
+            });
+          }
+        }
+        if (
+          ext === '.tsx' &&
+          FORBIDDEN_BOOK_NOT_AUTHORIZED_PATTERN.test(line)
+        ) {
+          violations.push({
+            rule: 'no-forbidden-reader-terms',
+            file: relPath,
+            line: index + 1,
+            message:
+              'Raw error code "book_not_authorized" must not appear in reader-facing TSX; map it to localized copy.',
+          });
+        }
+      });
+    }
+
+    if (!isTestFile && !isDeclFile && E2E_SCRIPT_PATTERN.test(relPath)) {
+      const uncommentedLines: number[] = [];
+      lines.forEach((line, index) => {
+        if (
+          BARE_E2E_SLEEP_PATTERN.test(line) &&
+          !hasE2eSleepMarker(lines, index)
+        ) {
+          uncommentedLines.push(index + 1);
+        }
+      });
+      const budget = LEGACY_E2E_SLEEP_BUDGET.get(relPath) ?? 0;
+      if (uncommentedLines.length > budget) {
+        violations.push({
+          rule: 'no-uncommented-e2e-sleep',
+          file: relPath,
+          line: uncommentedLines[budget] ?? uncommentedLines[0],
+          message: `Found ${uncommentedLines.length} uncommented bare setTimeout(..., N) call(s) (budget: ${budget}). Use waitFor / clickEnabledButtonByText, or annotate unavoidable intervals with "${E2E_SLEEP_OK_MARKER} <reason>".`,
+        });
+      }
+    }
 
     if (
       !isTestFile &&

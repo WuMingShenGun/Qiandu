@@ -1,6 +1,6 @@
 # Verification
 
-Use Node 24 and the pnpm version pinned in `package.json`. In a new worktree run `pnpm install --frozen-lockfile`. For browser coverage install Chromium or Chrome, `pdftoppm` and CJK fonts. Set `QIANDU_CHROMIUM_BIN` if the browser is outside the usual paths.
+Use Node 24 and the pnpm version pinned in `package.json`. In a new worktree run `pnpm install --frozen-lockfile && pnpm build:shared`. For browser coverage install Chromium or Chrome, `pdftoppm` and CJK fonts. Set `QIANDU_CHROMIUM_BIN` if the browser is outside the usual paths.
 
 | Command                                                            | Scope                                                                                                                                                  | Writes build outputs |
 | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------- |
@@ -19,7 +19,7 @@ Run review commands in the delivery worktree. Use `pnpm build:shared` for review
 
 `scripts/verify.ts` runs Vitest with one worker and module caches disabled. Each invocation gets a temporary directory under the home directory or `QIANDU_TMP_ROOT`. Pick a writable parent visible to Chromium. Each Vite harness needs its own `cacheDir`. Use synthetic books, temporary SQLite, loopback stubs and mock ACP. Real ACP stays opt-in outside these gates.
 
-Multiple review readers can share one worktree. The verifier rejects overlapping writers or a writer and readers. Direct `pnpm build`, `typecheck`, `test` and `test:e2e*` commands bypass this lock and rebuild outputs. After an interruption, check the PID in `node_modules/.qiandu-check/build` or `read-<pid>` and any remaining child processes before removing a stale lease.
+Multiple review readers can share one worktree. The verifier rejects overlapping writers or a writer and readers. Direct `pnpm build`, `typecheck`, `test` and `test:e2e*` commands bypass this lock and rebuild outputs. After an interruption, check the PID in `node_modules/.qiandu-check/build` or `read-<pid>` and any remaining child processes before removing a stale lease. Across sibling worktrees, `commit`/`fast`/`core`/`worker`/`full` serialize via a cross-worktree host lock in the shared `.git` dir (`qiandu-verify-host.lock`) to prevent sibling runs from OOM-ing the host; release version bumps should always use `pnpm version:bump <x.y.z>`.
 
 `pnpm typecheck:source` typechecks `apps/web/test/` through `apps/web/tsconfig.test.json`. In new browser tests prefer `.tsx` fixture modules over inline JS template strings so TypeScript, ESLint and Prettier check them mechanically. When asserting async browser mutations, wait on settled response/DOM state rather than pre-fetch request counters.
 
