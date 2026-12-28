@@ -37,7 +37,7 @@ import type { RedetectRunOptions } from './RedetectChaptersDialog.tsx';
 interface Props {
   book: BookSummary;
   chapters: readonly BookChapterSummary[];
-  chapterMaintenance: BookDetailResponse['chapterMaintenance'];
+  chapterMaintenance?: BookDetailResponse['chapterMaintenance'];
   capabilities: CapabilitiesResponse | null;
   redetectPending?: boolean;
   redetectNotice?: string | null;
@@ -247,10 +247,10 @@ export function BookPrepProgressSection({
     );
   }
   const hasLearningHistory =
-    chapterMaintenance.hasRealLearningHistory ||
+    (chapterMaintenance?.hasRealLearningHistory ?? false) ||
     redetectNeedsClearLearningHistory;
   const hasExistingPrep =
-    chapterMaintenance.hasExistingPrep || redetectNeedsClearPrep;
+    (chapterMaintenance?.hasExistingPrep ?? false) || redetectNeedsClearPrep;
   const redetectDisabled =
     pending || !!active || book.importStatus !== 'readable' || !prep;
   return (
@@ -401,7 +401,7 @@ export function BookPrepProgressSection({
         redetectPending={redetectPending}
         hasExistingPrep={hasExistingPrep}
         hasLearningHistory={hasLearningHistory}
-        hasActiveJob={chapterMaintenance.hasActiveJob}
+        hasActiveJob={chapterMaintenance?.hasActiveJob ?? false}
         redetectNotice={redetectNotice}
         redetectError={redetectError}
         mergeDisabled={pending || !!active || book.importStatus !== 'readable'}
