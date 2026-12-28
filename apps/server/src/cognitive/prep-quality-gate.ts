@@ -1,4 +1,5 @@
 import {
+  checkBureaucraticStemStyle,
   computeDeterministicClusterId,
   type QuoteAnchor,
   type PrepMode,
@@ -251,8 +252,22 @@ type RepairReasonCode =
   | 'invalid_answer_points'
   | 'invalid_evidence_anchor'
   | 'pre_reading_meta_narrative'
+  | 'bureaucratic_stem_style'
   | 'qc_verdict_failed'
   | 'qc_verdict_missing';
+
+const STYLE_CHECKED_QUESTION_TYPES = new Set<Question['questionType']>([
+  'cluster_checkpoint',
+  'single_checkpoint',
+  'variant',
+]);
+
+interface VerifyQuestionOptions {
+  readonly retry?: boolean;
+}
+
+const BUREAUCRATIC_STEM_REPAIR_DETAIL =
+  'Stem uses stiff exam-essay phrasing ("请从…维度/角度", "本章对…", "及其深远影响") or exceeds length cap (<= 90 CJK chars / <= 60 English words). Cut the preamble and rewrite as 1–3 crisp, plain-spoken questions (30–70 Chinese chars / 20–45 English words) using natural everyday question hooks ("为什么…？靠什么…？有什么代价？").';
 
 interface RepairReason {
   readonly code: RepairReasonCode;
@@ -263,6 +278,7 @@ function verifyQuestionWithReason(
   question: Generation['questions'][number],
   resolve: Resolve,
   clusterChildCount?: number,
+  options: VerifyQuestionOptions = {},
 ):
   | { readonly ok: true; readonly question: Question }
   | { readonly ok: false; readonly reason: RepairReason } {
@@ -345,6 +361,18 @@ function verifyQuestionWithReason(
           'No valid verbatim evidence anchors resolved on current pages. Supply verified original quotes.',
       },
     };
+  if (
+    !options.retry &&
+    STYLE_CHECKED_QUESTION_TYPES.has(question.questionType) &&
+    !checkBureaucraticStemStyle(stem).ok
+  )
+    return {
+      ok: false,
+      reason: {
+        code: 'bureaucratic_stem_style',
+        detail: BUREAUCRATIC_STEM_REPAIR_DETAIL,
+      },
+    };
   return { ok: true, question: { ...question, evidenceAnchors } };
 }
 
@@ -422,6 +450,7 @@ export async function qualityGate(options: {
         question.clusterKey
           ? clusterChildCounts.get(question.clusterKey)
           : undefined,
+        { retry: true },
       ).ok,
   );
   const required = targetsToFill.required.filter(
@@ -572,6 +601,7 @@ export async function qualityGate(options: {
             target.questionType === 'cluster_checkpoint'
               ? target.objectIds.length
               : undefined,
+            { retry: true },
           );
         return verified?.ok ? [verified.question] : [];
       });
@@ -638,7 +668,10 @@ export async function qualityGate(options: {
                 matches(question, target),
             );
             const verified =
-              candidate && verifyQuestionWithReason(candidate, resolve);
+              candidate &&
+              verifyQuestionWithReason(candidate, resolve, undefined, {
+                retry: true,
+              });
             return verified?.ok ? [verified.question] : [];
           });
           await check(fallbackRetry, true, fallbackQcFailures);

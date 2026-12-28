@@ -830,3 +830,100 @@ test('renders --job-id perspective and asserts clean vs all six red flag types',
   ]);
   expect(asserted.status).toBe(3);
 });
+
+test('reports stemStyle metrics in --summary and full audit modes', () => {
+  const { dbPath } = createFixture();
+  const db = new DatabaseSync(dbPath);
+  const insertQuestion = db.prepare(
+    `INSERT INTO questions (id,book_id,chapter_id,cluster_id,question_type,stem,answer_points_json,coverage_object_ids_json,evidence_anchors_json,created_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?)`,
+  );
+  // Natural CJK (18 non-whitespace chars)
+  insertQuestion.run(
+    'q-natural',
+    'book-1',
+    'ch-1',
+    'cluster-1',
+    'cluster_checkpoint',
+    '站在农民的角度看，农业革命为什么反而更累？',
+    '[]',
+    '["obj-1"]',
+    '[]',
+    '2026-01-01T00:00:00Z',
+  );
+  // Bureaucratic CJK (27 non-whitespace chars)
+  insertQuestion.run(
+    'q-bureau',
+    'book-1',
+    'ch-1',
+    null,
+    'single_checkpoint',
+    '请从生态地位、亲缘归属与演化格局三个维度，说明智人为何胜出？',
+    '[]',
+    '["obj-1"]',
+    '[]',
+    '2026-01-01T00:00:00Z',
+  );
+  // Over-cap CJK (92 non-whitespace chars)
+  insertQuestion.run(
+    'q-long-cjk',
+    'book-1',
+    'ch-1',
+    null,
+    'variant',
+    '为什么'.repeat(30) + '呢？',
+    '[]',
+    '["obj-1"]',
+    '[]',
+    '2026-01-01T00:00:00Z',
+  );
+  // Normal English (22 words)
+  insertQuestion.run(
+    'q-en-ok',
+    'book-1',
+    'ch-1',
+    null,
+    'variant',
+    'Why do spaced retrieval sessions outperform passive rereading when you need to recall an argument clearly weeks after finishing the book?',
+    '[]',
+    '["obj-1"]',
+    '[]',
+    '2026-01-01T00:00:00Z',
+  );
+  // Excluded pre_reading (must NOT be counted)
+  insertQuestion.run(
+    'q-pre',
+    'book-1',
+    'ch-1',
+    null,
+    'pre_reading',
+    '作者在文中指出，这道读前题不应被计入审计统计。',
+    '[]',
+    '[]',
+    '[]',
+    '2026-01-01T00:00:00Z',
+  );
+  db.close();
+
+  const summary = runAudit([dbPath, 'book-1', '--summary']);
+  expect(summary.status, summary.stderr).toBe(0);
+  expect(summary.stdout).toContain(
+    '- 题干风格：共 4 题｜CJK 均值 48 字（最大 92 字）｜非 CJK 均值 21 词（最大 21 词）｜命中 2 题（50.0%，公文腔 1 / 超长 1）',
+  );
+
+  const full = runAudit([dbPath, 'book-1']);
+  expect(full.status, full.stderr).toBe(0);
+  const stats = statsSection(full.stdout);
+  expect(stats).toContain('### 题干风格');
+  expect(stats).toContain(
+    '- 审计题干总数：4（范围：cluster_checkpoint / single_checkpoint / variant）',
+  );
+  expect(stats).toContain('- 公文腔命中：1（25.0%）');
+  expect(stats).toContain(
+    '- 超长命中：1（阈值：CJK > 90 字 / 非 CJK > 60 词）',
+  );
+  expect(stats).toContain('- 总命中（公文腔或超长）：2（50.0%）');
+  expect(stats).toContain('`q-bureau`');
+  expect(stats).toContain('`q-long-cjk`');
+  expect(stats).not.toContain('`q-pre`');
+});
