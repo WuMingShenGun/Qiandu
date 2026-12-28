@@ -461,39 +461,187 @@ function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-async function readSafeErrorDetail(
+const DEFAULT_RATE_LIMIT_BACKOFF_MS = [3_000, 8_000, 15_000] as const;
+const MAX_RETRY_AFTER_MS = 30_000;
+
+interface PaddleOcrAdapterOptions {
+  readonly rateLimitBackoffMs?: readonly number[];
+}
+
+function parseRetryAfterMs(headerValue: string | null): number | null {
+  if (headerValue === null) {
+    return null;
+  }
+  const trimmed = headerValue.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return null;
+  }
+  const seconds = Number(trimmed);
+  if (!Number.isSafeInteger(seconds)) {
+    return null;
+  }
+  return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, seconds * 1000));
+}
+
+function extractBodyCode(parsed: Record<string, unknown>): number | null {
+  const rawCode = parsed.code;
+  if (typeof rawCode === 'number' && Number.isInteger(rawCode)) {
+    return rawCode;
+  }
+  if (typeof rawCode === 'string') {
+    const trimmed = rawCode.trim();
+    if (/^-?\d+$/.test(trimmed)) {
+      const asNum = Number(trimmed);
+      if (Number.isSafeInteger(asNum)) {
+        return asNum;
+      }
+    }
+  }
+  return null;
+}
+
+function isRateLimitOrQueueFull(
+  status: number,
+  bodyCode: number | null,
+  detail: string,
+): boolean {
+  if (status === 429) {
+    return true;
+  }
+  if (status === 400) {
+    return (
+      bodyCode === 10010 ||
+      /队列已满|queue\s*(?:is\s*)?full|too\s*many\s*requests/i.test(detail)
+    );
+  }
+  return false;
+}
+
+async function parseErrorResponse(
   response: Response,
   apiKey: string,
-): Promise<string> {
+): Promise<{
+  readonly detail: string;
+  readonly bodyCode: number | null;
+  readonly retryAfterMs: number | null;
+}> {
+  const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
   let rawText: string;
   try {
     rawText = await response.text();
   } catch {
-    return `HTTP ${response.status}`;
+    return {
+      detail: `HTTP ${response.status}`,
+      bodyCode: null,
+      retryAfterMs,
+    };
   }
   if (rawText.trim().length === 0) {
-    return `HTTP ${response.status}`;
+    return {
+      detail: `HTTP ${response.status}`,
+      bodyCode: null,
+      retryAfterMs,
+    };
   }
   try {
     const parsed = JSON.parse(rawText) as unknown;
     if (isRecord(parsed)) {
+      const bodyCode = extractBodyCode(parsed);
       const msg =
-        typeof parsed.message === 'string'
+        typeof parsed.message === 'string' && parsed.message.trim().length > 0
           ? parsed.message
-          : typeof parsed.errorMsg === 'string'
+          : typeof parsed.errorMsg === 'string' &&
+              parsed.errorMsg.trim().length > 0
             ? parsed.errorMsg
-            : typeof parsed.error === 'string'
-              ? parsed.error
-              : isRecord(parsed.error) &&
-                  typeof parsed.error.message === 'string'
-                ? parsed.error.message
-                : rawText;
-      return sanitizeMessage(msg, apiKey);
+            : typeof parsed.msg === 'string' && parsed.msg.trim().length > 0
+              ? parsed.msg
+              : typeof parsed.error === 'string' &&
+                  parsed.error.trim().length > 0
+                ? parsed.error
+                : isRecord(parsed.error) &&
+                    typeof parsed.error.message === 'string' &&
+                    parsed.error.message.trim().length > 0
+                  ? parsed.error.message
+                  : rawText;
+      return {
+        detail: sanitizeMessage(msg, apiKey),
+        bodyCode,
+        retryAfterMs,
+      };
     }
   } catch {
     // Plain-text error body.
   }
-  return sanitizeMessage(rawText, apiKey);
+  return {
+    detail: sanitizeMessage(rawText, apiKey),
+    bodyCode: null,
+    retryAfterMs,
+  };
+}
+
+async function classifyHttpErrorWithMeta(
+  response: Response,
+  stageLabel: string,
+  apiKey: string,
+): Promise<{
+  readonly error: OcrEngineError;
+  readonly retryAfterMs: number | null;
+}> {
+  const { detail, bodyCode, retryAfterMs } = await parseErrorResponse(
+    response,
+    apiKey,
+  );
+  const status = response.status;
+
+  if (status === 401 || status === 403) {
+    return {
+      error: new OcrEngineError({
+        category: 'auth',
+        code: 'UNAUTHORIZED',
+        statusCode: status,
+        retryable: false,
+        message: `PaddleOCR authentication failed (${status}) during ${stageLabel}: ${detail}`,
+      }),
+      retryAfterMs,
+    };
+  }
+
+  if (status === 404 && /model/i.test(detail)) {
+    return {
+      error: new OcrEngineError({
+        category: 'model_unavailable',
+        code: 'MODEL_UNAVAILABLE',
+        statusCode: status,
+        retryable: false,
+        message: `PaddleOCR model unavailable (${status}): ${detail}`,
+      }),
+      retryAfterMs,
+    };
+  }
+
+  if (isRateLimitOrQueueFull(status, bodyCode, detail)) {
+    return {
+      error: new OcrEngineError({
+        category: 'upstream',
+        code: 'RATE_LIMITED',
+        statusCode: status,
+        retryable: true,
+        message: `PaddleOCR rate limited (${status}${bodyCode !== null ? `/code ${bodyCode}` : ''}) during ${stageLabel}: ${detail}`,
+      }),
+      retryAfterMs,
+    };
+  }
+
+  return {
+    error: new OcrEngineError({
+      category: 'upstream',
+      code: 'UPSTREAM_ERROR',
+      statusCode: status,
+      retryable: status >= 500,
+      message: `PaddleOCR upstream error (${status}) during ${stageLabel}: ${detail}`,
+    }),
+    retryAfterMs,
+  };
 }
 
 async function classifyHttpError(
@@ -501,36 +649,12 @@ async function classifyHttpError(
   stageLabel: string,
   apiKey: string,
 ): Promise<OcrEngineError> {
-  const detail = await readSafeErrorDetail(response, apiKey);
-  const status = response.status;
-
-  if (status === 401 || status === 403) {
-    return new OcrEngineError({
-      category: 'auth',
-      code: 'UNAUTHORIZED',
-      statusCode: status,
-      retryable: false,
-      message: `PaddleOCR authentication failed (${status}) during ${stageLabel}: ${detail}`,
-    });
-  }
-
-  if (status === 404 && /model/i.test(detail)) {
-    return new OcrEngineError({
-      category: 'model_unavailable',
-      code: 'MODEL_UNAVAILABLE',
-      statusCode: status,
-      retryable: false,
-      message: `PaddleOCR model unavailable (${status}): ${detail}`,
-    });
-  }
-
-  return new OcrEngineError({
-    category: 'upstream',
-    code: 'UPSTREAM_ERROR',
-    statusCode: status,
-    retryable: status === 429 || status >= 500,
-    message: `PaddleOCR upstream error (${status}) during ${stageLabel}: ${detail}`,
-  });
+  const { error } = await classifyHttpErrorWithMeta(
+    response,
+    stageLabel,
+    apiKey,
+  );
+  return error;
 }
 
 const connectionErrors = new Set([
@@ -734,14 +858,20 @@ function parseJsonOrJsonl(rawText: string): unknown {
   return entries;
 }
 
-export function createPaddleOcrAdapter(): OcrEngine {
+export function createPaddleOcrAdapter(
+  options?: PaddleOcrAdapterOptions,
+): OcrEngine {
+  const rateLimitBackoffMs =
+    options?.rateLimitBackoffMs ?? DEFAULT_RATE_LIMIT_BACKOFF_MS;
+
   async function submitAndPollJob(
     input: {
       readonly imageBytes: Uint8Array;
       readonly filename: string;
       readonly config: OcrRuntimeConfig;
     },
-    externalSignal?: AbortSignal,
+    externalSignal: AbortSignal | undefined,
+    submitOptions: { readonly allowRateLimitRetry: boolean },
   ): Promise<{ readonly jobId: string; readonly rawResult: unknown }> {
     const { config } = input;
     const normalizedBaseUrl = validateOcrBaseUrl(config.baseUrl);
@@ -782,35 +912,68 @@ export function createPaddleOcrAdapter(): OcrEngine {
 
     try {
       // 1. Submit async OCR job via multipart/form-data (never follows redirects so API keys cannot leak).
-      const form = new FormData();
-      form.append(
-        'file',
-        new Blob([Uint8Array.from(input.imageBytes)], { type: 'image/png' }),
-        input.filename,
-      );
-      form.append('model', config.model);
-      form.append(
-        'optionalPayload',
-        JSON.stringify(buildOptionalPayloadForModel(config.model)),
-      );
+      let submitRes: Response;
+      for (let attempt = 0; ; attempt += 1) {
+        const form = new FormData();
+        form.append(
+          'file',
+          new Blob([Uint8Array.from(input.imageBytes)], { type: 'image/png' }),
+          input.filename,
+        );
+        form.append('model', config.model);
+        form.append(
+          'optionalPayload',
+          JSON.stringify(buildOptionalPayloadForModel(config.model)),
+        );
 
-      const submitRes = await request('提交任务', jobsEndpoint, {
-        method: 'POST',
-        headers: {
-          authorization: authHeader,
-          accept: 'application/json',
-        },
-        body: form,
-        redirect: 'error',
-        signal: ctx.signal,
-      });
+        submitRes = await request('提交任务', jobsEndpoint, {
+          method: 'POST',
+          headers: {
+            authorization: authHeader,
+            accept: 'application/json',
+          },
+          body: form,
+          redirect: 'error',
+          signal: ctx.signal,
+        });
 
-      if (!submitRes.ok) {
-        throw await classifyHttpError(
+        if (submitRes.ok) {
+          break;
+        }
+
+        const { error, retryAfterMs } = await classifyHttpErrorWithMeta(
           submitRes,
           'job submission',
           config.apiKey,
         );
+
+        const canRetryRateLimit =
+          submitOptions.allowRateLimitRetry &&
+          error.code === 'RATE_LIMITED' &&
+          attempt < rateLimitBackoffMs.length &&
+          !ctx.signal.aborted;
+
+        if (!canRetryRateLimit) {
+          throw error;
+        }
+
+        const baseDelayMs = Math.max(0, rateLimitBackoffMs[attempt]!);
+        const waitMs = Math.max(baseDelayMs, retryAfterMs ?? 0);
+        if (ctx.remainingMs() <= waitMs) {
+          throw error;
+        }
+
+        try {
+          await sleepWithSignal(waitMs, ctx.signal);
+        } catch (sleepError) {
+          throw classifyNetworkOrAbortError(
+            sleepError,
+            ctx,
+            config.apiKey,
+            config.timeoutMs,
+            '提交任务',
+          );
+        }
       }
 
       let submitJson: unknown;
@@ -998,6 +1161,7 @@ export function createPaddleOcrAdapter(): OcrEngine {
           config: input.config,
         },
         signal,
+        { allowRateLimitRetry: true },
       );
 
       const layout = parsePaddleOcrResultPayload({
@@ -1031,6 +1195,7 @@ export function createPaddleOcrAdapter(): OcrEngine {
             config,
           },
           signal,
+          { allowRateLimitRetry: false },
         );
         return {
           ok: true,

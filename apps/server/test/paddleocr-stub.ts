@@ -26,6 +26,7 @@ export interface PaddleOcrStubPollRecord {
 export interface PaddleOcrStubJobPlan {
   readonly submitStatusCode?: number;
   readonly submitBody?: unknown;
+  readonly submitHeaders?: Record<string, string>;
   readonly redirectTo?: string;
   readonly pollStatuses?: readonly string[];
   readonly pollDelayMs?: number;
@@ -61,11 +62,13 @@ function sendJson(
   res: ServerResponse,
   statusCode: number,
   body: unknown,
+  extraHeaders?: Record<string, string>,
 ): void {
   const payload = JSON.stringify(body);
   res.writeHead(statusCode, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(payload),
+    ...extraHeaders,
   });
   res.end(payload);
 }
@@ -210,6 +213,7 @@ export async function startPaddleOcrStubServer(
               code: plan.submitStatusCode,
               message: `Stub submit error ${plan.submitStatusCode}`,
             },
+            plan.submitHeaders,
           );
           return;
         }

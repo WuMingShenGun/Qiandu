@@ -522,12 +522,60 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     };
   }
 
+  async function isPredominantlyNativeTextPdf(
+    doc: PDFDocumentProxy,
+    totalPages: number,
+    knownNativePages: ReadonlyMap<number, boolean>,
+    isActive: () => boolean,
+  ): Promise<boolean> {
+    if (totalPages <= 0) {
+      return false;
+    }
+    const sampleSet = new Set<number>();
+    if (totalPages <= 12) {
+      for (let page = 1; page <= totalPages; page += 1) {
+        sampleSet.add(page);
+      }
+    } else {
+      sampleSet.add(1);
+      sampleSet.add(totalPages);
+      const steps = 11;
+      for (let i = 1; i < steps; i += 1) {
+        const page = Math.round(1 + (i * (totalPages - 1)) / steps);
+        sampleSet.add(Math.min(totalPages, Math.max(1, page)));
+      }
+    }
+    const samplePages = Array.from(sampleSet).sort((a, b) => a - b);
+    let nativeHits = 0;
+    for (const pageNum of samplePages) {
+      if (!isActive()) {
+        return false;
+      }
+      const known = knownNativePages.get(pageNum);
+      if (known !== undefined) {
+        if (known) {
+          nativeHits += 1;
+        }
+        continue;
+      }
+      const extracted = await extractNativePdfPage(
+        doc,
+        pageNum,
+        String(pageNum),
+      );
+      if (extracted.hasNativeText) {
+        nativeHits += 1;
+      }
+    }
+    return nativeHits > 0 && nativeHits / samplePages.length >= 0.5;
+  }
+
   function recordOcrSkipCheckpoint(
     task: ActiveTaskHandle,
     jobId: string,
     bookId: string,
     physicalPage: number,
-    reason: CapabilityReasonCode,
+    reason: CapabilityReasonCode | 'ocr_upstream_failed',
   ): boolean {
     const nowIso = clock.toIsoString();
     return withImmediateTransaction(db, () => {
@@ -1706,6 +1754,10 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
 
       const completedPages = loadCompletedPageCheckpoints(bookId);
       const completedOcrPages = loadCompletedOcrCheckpoints(bookId);
+      const knownNativePages = new Map<number, boolean>();
+      let cachedPredominantlyNative: boolean | null = null;
+      let skipRemainingIncidentalOcr = false;
+      let consecutiveOcrFailures = 0;
       let processedCount = completedPages.size;
       let didRunOcr = false;
 
@@ -1734,6 +1786,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
           const meta = readStoredNativePageMeta(bookId, physicalPage);
           hasNativeText = meta?.hasNativeText ?? true;
           printedPage = meta?.printedPage ?? printedPage;
+          knownNativePages.set(physicalPage, hasNativeText);
         } else {
           if (hooks?.onBeforePage) {
             await hooks.onBeforePage({
@@ -1761,6 +1814,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
 
           hasNativeText = extracted.hasNativeText;
           printedPage = extracted.printedPage;
+          knownNativePages.set(physicalPage, hasNativeText);
 
           const pageTimestamp = clock.toIsoString();
           const pageCommitted = withImmediateTransaction(db, () => {
@@ -1852,21 +1906,84 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
               return;
             }
             completedOcrPages.add(physicalPage);
-          } else {
-            const ocrCommitted = await runOcrForSinglePage({
+          } else if (skipRemainingIncidentalOcr) {
+            const skipCommitted = recordOcrSkipCheckpoint(
               task,
-              bookId,
               jobId,
+              bookId,
               physicalPage,
-              printedPage,
-              dpi: gate.dpi,
-              runtime: gate.runtime,
-            });
-            if (!ocrCommitted || !isCurrentAttempt(task)) {
+              'ocr_upstream_failed',
+            );
+            if (!skipCommitted || !isCurrentAttempt(task)) {
               return;
             }
             completedOcrPages.add(physicalPage);
-            didRunOcr = true;
+          } else {
+            try {
+              const ocrCommitted = await runOcrForSinglePage({
+                task,
+                bookId,
+                jobId,
+                physicalPage,
+                printedPage,
+                dpi: gate.dpi,
+                runtime: gate.runtime,
+              });
+              if (!ocrCommitted || !isCurrentAttempt(task)) {
+                return;
+              }
+              consecutiveOcrFailures = 0;
+              completedOcrPages.add(physicalPage);
+              didRunOcr = true;
+            } catch (ocrError) {
+              if (
+                shuttingDown ||
+                task.mode !== 'run' ||
+                controller.signal.aborted ||
+                !isCurrentAttempt(task) ||
+                !isBookStillActive(bookId) ||
+                (ocrError instanceof OcrEngineError && ocrError.isAbort)
+              ) {
+                throw ocrError;
+              }
+              if (!(ocrError instanceof OcrEngineError)) {
+                throw ocrError;
+              }
+              if (cachedPredominantlyNative === null) {
+                cachedPredominantlyNative = await isPredominantlyNativeTextPdf(
+                  opened.doc,
+                  totalPages,
+                  knownNativePages,
+                  () => isCurrentAttempt(task) && isBookStillActive(bookId),
+                );
+                if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+                  return;
+                }
+              }
+              if (!cachedPredominantlyNative) {
+                throw ocrError;
+              }
+              const skipCommitted = recordOcrSkipCheckpoint(
+                task,
+                jobId,
+                bookId,
+                physicalPage,
+                'ocr_upstream_failed',
+              );
+              if (!skipCommitted || !isCurrentAttempt(task)) {
+                return;
+              }
+              completedOcrPages.add(physicalPage);
+              consecutiveOcrFailures += 1;
+              if (
+                ocrError.code === 'RATE_LIMITED' ||
+                ocrError.category === 'auth' ||
+                ocrError.category === 'model_unavailable' ||
+                consecutiveOcrFailures >= 2
+              ) {
+                skipRemainingIncidentalOcr = true;
+              }
+            }
           }
           didWorkOnPage = true;
         }

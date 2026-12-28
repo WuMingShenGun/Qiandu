@@ -1064,4 +1064,215 @@ describe('PaddleOCR official async adapter & word-box alignment', () => {
     expect((timeoutErr as OcrEngineError).isTimeout).toBe(true);
     expect((timeoutErr as OcrEngineError).category).toBe('network');
   });
+
+  it('retries Baidu HTTP 400 code 10010 queue-full responses and succeeds on attempt 3 with parsed word boxes', async () => {
+    const apiKey = 'baidu-queue-retry-key-10010';
+    const stub = await startPaddleOcrStubServer({
+      expectedApiKey: apiKey,
+      onSubmit(sub) {
+        if (sub.index <= 2) {
+          return {
+            submitStatusCode: 400,
+            submitBody: {
+              traceId: `85de-${sub.index}`,
+              code: 10010,
+              msg: '任务提交队列已满，请稍后重试',
+            },
+          };
+        }
+        return {
+          pollStatuses: ['done'],
+          resultPayload: {
+            ocrResults: [
+              {
+                prunedResult: {
+                  rec_texts: ['Retry ok'],
+                  rec_scores: [0.99],
+                  text_word: [['Retry', 'ok']],
+                  text_word_boxes: [
+                    [
+                      [100, 100, 300, 140],
+                      [310, 100, 420, 140],
+                    ],
+                  ],
+                },
+              },
+            ],
+          },
+        };
+      },
+    });
+    stubs.push(stub);
+
+    const adapter = createPaddleOcrAdapter({
+      rateLimitBackoffMs: [5, 10, 20],
+    });
+    const result = await adapter.recognizePage({
+      imageBytes: TINY_PNG,
+      mimeType: 'image/png',
+      filename: 'page-retry.png',
+      imageWidth: 1000,
+      imageHeight: 1000,
+      config: {
+        engine: 'paddleocr',
+        model: 'PP-OCRv6',
+        baseUrl: stub.baseUrl,
+        apiKey,
+        pollIntervalMs: 10,
+        timeoutMs: 5000,
+      },
+    });
+
+    expect(stub.submissions).toHaveLength(3);
+    expect(result.canonicalText).toBe('Retry ok');
+    expect(result.wordBoxes).toHaveLength(2);
+    expect(result.wordBoxes[0]).toMatchObject({
+      text: 'Retry',
+      x: 0.1,
+      y: 0.1,
+      width: 0.2,
+      height: 0.04,
+    });
+    expect(result.wordBoxes[1]).toMatchObject({
+      text: 'ok',
+      x: 0.31,
+      y: 0.1,
+      width: 0.11,
+      height: 0.04,
+    });
+  });
+
+  it('exhausts retries on HTTP 429 with Retry-After and persistent 400 code 10010, throwing sanitized RATE_LIMITED without leaking apiKey', async () => {
+    const secretKey = 'rate-limit-secret-9988';
+    let mode: '429' | '10010' = '429';
+    const stub = await startPaddleOcrStubServer({
+      expectedApiKey: secretKey,
+      onSubmit() {
+        if (mode === '429') {
+          return {
+            submitStatusCode: 429,
+            submitHeaders: { 'retry-after': '0' },
+            submitBody: {
+              msg: `Too many requests for ${secretKey}`,
+            },
+          };
+        }
+        return {
+          submitStatusCode: 400,
+          submitBody: {
+            traceId: '85de-persistent',
+            code: 10010,
+            msg: `任务提交队列已满，请稍后重试 ${secretKey}`,
+          },
+        };
+      },
+    });
+    stubs.push(stub);
+
+    const adapter = createPaddleOcrAdapter({
+      rateLimitBackoffMs: [5, 10],
+    });
+
+    // 1. HTTP 429 with Retry-After: 0 exhausts retries (1 initial + 2 retries = 3 attempts)
+    let err429: unknown;
+    try {
+      await adapter.recognizePage({
+        imageBytes: TINY_PNG,
+        mimeType: 'image/png',
+        filename: 'p-429.png',
+        imageWidth: 100,
+        imageHeight: 100,
+        config: {
+          engine: 'paddleocr',
+          model: 'PP-OCRv6',
+          baseUrl: stub.baseUrl,
+          apiKey: secretKey,
+          pollIntervalMs: 10,
+          timeoutMs: 5000,
+        },
+      });
+    } catch (e) {
+      err429 = e;
+    }
+    expect(stub.submissions).toHaveLength(3);
+    expect(err429).toBeInstanceOf(OcrEngineError);
+    expect((err429 as OcrEngineError).code).toBe('RATE_LIMITED');
+    expect((err429 as OcrEngineError).category).toBe('upstream');
+    expect((err429 as OcrEngineError).retryable).toBe(true);
+    expect((err429 as OcrEngineError).statusCode).toBe(429);
+    expect((err429 as OcrEngineError).message).not.toContain(secretKey);
+
+    // 2. Persistent 400 / code 10010 exhausts retries with Chinese msg preserved and secret redacted
+    mode = '10010';
+    let err10010: unknown;
+    try {
+      await adapter.recognizePage({
+        imageBytes: TINY_PNG,
+        mimeType: 'image/png',
+        filename: 'p-10010.png',
+        imageWidth: 100,
+        imageHeight: 100,
+        config: {
+          engine: 'paddleocr',
+          model: 'PP-OCRv6',
+          baseUrl: stub.baseUrl,
+          apiKey: secretKey,
+          pollIntervalMs: 10,
+          timeoutMs: 5000,
+        },
+      });
+    } catch (e) {
+      err10010 = e;
+    }
+    expect(stub.submissions).toHaveLength(6);
+    expect(err10010).toBeInstanceOf(OcrEngineError);
+    expect((err10010 as OcrEngineError).code).toBe('RATE_LIMITED');
+    expect((err10010 as OcrEngineError).category).toBe('upstream');
+    expect((err10010 as OcrEngineError).retryable).toBe(true);
+    expect((err10010 as OcrEngineError).statusCode).toBe(400);
+    expect((err10010 as OcrEngineError).message).toContain(
+      '任务提交队列已满，请稍后重试',
+    );
+    expect((err10010 as OcrEngineError).message).not.toContain(secretKey);
+  });
+
+  it('fails immediately on 400 code 10010 inside testConnection without backoff retry stall', async () => {
+    const apiKey = 'probe-queue-full-key';
+    const stub = await startPaddleOcrStubServer({
+      expectedApiKey: apiKey,
+      onSubmit() {
+        return {
+          submitStatusCode: 400,
+          submitBody: {
+            traceId: '85de-probe',
+            code: 10010,
+            msg: '任务提交队列已满，请稍后重试',
+          },
+        };
+      },
+    });
+    stubs.push(stub);
+
+    const adapter = createPaddleOcrAdapter({
+      rateLimitBackoffMs: [5_000, 10_000],
+    });
+    const startedAt = Date.now();
+    const res = await adapter.testConnection({
+      engine: 'paddleocr',
+      model: 'PP-OCRv6',
+      baseUrl: stub.baseUrl,
+      apiKey,
+      pollIntervalMs: 10,
+      timeoutMs: 5000,
+    });
+
+    expect(Date.now() - startedAt).toBeLessThan(1000);
+    expect(stub.submissions).toHaveLength(1);
+    expect(res).toMatchObject({
+      ok: false,
+      errorCategory: 'upstream',
+    });
+    expect(res.message).toContain('任务提交队列已满，请稍后重试');
+    expect(res.message).not.toContain(apiKey);
+  });
 });
