@@ -18,6 +18,7 @@ import {
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
+import webPackage from './package.json' with { type: 'json' };
 
 const require = createRequire(import.meta.url);
 const PDFJS_ASSET_SUBDIRS = [
@@ -116,6 +117,9 @@ function pdfjsRuntimeAssetsPlugin(): Plugin {
 }
 
 export default defineConfig({
+  define: {
+    __APP_VERSION__: JSON.stringify(webPackage.version),
+  },
   plugins: [react(), tailwindcss(), pdfjsRuntimeAssetsPlugin()],
   server: {
     host: '127.0.0.1',
