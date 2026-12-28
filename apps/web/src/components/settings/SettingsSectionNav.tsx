@@ -5,13 +5,17 @@ export type SettingsSectionKey =
 
 interface SettingsSectionNavProps {
   readonly active: SettingsSectionKey;
+  readonly appVersion?: string;
 }
 
 const activeClass = 'bg-[var(--qiandu-accent)] text-[var(--qiandu-contrast)]';
 const inactiveClass =
   'border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] text-[var(--qiandu-muted)] hover:bg-[var(--qiandu-wash)] hover:text-[var(--qiandu-ink)]';
 
-export function SettingsSectionNav({ active }: SettingsSectionNavProps) {
+export function SettingsSectionNav({
+  active,
+  appVersion,
+}: SettingsSectionNavProps) {
   return (
     <nav
       aria-label="设置分区"
@@ -75,6 +79,11 @@ export function SettingsSectionNav({ active }: SettingsSectionNavProps) {
         <DatabaseBackup className="h-3.5 w-3.5" aria-hidden="true" />
         导出与备份
       </a>
+      {appVersion && (
+        <span className="ml-auto whitespace-nowrap text-[var(--qiandu-muted)]">
+          当前版本 v{appVersion}
+        </span>
+      )}
     </nav>
   );
 }

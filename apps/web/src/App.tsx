@@ -32,6 +32,7 @@ import { OcrSettingsPanel } from './components/OcrSettingsPanel.tsx';
 import { OfflineCacheControlSection } from './components/OfflineCacheControlSection.tsx';
 import { OfflineReplayBootstrap } from './components/OfflineReplayBootstrap.tsx';
 import { authClient } from './lib/auth-client.ts';
+import { APP_BUILD_VERSION } from './lib/app-version.ts';
 
 const ZenPdfReaderView = lazy(() =>
   import('./components/reader/ZenPdfReaderView.tsx').then((mod) => ({
@@ -410,7 +411,14 @@ export function App() {
 
           {settingsSection !== null && (
             <main className="mx-auto w-full max-w-4xl px-4 py-8 sm:px-6">
-              <SettingsSectionNav active={settingsSection} />
+              <SettingsSectionNav
+                active={settingsSection}
+                appVersion={
+                  state.status === 'ready'
+                    ? state.health.version
+                    : APP_BUILD_VERSION
+                }
+              />
 
               <section className="space-y-5 rounded-2xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-6 shadow-xs sm:p-8">
                 {isOffline ? (

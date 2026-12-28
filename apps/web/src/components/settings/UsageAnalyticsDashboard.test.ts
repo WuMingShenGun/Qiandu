@@ -261,11 +261,15 @@ describe('UsageAnalyticsDashboard', () => {
 
   it('renders SettingsSectionNav with active usage tab pointing to #/settings/usage', () => {
     const html = renderToStaticMarkup(
-      createElement(SettingsSectionNav, { active: 'usage' }),
+      createElement(SettingsSectionNav, {
+        active: 'usage',
+        appVersion: '0.7.3',
+      }),
     );
     expect(html).toContain('href="#/settings/usage"');
     expect(html).toContain('aria-current="page"');
     expect(html).toContain('用量统计');
+    expect(html).toContain('当前版本 v0.7.3');
   });
 
   it('formats multi-currency costs separately without summing across currencies', () => {
