@@ -51,12 +51,24 @@ for (const [width, height] of [
       );
     async function visiblePoint(target: string) {
       await wait(`(${target}) && !(${target}).matches(':disabled')`);
-      await run(`(${target}).scrollIntoView({block:'center',inline:'center'})`);
       await wait(`await (async()=>{
-        const node=(${target}), before=node.getBoundingClientRect();
+        const node=(${target});
+        if (!node || !node.isConnected) return false;
+        const rect0=node.getBoundingClientRect();
+        const x0=(Math.max(0,rect0.left)+Math.min(innerWidth,rect0.right))/2;
+        const y0=(Math.max(0,rect0.top)+Math.min(innerHeight,rect0.bottom))/2;
+        const hit0=document.elementFromPoint(x0,y0);
+        if (!hit0 || !(node===hit0 || node.contains(hit0))) {
+          node.scrollIntoView({block:'center',inline:'center'});
+        }
+        const before=node.getBoundingClientRect();
         await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
         const after=node.getBoundingClientRect();
-        return node.isConnected && ['x','y','width','height'].every(key=>Math.abs(before[key]-after[key])<0.5);
+        if (!node.isConnected || !['x','y','width','height'].every(key=>Math.abs(before[key]-after[key])<0.5)) return false;
+        const x=(Math.max(0,after.left)+Math.min(innerWidth,after.right))/2;
+        const y=(Math.max(0,after.top)+Math.min(innerHeight,after.bottom))/2;
+        const hit=document.elementFromPoint(x,y);
+        return node.checkVisibility({opacityProperty:true,visibilityProperty:true}) && after.width>0 && after.height>0 && x>=0 && x<innerWidth && y>=0 && y<innerHeight && !!hit && (node===hit || node.contains(hit));
       })()`);
       return run<{
         x: number;
@@ -69,7 +81,7 @@ for (const [width, height] of [
         const y=(Math.max(0,rect.top)+Math.min(innerHeight,rect.bottom))/2;
         const hit=document.elementFromPoint(x,y);
         const visible=node.checkVisibility({opacityProperty:true,visibilityProperty:true});
-        if(!visible||rect.width<=0||rect.height<=0||x<0||x>=innerWidth||y<0||y>=innerHeight||!hit||!(node===hit||node.contains(hit)))throw new Error('Control is not visible and reachable: '+${json(target)});
+        if(!visible||rect.width<=0||rect.height<=0||x<0||x>=innerWidth||y<0||y>=innerHeight||!hit||!(node===hit||node.contains(hit)))throw new Error('Control is not visible and reachable: '+${json(target)}+' hit='+(hit?.outerHTML?.slice(0,120)??'null')+' rect='+JSON.stringify(rect.toJSON()));
         return {x,y,rect:rect.toJSON(),hit:hit.tagName};`);
     }
     async function click(target: string) {
@@ -226,6 +238,9 @@ for (const [width, height] of [
     );
     await check('locked selection and neutral structure');
     await press('进入阅读工作台');
+    await wait(
+      `one('canvas')?.width>300 && !!one('[data-open-reflective-dialogue]')`,
+    );
     await click(`one('[data-open-reflective-dialogue]')`);
     await wait(`drawer?.innerText.includes(${json(body)})`);
     const words = '原话独存，想起练习时的感受。';
