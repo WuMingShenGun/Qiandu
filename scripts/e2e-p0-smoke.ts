@@ -117,6 +117,23 @@ function clickButtonByText(text, scope = document) {
   target.click();
   return true;
 }
+
+async function clickEnabledButtonByText(text, scope = document, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastState = 'missing';
+  while (Date.now() < deadline) {
+    const buttons = Array.from(scope.querySelectorAll('button'));
+    const matching = buttons.filter((b) => (b.textContent || '').includes(text));
+    const enabled = matching.find((b) => !b.disabled);
+    if (enabled) {
+      enabled.click();
+      return true;
+    }
+    lastState = matching.length > 0 ? 'still disabled' : 'missing';
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error('Timed out waiting for enabled button "' + text + '" (' + lastState + ')');
+}
 `;
 
 async function uploadPdfViaWizard(
@@ -480,8 +497,7 @@ async function run(): Promise<void> {
       setReactValue(findInputByLabelText('显示名称', formSection), 'Loopback OpenAI Stub');
       setReactValue(findInputByLabelText('Base URL', formSection), ${JSON.stringify(llmStub.baseUrl)});
       setReactValue(findInputByLabelText('API Key', formSection), ${JSON.stringify(HTTP_API_KEY)});
-      await new Promise((r) => setTimeout(r, 30));
-      clickButtonByText('保存接入点', formSection);
+      await clickEnabledButtonByText('保存接入点', formSection);
     })()`);
 
     await expandProvider(browser, 'Loopback OpenAI Stub');
@@ -681,8 +697,7 @@ async function run(): Promise<void> {
       setReactValue(findInputByLabelText('CLI 命令', acpSection), ${JSON.stringify(process.execPath)});
       setReactValue(findInputByLabelText('启动参数', acpSection), ${JSON.stringify(`${MOCK_ACP_CLI_PATH} acp`)});
       setReactValue(findInputByLabelText('acp.env', acpSection), ${JSON.stringify(`MOCK_ACP_TRIGGER_GUARDRAILS=1\nMOCK_ACP_USAGE_LOG="${usageLogPath}"`)});
-      await new Promise((r) => setTimeout(r, 30));
-      clickButtonByText('新增 ACP 接入点', acpSection);
+      await clickEnabledButtonByText('新增 ACP 接入点', acpSection);
     })()`);
 
     await browser.waitFor(
@@ -730,7 +745,6 @@ async function run(): Promise<void> {
       const callbackUrl = redirectUri + '?code=e2e-code-1&state=state-123';
       const input = sec.querySelector('input[placeholder*="回调 URL"]');
       setReactValue(input, callbackUrl);
-      await new Promise((r) => setTimeout(r, 30));
       window.__qianduUsageFetchUrls = [];
       const originalFetch = window.fetch.bind(window);
       window.__qianduUsageOriginalFetch = originalFetch;
@@ -739,7 +753,7 @@ async function run(): Promise<void> {
         if (url.includes('/usage')) window.__qianduUsageFetchUrls.push(url);
         return originalFetch(input, init);
       };
-      clickButtonByText('完成登录', sec);
+      await clickEnabledButtonByText('完成登录', sec);
     })()`);
 
     await browser.waitFor(
@@ -1077,8 +1091,7 @@ async function run(): Promise<void> {
       const form = document.querySelector('form[aria-label="添加 AGY 账号表单"]');
       if (!form) throw new Error('AGY account form missing');
       setReactValue(findInputByLabelText('备注名（可选）', form), 'Second Mock Account');
-      await new Promise((r) => setTimeout(r, 30));
-      clickButtonByText('添加账号', form);
+      await clickEnabledButtonByText('添加账号', form);
     })()`);
     await browser.waitFor(
       'second AGY account added',
@@ -1121,8 +1134,7 @@ async function run(): Promise<void> {
       const callbackUrl = redirectUri + '?code=e2e-account-2&state=state-123';
       const input = row.querySelector('input[placeholder*="回调 URL"]');
       setReactValue(input, callbackUrl);
-      await new Promise((r) => setTimeout(r, 30));
-      clickButtonByText('完成登录', row);
+      await clickEnabledButtonByText('完成登录', row);
     })()`);
     await browser.waitFor(
       'second AGY account logged in',

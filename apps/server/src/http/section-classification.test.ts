@@ -1110,3 +1110,234 @@ it('automatically batches long books for AI section review and preserves rule fa
     kind_source: 'rule',
   });
 });
+
+it('infers hierarchy for flat OCR outlines so containers are never prepped twice and 1-page chapter dividers become front_matter', async () => {
+  const { db, requests, upload, finishPrep, setClassifyResponder } =
+    await setup();
+  let capturedInput:
+    | {
+        chapters: Array<{
+          chapterIndex: number;
+          title: string;
+          ownPageCount: number;
+          hasChildren: boolean;
+          opening: string;
+        }>;
+      }
+    | undefined;
+  setClassifyResponder((prompt) => {
+    capturedInput = JSON.parse(prompt.split('INPUT JSON\n')[1]!) as NonNullable<
+      typeof capturedInput
+    >;
+    const kinds: Record<string, string> = {
+      封面: 'front_matter',
+      '第二章 意识：摆脱痛苦的途径': 'front_matter',
+      后记: 'back_matter',
+    };
+    return {
+      sections: capturedInput.chapters.map((chapter) => ({
+        chapterIndex: chapter.chapterIndex,
+        kind: kinds[chapter.title] ?? 'content',
+        confidence: 0.9,
+      })),
+    };
+  });
+
+  const flatPdf = buildValidPdfFixture({
+    outlines: [
+      { title: '封面', pageNumber: 1 },
+      { title: '第一章 你不等于你的大脑', pageNumber: 2 },
+      { title: '开悟的最大障碍', pageNumber: 2 },
+      { title: '第二章 意识：摆脱痛苦的途径', pageNumber: 4 },
+      { title: '别在当下制造更多的痛苦', pageNumber: 5 },
+      { title: '后记', pageNumber: 6 },
+    ],
+    pages: [
+      { lines: [{ text: '当下的力量', y: 720, fontSize: 24 }] },
+      { lines: [{ text: `${sourceText} PAGE_TWO_CONTENT`, y: 700 }] },
+      { lines: [{ text: `${sourceText} PAGE_THREE_CONTENT`, y: 700 }] },
+      { lines: [{ text: '第二章 意识：摆脱痛苦的途径', y: 720 }] },
+      { lines: [{ text: `${sourceText} PAGE_FIVE_CONTENT`, y: 700 }] },
+      { lines: [{ text: '后记 结束语', y: 700 }] },
+    ],
+  });
+
+  // Path 1: Offline / rules-only verifies 1-page low-text chapter divider becomes front_matter
+  const offlineBookId = await upload(
+    flatPdf,
+    'readingMode=cognitive&allowOutboundContent=false',
+    'PowerOfNowOffline.pdf',
+  );
+  const offlineRows = db
+    .prepare(
+      `SELECT title, level, section_kind, kind_source, prep_start_physical_page, prep_end_physical_page
+       FROM book_chapters WHERE book_id=? ORDER BY chapter_index`,
+    )
+    .all(offlineBookId) as Array<{
+    title: string;
+    level: number;
+    section_kind: string;
+    kind_source: string;
+    prep_start_physical_page: number | null;
+    prep_end_physical_page: number | null;
+  }>;
+  expect(offlineRows).toEqual([
+    {
+      title: '封面',
+      level: 1,
+      section_kind: 'front_matter',
+      kind_source: 'rule',
+      prep_start_physical_page: 1,
+      prep_end_physical_page: 1,
+    },
+    {
+      title: '第一章 你不等于你的大脑',
+      level: 1,
+      section_kind: 'content',
+      kind_source: 'rule',
+      prep_start_physical_page: null,
+      prep_end_physical_page: null,
+    },
+    {
+      title: '开悟的最大障碍',
+      level: 2,
+      section_kind: 'content',
+      kind_source: 'rule',
+      prep_start_physical_page: 2,
+      prep_end_physical_page: 3,
+    },
+    {
+      title: '第二章 意识：摆脱痛苦的途径',
+      level: 1,
+      section_kind: 'front_matter',
+      kind_source: 'rule',
+      prep_start_physical_page: 4,
+      prep_end_physical_page: 4,
+    },
+    {
+      title: '别在当下制造更多的痛苦',
+      level: 2,
+      section_kind: 'content',
+      kind_source: 'rule',
+      prep_start_physical_page: 5,
+      prep_end_physical_page: 5,
+    },
+    {
+      title: '后记',
+      level: 1,
+      section_kind: 'content',
+      kind_source: 'rule',
+      prep_start_physical_page: 6,
+      prep_end_physical_page: 6,
+    },
+  ]);
+
+  // Path 2: Online AI review + full prep verifies zero duplicate prep of page 2
+  const onlineFlatPdf = buildValidPdfFixture({
+    outlines: [
+      { title: '封面', pageNumber: 1 },
+      { title: '第一章 你不等于你的大脑', pageNumber: 2 },
+      { title: '开悟的最大障碍', pageNumber: 2 },
+      { title: '第二章 意识：摆脱痛苦的途径', pageNumber: 4 },
+      { title: '别在当下制造更多的痛苦', pageNumber: 5 },
+      { title: '后记', pageNumber: 6 },
+    ],
+    pages: [
+      { lines: [{ text: '当下的力量（珍藏版）', y: 720, fontSize: 24 }] },
+      { lines: [{ text: `${sourceText} PAGE_TWO_CONTENT`, y: 700 }] },
+      { lines: [{ text: `${sourceText} PAGE_THREE_CONTENT`, y: 700 }] },
+      { lines: [{ text: '第二章 意识：摆脱痛苦的途径', y: 720 }] },
+      { lines: [{ text: `${sourceText} PAGE_FIVE_CONTENT`, y: 700 }] },
+      { lines: [{ text: '后记 结束语', y: 700 }] },
+    ],
+  });
+  const bookId = await upload(
+    onlineFlatPdf,
+    'readingMode=cognitive&prepStrategy=full_book&allowOutboundContent=true',
+    'PowerOfNow.pdf',
+  );
+  await finishPrep(bookId);
+
+  expect(capturedInput).toBeDefined();
+  const byTitle = new Map(
+    capturedInput!.chapters.map((chapter) => [chapter.title, chapter]),
+  );
+  expect(byTitle.get('第一章 你不等于你的大脑')).toMatchObject({
+    hasChildren: true,
+    ownPageCount: 0,
+    opening: '',
+  });
+  expect(byTitle.get('第二章 意识：摆脱痛苦的途径')).toMatchObject({
+    hasChildren: true,
+    ownPageCount: 1,
+  });
+
+  const rows = db
+    .prepare(
+      `SELECT title, level, section_kind, kind_source, prep_start_physical_page, prep_end_physical_page
+       FROM book_chapters WHERE book_id=? ORDER BY chapter_index`,
+    )
+    .all(bookId) as Array<{
+    title: string;
+    level: number;
+    section_kind: string;
+    kind_source: string;
+    prep_start_physical_page: number | null;
+    prep_end_physical_page: number | null;
+  }>;
+  expect(rows[1]).toMatchObject({
+    title: '第一章 你不等于你的大脑',
+    level: 1,
+    section_kind: 'content',
+    kind_source: 'ai',
+    prep_start_physical_page: null,
+    prep_end_physical_page: null,
+  });
+  expect(rows[2]).toMatchObject({
+    title: '开悟的最大障碍',
+    level: 2,
+    section_kind: 'content',
+    kind_source: 'ai',
+    prep_start_physical_page: 2,
+    prep_end_physical_page: 3,
+  });
+  expect(rows[3]).toMatchObject({
+    title: '第二章 意识：摆脱痛苦的途径',
+    level: 1,
+    section_kind: 'front_matter',
+    kind_source: 'ai',
+    prep_start_physical_page: 4,
+    prep_end_physical_page: 4,
+  });
+
+  const preparedTitles = (
+    db
+      .prepare(
+        `SELECT ch.title FROM chapter_prep_states s JOIN book_chapters ch ON ch.id=s.chapter_id WHERE ch.book_id=? ORDER BY ch.chapter_index`,
+      )
+      .all(bookId) as Array<{ title: string }>
+  ).map((row) => row.title);
+  expect(preparedTitles).toEqual(['开悟的最大障碍', '别在当下制造更多的痛苦']);
+
+  const prepPrompts = requests
+    .filter(
+      (entry) =>
+        !entry.prompt.includes('Task section-classify') &&
+        !entry.prompt.includes('Task chapter-recognize') &&
+        !entry.prompt.includes('Task cognitive-infer-archetype'),
+    )
+    .map((entry) => entry.prompt);
+  expect(
+    prepPrompts.some((prompt) =>
+      prompt.includes('Chapter: 第一章 你不等于你的大脑'),
+    ),
+  ).toBe(false);
+  expect(
+    prepPrompts.some((prompt) =>
+      prompt.includes('Chapter: 第二章 意识：摆脱痛苦的途径'),
+    ),
+  ).toBe(false);
+  expect(
+    prepPrompts.some((prompt) => prompt.includes('Chapter: 开悟的最大障碍')),
+  ).toBe(true);
+});

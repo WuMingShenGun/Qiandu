@@ -5,6 +5,13 @@ import type {
   QuizLens,
   QuizScope,
 } from '@qiandu/shared';
+import { isPreparableChapter } from '../../lib/section-kind.ts';
+
+export function selectableQuizChapters(
+  chapters: readonly BookChapterSummary[],
+): BookChapterSummary[] {
+  return chapters.filter((chapter) => isPreparableChapter(chapter));
+}
 
 const scopes: readonly [QuizScope, string][] = [
   ['read_chapters', '已读章节（推荐 · 零后文剧透）'],
@@ -40,9 +47,7 @@ export function QuizConfigForm({
     'boundary_failure',
   ]);
   const [count, setCount] = useState(5);
-  const contentChapters = chapters.filter(
-    (chapter) => chapter.sectionKind === 'content',
-  );
+  const contentChapters = selectableQuizChapters(chapters);
   return (
     <form
       className="space-y-5"

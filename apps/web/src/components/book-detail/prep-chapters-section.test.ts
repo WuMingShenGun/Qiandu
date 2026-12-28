@@ -146,8 +146,11 @@ it('shows classifications for content chapters, labels parents without own pages
   expect(main).toContain('aria-label="正文章节"');
   expect(main).toContain('第一部分');
   expect(main).toContain('内容见下级章节');
+  expect(main).not.toContain('aria-label="纳入备课：第一部分"');
+  expect(main).not.toContain('未纳入备课');
   expect(main).toContain('第一章');
   expect(main).toContain('第二章');
+  expect(main.match(/padding-left:14px/g) ?? []).toHaveLength(2);
   expect(main).not.toContain('封面');
   expect(main).not.toContain('不备课');
   expect(main).toContain('aria-label="章节归类：第一章"');
@@ -208,7 +211,7 @@ it('renders prepEnabled checkboxes with aria-labels and labels unchecked chapter
   );
   expect(
     disabledHtml.match(/<input[^>]*type="checkbox"[^>]*disabled=""/g) ?? [],
-  ).toHaveLength(3);
+  ).toHaveLength(2);
 });
 
 it('shows friendly Chinese copy and collapsible technical details for unknown chapter prep errors', () => {

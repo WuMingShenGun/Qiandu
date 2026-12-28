@@ -8,6 +8,7 @@ import { formatApiErrorMessage } from '../../lib/error-messages.ts';
 import { buildBookReadHashUrl } from '../../lib/hash-route.ts';
 import {
   SECTION_KIND_SOURCE_LABELS,
+  chapterHierarchyDepth,
   chapterOwnPageLabel,
   groupChaptersForPrep,
   isPreparableChapter,
@@ -117,6 +118,7 @@ export function PrepChapterListSection({
             const prepEnabled =
               prepEnabledOverrides?.get(chapter.id) ?? chapter.prepEnabled;
             const preparable = isPreparableChapter(chapter);
+            const depth = chapterHierarchyDepth(displayChapters, chapter);
             const ownPageLabel = chapterOwnPageLabel(chapter, displayChapters);
             return (
               <li
@@ -129,6 +131,9 @@ export function PrepChapterListSection({
                   <a
                     href={`${buildBookReadHashUrl(bookId)}?page=${chapter.startPhysicalPage}`}
                     onClick={() => onJump(chapter.startPhysicalPage)}
+                    style={
+                      depth > 0 ? { paddingLeft: `${depth * 14}px` } : undefined
+                    }
                     className="mr-auto font-serif text-[13px] font-medium text-[var(--qiandu-ink)] hover:underline"
                   >
                     {chapter.title} · p.{chapter.startPrintedPage}–
@@ -139,22 +144,24 @@ export function PrepChapterListSection({
                       {ownPageLabel}
                     </span>
                   )}
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--qiandu-ink)]">
-                    <input
-                      type="checkbox"
-                      aria-label={`纳入备课：${chapter.title}`}
-                      checked={prepEnabled}
-                      disabled={pending}
-                      onChange={(event) =>
-                        onChapterPrepEnabledChange?.(
-                          chapter.id,
-                          event.currentTarget.checked,
-                        )
-                      }
-                      className="h-3.5 w-3.5 accent-[var(--qiandu-accent)] disabled:opacity-50"
-                    />
-                    <span>纳入备课</span>
-                  </label>
+                  {preparable && (
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--qiandu-ink)]">
+                      <input
+                        type="checkbox"
+                        aria-label={`纳入备课：${chapter.title}`}
+                        checked={prepEnabled}
+                        disabled={pending}
+                        onChange={(event) =>
+                          onChapterPrepEnabledChange?.(
+                            chapter.id,
+                            event.currentTarget.checked,
+                          )
+                        }
+                        className="h-3.5 w-3.5 accent-[var(--qiandu-accent)] disabled:opacity-50"
+                      />
+                      <span>纳入备课</span>
+                    </label>
+                  )}
                   <SectionKindSelect
                     chapterId={chapter.id}
                     chapterTitle={chapter.title}
@@ -165,7 +172,7 @@ export function PrepChapterListSection({
                   <span className="text-[11px] text-[var(--qiandu-muted)]">
                     {SECTION_KIND_SOURCE_LABELS[chapter.kindSource]}
                   </span>
-                  {!prepEnabled && (
+                  {preparable && !prepEnabled && (
                     <span className="rounded-full border border-[var(--qiandu-border)] px-2 py-1 text-[11px] text-[var(--qiandu-muted)]">
                       未纳入备课
                     </span>

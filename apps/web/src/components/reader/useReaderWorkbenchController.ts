@@ -27,6 +27,7 @@ import { useReaderCropAndOffset } from './useReaderCropAndOffset.ts';
 import { usePdfRegionTool } from './usePdfRegionTool.ts';
 import { useBackJumpOrigin } from './useBackJumpOrigin.ts';
 import { useReaderCompanion } from './useReaderCompanion.ts';
+import { isPreparableChapter } from '../../lib/section-kind.ts';
 import { resolveSidebarTab } from './checkpoint-ui-state.ts';
 
 export function shouldUseReflowMode(options: {
@@ -161,9 +162,7 @@ export function useReaderWorkbenchController({
   });
   const lastContentChapterId = chapters.reduce<string | null>(
     (acc, chapter) =>
-      chapter.sectionKind === 'content' && chapter.prepEnabled
-        ? chapter.id
-        : acc,
+      isPreparableChapter(chapter) && chapter.prepEnabled ? chapter.id : acc,
     null,
   );
   const inspection = useBackJumpOrigin(bookId, totalPages);
