@@ -275,3 +275,31 @@ it('shows friendly Chinese copy and collapsible technical details for unknown ch
   expect(html).toContain('查看技术详情');
   expect(html).toContain('<code class="text-[11px]">WEIRD_UPSTREAM_ERR</code>');
 });
+
+it('does not add orphan left indentation when all part dividers are moved to not-prepared', () => {
+  const withoutVisiblePart = chapters.map((ch) =>
+    ch.id === 'part' ? { ...ch, sectionKind: 'front_matter' as const } : ch,
+  );
+  const html = renderToStaticMarkup(
+    createElement(PrepChapterListSection, {
+      bookId: 'book',
+      chapters: withoutVisiblePart,
+      prep: null,
+      kindOverrides: new Map(),
+      blocked: null,
+      disabled: false,
+      pending: false,
+      onChapterSectionKindChange: () => undefined,
+      onRerun: () => undefined,
+      onJump: () => undefined,
+    }),
+  );
+  const detailsIndex = html.indexOf('<details');
+  expect(detailsIndex).toBeGreaterThan(0);
+  const main = html.slice(0, detailsIndex);
+  const notPrepared = html.slice(detailsIndex);
+  expect(main).toContain('第一章');
+  expect(main).toContain('第二章');
+  expect(main).not.toContain('padding-left:14px');
+  expect(notPrepared).toContain('第一部分');
+});

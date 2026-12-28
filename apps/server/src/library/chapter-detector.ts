@@ -8,6 +8,7 @@ import type { PDFDocumentProxy } from './pdf-parser.ts';
 import {
   classifyPageFeature,
   classifySectionKind,
+  isExplicitContentIntroTitle,
 } from './section-classifier.ts';
 
 export interface ChapterPageInput {
@@ -119,14 +120,21 @@ const TOC_EXPLICIT_ENTRY_PATTERN =
 const TOC_EXPLICIT_SPACE_PAGE_PATTERN =
   /^((?:第\s*[零一二三四五六七八九十百千万两〇\d]+\s*[章节回部篇卷][^\n]{0,50}?|(?:chapter|part|section|appendix)\s+(?:\d+|[ivxlcdm]+)[^\n]{0,60}?|(?:preface|foreword|introduction|prologue|epilogue|conclusion|afterword|references|bibliography|acknowledg(?:e)?ments?|index)[^\n]{0,40}?|(?:序言?|自序|前言|引言|导言|导论|绪论|结语|尾声|后记|附录|致谢|参考文献)[^\n]{0,30}?))\s+(\d{1,4})$/i;
 
-const PART_DIVIDER_PATTERN =
-  /^(?:第\s*[零一二三四五六七八九十百千万两〇\d]+\s*[部篇卷辑编]|part\s+(?:\d+|[ivxlcdm]+)\b)/i;
+const CN_PART_DIVIDER_SOURCE =
+  '第\\s*[零一二三四五六七八九十百千万两〇\\d]+\\s*[部篇卷辑编]';
+
+const PART_DIVIDER_PATTERN = new RegExp(
+  `^(?:${CN_PART_DIVIDER_SOURCE}|part\\s+(?:\\d+|[ivxlcdm]+)\\b)`,
+  'i',
+);
 
 const FLAT_OUTLINE_HARD_AUX_PATTERN =
-  /^(?:附录|appendix|译后记|出版后记|作者后记|编后记|后记|跋|尾声|致读者|写在最后|全书完|afterword|epilogue)(?:\s|$|[:：、.·\-—(（])/i;
+  /^(?:附录(?:\s*(?:\d+|[零一二三四五六七八九十百千万两〇]+|[a-z](?![a-z])))?|appendix(?:\s+(?:\d+|[ivxlcdm]+|[a-z])(?![a-z]))?|译后记|出版后记|作者后记|编后记|后记|跋|尾声|致读者|写在最后|全书完|afterword|epilogue)(?:\s|$|[:：、.·\-—(（])/i;
 
-const FLAT_OUTLINE_PART_PATTERN =
-  /^(?:第\s*[零一二三四五六七八九十百千万两〇\d]+\s*[部篇卷辑编]|(?:part|book|volume|vol\.?)\s+(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)\b|[上中下前后续][篇编卷部](?:\s|$|[:：、.·\-—]))/i;
+const FLAT_OUTLINE_PART_PATTERN = new RegExp(
+  `^(?:${CN_PART_DIVIDER_SOURCE}|(?:part|book|volume|vol\\.?)\\s+(?:\\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)\\b|[上中下前后续][篇编卷部](?:\\s|$|[:：、.·\\-—]))`,
+  'i',
+);
 
 const FLAT_OUTLINE_CHAPTER_PATTERN =
   /^(?:第\s*[零一二三四五六七八九十百千万两〇\d]+\s*[章回]|chapter\s+(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b)/i;
@@ -151,7 +159,7 @@ function classifyFlatOutlineRole(title: string): FlatOutlineRole {
   if (FLAT_OUTLINE_CHAPTER_PATTERN.test(normalized)) {
     return 'chapter';
   }
-  if (section.kind === 'content' && section.confidence > 0.5) {
+  if (isExplicitContentIntroTitle(normalized)) {
     return 'aux_soft';
   }
   return 'other';
@@ -273,12 +281,14 @@ export function inferFlatOutlineLevels(
     return [...anchors];
   }
 
+  const assignedLevels = new Map<RawChapterAnchor, number>();
+
   if (isPartChapterMode) {
     const nestOthersUnderChapter =
       chaptersWithOthers.size >= 2 || hasChapterSamePageOther;
     let activePart = false;
     let activeChapterLevel: number | null = null;
-    return sorted.map((anchor, i) => {
+    sorted.forEach((anchor, i) => {
       const role = roles[i]!;
       let level = baseLevel;
       if (role === 'aux_top') {
@@ -291,22 +301,20 @@ export function inferFlatOutlineLevels(
         level = activePart ? baseLevel + 1 : baseLevel;
         activeChapterLevel = level;
       } else if (activeChapterLevel !== null) {
-        level = nestOthersUnderChapter ? activeChapterLevel + 1 : baseLevel;
+        if (nestOthersUnderChapter) {
+          level = activeChapterLevel + 1;
+        } else {
+          level = activePart ? baseLevel + 1 : baseLevel;
+          activeChapterLevel = null;
+        }
       } else if (activePart) {
         level = baseLevel + 1;
       }
-      return {
-        title: anchor.title,
-        level,
-        startPhysicalPage: anchor.startPhysicalPage,
-        order: anchor.order,
-      };
+      assignedLevels.set(anchor, level);
     });
-  }
-
-  if (isChapterSubMode) {
+  } else if (isChapterSubMode) {
     let inChapter = false;
-    return sorted.map((anchor, i) => {
+    sorted.forEach((anchor, i) => {
       const role = roles[i]!;
       let level = baseLevel;
       if (role === 'aux_top' || role === 'part') {
@@ -316,33 +324,28 @@ export function inferFlatOutlineLevels(
       } else {
         level = inChapter ? baseLevel + 1 : baseLevel;
       }
-      return {
-        title: anchor.title,
-        level,
-        startPhysicalPage: anchor.startPhysicalPage,
-        order: anchor.order,
-      };
+      assignedLevels.set(anchor, level);
+    });
+  } else {
+    let inPart = false;
+    sorted.forEach((anchor, i) => {
+      const role = roles[i]!;
+      let level = baseLevel;
+      if (role === 'aux_top' || role === 'chapter') {
+        inPart = false;
+      } else if (role === 'part') {
+        inPart = true;
+      } else {
+        level = inPart ? baseLevel + 1 : baseLevel;
+      }
+      assignedLevels.set(anchor, level);
     });
   }
 
-  let inPart = false;
-  return sorted.map((anchor, i) => {
-    const role = roles[i]!;
-    let level = baseLevel;
-    if (role === 'aux_top' || role === 'chapter') {
-      inPart = false;
-    } else if (role === 'part') {
-      inPart = true;
-    } else {
-      level = inPart ? baseLevel + 1 : baseLevel;
-    }
-    return {
-      title: anchor.title,
-      level,
-      startPhysicalPage: anchor.startPhysicalPage,
-      order: anchor.order,
-    };
-  });
+  return anchors.map((anchor) => ({
+    ...anchor,
+    level: assignedLevels.get(anchor) ?? anchor.level,
+  }));
 }
 
 function getPageText(page: ChapterPageInput): string {

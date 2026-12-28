@@ -118,7 +118,7 @@ export function PrepChapterListSection({
             const prepEnabled =
               prepEnabledOverrides?.get(chapter.id) ?? chapter.prepEnabled;
             const preparable = isPreparableChapter(chapter);
-            const depth = chapterHierarchyDepth(displayChapters, chapter);
+            const depth = chapterHierarchyDepth(content, chapter);
             const ownPageLabel = chapterOwnPageLabel(chapter, displayChapters);
             return (
               <li

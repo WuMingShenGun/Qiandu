@@ -164,6 +164,11 @@ function normalizeTitle(title: string): string {
   return title.replace(/\s+/g, ' ').trim();
 }
 
+export function isExplicitContentIntroTitle(title: string): boolean {
+  const normalized = normalizeTitle(title);
+  return CONTENT_TITLE_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
 function firstNonEmptyPageText(
   pageTexts: readonly string[] | undefined,
 ): string {
