@@ -105,6 +105,8 @@ async function setupWithStubGateway() {
   }
 
   const clock = createManualClock('2026-12-27T00:00:00.000Z');
+  const finishedBooks = new Set<string>();
+  const finishedWaiters = new Map<string, Array<() => void>>();
   const server = createQianduServer({
     host: '127.0.0.1',
     port: 0,
@@ -113,6 +115,18 @@ async function setupWithStubGateway() {
     authMode: 'none',
     clock,
     gateway: { maxRetries: 0, baseRetryDelayMs: 1, maxRetryDelayMs: 1 },
+    parseQueueHooks: {
+      onParseFinished: ({ bookId }) => {
+        finishedBooks.add(bookId);
+        const waiters = finishedWaiters.get(bookId);
+        if (waiters) {
+          finishedWaiters.delete(bookId);
+          for (const resolveWaiter of waiters) {
+            resolveWaiter();
+          }
+        }
+      },
+    },
   });
   cleanup.push(() => server.stop());
   const { url } = await server.start();
@@ -203,28 +217,38 @@ async function setupWithStubGateway() {
     expect(res.status).toBe(201);
     const uploaded = (await res.json()) as UploadBookResponse;
     const bookId = uploaded.book.id;
-    for (let i = 0; i < 60; i += 1) {
-      const detailRes = await fetch(`${url}/v1/books/${bookId}`);
-      const detail = (await detailRes.json()) as {
-        book: { importStatus: string };
-      };
-      if (detail.book.importStatus === 'readable') {
-        for (let j = 0; j < 40; j += 1) {
-          const activePrep = db
-            .prepare(
-              `SELECT 1 FROM async_jobs
-               WHERE book_id = ? AND job_type IN ('prep', 'qc') AND status IN ('queued', 'running', 'retrying')
-               LIMIT 1`,
-            )
-            .get(bookId);
-          if (!activePrep) return bookId;
-          await new Promise((r) => setTimeout(r, 25));
-        }
-        return bookId;
-      }
+    if (!finishedBooks.has(bookId)) {
+      await new Promise<void>((resolveFinished, rejectFinished) => {
+        const timer = setTimeout(() => {
+          rejectFinished(
+            new Error('Book onParseFinished did not settle in time'),
+          );
+        }, 15_000);
+        const list = finishedWaiters.get(bookId) ?? [];
+        list.push(() => {
+          clearTimeout(timer);
+          resolveFinished();
+        });
+        finishedWaiters.set(bookId, list);
+      });
+    }
+    const detailRes = await fetch(`${url}/v1/books/${bookId}`);
+    const detail = (await detailRes.json()) as {
+      book: { importStatus: string };
+    };
+    expect(detail.book.importStatus).toBe('readable');
+    for (let j = 0; j < 400; j += 1) {
+      const activePrep = db
+        .prepare(
+          `SELECT 1 FROM async_jobs
+           WHERE book_id = ? AND job_type IN ('prep', 'qc') AND status IN ('queued', 'running', 'retrying')
+           LIMIT 1`,
+        )
+        .get(bookId);
+      if (!activePrep) return bookId;
       await new Promise((r) => setTimeout(r, 25));
     }
-    throw new Error('Book did not become readable in time');
+    throw new Error('Auto-prep/qc job did not settle in time');
   }
 
   return {
