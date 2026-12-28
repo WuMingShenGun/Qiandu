@@ -82,6 +82,14 @@
 
    首次启动在 `QIANDU_AUTH_MODE=password`（默认）且数据库为空时，可通过 Web 页面完成管理员初始化，也可通过环境变量 `QIANDU_OWNER_USERNAME` 与 `QIANDU_OWNER_PASSWORD` 进行无头初始化。
 
+### Docker Compose 自托管
+
+```bash
+PUID=$(id -u) PGID=$(id -g) docker compose up -d --build
+```
+
+默认监听 `http://localhost:3721`，数据持久化于 `./data:/data`；容器启动时按 `PUID`/`PGID`（默认 `1000:1000`）自动修正宿主机挂载目录属主并设置 `secrets/` 为 `0700`，随后通过 `gosu` 降权为非 root 进程运行。`docker-compose.yml` 默认开启 `QIANDU_AUTH_MODE=password`，首次打开 Web 页面完成管理员密码初始化（或通过 `QIANDU_OWNER_USERNAME` / `QIANDU_OWNER_PASSWORD` 无头注入）。
+
 ## 环境变量
 
 常用变量如下（完整示例见 [.env.example](./.env.example)）：
