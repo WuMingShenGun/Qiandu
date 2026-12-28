@@ -12,7 +12,6 @@ interface PreReadingMapCardProps {
   reclaimExempt: boolean;
   busy: boolean;
   onStance: (key: PreReadingStanceKey, reason: string) => void;
-  onSkip: () => void;
 }
 
 export function PreReadingMapCard({
@@ -21,7 +20,6 @@ export function PreReadingMapCard({
   reclaimExempt,
   busy,
   onStance,
-  onSkip,
 }: PreReadingMapCardProps) {
   const [selectedKey, setSelectedKey] = useState<PreReadingStanceKey | null>(
     stanceAnswer?.stanceKey ?? null,
@@ -41,18 +39,8 @@ export function PreReadingMapCard({
     return (
       <div className="space-y-3 border-t border-[var(--qiandu-border)] pt-3 text-sm">
         <p className="text-[var(--qiandu-muted)]">
-          本章暂无读前设问，可直接开始阅读
+          本章暂无读前设问，可直接阅读正文
         </p>
-        <div className="flex justify-end">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onSkip}
-            className="rounded-lg bg-[var(--qiandu-accent)] px-4 py-2 text-xs font-medium text-[var(--qiandu-contrast)] disabled:opacity-50"
-          >
-            开始阅读
-          </button>
-        </div>
       </div>
     );
   }
@@ -164,14 +152,6 @@ export function PreReadingMapCard({
             记下我的直觉
           </button>
         )}
-        <button
-          type="button"
-          disabled={busy}
-          onClick={onSkip}
-          className="rounded-lg bg-[var(--qiandu-accent)] px-4 py-2 text-xs font-medium text-[var(--qiandu-contrast)] disabled:opacity-50"
-        >
-          开始阅读
-        </button>
       </div>
     </div>
   );

@@ -144,7 +144,10 @@ export function ReaderChapterDrawer({
                             : 'text-[var(--qiandu-ink)] hover:bg-[var(--qiandu-wash)]'
                         }`}
                       >
-                        <span className="min-w-0 flex-1 truncate font-serif text-[14px] font-medium">
+                        <span
+                          title={chapter.title}
+                          className="min-w-0 flex-1 truncate font-serif text-[14px] font-medium"
+                        >
                           {chapter.title}
                         </span>
                         <span className="shrink-0 font-serif text-[11px] text-[var(--qiandu-muted)] tabular-nums">
