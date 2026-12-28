@@ -155,8 +155,8 @@ export const PROMPT_REGISTRY = [
   },
   {
     promptId: 'section-classify',
-    promptVersion: 'v1',
-    filename: 'section-classify.v1.md',
+    promptVersion: 'v2',
+    filename: 'section-classify.v2.md',
     taskType: 'classify',
   },
   {

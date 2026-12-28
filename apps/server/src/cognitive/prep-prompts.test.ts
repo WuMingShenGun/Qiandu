@@ -748,3 +748,36 @@ it('enforces crisp plain-language companion voice, non-Sapiens Good/Bad pairs, a
   expect(postApply).toMatch(/45[–-]80\s+Chinese\s+characters/i);
   expect(postApply).toContain('小明是某互联网公司产品经理');
 });
+
+it('registers section-classify.v2 distinguishing ownPageCount: 0 body containers from 1-2 own-page dividers', () => {
+  expect(
+    PROMPT_REGISTRY.find((entry) => entry.promptId === 'section-classify'),
+  ).toEqual({
+    promptId: 'section-classify',
+    promptVersion: 'v2',
+    filename: 'section-classify.v2.md',
+    taskType: 'classify',
+  });
+
+  const prompt = loadPromptTemplate(appRoot, 'section-classify');
+  expect(prompt.startsWith('Task section-classify.v2\n')).toBe(true);
+  for (const field of [
+    'chapterIndex',
+    'title',
+    'level',
+    'startPhysicalPage',
+    'endPhysicalPage',
+    'ownPageCount',
+    'hasChildren',
+    'opening',
+  ]) {
+    expect(prompt, `section-classify missing field ${field}`).toContain(field);
+  }
+  expect(prompt).toContain('ownPageCount: 0');
+  expect(prompt).toMatch(/never demote it to `front_matter`/i);
+  expect(prompt).toMatch(/strictly `1` or `2`, NOT `0`/);
+  expect(prompt).toMatch(/standalone chapter title\/divider pages/i);
+  expect(prompt).toContain(
+    '{"sections":[{"chapterIndex":0,"kind":"content","confidence":0.9}]}',
+  );
+});
