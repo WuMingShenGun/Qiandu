@@ -173,16 +173,30 @@ describe('Docker distribution static compliance', () => {
     expect(text.startsWith('#!/bin/sh\n')).toBe(true);
     expect(text.includes('\r')).toBe(false);
 
-    const mode = statSync(ENTRYPOINT_PATH).mode & 0o777;
-    expect(mode & 0o111).toBe(0o111);
-    expect(mode).toBe(0o755);
+    if (process.platform !== 'win32') {
+      const mode = statSync(ENTRYPOINT_PATH).mode & 0o777;
+      expect(mode & 0o100).toBe(0o100);
 
-    const syntax = spawnSync('sh', ['-n', ENTRYPOINT_PATH], {
-      env: stripQianduEnv(process.env),
-      encoding: 'utf8',
-    });
-    expect(syntax.status).toBe(0);
-    expect(syntax.stderr).toBe('');
+      const syntax = spawnSync('sh', ['-n', ENTRYPOINT_PATH], {
+        env: stripQianduEnv(process.env),
+        encoding: 'utf8',
+      });
+      expect(syntax.status).toBe(0);
+      expect(syntax.stderr).toBe('');
+    }
+
+    const gitStage = spawnSync(
+      'git',
+      ['ls-files', '--stage', 'scripts/docker-entrypoint.sh'],
+      {
+        cwd: REPO_ROOT,
+        env: stripQianduEnv(process.env),
+        encoding: 'utf8',
+      },
+    );
+    if (gitStage.status === 0 && gitStage.stdout.trim().length > 0) {
+      expect(gitStage.stdout.trim().startsWith('100755 ')).toBe(true);
+    }
   });
 
   it('configures docker-compose.yml with password auth, PUID/PGID, /data volume, and /v1/health healthcheck', () => {
@@ -200,81 +214,33 @@ describe('Docker distribution static compliance', () => {
   });
 });
 
-describe('scripts/docker-entrypoint.sh sandbox behavior', () => {
-  const expectedSubdirs = ['db', 'books', 'derived', 'secrets', 'logs'];
+describe.skipIf(process.platform === 'win32')(
+  'scripts/docker-entrypoint.sh sandbox behavior',
+  () => {
+    const expectedSubdirs = ['db', 'books', 'derived', 'secrets', 'logs'];
 
-  it('initializes /data with 0700 secrets, chowns to 1000:1000, and execs gosu when started as root', () => {
-    const { binDir, dataDir, traceFile } = setupEntrypointSandbox({
-      fakeUid: '0',
+    it('initializes /data with 0700 secrets, chowns to 1000:1000, and execs gosu when started as root', () => {
+      const { binDir, dataDir, traceFile } = setupEntrypointSandbox({
+        fakeUid: '0',
+      });
+
+      const result = spawnSync('sh', [ENTRYPOINT_PATH, '--probe-arg'], {
+        env: buildSandboxEnv(binDir, { QIANDU_DATA_DIR: dataDir }),
+        encoding: 'utf8',
+      });
+
+      expect(result.status).toBe(0);
+      for (const sub of expectedSubdirs) {
+        expect(existsSync(join(dataDir, sub))).toBe(true);
+      }
+      expect(statSync(join(dataDir, 'secrets')).mode & 0o777).toBe(0o700);
+      expect(readTrace(traceFile)).toEqual([
+        `chown -R 1000:1000 ${dataDir}`,
+        'gosu 1000:1000 node apps/server/dist/main.js --probe-arg',
+      ]);
     });
 
-    const result = spawnSync('sh', [ENTRYPOINT_PATH, '--probe-arg'], {
-      env: buildSandboxEnv(binDir, { QIANDU_DATA_DIR: dataDir }),
-      encoding: 'utf8',
-    });
-
-    expect(result.status).toBe(0);
-    for (const sub of expectedSubdirs) {
-      expect(existsSync(join(dataDir, sub))).toBe(true);
-    }
-    expect(statSync(join(dataDir, 'secrets')).mode & 0o777).toBe(0o700);
-    expect(readTrace(traceFile)).toEqual([
-      `chown -R 1000:1000 ${dataDir}`,
-      'gosu 1000:1000 node apps/server/dist/main.js --probe-arg',
-    ]);
-  });
-
-  it('honors custom numeric PUID and PGID when dropping privileges from root', () => {
-    const { binDir, dataDir, traceFile } = setupEntrypointSandbox({
-      fakeUid: '0',
-    });
-
-    const result = spawnSync('sh', [ENTRYPOINT_PATH], {
-      env: buildSandboxEnv(binDir, {
-        QIANDU_DATA_DIR: dataDir,
-        PUID: '1026',
-        PGID: '100',
-      }),
-      encoding: 'utf8',
-    });
-
-    expect(result.status).toBe(0);
-    expect(readTrace(traceFile)).toEqual([
-      `chown -R 1026:100 ${dataDir}`,
-      'gosu 1026:100 node apps/server/dist/main.js',
-    ]);
-  });
-
-  it('skips chown and gosu when already running as a non-root user', () => {
-    const { binDir, dataDir, traceFile } = setupEntrypointSandbox({
-      fakeUid: '1000',
-    });
-
-    const result = spawnSync('sh', [ENTRYPOINT_PATH, '--non-root-arg'], {
-      env: buildSandboxEnv(binDir, { QIANDU_DATA_DIR: dataDir }),
-      encoding: 'utf8',
-    });
-
-    expect(result.status).toBe(0);
-    for (const sub of expectedSubdirs) {
-      expect(existsSync(join(dataDir, sub))).toBe(true);
-    }
-    expect(statSync(join(dataDir, 'secrets')).mode & 0o777).toBe(0o700);
-    expect(readTrace(traceFile)).toEqual([
-      'node apps/server/dist/main.js --non-root-arg',
-    ]);
-  });
-
-  it.each([
-    ['0', '1000'],
-    ['1000', '0'],
-    ['abc', '1000'],
-    ['1000', '-1'],
-    ['1000;id', '1000'],
-    ['0100', '1000'],
-  ])(
-    'rejects invalid PUID=%s PGID=%s before touching dataDir or launching node',
-    (puid, pgid) => {
+    it('honors custom numeric PUID and PGID when dropping privileges from root', () => {
       const { binDir, dataDir, traceFile } = setupEntrypointSandbox({
         fakeUid: '0',
       });
@@ -282,16 +248,67 @@ describe('scripts/docker-entrypoint.sh sandbox behavior', () => {
       const result = spawnSync('sh', [ENTRYPOINT_PATH], {
         env: buildSandboxEnv(binDir, {
           QIANDU_DATA_DIR: dataDir,
-          PUID: puid,
-          PGID: pgid,
+          PUID: '1026',
+          PGID: '100',
         }),
         encoding: 'utf8',
       });
 
-      expect(result.status).not.toBe(0);
-      expect(result.stderr).toMatch(/PUID|PGID/);
-      expect(existsSync(dataDir)).toBe(false);
-      expect(readTrace(traceFile)).toEqual([]);
-    },
-  );
-});
+      expect(result.status).toBe(0);
+      expect(readTrace(traceFile)).toEqual([
+        `chown -R 1026:100 ${dataDir}`,
+        'gosu 1026:100 node apps/server/dist/main.js',
+      ]);
+    });
+
+    it('skips chown and gosu when already running as a non-root user', () => {
+      const { binDir, dataDir, traceFile } = setupEntrypointSandbox({
+        fakeUid: '1000',
+      });
+
+      const result = spawnSync('sh', [ENTRYPOINT_PATH, '--non-root-arg'], {
+        env: buildSandboxEnv(binDir, { QIANDU_DATA_DIR: dataDir }),
+        encoding: 'utf8',
+      });
+
+      expect(result.status).toBe(0);
+      for (const sub of expectedSubdirs) {
+        expect(existsSync(join(dataDir, sub))).toBe(true);
+      }
+      expect(statSync(join(dataDir, 'secrets')).mode & 0o777).toBe(0o700);
+      expect(readTrace(traceFile)).toEqual([
+        'node apps/server/dist/main.js --non-root-arg',
+      ]);
+    });
+
+    it.each([
+      ['0', '1000'],
+      ['1000', '0'],
+      ['abc', '1000'],
+      ['1000', '-1'],
+      ['1000;id', '1000'],
+      ['0100', '1000'],
+    ])(
+      'rejects invalid PUID=%s PGID=%s before touching dataDir or launching node',
+      (puid, pgid) => {
+        const { binDir, dataDir, traceFile } = setupEntrypointSandbox({
+          fakeUid: '0',
+        });
+
+        const result = spawnSync('sh', [ENTRYPOINT_PATH], {
+          env: buildSandboxEnv(binDir, {
+            QIANDU_DATA_DIR: dataDir,
+            PUID: puid,
+            PGID: pgid,
+          }),
+          encoding: 'utf8',
+        });
+
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toMatch(/PUID|PGID/);
+        expect(existsSync(dataDir)).toBe(false);
+        expect(readTrace(traceFile)).toEqual([]);
+      },
+    );
+  },
+);
