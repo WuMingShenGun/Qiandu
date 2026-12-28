@@ -201,6 +201,37 @@ describe('IndexedDB text-first read-only offline cache', () => {
     });
   });
 
+  it('preserves a cached reading goal when a later metadata write omits it, and clears it explicitly with null', async () => {
+    const cache = createOfflineCache(createInMemoryIdbFactory());
+    const base = {
+      id: 'book_goal',
+      title: '目标书',
+      readingMode: 'reflective' as const,
+      pageCount: 80,
+      allowOutboundContent: true,
+      updatedAt: '2026-12-13T20:00:00.000Z',
+    };
+
+    await cache.cacheBook({ ...base, readingGoal: '读完后写一页总结' });
+    await cache.cacheBook({
+      ...base,
+      title: '更新后的目标书',
+      updatedAt: '2026-12-13T21:00:00.000Z',
+    });
+
+    expect((await cache.getBook('book_goal'))?.readingGoal).toBe(
+      '读完后写一页总结',
+    );
+
+    await cache.cacheBook({
+      ...base,
+      title: '清空目标的书',
+      readingGoal: null,
+      updatedAt: '2026-12-13T22:00:00.000Z',
+    });
+    expect((await cache.getBook('book_goal'))?.readingGoal).toBeNull();
+  });
+
   it('destroys all cached books, visited pages, and notes immediately on clearAll()', async () => {
     const idb = createInMemoryIdbFactory();
     const cache = createOfflineCache(idb, {

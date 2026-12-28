@@ -129,6 +129,7 @@ export function useBookDetailController(bookId: string, isOffline: boolean) {
             readingMode: detail.book.readingMode,
             cognitiveArchetype: detail.book.cognitiveArchetype,
             archetypeConfirmed: detail.book.archetypeConfirmed,
+            readingGoal: detail.book.readingGoal,
             pageCount: detail.book.pageCount,
             allowOutboundContent: detail.book.allowOutboundContent,
             updatedAt: detail.book.updatedAt,
@@ -172,6 +173,19 @@ export function useBookDetailController(bookId: string, isOffline: boolean) {
         : prev,
     );
     setRevision((previous) => previous + 1);
+    void offlineCache
+      .cacheBook({
+        id: updated.id,
+        title: updated.title,
+        readingMode: updated.readingMode,
+        cognitiveArchetype: updated.cognitiveArchetype,
+        archetypeConfirmed: updated.archetypeConfirmed,
+        readingGoal: updated.readingGoal,
+        pageCount: updated.pageCount,
+        allowOutboundContent: updated.allowOutboundContent,
+        updatedAt: updated.updatedAt,
+      })
+      .catch(() => undefined);
   };
 
   const onChaptersUpdated = (chapters: readonly BookChapterSummary[]) => {

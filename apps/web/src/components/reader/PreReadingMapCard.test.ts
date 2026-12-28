@@ -42,11 +42,10 @@ describe('PreReadingMapCard', () => {
         reclaimExempt: true,
         busy: false,
         onStance: () => {},
-        onSkip: () => {},
       }),
     );
-    expect(html).toContain('本章暂无读前设问，可直接开始阅读');
-    expect(html).toContain('开始阅读');
+    expect(html).toContain('本章暂无读前设问，可直接阅读正文');
+    expect(html).not.toContain('开始阅读');
     expect(html).not.toContain('required=""');
   });
 
@@ -58,7 +57,6 @@ describe('PreReadingMapCard', () => {
         reclaimExempt: true,
         busy: false,
         onStance: () => {},
-        onSkip: () => {},
       }),
     );
     expect(html).toContain('为什么费力回想反而记得牢？');
@@ -71,7 +69,7 @@ describe('PreReadingMapCard', () => {
     expect(html).toContain('aria-label="一句话理由（可选）"');
     expect(html).not.toMatch(/required(?:="")?/);
     expect(html).not.toContain('<textarea');
-    expect(html).toContain('开始阅读');
+    expect(html).not.toContain('开始阅读');
     expect(html).toContain('记下我的直觉');
   });
 
@@ -87,7 +85,6 @@ describe('PreReadingMapCard', () => {
         reclaimExempt: false,
         busy: false,
         onStance: () => {},
-        onSkip: () => {},
       }),
     );
     expect(html).toContain('我的读前直觉：A · 平时都靠多看几遍');

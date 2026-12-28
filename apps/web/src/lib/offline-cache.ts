@@ -46,6 +46,7 @@ export interface CachedBookMetadata {
   readonly readingMode: ReadingMode;
   readonly cognitiveArchetype?: CognitiveArchetype;
   readonly archetypeConfirmed?: boolean;
+  readonly readingGoal?: string | null;
   readonly pageCount: number;
   readonly pageOffset?: number | null;
   readonly cropMargins?: BookCropMargins | null;
@@ -204,7 +205,12 @@ function buildPageKey(
   return `${bookId}::${layerType}::${physicalPage}`;
 }
 
-function sanitizeBookMetadata(book: CachedBookMetadata): CachedBookMetadata {
+function sanitizeBookMetadata(
+  book: CachedBookMetadata,
+  previous?: CachedBookMetadata,
+): CachedBookMetadata {
+  const readingGoal =
+    book.readingGoal !== undefined ? book.readingGoal : previous?.readingGoal;
   return {
     id: book.id,
     title: book.title,
@@ -212,6 +218,7 @@ function sanitizeBookMetadata(book: CachedBookMetadata): CachedBookMetadata {
     pageCount: book.pageCount,
     allowOutboundContent: book.allowOutboundContent,
     updatedAt: book.updatedAt,
+    ...(readingGoal !== undefined ? { readingGoal } : {}),
   };
 }
 
@@ -722,7 +729,10 @@ export function createOfflineCache(
       try {
         const tx = db.transaction('books', 'readwrite');
         const done = transactionDone(tx);
-        tx.objectStore('books').put(sanitizeBookMetadata(book));
+        const store = tx.objectStore('books');
+        const previous = (await requestToPromise(store.get(book.id))) as
+          CachedBookMetadata | undefined;
+        store.put(sanitizeBookMetadata(book, previous));
         await done;
       } catch (error) {
         if (!sessionBoundary.isCurrent(epoch)) {
@@ -743,7 +753,9 @@ export function createOfflineCache(
         const done = transactionDone(tx);
         const store = tx.objectStore('books');
         for (const book of books) {
-          store.put(sanitizeBookMetadata(book));
+          const previous = (await requestToPromise(store.get(book.id))) as
+            CachedBookMetadata | undefined;
+          store.put(sanitizeBookMetadata(book, previous));
         }
         await done;
       } catch (error) {

@@ -386,7 +386,7 @@ describe('pre-reading anti-spoiler', () => {
     );
     expect(html).toContain('role="radiogroup"');
     expect(html).toContain('暂无直觉');
-    expect(html).toContain('开始阅读');
+    expect(html).not.toContain('开始阅读');
     expect(html).not.toContain('提交猜测');
     expect(html).not.toContain('<textarea');
     expect(html).not.toContain('查看原文依据');
@@ -416,8 +416,8 @@ describe('pre-reading anti-spoiler', () => {
       }),
     );
     expect(skippedHtml).toContain('已跳过读前，仍可随时记录直觉。');
-    expect(skippedHtml).toContain('本章暂无读前设问，可直接开始阅读');
-    expect(skippedHtml).toContain('开始阅读');
+    expect(skippedHtml).toContain('本章暂无读前设问，可直接阅读正文');
+    expect(skippedHtml).not.toContain('开始阅读');
     expect(skippedHtml).not.toContain(evidenceQuote);
   });
 });

@@ -95,6 +95,8 @@ interface DesktopStartupOptions {
   readonly healthPollIntervalMs?: number;
   readonly shutdownGraceMs?: number;
   readonly forceKillWaitMs?: number;
+  readonly handshakeTimeoutMs?: number;
+  readonly handshakePollIntervalMs?: number;
   readonly spawnProcess?: typeof defaultSpawn;
   readonly fetchImpl?: typeof fetch;
 }
@@ -104,6 +106,7 @@ export interface DesktopExitOutcome {
   readonly backendExitCode: number | null;
   readonly backendSignal: NodeJS.Signals | null;
   readonly forcedKill: boolean;
+  readonly exitAborted?: boolean;
 }
 
 export interface DesktopAppController {
@@ -627,6 +630,8 @@ class DesktopController implements DesktopAppController {
   private readonly healthPollIntervalMs: number;
   private readonly shutdownGraceMs: number;
   private readonly forceKillWaitMs: number;
+  private readonly handshakeTimeoutMs: number | undefined;
+  private readonly handshakePollIntervalMs: number | undefined;
   private readonly logger: DesktopLogger;
   private updater: DesktopUpdater | null = null;
   private tray: DesktopTrayController | null = null;
@@ -665,6 +670,8 @@ class DesktopController implements DesktopAppController {
     this.shutdownGraceMs = options.shutdownGraceMs ?? DEFAULT_SHUTDOWN_GRACE_MS;
     this.forceKillWaitMs =
       options.forceKillWaitMs ?? DEFAULT_FORCE_KILL_WAIT_MS;
+    this.handshakeTimeoutMs = options.handshakeTimeoutMs;
+    this.handshakePollIntervalMs = options.handshakePollIntervalMs;
     this.logger = logger;
     this.exitOutcomePromise = new Promise<DesktopExitOutcome>((resolveExit) => {
       this.exitOutcomeResolve = resolveExit;
@@ -1234,11 +1241,60 @@ class DesktopController implements DesktopAppController {
     if (this.quitPromise !== null) {
       return this.quitPromise;
     }
-    this.quitPromise = (async (): Promise<DesktopExitOutcome> => {
+    let abortedSynchronously = false;
+    const promiseRef: { current?: Promise<DesktopExitOutcome> } = {};
+    const promise = (async (): Promise<DesktopExitOutcome> => {
       this.updater?.abortActive();
       if (this.backgroundTasks.size > 0) {
         await Promise.allSettled([...this.backgroundTasks]);
       }
+
+      if (this.updater?.isInstallRequested()) {
+        let pendingHelper: MaterializedReplaceHelper | null = null;
+        try {
+          pendingHelper = this.updater.preparePendingInstallHelper();
+          if (pendingHelper === null) {
+            throw new Error('未找到待安装的更新包信息');
+          }
+          await this.updater.launchPreparedHelper(pendingHelper, {
+            ...(this.handshakeTimeoutMs !== undefined
+              ? { handshakeTimeoutMs: this.handshakeTimeoutMs }
+              : {}),
+            ...(this.handshakePollIntervalMs !== undefined
+              ? { handshakePollIntervalMs: this.handshakePollIntervalMs }
+              : {}),
+          });
+        } catch (error) {
+          abortedSynchronously = true;
+          const reason = describeError(error);
+          this.logger.error(
+            `[desktop] aborting exit because update helper launch/handshake failed: ${reason}`,
+          );
+          const dialogPromise = this.updater.handleInstallLaunchFailure(
+            reason,
+            pendingHelper,
+          );
+          this.explicitQuitting = false;
+          if (
+            promiseRef.current !== undefined &&
+            this.quitPromise === promiseRef.current
+          ) {
+            this.quitPromise = null;
+          }
+          this.trackBackgroundTask(
+            dialogPromise,
+            'install launch failure dialog',
+          );
+          return {
+            appExitCode: 0,
+            backendExitCode: null,
+            backendSignal: null,
+            forcedKill: false,
+            exitAborted: true,
+          };
+        }
+      }
+
       let stopInfo: BackendStopInfo = {
         code: null,
         signal: null,
@@ -1250,17 +1306,6 @@ class DesktopController implements DesktopAppController {
         this.logger.error(
           `[desktop] error while stopping backend: ${describeError(error)}`,
         );
-      }
-      let pendingHelper: MaterializedReplaceHelper | null = null;
-      try {
-        pendingHelper = this.updater?.preparePendingInstallHelper() ?? null;
-      } catch (error) {
-        this.logger.error(
-          `[desktop] failed to prepare pending install helper: ${describeError(error)}`,
-        );
-      }
-      if (pendingHelper !== null) {
-        this.updater?.launchPreparedHelper(pendingHelper);
       }
       const outcome: DesktopExitOutcome = {
         appExitCode: 0,
@@ -1290,7 +1335,11 @@ class DesktopController implements DesktopAppController {
       this.exitOutcomeResolve?.(outcome);
       return outcome;
     })();
-    return this.quitPromise;
+    promiseRef.current = promise;
+    if (!abortedSynchronously) {
+      this.quitPromise = promise;
+    }
+    return promise;
   }
 
   whenExited(): Promise<DesktopExitOutcome> {
