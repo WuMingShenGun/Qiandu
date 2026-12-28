@@ -236,6 +236,7 @@ export function createLibraryClient(options?: LibraryClientOptions) {
         retryable: parsed.error.retryable,
         retryAfterSeconds: parsed.error.retryAfterSeconds,
         lockedUntil: parsed.error.lockedUntil,
+        reason: parsed.error.reason,
       });
     }
 

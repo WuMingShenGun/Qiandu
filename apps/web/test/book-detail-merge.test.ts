@@ -113,25 +113,56 @@ it.skipIf(!browserAvailable())(
         'document.querySelectorAll(\'input[aria-label^="选择合并："]\').length === 3',
       );
       await browser.evaluate(
-        'document.querySelectorAll(\'input[aria-label^="选择合并："]\')[0]?.click(); document.querySelectorAll(\'input[aria-label^="选择合并："]\')[2]?.click()',
+        'document.querySelectorAll(\'input[aria-label^="选择合并："]\')[1]?.click(); document.querySelectorAll(\'input[aria-label^="选择合并："]\')[0]?.click()',
       );
       await browser.waitFor(
-        'non-contiguous warning',
-        "document.body.innerText.includes('只能合并连续相邻的章节')",
+        'directory-first default title',
+        "document.querySelector('input[aria-label=\"合并后标题\"]')?.value === '第一节'",
       );
-      expect(
-        await browser.evaluate(
-          "Array.from(document.querySelectorAll('button')).find(button => button.innerText.trim() === '确认合并')?.disabled",
-        ),
-      ).toBe(true);
       await browser.evaluate(
-        'document.querySelectorAll(\'input[aria-label^="选择合并："]\')[2]?.click(); document.querySelectorAll(\'input[aria-label^="选择合并："]\')[1]?.click()',
+        "(() => { const field = document.querySelector('input[aria-label=\"合并后标题\"]'); if (!field) throw new Error('missing title'); const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; setter.call(field, '自定义标题'); field.dispatchEvent(new Event('input', { bubbles: true })); })()",
+      );
+      await browser.evaluate(
+        'document.querySelectorAll(\'input[aria-label^="选择合并："]\')[1]?.click()',
+      );
+      await browser.waitFor(
+        'custom title survives selection change',
+        "document.querySelector('input[aria-label=\"合并后标题\"]')?.value === '自定义标题'",
+      );
+      await browser.evaluate(
+        'document.querySelectorAll(\'input[aria-label^="选择合并："]\')[1]?.click()',
       );
       await browser.evaluate(
         "(() => { const field = document.querySelector('input[aria-label=\"合并后标题\"]'); if (!field) throw new Error('missing title'); const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; setter.call(field, '合并后的章节'); field.dispatchEvent(new Event('input', { bubbles: true })); })()",
       );
+      db.prepare(
+        "INSERT INTO chapter_prep_states(chapter_id,book_id,status,total_clusters,usable_clusters,total_objects,updated_at) VALUES (?,?,'ready',1,1,1,?)",
+      ).run('merge_ch_1', 'book_merge_e2e', now);
+      const staleCheck = await fetch(
+        url + '/v1/books/book_merge_e2e/chapters/merge',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ chapterIds: ['merge_ch_0', 'merge_ch_1'] }),
+        },
+      );
+      expect(staleCheck.status).toBe(409);
+      expect(await staleCheck.json()).toMatchObject({
+        error: { reason: 'needs_clear_prep' },
+      });
       await browser.evaluate(
         "Array.from(document.querySelectorAll('button')).find(button => button.innerText.trim() === '确认合并')?.click()",
+      );
+      await browser.waitFor(
+        'stale prep message is shown',
+        "document.body.innerText.includes('所选章节已有备课数据')",
+      );
+      await browser.waitFor(
+        'stale prep conflict opens confirmation',
+        "document.body.innerText.includes('确认合并所选章节') && document.body.innerText.includes('清理并确认合并')",
+      );
+      await browser.evaluate(
+        "Array.from(document.querySelectorAll('button')).find(button => button.innerText.trim() === '清理并确认合并')?.click()",
       );
       await browser.waitFor(
         'merged chapter',

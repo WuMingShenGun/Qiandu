@@ -205,10 +205,11 @@ it.skipIf(!browserAvailable())(
         'long chapter title wraps while header controls retain their space',
         `(() => {
           const panel = document.querySelector('section[aria-label="本章读前"]');
+          const sidebar = document.querySelector('aside[aria-label="阅读侧栏"]');
           const title = Array.from(panel?.querySelectorAll('h3') ?? []).find((node) => node.textContent?.includes(${JSON.stringify(longChapterTitle)}));
           const endSession = Array.from(panel?.querySelectorAll('button') ?? []).find((button) => button.innerText.trim() === '结束会话');
           const hint = panel?.querySelector('button[aria-label^="什么是"]');
-          if (!title || !endSession || !hint) return false;
+          if (!sidebar || Math.abs(sidebar.getBoundingClientRect().width - 344) > 1 || !title || !endSession || !hint) return false;
           return title.scrollHeight > parseFloat(getComputedStyle(title).lineHeight) * 1.5
             && hint.getBoundingClientRect().width >= 20
             && endSession.getBoundingClientRect().width > 0

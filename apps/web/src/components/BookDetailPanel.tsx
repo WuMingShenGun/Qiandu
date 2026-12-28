@@ -82,6 +82,7 @@ export function BookDetailView({
         onReadingSettingsChanged={onReadingSettingsChanged}
       />
       <BookChaptersAndPrepSection
+        key={bookId}
         state={state}
         bookId={bookId}
         isOffline={isOffline}

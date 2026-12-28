@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   BookChapterSummary,
   BookImportStatus,
@@ -54,6 +54,20 @@ export function resolveBookDetailState(
   return state;
 }
 
+export function isCurrentChapterRefresh(options: {
+  readonly bookId: string;
+  readonly activeBookId: string;
+  readonly requestSequence: number;
+  readonly activeSequence: number;
+  readonly signal: AbortSignal;
+}): boolean {
+  return (
+    !options.signal.aborted &&
+    options.bookId === options.activeBookId &&
+    options.requestSequence === options.activeSequence
+  );
+}
+
 export function resolveQuietReadingNote(
   aiOff: boolean,
   outboundDisabled: boolean,
@@ -77,16 +91,33 @@ export function useBookDetailController(bookId: string, isOffline: boolean) {
     status: 'loading',
   });
   const [revision, setRevision] = useState(0);
-  const redetect = useRedetectChapters(bookId, (result) => {
-    setState((previous) =>
-      previous.status === 'ready' && previous.book.id === bookId
-        ? { ...previous, chapters: result.chapters }
-        : previous,
-    );
-    setRevision((previous) => previous + 1);
-  });
+  const chapterRefreshController = useRef<AbortController | null>(null);
+  const chapterRefreshSequence = useRef(0);
+  useEffect(
+    () => () => {
+      chapterRefreshSequence.current += 1;
+      chapterRefreshController.current?.abort();
+      chapterRefreshController.current = null;
+    },
+    [bookId],
+  );
+  const redetect = useRedetectChapters(
+    bookId,
+    (result) => {
+      setState((previous) =>
+        previous.status === 'ready' && previous.book.id === bookId
+          ? { ...previous, chapters: result.chapters }
+          : previous,
+      );
+      setRevision((previous) => previous + 1);
+    },
+    () => setRevision((previous) => previous + 1),
+  );
 
   useEffect(() => {
+    chapterRefreshController.current?.abort();
+    chapterRefreshController.current = null;
+    chapterRefreshSequence.current += 1;
     const controller = new AbortController();
 
     async function loadOffline() {
@@ -124,19 +155,7 @@ export function useBookDetailController(bookId: string, isOffline: boolean) {
           capabilities: caps,
           offline: false,
         });
-        void offlineCache
-          .cacheBook({
-            id: detail.book.id,
-            title: detail.book.title,
-            readingMode: detail.book.readingMode,
-            cognitiveArchetype: detail.book.cognitiveArchetype,
-            archetypeConfirmed: detail.book.archetypeConfirmed,
-            readingGoal: detail.book.readingGoal,
-            pageCount: detail.book.pageCount,
-            allowOutboundContent: detail.book.allowOutboundContent,
-            updatedAt: detail.book.updatedAt,
-          })
-          .catch(() => undefined);
+        void cacheBook(detail.book).catch(() => undefined);
       } catch (error) {
         if (controller.signal.aborted) return;
         if (isGenuineNetworkError(error)) return void loadOffline();
@@ -175,25 +194,16 @@ export function useBookDetailController(bookId: string, isOffline: boolean) {
         : prev,
     );
     setRevision((previous) => previous + 1);
-    void offlineCache
-      .cacheBook({
-        id: updated.id,
-        title: updated.title,
-        readingMode: updated.readingMode,
-        cognitiveArchetype: updated.cognitiveArchetype,
-        archetypeConfirmed: updated.archetypeConfirmed,
-        readingGoal: updated.readingGoal,
-        pageCount: updated.pageCount,
-        allowOutboundContent: updated.allowOutboundContent,
-        updatedAt: updated.updatedAt,
-      })
-      .catch(() => undefined);
+    void cacheBook(updated).catch(() => undefined);
   };
 
   const onChaptersUpdated = (
     chapters: readonly BookChapterSummary[],
     refresh = true,
   ) => {
+    chapterRefreshController.current?.abort();
+    chapterRefreshController.current = null;
+    const sequence = ++chapterRefreshSequence.current;
     setState((previous) =>
       previous.status === 'ready' && previous.book.id === bookId
         ? { ...previous, chapters }
@@ -203,11 +213,20 @@ export function useBookDetailController(bookId: string, isOffline: boolean) {
       setRevision((previous) => previous + 1);
       return;
     }
+    const controller = new AbortController();
+    chapterRefreshController.current = controller;
     void libraryClient
-      .getBookDetail(bookId)
+      .getBookDetail(bookId, controller.signal)
       .then((detail) => {
         setState((previous) =>
-          previous.status === 'ready' && previous.book.id === bookId
+          previous.status === 'ready' &&
+          isCurrentChapterRefresh({
+            bookId,
+            activeBookId: previous.book.id,
+            requestSequence: sequence,
+            activeSequence: chapterRefreshSequence.current,
+            signal: controller.signal,
+          })
             ? {
                 ...previous,
                 book: detail.book,
@@ -217,7 +236,12 @@ export function useBookDetailController(bookId: string, isOffline: boolean) {
             : previous,
         );
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (chapterRefreshController.current === controller) {
+          chapterRefreshController.current = null;
+        }
+      });
   };
 
   return {
@@ -229,4 +253,18 @@ export function useBookDetailController(bookId: string, isOffline: boolean) {
     onReadingSettingsChanged,
     onChaptersUpdated,
   } as const;
+}
+
+function cacheBook(book: BookSummary) {
+  return offlineCache.cacheBook({
+    id: book.id,
+    title: book.title,
+    readingMode: book.readingMode,
+    cognitiveArchetype: book.cognitiveArchetype,
+    archetypeConfirmed: book.archetypeConfirmed,
+    readingGoal: book.readingGoal,
+    pageCount: book.pageCount,
+    allowOutboundContent: book.allowOutboundContent,
+    updatedAt: book.updatedAt,
+  });
 }

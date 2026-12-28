@@ -95,7 +95,7 @@ export function ReadingGoalRow({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void save(draft.trim() ? draft : null)}
+                onClick={() => void save(draft.trim() || null)}
                 className="rounded border border-[var(--qiandu-accent)] bg-[var(--qiandu-accent)] px-2.5 py-1 text-[11px] text-[var(--qiandu-contrast)] disabled:opacity-50"
               >
                 保存

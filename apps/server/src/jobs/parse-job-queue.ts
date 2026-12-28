@@ -71,7 +71,11 @@ import {
 } from '../cognitive/chapter-recognition.ts';
 import { clearPrepHistory } from '../cognitive/prep-rerun.ts';
 import { readBookTakeaways } from '../cognitive/book-takeaways-service.ts';
-import { getChapterMaintenanceSummary } from '../library/chapter-maintenance.ts';
+import {
+  chapterHasPrep,
+  chapterHasRealLearningHistory,
+  getChapterMaintenanceSummary,
+} from '../library/chapter-maintenance.ts';
 import { parseEpubBuffer } from '../library/epub-parser.ts';
 import { reviewBookSections } from '../cognitive/section-classification.ts';
 import { computeChapterPrepRanges } from '../library/section-classifier.ts';
@@ -1048,6 +1052,24 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
         'SELECT t.id, c.start_physical_page AS page FROM chat_threads t JOIN book_chapters c ON c.id=t.chapter_id WHERE t.book_id=? AND t.chapter_id IS NOT NULL',
       )
       .all(bookId) as Array<{ id: string; page: number }>;
+    const oldChapterPages = db
+      .prepare(
+        'SELECT id,start_physical_page AS page FROM book_chapters WHERE book_id=?',
+      )
+      .all(bookId) as Array<{ id: string; page: number }>;
+    const chapterSyntheses = db
+      .prepare(
+        'SELECT s.id,c.start_physical_page AS page FROM book_syntheses s JOIN book_chapters c ON c.id=s.part_chapter_id AND c.book_id=s.book_id WHERE s.book_id=? AND s.part_chapter_id IS NOT NULL',
+      )
+      .all(bookId) as Array<{ id: string; page: number }>;
+    const quizSessions = db
+      .prepare(
+        'SELECT id,allowed_chapter_ids_json FROM quiz_sessions WHERE book_id=?',
+      )
+      .all(bookId) as Array<{
+      id: string;
+      allowed_chapter_ids_json: string;
+    }>;
     db.prepare('DELETE FROM book_chapters WHERE book_id=?').run(bookId);
     const insert = db.prepare(`INSERT INTO book_chapters (
       id, book_id, chapter_index, title, level, start_physical_page, end_physical_page,
@@ -1105,6 +1127,45 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       WHERE book_id=? AND start_physical_page<=? AND end_physical_page>=?
       ORDER BY (id=?) DESC,level DESC,chapter_index DESC LIMIT 1`);
     const updateNote = db.prepare('UPDATE notes SET chapter_id=? WHERE id=?');
+    const updateSynthesisChapter = db.prepare(
+      'UPDATE book_syntheses SET part_chapter_id=? WHERE id=?',
+    );
+    for (const synthesis of chapterSyntheses) {
+      const chapter = chapterAt.get(
+        bookId,
+        synthesis.page,
+        synthesis.page,
+        null,
+      );
+      updateSynthesisChapter.run(chapter?.id ?? null, synthesis.id);
+    }
+    const oldChapterPageById = new Map(
+      oldChapterPages.map(({ id, page }) => [id, page]),
+    );
+    const updateQuizSession = db.prepare(
+      'UPDATE quiz_sessions SET allowed_chapter_ids_json=?,updated_at=? WHERE id=?',
+    );
+    for (const session of quizSessions) {
+      let allowedIds: unknown;
+      try {
+        allowedIds = JSON.parse(session.allowed_chapter_ids_json);
+      } catch {
+        allowedIds = [];
+      }
+      const nextIds = Array.isArray(allowedIds)
+        ? allowedIds.flatMap((chapterId) => {
+            if (typeof chapterId !== 'string') return [];
+            const page = oldChapterPageById.get(chapterId);
+            if (page === undefined) return [];
+            const chapter = chapterAt.get(bookId, page, page, chapterId);
+            return typeof chapter?.id === 'string' ? [chapter.id] : [];
+          })
+        : [];
+      const uniqueIds = [...new Set(nextIds)];
+      if (JSON.stringify(uniqueIds) !== JSON.stringify(allowedIds)) {
+        updateQuizSession.run(JSON.stringify(uniqueIds), timestamp, session.id);
+      }
+    }
     for (const note of chapterNotes) {
       const chapter = chapterAt.get(
         bookId,
@@ -1160,7 +1221,11 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     return chapters.length;
   }
 
-  function pruneStaleChapterStates(bookId: string, timestamp: string) {
+  function pruneStaleChapterStates(
+    bookId: string,
+    timestamp: string,
+    excludedChapterIds: ReadonlySet<string> = new Set<string>(),
+  ) {
     const row = db
       .prepare(
         'SELECT chapter_states_json FROM reading_progress WHERE book_id=?',
@@ -1185,7 +1250,10 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       ).map(({ id }) => id),
     );
     const retained = Object.fromEntries(
-      Object.entries(states).filter(([chapterId]) => chapterIds.has(chapterId)),
+      Object.entries(states).filter(
+        ([chapterId]) =>
+          chapterIds.has(chapterId) && !excludedChapterIds.has(chapterId),
+      ),
     );
     db.prepare(
       'UPDATE reading_progress SET chapter_states_json=?,updated_at=? WHERE book_id=?',
@@ -1402,12 +1470,47 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
           bookService.readActiveBookPdfBytes(bookId),
           { granularity },
         );
-        resolved = {
-          chapters: [...epub.chapters],
-          method:
-            epub.chapterSource === 'outline' ? 'outline' : epub.chapterSource,
-          aiRecognition: { status: 'skipped', reason: 'epub_toc_applied' },
-        };
+        const fragmentedOutline =
+          granularity === 'auto' &&
+          epub.chapterSource === 'outline' &&
+          isFragmentedUnhierarchicalOutline(epub.chapters, epub.pages.length);
+        if (fragmentedOutline) {
+          const aiResult = await recognizeBookChaptersWithAi({
+            db,
+            gateway: options.gateway,
+            appRoot: options.appRoot,
+            promptsDir: options.promptsDir,
+            bookId,
+            bookTitle: initial.title || epub.metadata.title || '正文',
+            pages: epub.pages,
+            deterministicReport: {
+              chapters: [...epub.chapters],
+              method: 'outline',
+              outlineRejectedAsJunk: false,
+              tocPages: [],
+              tocVerifiedCount: 0,
+            },
+            signal: controller.signal,
+          });
+          resolved = {
+            chapters:
+              aiResult.status === 'applied'
+                ? aiResult.chapters
+                : mergeFragmentedFlatChapters(epub.chapters, epub.pages.length),
+            method: aiResult.status === 'applied' ? 'ai' : 'outline',
+            aiRecognition:
+              aiResult.status === 'applied'
+                ? { status: 'applied', droppedCount: aiResult.droppedCount }
+                : { status: aiResult.status, reason: aiResult.reason },
+          };
+        } else {
+          resolved = {
+            chapters: [...epub.chapters],
+            method:
+              epub.chapterSource === 'outline' ? 'outline' : epub.chapterSource,
+            aiRecognition: { status: 'skipped', reason: 'epub_toc_applied' },
+          };
+        }
       } else {
         const pdfBytes = bookService.readActiveBookPdfBytes(bookId);
         opened = await openPdfDocument(pdfBytes, {
@@ -1474,6 +1577,17 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
               "INSERT OR IGNORE INTO notes (id, book_id, type, body, anchor_kind, anchor_status, created_at, updated_at) VALUES (?, ?, 'insight', ?, 'book', 'anchored', ?, ?)",
             );
             for (const takeaway of takeaways) {
+              if (
+                takeaway.kind === 'synthesis' &&
+                takeaway.source.noteId &&
+                db
+                  .prepare(
+                    "SELECT 1 FROM book_syntheses WHERE book_id=? AND saved_note_id=? AND status='completed' LIMIT 1",
+                  )
+                  .get(bookId, takeaway.source.noteId)
+              ) {
+                continue;
+              }
               insertTakeaway.run(
                 'redetect-takeaway-' + takeaway.id,
                 bookId,
@@ -1565,6 +1679,42 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     }
   }
 
+  function inspectMergePreconditions(bookId: string): void {
+    const bookRow = db
+      .prepare(
+        'SELECT import_status FROM books WHERE id=? AND deleted_at IS NULL',
+      )
+      .get(bookId) as { readonly import_status: string } | undefined;
+    if (!bookRow) {
+      throw new LibraryServiceError({
+        statusCode: 404,
+        code: 'NOT_FOUND',
+        message: 'Book not found: ' + bookId,
+      });
+    }
+    if (bookRow.import_status !== 'readable') {
+      throw new LibraryServiceError({
+        statusCode: 409,
+        code: 'SUBMISSION_CONFLICT',
+        reason: 'book_not_readable',
+        message: '请等待书籍解析完成后再合并章节。',
+      });
+    }
+    const activeJob = db
+      .prepare(
+        "SELECT 1 FROM async_jobs WHERE book_id=? AND status IN ('queued','running','retrying') LIMIT 1",
+      )
+      .get(bookId);
+    if (activeJob) {
+      throw new LibraryServiceError({
+        statusCode: 409,
+        code: 'SUBMISSION_CONFLICT',
+        reason: 'active_job',
+        message: '当前书籍正在执行解析或备课任务，请先等待完成后再合并章节。',
+      });
+    }
+  }
+
   async function mergeBookChapters(
     bookId: string,
     mergeOptions: MergeChaptersRequest,
@@ -1578,40 +1728,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       });
     }
 
-    const bookRow = db
-      .prepare(
-        `SELECT import_status FROM books WHERE id=? AND deleted_at IS NULL`,
-      )
-      .get(bookId) as { readonly import_status: string } | undefined;
-    if (!bookRow) {
-      throw new LibraryServiceError({
-        statusCode: 404,
-        code: 'NOT_FOUND',
-        message: `Book not found: ${bookId}`,
-      });
-    }
-    if (bookRow.import_status !== 'readable') {
-      throw new LibraryServiceError({
-        statusCode: 409,
-        code: 'SUBMISSION_CONFLICT',
-        reason: 'book_not_readable',
-        message: '请等待书籍解析完成后再合并章节。',
-      });
-    }
-    const activeJob = db
-      .prepare(
-        `SELECT 1 FROM async_jobs
-         WHERE book_id=? AND status IN ('queued','running','retrying') LIMIT 1`,
-      )
-      .get(bookId);
-    if (activeJob) {
-      throw new LibraryServiceError({
-        statusCode: 409,
-        code: 'SUBMISSION_CONFLICT',
-        reason: 'active_job',
-        message: '当前书籍正在执行解析或备课任务，请先等待完成后再合并章节。',
-      });
-    }
+    inspectMergePreconditions(bookId);
 
     const controller = new AbortController();
     let resolveSettled!: () => void;
@@ -1622,42 +1739,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
 
     try {
       const result = withImmediateTransaction(db, () => {
-        const verifiedBook = db
-          .prepare(
-            `SELECT import_status FROM books WHERE id=? AND deleted_at IS NULL`,
-          )
-          .get(bookId) as { readonly import_status: string } | undefined;
-        if (!verifiedBook) {
-          throw new LibraryServiceError({
-            statusCode: 404,
-            code: 'NOT_FOUND',
-            message: `Book not found: ${bookId}`,
-          });
-        }
-        if (verifiedBook.import_status !== 'readable') {
-          throw new LibraryServiceError({
-            statusCode: 409,
-            code: 'SUBMISSION_CONFLICT',
-            reason: 'book_not_readable',
-            message: '请等待书籍解析完成后再合并章节。',
-          });
-        }
-        if (
-          db
-            .prepare(
-              `SELECT 1 FROM async_jobs
-               WHERE book_id=? AND status IN ('queued','running','retrying') LIMIT 1`,
-            )
-            .get(bookId)
-        ) {
-          throw new LibraryServiceError({
-            statusCode: 409,
-            code: 'SUBMISSION_CONFLICT',
-            reason: 'active_job',
-            message:
-              '当前书籍正在执行解析或备课任务，请先等待完成后再合并章节。',
-          });
-        }
+        inspectMergePreconditions(bookId);
         const chapterIds = mergeOptions.chapterIds;
         const title =
           mergeOptions.title === undefined
@@ -1742,64 +1824,9 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
 
         const selectedChapterIds = selected.map((chapter) => chapter.id);
         const hasPrep = (chapterId: string): boolean =>
-          Boolean(
-            db
-              .prepare(
-                `SELECT 1 FROM chapter_prep_states WHERE chapter_id=?
-                 AND status NOT IN ('not_started','needs_ocr')
-                 UNION ALL SELECT 1 FROM reading_units WHERE chapter_id=?
-                 UNION ALL SELECT 1 FROM knowledge_objects WHERE chapter_id=?
-                 UNION ALL SELECT 1 FROM argument_clusters WHERE chapter_id=?
-                 UNION ALL SELECT 1 FROM questions WHERE chapter_id=?
-                 UNION ALL SELECT 1 FROM graph_corrections
-                   WHERE book_id=? AND (
-                     target_id IN (SELECT id FROM knowledge_objects WHERE chapter_id=?)
-                     OR target_id IN (SELECT id FROM argument_clusters WHERE chapter_id=?)
-                     OR secondary_id IN (SELECT id FROM knowledge_objects WHERE chapter_id=?)
-                     OR secondary_id IN (SELECT id FROM argument_clusters WHERE chapter_id=?)
-                     OR json_extract(payload_json, '$.chapterId')=?
-                     OR EXISTS (
-                       SELECT 1 FROM json_each(json_extract(payload_json, '$.chapterIds'))
-                       WHERE value=?
-                     )
-                   )
-                 UNION ALL SELECT 1 FROM parse_checkpoints
-                   WHERE book_id=? AND stage IN ('prep','qc')
-                   AND item_key LIKE ? ESCAPE '\\' LIMIT 1`,
-              )
-              .get(
-                chapterId,
-                chapterId,
-                chapterId,
-                chapterId,
-                chapterId,
-                bookId,
-                chapterId,
-                chapterId,
-                chapterId,
-                chapterId,
-                chapterId,
-                chapterId,
-                bookId,
-                `chapter:${chapterId.replace(/[\\%_]/g, '\\$&')}:%`,
-              ),
-          );
+          chapterHasPrep(db, bookId, chapterId);
         const hasLearningHistory = (chapterId: string): boolean =>
-          Boolean(
-            db
-              .prepare(
-                `SELECT 1 FROM learning_events WHERE chapter_id=? AND answer_mode!='skipped'
-                 UNION ALL SELECT 1 FROM checkpoint_threads WHERE chapter_id=?
-                 UNION ALL SELECT 1 FROM review_items ri
-                   JOIN knowledge_objects ko ON ko.id=ri.knowledge_object_id
-                   WHERE ko.chapter_id=?
-                 UNION ALL SELECT 1 FROM review_logs rl
-                   JOIN review_items ri ON ri.id=rl.review_item_id
-                   JOIN knowledge_objects ko ON ko.id=ri.knowledge_object_id
-                   WHERE ko.chapter_id=? LIMIT 1`,
-              )
-              .get(chapterId, chapterId, chapterId, chapterId),
-          );
+          chapterHasRealLearningHistory(db, chapterId);
         const hasPrepArtifacts = selectedChapterIds.some(hasPrep);
         const hasRealLearningHistory =
           selectedChapterIds.some(hasLearningHistory);
@@ -1857,7 +1884,18 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
 
         const survivor = selected[0]!;
         const droppedIds = selected.slice(1).map((chapter) => chapter.id);
+        const mergedTitle = title && title.length > 0 ? title : survivor.title;
+        const mergedEnd = selected.at(-1)!;
         let reboundNotesCount = 0;
+        if (droppedIds.length > 0) {
+          db.prepare(
+            'UPDATE reading_progress SET pause_point_json=json_set(' +
+              "pause_point_json,'$.chapterId',?,'$.chapterTitle',?),updated_at=? " +
+              "WHERE book_id=? AND json_extract(pause_point_json,'$.chapterId') IN (" +
+              droppedIds.map(() => '?').join(',') +
+              ')',
+          ).run(survivor.id, mergedTitle, timestamp, bookId, ...droppedIds);
+        }
         if (droppedIds.length > 0) {
           const noteResult = db
             .prepare(
@@ -1906,33 +1944,11 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
           }
         }
 
-        const oldStates = db
-          .prepare(
-            'SELECT chapter_states_json FROM reading_progress WHERE book_id=?',
-          )
-          .get(bookId) as { readonly chapter_states_json?: string } | undefined;
-        if (oldStates?.chapter_states_json) {
-          try {
-            const states = JSON.parse(oldStates.chapter_states_json) as Record<
-              string,
-              unknown
-            >;
-            for (const chapterId of selectedChapterIds)
-              delete states[chapterId];
-            db.prepare(
-              'UPDATE reading_progress SET chapter_states_json=?,updated_at=? WHERE book_id=?',
-            ).run(JSON.stringify(states), timestamp, bookId);
-          } catch {
-            // Keep malformed legacy state untouched rather than risking data loss.
-          }
-        }
+        pruneStaleChapterStates(bookId, timestamp, new Set(selectedChapterIds));
 
-        const mergedTitle = title && title.length > 0 ? title : survivor.title;
-        const mergedEnd = selected.at(-1)!;
         const promoteOwnPageContainer =
           survivor.prep_start_physical_page === null &&
           survivor.prep_end_physical_page === null &&
-          survivor.section_kind !== 'content' &&
           survivor.kind_source !== 'user';
         db.prepare(
           `UPDATE book_chapters SET title=?,start_physical_page=?,start_printed_page=?,

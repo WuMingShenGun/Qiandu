@@ -63,6 +63,7 @@ export function BookChaptersAndPrepSection({
     onChaptersUpdated
       ? (result) => onChaptersUpdated(result.chapters, false)
       : undefined,
+    onChaptersUpdated ? () => onChaptersUpdated(chapters, false) : undefined,
   );
 
   return (
@@ -87,6 +88,10 @@ export function BookChaptersAndPrepSection({
             redetectPending={redetect.pending}
             redetectNotice={redetect.notice}
             redetectError={redetect.error}
+            redetectNeedsClearPrep={redetect.needsClearPrep}
+            redetectNeedsClearLearningHistory={
+              redetect.needsClearLearningHistory
+            }
             onRedetectChapters={redetect.run}
             onChaptersUpdated={onChaptersUpdated}
             onBookUpdated={onBookUpdated}
@@ -118,10 +123,12 @@ export function BookChaptersAndPrepSection({
                     disabled={state.book.importStatus !== 'readable'}
                     pending={redetect.pending}
                     hasExistingPrep={
-                      maintenance?.hasExistingPrep ?? redetect.needsClearPrep
+                      (maintenance?.hasExistingPrep ?? false) ||
+                      redetect.needsClearPrep
                     }
                     hasLearningHistory={
-                      maintenance?.hasRealLearningHistory ?? false
+                      (maintenance?.hasRealLearningHistory ?? false) ||
+                      redetect.needsClearLearningHistory
                     }
                     hasActiveJob={maintenance?.hasActiveJob ?? false}
                     onConfirm={redetect.run}

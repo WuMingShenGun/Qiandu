@@ -94,6 +94,7 @@ function readyDetail(
       notice: null,
       error: null,
       needsClearPrep: false,
+      needsClearLearningHistory: false,
       run: noop,
     },
     handlePrepareChapter: noop,

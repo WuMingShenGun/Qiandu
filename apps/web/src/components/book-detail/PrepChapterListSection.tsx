@@ -106,6 +106,7 @@ export function PrepChapterListSection({
     onChaptersUpdated
       ? (result) => onChaptersUpdated(result.chapters, false)
       : undefined,
+    onChaptersUpdated ? () => onChaptersUpdated(chapters, false) : undefined,
   );
   if (chapters.length === 0) return null;
   const displayChapters = chapters.map((chapter) =>

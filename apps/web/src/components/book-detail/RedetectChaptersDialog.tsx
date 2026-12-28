@@ -8,14 +8,25 @@ import type {
   RedetectChaptersResponse,
 } from '@qiandu/shared';
 import { libraryClient } from '../../lib/library-client.ts';
-import { ApiClientError } from '../../lib/auth-client.ts';
 
 export type RedetectRunOptions = RedetectChaptersRequest;
+
+function chapterConflictReason(error: unknown): string | null {
+  if (
+    typeof error !== 'object' ||
+    error === null ||
+    !('reason' in error) ||
+    typeof error.reason !== 'string'
+  ) {
+    return null;
+  }
+  return error.reason;
+}
 
 const DETECTION_METHOD_LABELS: Readonly<
   Record<ChapterDetectionMethod, string>
 > = {
-  outline: 'PDF 内置书签',
+  outline: '目录与书签',
   toc: '印刷目录对齐',
   heuristic: '正文标题识别',
   ai: 'AI 辅助识别',
@@ -25,6 +36,7 @@ const DETECTION_METHOD_LABELS: Readonly<
 export function useRedetectChapters(
   bookId: string,
   onSuccess: (result: RedetectChaptersResponse) => void,
+  onRefresh?: () => void,
 ) {
   const [pending, setPending] = useState(false);
   const [feedback, setFeedback] = useState<{
@@ -32,7 +44,14 @@ export function useRedetectChapters(
     readonly notice: string | null;
     readonly error: string | null;
     readonly needsClearPrep: boolean;
-  }>(() => ({ bookId, notice: null, error: null, needsClearPrep: false }));
+    readonly needsClearLearningHistory: boolean;
+  }>(() => ({
+    bookId,
+    notice: null,
+    error: null,
+    needsClearPrep: false,
+    needsClearLearningHistory: false,
+  }));
   const controllerRef = useRef<AbortController | null>(null);
   const onSuccessRef = useRef(onSuccess);
   useEffect(() => {
@@ -57,6 +76,7 @@ export function useRedetectChapters(
       notice: null,
       error: null,
       needsClearPrep: false,
+      needsClearLearningHistory: false,
     });
     void libraryClient
       .redetectBookChapters(bookId, options, controller.signal)
@@ -74,11 +94,13 @@ export function useRedetectChapters(
           }。`,
           error: null,
           needsClearPrep: false,
+          needsClearLearningHistory: false,
         });
         onSuccessRef.current(result);
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
+        const reason = chapterConflictReason(error);
         const message =
           error instanceof Error ? error.message : '重新识别章节失败，请重试。';
         setFeedback({
@@ -86,10 +108,15 @@ export function useRedetectChapters(
           notice: null,
           error: message,
           needsClearPrep:
-            (error instanceof ApiClientError &&
-              error.reason === 'needs_clear_prep') ||
-            message.includes('清理旧备课'),
+            reason === 'needs_clear_prep' || message.includes('清理旧备课'),
+          needsClearLearningHistory: reason === 'needs_clear_learning_history',
         });
+        if (
+          reason === 'needs_clear_prep' ||
+          reason === 'needs_clear_learning_history'
+        ) {
+          onRefresh?.();
+        }
       })
       .finally(() => {
         if (controllerRef.current === controller) {
@@ -106,6 +133,8 @@ export function useRedetectChapters(
     notice: feedback.bookId === bookId ? feedback.notice : null,
     error: feedback.bookId === bookId ? feedback.error : null,
     needsClearPrep: feedback.bookId === bookId && feedback.needsClearPrep,
+    needsClearLearningHistory:
+      feedback.bookId === bookId && feedback.needsClearLearningHistory,
     run,
   };
 }
@@ -183,8 +212,7 @@ export function RedetectChaptersDialog({
             </Dialog.Description>
           ) : (
             <Dialog.Description className="leading-relaxed text-[var(--qiandu-muted)]">
-              将重新检查 PDF
-              书签、印刷目录页与正文标题（必要且允许原文外发时会调用模型辅助复核），刷新章节列表与正文/辅文归类。你的笔记与阅读进度会自动保留。
+              将重新检查目录与书签、印刷目录页与正文标题（必要且允许原文外发时会调用模型辅助复核），刷新章节列表与正文/辅文归类。你的笔记与阅读进度会自动保留。
             </Dialog.Description>
           )}
           <label className="block space-y-1.5">
