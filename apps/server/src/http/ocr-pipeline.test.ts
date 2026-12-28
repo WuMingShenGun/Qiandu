@@ -28,6 +28,7 @@ import {
   type PaddleOcrStubServer,
 } from '../../test/paddleocr-stub.ts';
 import { buildValidPdfFixture } from '../../test/pdf-fixture.ts';
+import { createPaddleOcrAdapter } from '../ocr/paddleocr-adapter.ts';
 import { createQianduServer, type QianduServer } from './server.ts';
 
 const tempDirs: string[] = [];
@@ -1069,5 +1070,232 @@ describe('end-to-end scanned-page OCR, segregated dual text layers, graceful deg
       await fetch(`${url}${buildBookRoute(bookId)}`)
     ).json()) as BookDetailResponse;
     expect(stillParsingDetail.book.importStatus).toBe('parsing');
+  });
+
+  it('degrades incidental scanned-page OCR failures on predominantly native-text PDFs and trips the per-job circuit breaker on RATE_LIMITED', async () => {
+    const apiKey = 'native-degrade-key-10010';
+    const stub = await startPaddleOcrStubServer({
+      expectedApiKey: apiKey,
+      onSubmit() {
+        return {
+          submitStatusCode: 400,
+          submitBody: {
+            traceId: '85de-incidental',
+            code: 10010,
+            msg: '任务提交队列已满，请稍后重试',
+          },
+        };
+      },
+    });
+    stubServers.push(stub);
+
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: makeTempDir('qiandu-ocr-native-degrade-data-'),
+      webDistDir: makeTempDir('qiandu-ocr-native-degrade-web-'),
+      authMode: 'none',
+      clock: createManualClock('2026-12-15T00:00:00.000Z'),
+      ocrEngine: createPaddleOcrAdapter({ rateLimitBackoffMs: [5, 10] }),
+    });
+    runningServers.push(server);
+    const { url } = await server.start();
+
+    const cfgRes = await fetch(`${url}${OCR_API_ROUTES.settings}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        enabled: true,
+        baseUrl: stub.baseUrl,
+        apiKey,
+        dpi: 150,
+        pollIntervalMs: 20,
+        timeoutMs: 5000,
+      }),
+    });
+    expect(cfgRes.status).toBe(200);
+
+    // 6-page PDF: pages 1 (cover) and 4 (divider) are scanned; pages 2, 3, 5, 6 have native text (67% native).
+    const mixedPdf = buildValidPdfFixture({
+      pages: [
+        {
+          width: 144,
+          height: 216,
+          lines: [],
+          scannedImage: { width: 16, height: 16 },
+        },
+        {
+          width: 288,
+          height: 216,
+          lines: [{ text: 'Native chapter body page two.', x: 18, y: 180 }],
+        },
+        {
+          width: 288,
+          height: 216,
+          lines: [{ text: 'Native chapter body page three.', x: 18, y: 180 }],
+        },
+        {
+          width: 144,
+          height: 216,
+          lines: [],
+          scannedImage: { width: 16, height: 16 },
+        },
+        {
+          width: 288,
+          height: 216,
+          lines: [{ text: 'Native chapter body page five.', x: 18, y: 180 }],
+        },
+        {
+          width: 288,
+          height: 216,
+          lines: [{ text: 'Native chapter body page six.', x: 18, y: 180 }],
+        },
+      ],
+    });
+
+    const uploadRes = await fetch(`${url}${LIBRARY_API_ROUTES.booksUpload}`, {
+      method: 'POST',
+      body: makeUploadForm(mixedPdf, 'mostly-native.pdf', {
+        allowOutboundContent: true,
+      }),
+    });
+    expect(uploadRes.status).toBe(201);
+    const uploaded = (await uploadRes.json()) as UploadBookResponse;
+    const bookId = uploaded.book.id;
+
+    const finalJob = await waitForJobTerminalViaSse(url, uploaded.job!.id);
+    expect(finalJob.status).toBe('succeeded');
+
+    const detail = (await (
+      await fetch(`${url}${buildBookRoute(bookId)}`)
+    ).json()) as BookDetailResponse;
+    expect(detail.book.importStatus).toBe('readable');
+
+    // All 4 native pages retain full native text intact.
+    const nativeRes = (await (
+      await fetch(`${url}${buildBookPagesRoute(bookId, 'native')}`)
+    ).json()) as BookPagesResponse;
+    expect(nativeRes.pages).toHaveLength(6);
+    expect(nativeRes.pages[1]!.canonicalText).toBe(
+      'Native chapter body page two.',
+    );
+    expect(nativeRes.pages[2]!.canonicalText).toBe(
+      'Native chapter body page three.',
+    );
+    expect(nativeRes.pages[4]!.canonicalText).toBe(
+      'Native chapter body page five.',
+    );
+    expect(nativeRes.pages[5]!.canonicalText).toBe(
+      'Native chapter body page six.',
+    );
+
+    // Both page 1 and page 4 recorded skipped checkpoints with ocr_upstream_failed.
+    const checkpoints = server
+      .getDatabase()!
+      .db.prepare(
+        `SELECT item_key, status, payload_json
+         FROM parse_checkpoints
+         WHERE book_id = ? AND stage = 'parse' AND item_key IN ('ocr-page:1', 'ocr-page:4')
+         ORDER BY item_key ASC`,
+      )
+      .all(bookId) as Array<{
+      item_key: string;
+      status: string;
+      payload_json: string;
+    }>;
+    expect(checkpoints).toHaveLength(2);
+    for (const cp of checkpoints) {
+      expect(cp.status).toBe('completed');
+      expect(JSON.parse(cp.payload_json)).toMatchObject({
+        outcome: 'skipped',
+        reason: 'ocr_upstream_failed',
+      });
+    }
+
+    // Circuit breaker tripped after page 1 exhausted retries (3 attempts), so page 4 sent ZERO OCR submissions!
+    expect(stub.submissions).toHaveLength(3);
+    expect(stub.submissions.every((s) => s.filename === 'page-1.png')).toBe(
+      true,
+    );
+  });
+
+  it('still fails pure scanned PDFs cleanly with RATE_LIMITED and parse_failed on persistent Baidu code 10010', async () => {
+    const apiKey = 'scanned-fail-key-10010';
+    const stub = await startPaddleOcrStubServer({
+      expectedApiKey: apiKey,
+      onSubmit() {
+        return {
+          submitStatusCode: 400,
+          submitBody: {
+            traceId: '85de-scanned-fail',
+            code: 10010,
+            msg: '任务提交队列已满，请稍后重试',
+          },
+        };
+      },
+    });
+    stubServers.push(stub);
+
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: makeTempDir('qiandu-ocr-scanned-fail-data-'),
+      webDistDir: makeTempDir('qiandu-ocr-scanned-fail-web-'),
+      authMode: 'none',
+      clock: createManualClock('2026-12-15T00:10:00.000Z'),
+      ocrEngine: createPaddleOcrAdapter({ rateLimitBackoffMs: [5, 10] }),
+    });
+    runningServers.push(server);
+    const { url } = await server.start();
+
+    const cfgRes = await fetch(`${url}${OCR_API_ROUTES.settings}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        enabled: true,
+        baseUrl: stub.baseUrl,
+        apiKey,
+        dpi: 150,
+        pollIntervalMs: 20,
+        timeoutMs: 5000,
+      }),
+    });
+    expect(cfgRes.status).toBe(200);
+
+    const scannedTwoPagePdf = buildValidPdfFixture({
+      pages: [
+        {
+          width: 144,
+          height: 216,
+          lines: [],
+          scannedImage: { width: 16, height: 16 },
+        },
+        {
+          width: 144,
+          height: 216,
+          lines: [],
+          scannedImage: { width: 16, height: 16 },
+        },
+      ],
+    });
+
+    const uploadRes = await fetch(`${url}${LIBRARY_API_ROUTES.booksUpload}`, {
+      method: 'POST',
+      body: makeUploadForm(scannedTwoPagePdf, 'pure-scanned.pdf', {
+        allowOutboundContent: true,
+      }),
+    });
+    expect(uploadRes.status).toBe(201);
+    const uploaded = (await uploadRes.json()) as UploadBookResponse;
+    const bookId = uploaded.book.id;
+
+    const finalJob = await waitForJobTerminalViaSse(url, uploaded.job!.id);
+    expect(finalJob.status).toBe('failed');
+    expect(finalJob.errorCode).toBe('RATE_LIMITED');
+
+    const detail = (await (
+      await fetch(`${url}${buildBookRoute(bookId)}`)
+    ).json()) as BookDetailResponse;
+    expect(detail.book.importStatus).toBe('parse_failed');
   });
 });
