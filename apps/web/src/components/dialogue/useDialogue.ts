@@ -33,7 +33,7 @@ export function describeDialogueError(error: unknown) {
     error.reason &&
     error.reason !== 'feature_disabled'
   )
-    return reasonText[error.reason];
+    return reasonText[error.reason as keyof typeof reasonText] ?? error.message;
   if (
     error instanceof ApiClientError &&
     error.status === 400 &&

@@ -112,6 +112,12 @@ describe('import wizard session persistence and SSE re-attach resolution', () =>
       book: makeBook({ importStatus: 'parsing', readingMode: 'reflective' }),
       chapters: [],
       latestJob: makeJob({ status: 'running' }),
+      chapterMaintenance: {
+        hasActiveJob: true,
+        hasExistingPrep: false,
+        hasRealLearningHistory: false,
+        chapters: [],
+      },
     };
     expect(
       resolveReattachedImportState(runningDetail, 'parse_progress'),
@@ -127,6 +133,12 @@ describe('import wizard session persistence and SSE re-attach resolution', () =>
       }),
       chapters: [],
       latestJob: makeJob({ status: 'failed', errorMessage: 'boom' }),
+      chapterMaintenance: {
+        hasActiveJob: false,
+        hasExistingPrep: false,
+        hasRealLearningHistory: false,
+        chapters: [],
+      },
     };
     expect(
       resolveReattachedImportState(failedDetail, 'parse_progress'),
@@ -139,6 +151,12 @@ describe('import wizard session persistence and SSE re-attach resolution', () =>
       book: makeBook({ importStatus: 'readable', readingMode: 'reflective' }),
       chapters: [],
       latestJob: makeJob({ status: 'succeeded', progressPercent: 100 }),
+      chapterMaintenance: {
+        hasActiveJob: false,
+        hasExistingPrep: false,
+        hasRealLearningHistory: false,
+        chapters: [],
+      },
     };
     expect(
       resolveReattachedImportState(succeededReflective, 'parse_progress'),
@@ -157,6 +175,12 @@ describe('import wizard session persistence and SSE re-attach resolution', () =>
       book: makeBook({ importStatus: 'readable', readingMode: 'cognitive' }),
       chapters: [],
       latestJob: makeJob({ status: 'succeeded', progressPercent: 100 }),
+      chapterMaintenance: {
+        hasActiveJob: false,
+        hasExistingPrep: false,
+        hasRealLearningHistory: false,
+        chapters: [],
+      },
     };
     expect(
       resolveReattachedImportState(succeededCognitive, 'parse_progress'),
@@ -202,6 +226,12 @@ describe('import wizard session persistence and SSE re-attach resolution', () =>
         book: runningBook,
         chapters: [],
         latestJob: runningJob,
+        chapterMaintenance: {
+          hasActiveJob: true,
+          hasExistingPrep: false,
+          hasRealLearningHistory: false,
+          chapters: [],
+        },
       }),
       getJob: async () => ({ job: runningJob, completedCheckpoints: 2 }),
     };

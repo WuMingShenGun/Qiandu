@@ -79,6 +79,12 @@ function readyDetail(
       status: 'ready',
       book: { ...book, readingMode, ...overrides },
       chapters: [chapter],
+      chapterMaintenance: {
+        hasActiveJob: false,
+        hasExistingPrep: false,
+        hasRealLearningHistory: false,
+        chapters: [],
+      },
       capabilities: null,
       offline: false,
     },

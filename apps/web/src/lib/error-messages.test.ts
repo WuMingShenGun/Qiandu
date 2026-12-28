@@ -67,4 +67,27 @@ describe('formatApiErrorMessage', () => {
       }).userMessage,
     ).toBe('5 秒撤销窗口已过期，无法撤销删除');
   });
+
+  it('preserves structured chapter conflict messages and uses the busy fallback for generic conflicts', () => {
+    expect(
+      formatApiErrorMessage({
+        code: 'SUBMISSION_CONFLICT',
+        reason: 'needs_clear_prep',
+        status: 409,
+        rawMessage: '本书已有备课数据，请确认清理旧备课后再重新识别章节。',
+      }).userMessage,
+    ).toContain('清理旧备课');
+    expect(
+      formatApiErrorMessage({
+        code: 'SUBMISSION_CONFLICT',
+        reason: 'chapter_operation_in_progress',
+        status: 409,
+        rawMessage: '本书正在重新识别章节，请稍候。',
+      }).userMessage,
+    ).toBe('本书正在重新识别章节，请稍候。');
+    expect(
+      formatApiErrorMessage({ code: 'SUBMISSION_CONFLICT', status: 409 })
+        .userMessage,
+    ).toBe('这项操作正在处理中，请稍后再试');
+  });
 });

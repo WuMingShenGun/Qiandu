@@ -7,6 +7,7 @@ import {
   type AsyncJobType,
   type CapabilityReasonCode,
   type ChapterDetectionMethod,
+  type ChapterGranularity as SharedChapterGranularity,
   type Clock,
   type JobResponse,
   type JobStatus,
@@ -67,6 +68,9 @@ import {
   recognizeBookChaptersWithAi,
 } from '../cognitive/chapter-recognition.ts';
 import { clearPrepHistory } from '../cognitive/prep-rerun.ts';
+import { readBookTakeaways } from '../cognitive/book-takeaways-service.ts';
+import { getChapterMaintenanceSummary } from '../library/chapter-maintenance.ts';
+import { parseEpubBuffer } from '../library/epub-parser.ts';
 import { reviewBookSections } from '../cognitive/section-classification.ts';
 import type { SseHub } from './sse-hub.ts';
 
@@ -1022,9 +1026,9 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     const progress = db
       .prepare(
         `SELECT p.current_chapter_id AS currentId,
-        COALESCE(c.start_physical_page, p.current_physical_page) AS currentPage,
+        p.current_physical_page AS currentPage,
         json_extract(p.pause_point_json,'$.chapterId') AS pauseId,
-        COALESCE(paused.start_physical_page,json_extract(p.pause_point_json,'$.physicalPage')) AS pausePage
+        COALESCE(json_extract(p.pause_point_json,'$.physicalPage'),paused.start_physical_page) AS pausePage
       FROM reading_progress p
       LEFT JOIN book_chapters c ON c.id=p.current_chapter_id AND c.book_id=p.book_id
       LEFT JOIN book_chapters paused ON paused.id=json_extract(p.pause_point_json,'$.chapterId') AND paused.book_id=p.book_id
@@ -1033,9 +1037,14 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       .get(bookId);
     const chapterNotes = db
       .prepare(
-        `SELECT n.id, n.chapter_id, c.start_physical_page AS page FROM notes n JOIN book_chapters c ON c.id=n.chapter_id WHERE n.book_id=?`,
+        `SELECT n.id, n.chapter_id, COALESCE(n.physical_page, c.start_physical_page) AS page FROM notes n JOIN book_chapters c ON c.id=n.chapter_id WHERE n.book_id=?`,
       )
       .all(bookId) as Array<{ id: string; chapter_id: string; page: number }>;
+    const chapterThreads = db
+      .prepare(
+        'SELECT t.id, c.start_physical_page AS page FROM chat_threads t JOIN book_chapters c ON c.id=t.chapter_id WHERE t.book_id=? AND t.chapter_id IS NOT NULL',
+      )
+      .all(bookId) as Array<{ id: string; page: number }>;
     db.prepare('DELETE FROM book_chapters WHERE book_id=?').run(bookId);
     const insert = db.prepare(`INSERT INTO book_chapters (
       id, book_id, chapter_index, title, level, start_physical_page, end_physical_page,
@@ -1102,6 +1111,15 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       );
       if (typeof chapter?.id === 'string') updateNote.run(chapter.id, note.id);
     }
+    for (const thread of chapterThreads) {
+      const chapter = chapterAt.get(bookId, thread.page, thread.page, null);
+      if (typeof chapter?.id === 'string') {
+        db.prepare('UPDATE chat_threads SET chapter_id=? WHERE id=?').run(
+          chapter.id,
+          thread.id,
+        );
+      }
+    }
     if (hasTable('book_chunks')) {
       db.prepare(
         `UPDATE book_chunks
@@ -1137,6 +1155,38 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       ).run(paused?.id ?? null, paused?.title ?? null, bookId);
     }
     return chapters.length;
+  }
+
+  function pruneStaleChapterStates(bookId: string, timestamp: string) {
+    const row = db
+      .prepare(
+        'SELECT chapter_states_json FROM reading_progress WHERE book_id=?',
+      )
+      .get(bookId) as { chapter_states_json: string } | undefined;
+    if (!row) return;
+    let states: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(row.chapter_states_json) as unknown;
+      states =
+        parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : {};
+    } catch {
+      states = {};
+    }
+    const chapterIds = new Set(
+      (
+        db
+          .prepare('SELECT id FROM book_chapters WHERE book_id=?')
+          .all(bookId) as Array<{ id: string }>
+      ).map(({ id }) => id),
+    );
+    const retained = Object.fromEntries(
+      Object.entries(states).filter(([chapterId]) => chapterIds.has(chapterId)),
+    );
+    db.prepare(
+      'UPDATE reading_progress SET chapter_states_json=?,updated_at=? WHERE book_id=?',
+    ).run(JSON.stringify(retained), timestamp, bookId);
   }
 
   async function resolveChaptersForBook(params: {
@@ -1210,10 +1260,11 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
 
   function inspectRedetectPreconditions(
     bookId: string,
-    clearExistingPrep: boolean,
+    options: { clearExistingPrep: boolean; clearLearningHistory: boolean },
   ): {
     readonly title: string;
     readonly hasPrepArtifacts: boolean;
+    readonly hasRealLearningHistory: boolean;
   } {
     const bookRow = db
       .prepare(
@@ -1237,6 +1288,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       throw new LibraryServiceError({
         statusCode: 409,
         code: 'SUBMISSION_CONFLICT',
+        reason: 'book_not_readable',
         message: '请等待书籍解析完成后再重新识别章节。',
       });
     }
@@ -1247,6 +1299,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       throw new LibraryServiceError({
         statusCode: 409,
         code: 'SUBMISSION_CONFLICT',
+        reason: 'pages_not_extracted',
         message: '本书尚未完成页面提取，请等待解析完成后再试。',
       });
     }
@@ -1262,85 +1315,61 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       throw new LibraryServiceError({
         statusCode: 409,
         code: 'SUBMISSION_CONFLICT',
+        reason: 'active_job',
         message:
           '当前书籍正在执行解析或备课任务，请先等待完成或取消后再重新识别章节。',
       });
     }
 
-    const hasLearningHistory = Boolean(
-      db
-        .prepare(
-          `SELECT 1 FROM learning_events WHERE book_id = ?
-           UNION ALL
-           SELECT 1 FROM learning_sessions WHERE book_id = ?
-           UNION ALL
-           SELECT 1 FROM review_items WHERE book_id = ?
-           UNION ALL
-           SELECT 1 FROM review_logs WHERE book_id = ?
-           LIMIT 1`,
-        )
-        .get(bookId, bookId, bookId, bookId) ||
-      (hasTable('checkpoint_threads') &&
-        db
-          .prepare('SELECT 1 FROM checkpoint_threads WHERE book_id = ? LIMIT 1')
-          .get(bookId)),
-    );
-    if (hasLearningHistory) {
+    const maintenance = getChapterMaintenanceSummary(db, bookId);
+    if (maintenance.hasRealLearningHistory && !options.clearLearningHistory) {
       throw new LibraryServiceError({
         statusCode: 409,
         code: 'SUBMISSION_CONFLICT',
+        reason: 'needs_clear_learning_history',
         message:
-          '本书已有学习记录或复习进度，为保护学习历史暂不允许重新识别章节。',
+          '本书已有真实学习记录，请确认清空学习记录、复习进度与旧备课后再重新识别章节。',
       });
     }
-
-    const hasPrepArtifacts = Boolean(
-      bookRow.prep_status !== 'not_started' ||
-      db
-        .prepare(
-          `SELECT 1 FROM chapter_prep_states WHERE book_id = ? AND status NOT IN ('not_started', 'needs_ocr')
-             UNION ALL
-             SELECT 1 FROM reading_units WHERE book_id = ?
-             UNION ALL
-             SELECT 1 FROM knowledge_objects WHERE book_id = ?
-             UNION ALL
-             SELECT 1 FROM argument_clusters WHERE book_id = ?
-             UNION ALL
-             SELECT 1 FROM questions WHERE book_id = ?
-             UNION ALL
-             SELECT 1 FROM async_jobs WHERE book_id = ? AND job_type IN ('prep', 'qc')
-             LIMIT 1`,
-        )
-        .get(bookId, bookId, bookId, bookId, bookId, bookId),
-    );
-    if (hasPrepArtifacts && !clearExistingPrep) {
+    if (maintenance.hasExistingPrep && !options.clearExistingPrep) {
       throw new LibraryServiceError({
         statusCode: 409,
         code: 'SUBMISSION_CONFLICT',
+        reason: 'needs_clear_prep',
         message: '本书已有备课数据，请确认清理旧备课后再重新识别章节。',
       });
     }
 
-    return { title: bookRow.title, hasPrepArtifacts };
+    return {
+      title: bookRow.title,
+      hasPrepArtifacts: maintenance.hasExistingPrep,
+      hasRealLearningHistory: maintenance.hasRealLearningHistory,
+    };
   }
 
   async function redetectBookChapters(
     bookId: string,
     redetectOptions?: {
       readonly clearExistingPrep?: boolean;
+      readonly clearLearningHistory?: boolean;
+      readonly granularity?: SharedChapterGranularity;
       readonly signal?: AbortSignal;
     },
   ): Promise<RedetectChaptersResponse> {
     const clearExistingPrep = redetectOptions?.clearExistingPrep === true;
+    const clearLearningHistory = redetectOptions?.clearLearningHistory === true;
+    const granularity = redetectOptions?.granularity ?? 'auto';
     if (activeRedetects.has(bookId)) {
       throw new LibraryServiceError({
         statusCode: 409,
         code: 'SUBMISSION_CONFLICT',
+        reason: 'chapter_operation_in_progress',
         message: '本书正在重新识别章节，请稍候。',
       });
     }
 
-    const initial = inspectRedetectPreconditions(bookId, clearExistingPrep);
+    const preconditions = { clearExistingPrep, clearLearningHistory };
+    const initial = inspectRedetectPreconditions(bookId, preconditions);
 
     const controller = new AbortController();
     const externalSignal = redetectOptions?.signal;
@@ -1362,19 +1391,34 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
 
     let opened: Awaited<ReturnType<typeof openPdfDocument>> | null = null;
     try {
-      const pdfBytes = bookService.readActiveBookPdfBytes(bookId);
-      opened = await openPdfDocument(pdfBytes, {
-        pdfjsAssetsDir: options.pdfjsAssetsDir,
-      });
-
       const storedPages = loadChapterPages(db, bookId);
-      const resolved = await resolveChaptersForBook({
-        doc: opened.doc,
-        pages: storedPages,
-        bookId,
-        bookTitle: initial.title,
-        signal: controller.signal,
-      });
+      const book = bookService.getBook(bookId);
+      let resolved: Awaited<ReturnType<typeof resolveChaptersForBook>>;
+      if (book.fileFormat === 'epub') {
+        const epub = parseEpubBuffer(
+          bookService.readActiveBookPdfBytes(bookId),
+          { granularity },
+        );
+        resolved = {
+          chapters: [...epub.chapters],
+          method:
+            epub.chapterSource === 'outline' ? 'outline' : epub.chapterSource,
+          aiRecognition: { status: 'skipped', reason: 'epub_toc_applied' },
+        };
+      } else {
+        const pdfBytes = bookService.readActiveBookPdfBytes(bookId);
+        opened = await openPdfDocument(pdfBytes, {
+          pdfjsAssetsDir: options.pdfjsAssetsDir,
+        });
+        resolved = await resolveChaptersForBook({
+          doc: opened.doc,
+          pages: storedPages,
+          bookId,
+          bookTitle: initial.title,
+          granularity,
+          signal: controller.signal,
+        });
+      }
 
       const ruleFields = classifyChaptersByRules(
         resolved.chapters,
@@ -1416,12 +1460,26 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       }
 
       const timestamp = clock.toIsoString();
-      const clearedExistingPrep = withImmediateTransaction(db, () => {
-        const verified = inspectRedetectPreconditions(
-          bookId,
-          clearExistingPrep,
-        );
-        if (verified.hasPrepArtifacts) {
+      const cleared = withImmediateTransaction(db, () => {
+        const verified = inspectRedetectPreconditions(bookId, preconditions);
+        if (verified.hasPrepArtifacts || verified.hasRealLearningHistory) {
+          if (verified.hasRealLearningHistory && clearLearningHistory) {
+            const takeaways = readBookTakeaways(db, bookId).items.filter(
+              (takeaway) => !takeaway.id.startsWith('insight:'),
+            );
+            const insertTakeaway = db.prepare(
+              "INSERT OR IGNORE INTO notes (id, book_id, type, body, anchor_kind, anchor_status, created_at, updated_at) VALUES (?, ?, 'insight', ?, 'book', 'anchored', ?, ?)",
+            );
+            for (const takeaway of takeaways) {
+              insertTakeaway.run(
+                'redetect-takeaway-' + takeaway.id,
+                bookId,
+                takeaway.title + '\n\n' + takeaway.body,
+                timestamp,
+                timestamp,
+              );
+            }
+          }
           clearPrepHistory(db, bookId);
           db.prepare(
             "DELETE FROM async_jobs WHERE book_id = ? AND job_type IN ('prep', 'qc')",
@@ -1429,6 +1487,21 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
           db.prepare(
             "UPDATE books SET prep_status = 'not_started', prep_denominator_locked = 0, active_l2_denominator = 0, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
           ).run(timestamp, bookId);
+        }
+        if (verified.hasRealLearningHistory && clearLearningHistory) {
+          db.prepare('DELETE FROM learning_sessions WHERE book_id=?').run(
+            bookId,
+          );
+          db.prepare(
+            `UPDATE reading_progress SET chapter_states_json='{}', updated_at=? WHERE book_id=?`,
+          ).run(timestamp, bookId);
+        } else {
+          db.prepare(
+            "DELETE FROM learning_events WHERE book_id=? AND answer_mode='skipped'",
+          ).run(bookId);
+          db.prepare('DELETE FROM learning_sessions WHERE book_id=?').run(
+            bookId,
+          );
         }
 
         const chapterCount = replaceChapters(
@@ -1438,6 +1511,9 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
           timestamp,
           { forceReplace: true },
         );
+        if (!verified.hasRealLearningHistory || !clearLearningHistory) {
+          pruneStaleChapterStates(bookId, timestamp);
+        }
 
         db.prepare(
           `UPDATE parse_checkpoints
@@ -1457,14 +1533,19 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
           'UPDATE books SET updated_at = ? WHERE id = ? AND deleted_at IS NULL',
         ).run(timestamp, bookId);
 
-        return verified.hasPrepArtifacts;
+        return {
+          hasPrepArtifacts: verified.hasPrepArtifacts,
+          clearedLearningHistory:
+            clearLearningHistory && verified.hasRealLearningHistory,
+        };
       });
 
       return {
         bookId,
         chapters: bookService.getBookChapters(bookId),
         detectionMethod: resolved.method,
-        clearedExistingPrep,
+        clearedExistingPrep: cleared.hasPrepArtifacts,
+        clearedLearningHistory: cleared.clearedLearningHistory,
         aiReviewStatus: review.status,
       };
     } finally {

@@ -371,6 +371,16 @@ export interface BookDetailResponse {
   readonly book: BookSummary;
   readonly chapters: readonly BookChapterSummary[];
   readonly latestJob: ParseJobSummary | null;
+  readonly chapterMaintenance: {
+    readonly hasActiveJob: boolean;
+    readonly hasExistingPrep: boolean;
+    readonly hasRealLearningHistory: boolean;
+    readonly chapters: readonly {
+      readonly chapterId: string;
+      readonly hasPrep: boolean;
+      readonly hasRealLearningHistory: boolean;
+    }[];
+  };
 }
 
 export interface BooksListResponse {
@@ -449,8 +459,12 @@ export interface BookChaptersResponse {
   readonly chapters: readonly BookChapterSummary[];
 }
 
+export type ChapterGranularity = 'auto' | 'level1' | 'level2';
+
 export interface RedetectChaptersRequest {
   readonly clearExistingPrep?: boolean;
+  readonly clearLearningHistory?: boolean;
+  readonly granularity?: ChapterGranularity;
 }
 
 export interface RedetectChaptersResponse {
@@ -458,6 +472,7 @@ export interface RedetectChaptersResponse {
   readonly chapters: readonly BookChapterSummary[];
   readonly detectionMethod: ChapterDetectionMethod;
   readonly clearedExistingPrep: boolean;
+  readonly clearedLearningHistory: boolean;
   readonly aiReviewStatus: 'applied' | 'fallback' | 'skipped';
 }
 

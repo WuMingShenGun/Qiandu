@@ -57,6 +57,14 @@ export const API_ERROR_CODES = [
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
 
+export type ChapterConflictReason =
+  | 'book_not_readable'
+  | 'pages_not_extracted'
+  | 'active_job'
+  | 'needs_clear_prep'
+  | 'needs_clear_learning_history'
+  | 'chapter_operation_in_progress';
+
 export interface ApiErrorBody {
   error: {
     code: ApiErrorCode;
@@ -67,7 +75,7 @@ export interface ApiErrorBody {
     retryAfterSeconds?: number;
     lockedUntil?: string;
     canSwitchModel?: boolean;
-    reason?: CapabilityReasonCode | 'vision_required';
+    reason?: CapabilityReasonCode | 'vision_required' | ChapterConflictReason;
   };
 }
 

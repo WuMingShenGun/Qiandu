@@ -118,7 +118,10 @@ export const reasonText: Record<
 export function checkpointError(error: unknown) {
   if (error instanceof ApiClientError)
     return {
-      message: [error.reason && reasonText[error.reason], error.message]
+      message: [
+        error.reason && reasonText[error.reason as keyof typeof reasonText],
+        error.message,
+      ]
         .filter(Boolean)
         .join(' · '),
       switchModel: error.code === 'MODEL_UNAVAILABLE' && !!error.canSwitchModel,

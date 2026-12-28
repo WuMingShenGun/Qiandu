@@ -18,6 +18,7 @@ import { SectionKindSelect } from '../shared/SectionKindSelect.tsx';
 import { TermHint } from '../shared/TermHint.tsx';
 import { PrepRerunDialog } from './PrepRerunDialog.tsx';
 import { RedetectChaptersDialog } from './RedetectChaptersDialog.tsx';
+import type { RedetectRunOptions } from './RedetectChaptersDialog.tsx';
 import {
   chapterBadge,
   hasExtractedKnowledge,
@@ -37,9 +38,10 @@ interface PrepChapterListSectionProps {
   readonly redetectPending?: boolean;
   readonly hasExistingPrep?: boolean;
   readonly hasLearningHistory?: boolean;
+  readonly hasActiveJob?: boolean;
   readonly redetectNotice?: string | null;
   readonly redetectError?: string | null;
-  readonly onRedetectChapters?: (clearExistingPrep: boolean) => void;
+  readonly onRedetectChapters?: (options: RedetectRunOptions) => void;
   readonly onChapterSectionKindChange: (
     chapterId: string,
     sectionKind: SectionKind,
@@ -68,6 +70,7 @@ export function PrepChapterListSection({
   redetectPending = false,
   hasExistingPrep = false,
   hasLearningHistory = false,
+  hasActiveJob = false,
   redetectNotice = null,
   redetectError = null,
   onRedetectChapters,
@@ -97,6 +100,7 @@ export function PrepChapterListSection({
             pending={redetectPending}
             hasExistingPrep={hasExistingPrep}
             hasLearningHistory={hasLearningHistory}
+            hasActiveJob={hasActiveJob}
             onConfirm={onRedetectChapters}
           />
         )}

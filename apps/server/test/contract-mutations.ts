@@ -9,9 +9,16 @@ const save = 'POST /v1/chat/threads/:threadId/save-insight';
 const relocation = '422 ANCHOR_RELOCATE_FAILED';
 const missing = '422 VALIDATION_ERROR';
 const wrong = '422 QUALITY_GATE_FAILED';
+const redetectRoute = 'POST /v1/books/:bookId/chapters/redetect';
 const intro = '`SelectionQueryRequest` and `SendChatMessageRequest`';
 
 const replacements: Replacement[] = [
+  [
+    redetectRoute,
+    'RedetectChaptersRequest',
+    'UpdateBookMetadataRequest',
+    'redetect request contract',
+  ],
   [
     'GET /v1/usage/export.csv',
     'text/csv',

@@ -701,6 +701,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
             category: error.category,
             message: error.message,
             retryable: error.retryable,
+            ...(error.reason !== undefined ? { reason: error.reason } : {}),
           },
         },
         { headOnly },
