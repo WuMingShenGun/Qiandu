@@ -30,6 +30,7 @@ export type BookDetailState =
       readonly status: 'ready';
       readonly book: BookSummary;
       readonly chapters: readonly BookChapterSummary[];
+      readonly chapterMaintenance: import('@qiandu/shared').BookDetailResponse['chapterMaintenance'];
       readonly capabilities: CapabilitiesResponse | null;
       readonly offline: false;
     }
@@ -119,6 +120,7 @@ export function useBookDetailController(bookId: string, isOffline: boolean) {
           status: 'ready',
           book: detail.book,
           chapters: detail.chapters,
+          chapterMaintenance: detail.chapterMaintenance,
           capabilities: caps,
           offline: false,
         });

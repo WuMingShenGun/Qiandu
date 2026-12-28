@@ -24,6 +24,8 @@ import {
   buildBookMediaAssetFileRoute,
   parseBookCropMarginsJson,
   type ApiErrorCode,
+  type ApiErrorBody,
+  type ChapterConflictReason,
   type BookChapterSummary,
   type BookCropMargins,
   type BookDetailResponse,
@@ -65,6 +67,7 @@ import type {
 } from './section-classifier.ts';
 import { computeBookCropMargins } from './pdf-crop-analyzer.ts';
 import { getBookPageBlocksWindow } from './pdf-reflow-builder.ts';
+import { getChapterMaintenanceSummary } from './chapter-maintenance.ts';
 import {
   EpubSpineReparseError,
   reparseEpubSpine,
@@ -92,6 +95,7 @@ export class LibraryServiceError extends Error {
   readonly code: ApiErrorCode;
   readonly category: ErrorCategory;
   readonly retryable: boolean;
+  readonly reason?: ApiErrorBody['error']['reason'] | ChapterConflictReason;
 
   constructor(options: {
     readonly statusCode: number;
@@ -99,6 +103,7 @@ export class LibraryServiceError extends Error {
     readonly message: string;
     readonly category?: ErrorCategory;
     readonly retryable?: boolean;
+    readonly reason?: ApiErrorBody['error']['reason'] | ChapterConflictReason;
   }) {
     super(options.message);
     this.name = 'LibraryServiceError';
@@ -106,6 +111,7 @@ export class LibraryServiceError extends Error {
     this.code = options.code;
     this.category = options.category ?? 'network';
     this.retryable = options.retryable ?? false;
+    this.reason = options.reason;
   }
 }
 
@@ -1059,7 +1065,12 @@ export function createBookService(options: BookServiceOptions) {
     const book = getBook(bookId);
     const chapters = getBookChapters(bookId);
     const latestJob = findLatestJobForBook(bookId);
-    return { book, chapters, latestJob };
+    return {
+      book,
+      chapters,
+      latestJob,
+      chapterMaintenance: getChapterMaintenanceSummary(db, bookId),
+    };
   }
 
   function getBookPages(

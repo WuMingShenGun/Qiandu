@@ -2,6 +2,7 @@ import { createReadStream, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   COGNITIVE_ARCHETYPES,
+  type ChapterGranularity,
   LIBRARY_API_ROUTES,
   MAX_PAGE_BLOCKS_WINDOW_SPAN,
   MAX_PAGE_OFFSET,
@@ -1008,6 +1009,27 @@ export function createLibraryRouter(deps: LibraryRouterDeps) {
             message: 'Field "clearExistingPrep" must be a boolean.',
           });
         }
+        if (
+          body.clearLearningHistory !== undefined &&
+          typeof body.clearLearningHistory !== 'boolean'
+        ) {
+          throw new LibraryServiceError({
+            statusCode: 400,
+            code: 'VALIDATION_ERROR',
+            message: 'Field "clearLearningHistory" must be a boolean.',
+          });
+        }
+        if (
+          body.granularity !== undefined &&
+          (typeof body.granularity !== 'string' ||
+            !['auto', 'level1', 'level2'].includes(body.granularity))
+        ) {
+          throw new LibraryServiceError({
+            statusCode: 400,
+            code: 'VALIDATION_ERROR',
+            message: 'Field "granularity" must be auto, level1, or level2.',
+          });
+        }
         const controller = new AbortController();
         const onClose = () => {
           if (!res.writableEnded) {
@@ -1018,6 +1040,9 @@ export function createLibraryRouter(deps: LibraryRouterDeps) {
         try {
           const result = await parseQueue.redetectBookChapters(bookId, {
             clearExistingPrep: body.clearExistingPrep === true,
+            clearLearningHistory: body.clearLearningHistory === true,
+            granularity:
+              (body.granularity as ChapterGranularity | undefined) ?? 'auto',
             signal: controller.signal,
           });
           respond.sendJson(res, 200, result);

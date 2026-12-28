@@ -23,6 +23,13 @@ const messages: Record<string, string> = {
   ANCHOR_RELOCATE_FAILED: '原文出处发生变化，请重新定位',
   QUALITY_GATE_FAILED: '内容质量检查未通过，请重试',
   SUBMISSION_CONFLICT: '这项操作正在处理中，请稍后再试',
+  book_not_readable: '请等待书籍解析完成后再重新识别章节。',
+  pages_not_extracted: '本书尚未完成页面提取，请等待解析完成后再试。',
+  active_job: '当前书籍正在执行解析或备课任务，请等待任务完成后再试。',
+  needs_clear_prep: '本书已有备课数据，请确认清理旧备课后再重新识别章节。',
+  needs_clear_learning_history:
+    '本书已有学习记录，请确认清空学习记录与旧备课后再重新识别章节。',
+  chapter_operation_in_progress: '本书正在重新识别章节，请稍候。',
   BACKUP_NEWER_THAN_APP: '该备份来自更高版本的潜读，请先升级程序后再恢复',
   MAINTENANCE_RESTORING: '正在执行数据备份热恢复，请稍候几秒再试',
   ai_off: '全局 AI 功能已关闭',
@@ -78,12 +85,26 @@ export function formatApiErrorMessage(input: ApiErrorMessageInput): {
     input.reason === 'vision_required'
       ? input.reason
       : input.code || input.reason || '';
-  let userMessage = messages[key];
+  let userMessage =
+    input.code === 'SUBMISSION_CONFLICT' &&
+    input.reason &&
+    input.reason !== 'vision_required'
+      ? (messages[input.reason] ??
+        input.rawMessage ??
+        messages.SUBMISSION_CONFLICT)
+      : messages[key];
   if (
     key === 'SUBMISSION_CONFLICT' &&
     input.rawMessage?.includes('5-second undo window has expired')
   ) {
     userMessage = '5 秒撤销窗口已过期，无法撤销删除';
+  } else if (
+    key === 'SUBMISSION_CONFLICT' &&
+    input.reason === undefined &&
+    input.rawMessage &&
+    !input.rawMessage.includes('5-second undo window has expired')
+  ) {
+    userMessage = input.rawMessage;
   } else if (key === 'RATE_LIMITED' && input.retryAfterSeconds != null) {
     userMessage = '请求太频繁，请等待 ' + input.retryAfterSeconds + ' 秒后再试';
   } else if (key === 'ACCOUNT_LOCKED' && input.lockedUntil) {

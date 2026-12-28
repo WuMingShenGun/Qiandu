@@ -48,6 +48,8 @@ export function BookChaptersAndPrepSection({
   }, [state.status, bookId]);
   const book = state.book;
   const chapters = state.status === 'ready' ? state.chapters : [];
+  const maintenance =
+    state.status === 'ready' ? state.chapterMaintenance : undefined;
 
   return (
     <>
@@ -59,6 +61,14 @@ export function BookChaptersAndPrepSection({
             key={`${bookId}:${revision}`}
             book={state.book}
             chapters={state.chapters}
+            chapterMaintenance={
+              maintenance ?? {
+                hasActiveJob: false,
+                hasExistingPrep: false,
+                hasRealLearningHistory: false,
+                chapters: [],
+              }
+            }
             capabilities={state.capabilities}
             redetectPending={redetect.pending}
             redetectNotice={redetect.notice}
@@ -92,8 +102,13 @@ export function BookChaptersAndPrepSection({
                 <RedetectChaptersDialog
                   disabled={state.book.importStatus !== 'readable'}
                   pending={redetect.pending}
-                  hasExistingPrep={redetect.needsClearPrep}
-                  hasLearningHistory={false}
+                  hasExistingPrep={
+                    maintenance?.hasExistingPrep ?? redetect.needsClearPrep
+                  }
+                  hasLearningHistory={
+                    maintenance?.hasRealLearningHistory ?? false
+                  }
+                  hasActiveJob={maintenance?.hasActiveJob ?? false}
                   onConfirm={redetect.run}
                 />
               )}

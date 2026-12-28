@@ -37,6 +37,12 @@ function sampleDetail(): BookDetailResponse {
     },
     chapters: [],
     latestJob: null,
+    chapterMaintenance: {
+      hasActiveJob: false,
+      hasExistingPrep: false,
+      hasRealLearningHistory: false,
+      chapters: [],
+    },
   };
 }
 

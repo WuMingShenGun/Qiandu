@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   isTerminalJobStatus,
   type BookChapterSummary,
+  type BookDetailResponse,
   type BookSummary,
   type CapabilitiesResponse,
   type ParseJobSummary,
@@ -31,15 +32,17 @@ import {
   hasPreparedStructure,
   languageHint,
 } from './prep-state.ts';
+import type { RedetectRunOptions } from './RedetectChaptersDialog.tsx';
 
 interface Props {
   book: BookSummary;
   chapters: readonly BookChapterSummary[];
+  chapterMaintenance: BookDetailResponse['chapterMaintenance'];
   capabilities: CapabilitiesResponse | null;
   redetectPending?: boolean;
   redetectNotice?: string | null;
   redetectError?: string | null;
-  onRedetectChapters?: (clearExistingPrep: boolean) => void;
+  onRedetectChapters?: (options: RedetectRunOptions) => void;
   onChaptersUpdated?: (chapters: readonly BookChapterSummary[]) => void;
   onBookUpdated?: (book: BookSummary) => void;
   onJump: (page: number) => void;
@@ -74,6 +77,7 @@ export function PrepJobProgress({
 export function BookPrepProgressSection({
   book,
   chapters,
+  chapterMaintenance,
   capabilities,
   redetectPending = false,
   redetectNotice = null,
@@ -235,21 +239,8 @@ export function BookPrepProgressSection({
         : prepClient.rerunBookPrep(id, strategy, signal),
     );
   }
-  const hasLearningHistory =
-    prep?.chapters.some((chapter) => chapter.evaluatedObjectCount > 0) ?? false;
-  const hasExistingPrep = Boolean(
-    prep &&
-    (prep.prepStatus !== 'not_started' ||
-      prep.latestPrepJob !== null ||
-      prep.chapters.some(
-        (chapter) =>
-          chapter.preparedAt !== null ||
-          chapter.objectCount > 0 ||
-          chapter.unitCount > 0 ||
-          chapter.clusterCount > 0 ||
-          chapter.questionCount > 0,
-      )),
-  );
+  const hasLearningHistory = chapterMaintenance.hasRealLearningHistory;
+  const hasExistingPrep = chapterMaintenance.hasExistingPrep;
   const redetectDisabled =
     pending || !!active || book.importStatus !== 'readable' || !prep;
   return (
@@ -400,6 +391,7 @@ export function BookPrepProgressSection({
         redetectPending={redetectPending}
         hasExistingPrep={hasExistingPrep}
         hasLearningHistory={hasLearningHistory}
+        hasActiveJob={chapterMaintenance.hasActiveJob}
         redetectNotice={redetectNotice}
         redetectError={redetectError}
         onRedetectChapters={onRedetectChapters}

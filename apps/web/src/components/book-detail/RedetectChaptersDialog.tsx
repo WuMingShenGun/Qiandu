@@ -2,10 +2,15 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type {
+  ChapterGranularity,
   ChapterDetectionMethod,
+  RedetectChaptersRequest,
   RedetectChaptersResponse,
 } from '@qiandu/shared';
 import { libraryClient } from '../../lib/library-client.ts';
+import { ApiClientError } from '../../lib/auth-client.ts';
+
+export type RedetectRunOptions = RedetectChaptersRequest;
 
 const DETECTION_METHOD_LABELS: Readonly<
   Record<ChapterDetectionMethod, string>
@@ -42,7 +47,7 @@ export function useRedetectChapters(
     [bookId],
   );
 
-  const run = (clearExistingPrep: boolean) => {
+  const run = (options: RedetectRunOptions) => {
     if (controllerRef.current) return;
     const controller = new AbortController();
     controllerRef.current = controller;
@@ -54,14 +59,18 @@ export function useRedetectChapters(
       needsClearPrep: false,
     });
     void libraryClient
-      .redetectBookChapters(bookId, { clearExistingPrep }, controller.signal)
+      .redetectBookChapters(bookId, options, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) return;
         const methodLabel = DETECTION_METHOD_LABELS[result.detectionMethod];
         setFeedback({
           bookId,
           notice: `已重新识别 ${result.chapters.length} 个章节（${methodLabel}）${
-            result.clearedExistingPrep ? '，已清理旧备课数据' : ''
+            result.clearedLearningHistory
+              ? '，已清空学习记录与旧备课'
+              : result.clearedExistingPrep
+                ? '，已清理旧备课数据'
+                : ''
           }。`,
           error: null,
           needsClearPrep: false,
@@ -76,7 +85,10 @@ export function useRedetectChapters(
           bookId,
           notice: null,
           error: message,
-          needsClearPrep: message.includes('清理旧备课'),
+          needsClearPrep:
+            (error instanceof ApiClientError &&
+              error.reason === 'needs_clear_prep') ||
+            message.includes('清理旧备课'),
         });
       })
       .finally(() => {
@@ -103,7 +115,8 @@ interface RedetectChaptersDialogProps {
   readonly pending: boolean;
   readonly hasExistingPrep: boolean;
   readonly hasLearningHistory: boolean;
-  readonly onConfirm: (clearExistingPrep: boolean) => void;
+  readonly hasActiveJob?: boolean;
+  readonly onConfirm: (options: RedetectRunOptions) => void;
 }
 
 export function RedetectChaptersDialog({
@@ -111,12 +124,24 @@ export function RedetectChaptersDialog({
   pending,
   hasExistingPrep,
   hasLearningHistory,
+  hasActiveJob = false,
   onConfirm,
 }: RedetectChaptersDialogProps) {
   const [open, setOpen] = useState(false);
+  const [granularity, setGranularity] = useState<ChapterGranularity>('auto');
+  const [confirmedLearningClear, setConfirmedLearningClear] = useState(false);
 
   return (
-    <Dialog.Root open={open} onOpenChange={setOpen}>
+    <Dialog.Root
+      open={open}
+      onOpenChange={(nextOpen) => {
+        setOpen(nextOpen);
+        if (nextOpen) {
+          setConfirmedLearningClear(false);
+          setGranularity('auto');
+        }
+      }}
+    >
       <Dialog.Trigger
         type="button"
         disabled={disabled || pending}
@@ -135,9 +160,23 @@ export function RedetectChaptersDialog({
             重新识别目录与章节
           </Dialog.Title>
           {hasLearningHistory ? (
-            <Dialog.Description className="leading-relaxed text-[var(--qiandu-warn-text)]">
-              本书已有学习记录或复习进度。为保护已有学习历史，暂不允许直接重算章节。
-            </Dialog.Description>
+            <div className="space-y-3">
+              <Dialog.Description className="leading-relaxed text-[var(--qiandu-warn-text)]">
+                高风险操作将清空本书学习记录、复习进度与旧备课。锚定笔记、当前阅读页码、自由对话与本书收获会保留。
+              </Dialog.Description>
+              <label className="flex items-start gap-2 rounded-lg border border-[var(--qiandu-warn-text)]/40 p-3">
+                <input
+                  type="checkbox"
+                  checked={confirmedLearningClear}
+                  onChange={(event) =>
+                    setConfirmedLearningClear(event.target.checked)
+                  }
+                />
+                <span>
+                  我了解这将清空本书学习记录、复习进度与旧备课，保留笔记与阅读页码
+                </span>
+              </label>
+            </div>
           ) : hasExistingPrep ? (
             <Dialog.Description className="leading-relaxed text-[var(--qiandu-muted)]">
               本书当前已有备课数据（知识点、论点与题目）。重新识别会先清空旧备课并按最新规则重新切分目录与正文归类；你的笔记与阅读进度会被保留并重新匹配到对应章节。
@@ -148,6 +187,24 @@ export function RedetectChaptersDialog({
               书签、印刷目录页与正文标题（必要且允许原文外发时会调用模型辅助复核），刷新章节列表与正文/辅文归类。你的笔记与阅读进度会自动保留。
             </Dialog.Description>
           )}
+          <label className="block space-y-1.5">
+            <span className="font-medium">目录粒度</span>
+            <select
+              aria-label="目录粒度"
+              value={granularity}
+              onChange={(event) =>
+                setGranularity(event.target.value as ChapterGranularity)
+              }
+              className="w-full rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-3 py-2"
+            >
+              <option value="auto">智能识别（默认）</option>
+              <option value="level1">仅按一级目录</option>
+              <option value="level2">保留到二级目录</option>
+            </select>
+            <span className="block text-xs text-[var(--qiandu-muted)]">
+              粒度选择适用于书籍包含多级目录或书签的情况。
+            </span>
+          </label>
           <div className="flex justify-end gap-3">
             <Dialog.Close
               type="button"
@@ -155,19 +212,30 @@ export function RedetectChaptersDialog({
             >
               取消
             </Dialog.Close>
-            {!hasLearningHistory && (
-              <button
-                type="button"
-                disabled={disabled || pending}
-                className="rounded-lg bg-[var(--qiandu-accent)] px-4 py-2 text-xs font-medium text-[var(--qiandu-contrast)] disabled:opacity-50"
-                onClick={() => {
-                  setOpen(false);
-                  onConfirm(hasExistingPrep);
-                }}
-              >
-                {hasExistingPrep ? '清空旧备课并重新识别' : '开始重新识别'}
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={
+                disabled ||
+                hasActiveJob ||
+                pending ||
+                (hasLearningHistory && !confirmedLearningClear)
+              }
+              className={`rounded-lg px-4 py-2 text-xs font-medium disabled:opacity-50 ${hasLearningHistory ? 'bg-[var(--qiandu-danger-text)] text-[var(--qiandu-paper)]' : 'bg-[var(--qiandu-accent)] text-[var(--qiandu-contrast)]'}`}
+              onClick={() => {
+                setOpen(false);
+                onConfirm({
+                  clearExistingPrep: hasExistingPrep || hasLearningHistory,
+                  clearLearningHistory: hasLearningHistory,
+                  granularity,
+                });
+              }}
+            >
+              {hasLearningHistory
+                ? '清空学习记录并重新识别'
+                : hasExistingPrep
+                  ? '清理旧备课并重新识别'
+                  : '开始重新识别'}
+            </button>
           </div>
         </Dialog.Content>
       </Dialog.Portal>
