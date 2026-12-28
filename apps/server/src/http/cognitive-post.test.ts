@@ -9,6 +9,7 @@ import {
   createManualClock,
   FOREGROUND_TASK_TYPES,
   buildPostReadingRoute,
+  buildBookRoute,
   buildPostReadingStepRoute,
   buildPostReadingModeRoute,
   buildFreeRecallSubmitRoute,
@@ -16,6 +17,7 @@ import {
   buildFreeRecallPreviewAdjustRoute,
   type PendingRecallVerdict,
   type PostReadingStateResponse,
+  type PreReadingStateResponse,
   type PreviewFreeRecallAdjustResponse,
   type ConfirmFreeRecallResponse,
 } from '@qiandu/shared';
@@ -531,6 +533,41 @@ it('skips recall without writes, closes after one round and uses the book goal',
     db.prepare('SELECT count(*) AS total FROM review_items').get()?.total,
   ).toBe(0);
   expect(hits.length).toBeGreaterThan(0);
+});
+
+it('reads a newly patched full-book goal for pre-reading and unsnapshotted apply, while preserving a completed apply snapshot', async () => {
+  expect((await request<PreReadingStateResponse>(pre)).bookGoal).toBe(
+    'Teach a class',
+  );
+
+  const patchGoal = async (readingGoal: string) => {
+    const response = await fetch(url + buildBookRoute('book'), {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ readingGoal }),
+    });
+    expect(response.status).toBe(200);
+  };
+
+  await patchGoal('Build a retrieval habit');
+  expect((await request<PreReadingStateResponse>(pre)).bookGoal).toBe(
+    'Build a retrieval habit',
+  );
+
+  await mode('full');
+  await step('free_recall', 'skip');
+  await step('explain', 'start');
+  await step('explain', 'submit', { answerText: 'One turn', round: 1 });
+  await step('explain', 'finish');
+  const unsnapshotted = await step('apply', 'start');
+  expect(unsnapshotted.apply.scenario).toContain('Build a retrieval habit');
+  await step('apply', 'submit', {
+    answerText: 'Practice retrieval after each chapter.',
+    implementationIntention: '如果读完一章，我就回忆关键概念。',
+  });
+
+  await patchGoal('A later reading goal');
+  expect((await state()).apply.goal).toBe('Build a retrieval habit');
 });
 
 it('rejects out-of-range rounds and accepts model closure on round one', async () => {

@@ -96,9 +96,9 @@ function readyDetail(
   } as const;
 }
 
-it('shows cognitive preparation after the reading goal in cognitive mode', () => {
+it('shows cognitive preparation after the full-book goal in cognitive mode', () => {
   const html = renderDetail(readyDetail('cognitive'));
-  expect(html).toMatch(/阅读目标.*认知备课/);
+  expect(html).toMatch(/全书目标.*认知备课/);
   expect(html).not.toContain('点击章节直达对应页码');
 });
 
@@ -178,6 +178,38 @@ it('shows cognitive archetype auto-detected or confirmed state only in cognitive
   );
   expect(offlineCognitive).toContain('体裁：论证历史');
   expect(offlineCognitive).not.toContain('点此修改');
+});
+
+it('shows a permanent full-book goal row in both modes and keeps it read-only offline', () => {
+  for (const readingMode of ['cognitive', 'reflective'] as const) {
+    const html = renderDetail(readyDetail(readingMode, { readingGoal: null }));
+    expect(html).toContain('全书目标');
+    expect(html).toContain('尚未设置');
+    expect(html).toContain('编辑全书目标');
+  }
+
+  const offlineHtml = renderDetail(
+    {
+      ...readyDetail('reflective'),
+      state: {
+        status: 'offline',
+        offline: true,
+        book: {
+          id: book.id,
+          title: book.title,
+          readingMode: 'reflective',
+          readingGoal: '离线目标',
+          pageCount: book.pageCount,
+          allowOutboundContent: false,
+          updatedAt: timestamp,
+        },
+      },
+    },
+    true,
+  );
+  expect(offlineHtml).toContain('全书目标');
+  expect(offlineHtml).toContain('离线目标');
+  expect(offlineHtml).not.toContain('编辑全书目标');
 });
 
 it('shows the loading state before details are available', () => {

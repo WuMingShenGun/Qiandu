@@ -84,6 +84,7 @@ export function createBookshelfLoader(deps: BookshelfLoaderDeps) {
               id: book.id,
               title: book.title,
               readingMode: book.readingMode,
+              readingGoal: book.readingGoal,
               pageCount: book.pageCount,
               allowOutboundContent: book.allowOutboundContent,
               updatedAt: book.updatedAt,
