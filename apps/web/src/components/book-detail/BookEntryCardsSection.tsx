@@ -6,6 +6,7 @@ import type {
 } from '@qiandu/shared';
 import { BookReadingSettings } from './BookReadingSettings.tsx';
 import { CognitiveArchetypeRow } from './CognitiveArchetypeRow.tsx';
+import { ReadingGoalRow } from './ReadingGoalRow.tsx';
 import type { BookDetailState } from './useBookDetailController.ts';
 
 interface BookEntryCardsSectionProps {
@@ -37,15 +38,6 @@ export function BookEntryCardsSection({
           onChanged={onReadingSettingsChanged}
         />
       )}
-
-      {state.status === 'ready' && state.book.readingGoal && (
-        <section className="rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-4 text-xs">
-          <h2 className="font-medium text-[var(--qiandu-muted)]">阅读目标</h2>
-          <p className="mt-1.5 leading-relaxed text-[var(--qiandu-ink)]">
-            {state.book.readingGoal}
-          </p>
-        </section>
-      )}
     </>
   );
 }
@@ -62,6 +54,7 @@ function BookDetailFacts({
   > & {
     readonly cognitiveArchetype?: CognitiveArchetype;
     readonly archetypeConfirmed?: boolean;
+    readonly readingGoal?: string | null;
   };
   readonly chapterCount: number;
   readonly offline: boolean;
@@ -84,6 +77,13 @@ function BookDetailFacts({
         allowOutboundContent={book.allowOutboundContent}
       />
       <BookLengthCard pageCount={book.pageCount} chapterCount={chapterCount} />
+      <ReadingGoalRow
+        key={book.id + ':reading-goal'}
+        bookId={book.id}
+        readingGoal={book.readingGoal}
+        offline={offline}
+        onChanged={onReadingSettingsChanged}
+      />
     </dl>
   );
 }

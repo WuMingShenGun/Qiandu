@@ -239,6 +239,7 @@ export function loadReaderDocument<TDoc extends PdfDocumentSummaryLike>({
         id: detail.book.id,
         title: detail.book.title,
         readingMode: detail.book.readingMode,
+        readingGoal: detail.book.readingGoal,
         pageCount: detail.book.pageCount,
         pageOffset: detail.book.pageOffset,
         cropMargins: detail.book.cropMargins,
