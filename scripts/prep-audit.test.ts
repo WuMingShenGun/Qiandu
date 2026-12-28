@@ -877,7 +877,7 @@ test('reports stemStyle metrics in --summary and full audit modes', () => {
     '[]',
     '2026-01-01T00:00:00Z',
   );
-  // Normal English (22 words)
+  // Normal English (21 words)
   insertQuestion.run(
     'q-en-ok',
     'book-1',
@@ -908,7 +908,7 @@ test('reports stemStyle metrics in --summary and full audit modes', () => {
   const summary = runAudit([dbPath, 'book-1', '--summary']);
   expect(summary.status, summary.stderr).toBe(0);
   expect(summary.stdout).toContain(
-    '- 题干风格：共 4 题｜CJK 均值 48 字（最大 92 字）｜非 CJK 均值 21 词（最大 21 词）｜命中 2 题（50.0%，公文腔 1 / 超长 1）',
+    '- 题干风格：共 4 题｜CJK 均值 48 字（最大 92 字）｜非 CJK 均值 21 词（最大 21 词）｜命中 2 题（50.0%，公文腔 1 (25.0%) / 超长 1）',
   );
 
   const full = runAudit([dbPath, 'book-1']);

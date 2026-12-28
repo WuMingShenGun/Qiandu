@@ -1,6 +1,8 @@
 import {
   checkBureaucraticStemStyle,
   computeDeterministicClusterId,
+  MAX_CJK_STEM_CHARS,
+  MAX_NON_CJK_STEM_WORDS,
   type QuoteAnchor,
   type PrepMode,
 } from '@qiandu/shared';
@@ -266,8 +268,15 @@ interface VerifyQuestionOptions {
   readonly retry?: boolean;
 }
 
-const BUREAUCRATIC_STEM_REPAIR_DETAIL =
-  'Stem uses stiff exam-essay phrasing ("请从…维度/角度", "本章对…", "及其深远影响") or exceeds length cap (<= 90 CJK chars / <= 60 English words). Cut the preamble and rewrite as 1–3 crisp, plain-spoken questions (30–70 Chinese chars / 20–45 English words) using natural everyday question hooks ("为什么…？靠什么…？有什么代价？").';
+function bureaucraticStemRepairDetail(
+  questionType: Question['questionType'],
+): string {
+  const targetGuidance =
+    questionType === 'variant'
+      ? '1–2 crisp sentences (<= 65 Chinese chars / <= 42 English words) with one concrete mini-scenario and one direct question'
+      : '1–3 crisp, plain-spoken questions (30–70 Chinese chars / 20–45 English words) using natural everyday question hooks ("为什么…？靠什么…？有什么代价？")';
+  return `Stem uses stiff exam-essay phrasing ("请从…维度/角度", "本章对…", "及其深远影响") or exceeds length cap (<= ${MAX_CJK_STEM_CHARS} CJK chars / <= ${MAX_NON_CJK_STEM_WORDS} English words). Cut the preamble and rewrite as ${targetGuidance}.`;
+}
 
 interface RepairReason {
   readonly code: RepairReasonCode;
@@ -370,7 +379,7 @@ function verifyQuestionWithReason(
       ok: false,
       reason: {
         code: 'bureaucratic_stem_style',
-        detail: BUREAUCRATIC_STEM_REPAIR_DETAIL,
+        detail: bureaucraticStemRepairDetail(question.questionType),
       },
     };
   return { ok: true, question: { ...question, evidenceAnchors } };
@@ -505,6 +514,7 @@ export async function qualityGate(options: {
     )
       questionKey += '-';
     selected.set(questionKey, target);
+    const isRequired = index < required.length;
     const verified =
       candidate &&
       verifyQuestionWithReason(
@@ -513,9 +523,10 @@ export async function qualityGate(options: {
         target.questionType === 'cluster_checkpoint'
           ? target.objectIds.length
           : undefined,
+        { retry: !isRequired },
       );
     if (verified?.ok) batch.push(verified.question);
-    else if (index < required.length)
+    else if (isRequired)
       failures.push({
         ...target,
         questionKey,
@@ -647,7 +658,9 @@ export async function qualityGate(options: {
     if (fallbackRequests.length) {
       try {
         const regenerated = await repair(fallbackRequests);
-        const fallbackBatch = fallbackRequests.flatMap((target) => {
+        const fallbackBatch: Question[] = [];
+        const fallbackQcFailures: Repair[] = [];
+        for (const target of fallbackRequests) {
           const candidate = regenerated.questions.find(
             (question) =>
               question.questionKey === target.questionKey &&
@@ -655,9 +668,15 @@ export async function qualityGate(options: {
           );
           const verified =
             candidate && verifyQuestionWithReason(candidate, resolve);
-          return verified?.ok ? [verified.question] : [];
-        });
-        const fallbackQcFailures: Repair[] = [];
+          if (verified?.ok) {
+            fallbackBatch.push(verified.question);
+          } else if (verified?.reason.code === 'bureaucratic_stem_style') {
+            fallbackQcFailures.push({
+              ...target,
+              reason: verified.reason,
+            });
+          }
+        }
         await check(fallbackBatch, false, fallbackQcFailures);
         if (fallbackQcFailures.length) {
           const repaired = await repair(fallbackQcFailures);

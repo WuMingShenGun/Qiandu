@@ -185,8 +185,7 @@ function computeStemStyleMetrics(
   const samples: StemStyleSample[] = [];
 
   for (const question of questions) {
-    const normalized = normalizeText(question.stem);
-    const result = checkBureaucraticStemStyle(normalized);
+    const result = checkBureaucraticStemStyle(question.stem);
     if (result.isCjkDominant) {
       cjkCount += 1;
       cjkCharsSum += result.nonWhitespaceLength;
@@ -222,7 +221,7 @@ function computeStemStyleMetrics(
           id: question.id,
           questionType: question.question_type,
           reasons,
-          excerpt: truncateExcerpt(normalized, MAX_SAMPLE_EXCERPT_CHARS),
+          excerpt: truncateExcerpt(question.stem, MAX_SAMPLE_EXCERPT_CHARS),
         });
       }
     }
@@ -265,7 +264,7 @@ function formatStemStyleSummaryLine(metrics: StemStyleMetrics): string {
     );
   }
   parts.push(
-    `命中 ${metrics.flaggedCount} 题（${metrics.hitRate}，公文腔 ${metrics.bureaucraticHits} / 超长 ${metrics.lengthOverCapHits}）`,
+    `命中 ${metrics.flaggedCount} 题（${metrics.hitRate}，公文腔 ${metrics.bureaucraticHits} (${metrics.bureaucraticHitRate}) / 超长 ${metrics.lengthOverCapHits}）`,
   );
   return `- 题干风格：${parts.join('｜')}`;
 }
@@ -278,9 +277,11 @@ function renderStemStyleStatistics(
   lines.push(
     `- 审计题干总数：${metrics.total}（范围：cluster_checkpoint / single_checkpoint / variant）`,
   );
-  lines.push(
-    `- CJK 题干：${metrics.cjkCount} 题｜平均非空白长度：${formatNumber(metrics.avgCjkChars)}${metrics.avgCjkChars !== null ? ' 字' : ''}｜最大非空白长度：${formatNumber(metrics.maxCjkChars)}${metrics.maxCjkChars !== null ? ' 字' : ''}`,
-  );
+  if (metrics.cjkCount > 0) {
+    lines.push(
+      `- CJK 题干：${metrics.cjkCount} 题｜平均非空白长度：${formatNumber(metrics.avgCjkChars)} 字｜最大非空白长度：${formatNumber(metrics.maxCjkChars)} 字`,
+    );
+  }
   if (metrics.nonCjkCount > 0) {
     lines.push(
       `- 非 CJK 题干：${metrics.nonCjkCount} 题｜平均词数：${formatNumber(metrics.avgNonCjkWords)} 词｜最大词数：${formatNumber(metrics.maxNonCjkWords)} 词`,

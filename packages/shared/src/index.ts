@@ -13,7 +13,11 @@ export * from './fsrs-domain.ts';
 export * from './c27-id-engine.ts';
 export * from './structured-json.ts';
 export * from './verbatim-copy.ts';
-export { checkBureaucraticStemStyle } from './stem-style.ts';
+export {
+  checkBureaucraticStemStyle,
+  MAX_CJK_STEM_CHARS,
+  MAX_NON_CJK_STEM_WORDS,
+} from './stem-style.ts';
 export * from './reflective-contracts.ts';
 export * from './reader-url.ts';
 export * from './retrieval-domain.ts';

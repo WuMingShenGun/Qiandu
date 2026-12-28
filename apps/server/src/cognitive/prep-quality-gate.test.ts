@@ -1084,55 +1084,68 @@ it('allows natural everyday stems that share words like 角度 or 从…看 with
     '站在农民的角度看，农业革命为什么反而更累？',
     '从长期来看，这套机制在什么条件下会失灵？',
     '请从机制与边界说明如何巩固记忆？',
+    '从用户角度看，为什么他们会放弃这套流程？',
+    '从历史角度看，为什么这套制度很快瓦解？',
+    '从实验上看，记忆很快就会衰减。那换个角度，怎么设计复习节奏才管用？',
+    '从短期看似乎很省事，但放到组织层面会发生什么？',
   ];
 
   const context = makeContext(3);
   const ids = context.objects.map((o) => o.objectId);
   let repairs = 0;
 
-  const result = await qualityGate({
-    existingQuestions: [],
-    prepMode: 'full',
-    reuseStructure: false,
-    input: {
-      clusters: naturalStems.map((_, i) =>
-        makeCluster(`c${i}`, ids, `Claim ${i}`),
-      ),
-      edges: [],
-      stance: null,
-      questions: [
-        ...naturalStems.map((stem, i) =>
-          makeQuestion(`qc${i}`, 'cluster_checkpoint', ids, `c${i}`, { stem }),
+  // Test every natural stem against the full qualityGate in batches of <= 6 (MAX_CLUSTERS_PER_CHAPTER).
+  for (let start = 0; start < naturalStems.length; start += 6) {
+    const batchStems = naturalStems.slice(start, start + 6);
+    const result = await qualityGate({
+      existingQuestions: [],
+      prepMode: 'full',
+      reuseStructure: false,
+      input: {
+        clusters: batchStems.map((_, i) =>
+          makeCluster(`c${i}`, ids, `Claim ${start + i}`),
         ),
-        ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
-      ],
-    },
-    context,
-    resolve: resolveAnchor,
-    bookHash: 'book-hash',
-    chapterId: 'ch-1',
-    chapterTitle: 'Chapter 1',
-    remainingClusterBudget: 6,
-    review: passAllVerdicts,
-    repair: async () => {
-      repairs += 1;
-      return { clusters: [], edges: [], stance: null, questions: [] };
-    },
-  });
+        edges: [],
+        stance: null,
+        questions: [
+          ...batchStems.map((stem, i) =>
+            makeQuestion(`qc${i}`, 'cluster_checkpoint', ids, `c${i}`, {
+              stem,
+            }),
+          ),
+          ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
+        ],
+      },
+      context,
+      resolve: resolveAnchor,
+      bookHash: 'book-hash',
+      chapterId: 'ch-1',
+      chapterTitle: 'Chapter 1',
+      remainingClusterBudget: 6,
+      review: passAllVerdicts,
+      repair: async () => {
+        repairs += 1;
+        return { clusters: [], edges: [], stance: null, questions: [] };
+      },
+    });
+
+    expect(result.incomplete).toBe(false);
+    expect(
+      result.questions.filter((q) => q.questionType === 'cluster_checkpoint'),
+    ).toHaveLength(batchStems.length);
+  }
 
   expect(repairs).toBe(0);
-  expect(result.incomplete).toBe(false);
-  expect(
-    result.questions.filter((q) => q.questionType === 'cluster_checkpoint'),
-  ).toHaveLength(naturalStems.length);
 });
 
-it('enforces bilingual length caps: >90 CJK chars or >60 English words trigger repair, 22-word English passes', async () => {
+it('enforces bilingual length caps: >90 CJK chars or >60 English words trigger repair, 21-word English and English-with-CJK-quote pass', async () => {
   const context = makeContext(3);
   const ids = context.objects.map((o) => o.objectId);
   const longCjk = '为什么'.repeat(30) + '呢？'; // 92 non-whitespace CJK chars
   const normalEnglish =
-    'Why do spaced retrieval sessions outperform passive rereading when you need to recall an argument clearly weeks after finishing the book?'; // 22 words (~135 chars)
+    'Why do spaced retrieval sessions outperform passive rereading when you need to recall an argument clearly weeks after finishing the book?'; // 21 words (~117 non-ws chars)
+  const englishWithChineseQuote =
+    'In the chapter on 想象的共同体与社会秩序, why does the argument claim shared stories let strangers cooperate at scale without knowing each other?'; // 23 words, 10 Han chars (<25% ratio)
   const longEnglish = Array.from({ length: 61 }, (_, i) => `word${i}`).join(
     ' ',
   );
@@ -1147,6 +1160,7 @@ it('enforces bilingual length caps: >90 CJK chars or >60 English words trigger r
         makeCluster('c1', ids, 'Long CJK claim'),
         makeCluster('c2', ids, 'Normal English claim'),
         makeCluster('c3', ids, 'Long English claim'),
+        makeCluster('c4', ids, 'English with CJK quote claim'),
       ],
       edges: [],
       stance: null,
@@ -1159,6 +1173,9 @@ it('enforces bilingual length caps: >90 CJK chars or >60 English words trigger r
         }),
         makeQuestion('qc_en_long', 'cluster_checkpoint', ids, 'c3', {
           stem: longEnglish,
+        }),
+        makeQuestion('qc_en_quote', 'cluster_checkpoint', ids, 'c4', {
+          stem: englishWithChineseQuote,
         }),
         ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
       ],
@@ -1198,6 +1215,9 @@ it('enforces bilingual length caps: >90 CJK chars or >60 English words trigger r
   expect(result.questions.find((q) => q.questionKey === 'qc_en_ok')?.stem).toBe(
     normalEnglish,
   );
+  expect(
+    result.questions.find((q) => q.questionKey === 'qc_en_quote')?.stem,
+  ).toBe(englishWithChineseQuote);
 });
 
 it('soft-passes bureaucratic_stem_style on retry for cluster_checkpoint and variant, and never drops pre_reading', async () => {
@@ -1310,4 +1330,82 @@ it('does not invalidate previously persisted existingQuestions for bureaucratic_
   expect(repairs).toBe(0);
   expect(result.usableClusters.map((c) => c.clusterKey)).toEqual(['c1']);
   expect(result.incomplete).toBe(false);
+});
+
+it('routes fallback single_checkpoint bureaucratic stems to repair and soft-passes on retry instead of dropping', async () => {
+  const context = makeContext(3);
+  const ids = context.objects.map((o) => o.objectId);
+  const stiffFallback = '作者在文中深入剖析了资本积累规律，作者列举了哪几点？';
+  const repairReasons: Array<readonly string[]> = [];
+  let repairCall = 0;
+
+  const result = await qualityGate({
+    existingQuestions: [],
+    prepMode: 'full',
+    reuseStructure: false,
+    input: {
+      clusters: [makeCluster('c1', ids, 'Cluster that fails hard QC')],
+      edges: [],
+      stance: null,
+      questions: [
+        makeQuestion('qc1', 'cluster_checkpoint', ids, 'c1'),
+        ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
+      ],
+    },
+    context,
+    resolve: resolveAnchor,
+    bookHash: 'book-hash',
+    chapterId: 'ch-1',
+    chapterTitle: 'Chapter 1',
+    remainingClusterBudget: 6,
+    review: async (questions) =>
+      questions.map((question) => ({
+        questionKey: question.questionKey,
+        answerableFromBook: question.questionKey !== 'qc1',
+        noAnswerLeakage: true,
+        guessableBeforeReading: true,
+        textAnswerable: true,
+        reason: question.questionKey === 'qc1' ? 'cluster failed hard QC' : '',
+      })),
+    repair: async (failures) => {
+      repairCall += 1;
+      repairReasons.push(failures.map((f) => f.reason.code));
+      if (repairCall === 1) {
+        return {
+          clusters: [],
+          edges: [],
+          stance: null,
+          questions: [makeQuestion('qc1', 'cluster_checkpoint', ids, 'c1')],
+        };
+      }
+      // Calls 2 and 3 are fallback single_checkpoint generation and its style repair.
+      return {
+        clusters: [],
+        edges: [],
+        stance: null,
+        questions: failures.map((target) =>
+          makeQuestion(
+            target.questionKey,
+            'single_checkpoint',
+            target.objectIds,
+            null,
+            {
+              stem: stiffFallback,
+            },
+          ),
+        ),
+      };
+    },
+  });
+
+  expect(repairReasons).toEqual([
+    ['qc_verdict_failed'],
+    ['missing_question', 'missing_question'],
+    ['bureaucratic_stem_style', 'bureaucratic_stem_style'],
+  ]);
+  const fallbackQuestions = result.questions.filter(
+    (q) => q.questionType === 'single_checkpoint',
+  );
+  expect(fallbackQuestions).toHaveLength(2);
+  expect(fallbackQuestions.every((q) => q.stem === stiffFallback)).toBe(true);
 });
