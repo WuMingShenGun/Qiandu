@@ -47,7 +47,7 @@ export function QuizConfigForm({
     'boundary_failure',
   ]);
   const [count, setCount] = useState(5);
-  const contentChapters = selectableQuizChapters(chapters);
+  const preparableChapters = selectableQuizChapters(chapters);
   return (
     <form
       className="space-y-5"
@@ -79,10 +79,10 @@ export function QuizConfigForm({
       {scope === 'selected_chapters' && (
         <fieldset className="ml-5 space-y-2">
           <legend>选择已备章节</legend>
-          {contentChapters.length === 0 ? (
+          {preparableChapters.length === 0 ? (
             <p className="text-xs text-[var(--qiandu-muted)]">暂无可选章节</p>
           ) : (
-            contentChapters.map((chapter) => {
+            preparableChapters.map((chapter) => {
               const disabledChapter = !chapter.prepEnabled;
               return (
                 <label

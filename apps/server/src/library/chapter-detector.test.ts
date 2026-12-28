@@ -463,6 +463,99 @@ describe('inferFlatOutlineLevels', () => {
     ]);
   });
 
+  it('keeps unspaced appendix labels at top level instead of nesting under the final chapter', () => {
+    const anchors: RawChapterAnchor[] = [
+      { title: '第一章 基础', level: 1, startPhysicalPage: 1, order: 0 },
+      { title: '核心概念', level: 1, startPhysicalPage: 1, order: 1 },
+      { title: '第二章 进阶', level: 1, startPhysicalPage: 10, order: 2 },
+      { title: '应用实践', level: 1, startPhysicalPage: 10, order: 3 },
+      { title: '附录A 术语表', level: 1, startPhysicalPage: 20, order: 4 },
+      { title: '附录1 数据表', level: 1, startPhysicalPage: 22, order: 5 },
+      { title: '附录一 补充说明', level: 1, startPhysicalPage: 24, order: 6 },
+      { title: 'Appendix A Notes', level: 1, startPhysicalPage: 26, order: 7 },
+    ];
+
+    const inferred = inferFlatOutlineLevels(anchors);
+    expect(inferred.map((a) => [a.title, a.level])).toEqual([
+      ['第一章 基础', 1],
+      ['核心概念', 2],
+      ['第二章 进阶', 1],
+      ['应用实践', 2],
+      ['附录A 术语表', 1],
+      ['附录1 数据表', 1],
+      ['附录一 补充说明', 1],
+      ['Appendix A Notes', 1],
+    ]);
+  });
+
+  it('keeps an isolated stray entry inside the active part when part-chapter mode does not nest others under chapters', () => {
+    const anchors: RawChapterAnchor[] = [
+      { title: '第一部分', level: 1, startPhysicalPage: 1, order: 0 },
+      { title: '第一章', level: 1, startPhysicalPage: 2, order: 1 },
+      { title: '第二章', level: 1, startPhysicalPage: 10, order: 2 },
+      { title: '思考题', level: 1, startPhysicalPage: 18, order: 3 },
+      { title: '第三章', level: 1, startPhysicalPage: 20, order: 4 },
+      { title: '第二部分', level: 1, startPhysicalPage: 30, order: 5 },
+      { title: '第四章', level: 1, startPhysicalPage: 31, order: 6 },
+    ];
+
+    const inferred = inferFlatOutlineLevels(anchors);
+    expect(inferred.map((a) => [a.title, a.level])).toEqual([
+      ['第一部分', 1],
+      ['第一章', 2],
+      ['第二章', 2],
+      ['思考题', 2],
+      ['第三章', 2],
+      ['第二部分', 1],
+      ['第四章', 2],
+    ]);
+
+    const pages = Array.from({ length: 40 }, (_, i) =>
+      makePage(i + 1, [`Page ${i + 1}`]),
+    );
+    const detected = buildDetectedChapters(inferred, pages, 'outline', 0.95);
+    const byTitle = new Map(detected.map((c) => [c.title, c]));
+    expect(byTitle.get('第一部分')).toMatchObject({
+      level: 1,
+      startPhysicalPage: 1,
+      endPhysicalPage: 29,
+    });
+    expect(byTitle.get('思考题')).toMatchObject({
+      level: 2,
+      startPhysicalPage: 18,
+      endPhysicalPage: 19,
+    });
+    expect(byTitle.get('第三章')).toMatchObject({
+      level: 2,
+      startPhysicalPage: 20,
+      endPhysicalPage: 29,
+    });
+  });
+
+  it('preserves input array order while computing levels in canonical page order', () => {
+    const anchors: RawChapterAnchor[] = [
+      { title: '第二章 终点', level: 1, startPhysicalPage: 10, order: 2 },
+      { title: '小节一', level: 1, startPhysicalPage: 1, order: 1 },
+      { title: '小节二', level: 1, startPhysicalPage: 10, order: 3 },
+      { title: '第一章 起点', level: 1, startPhysicalPage: 1, order: 0 },
+    ];
+
+    const inferred = inferFlatOutlineLevels(anchors);
+    expect(
+      inferred.map((a) => ({
+        title: a.title,
+        startPhysicalPage: a.startPhysicalPage,
+        order: a.order,
+        level: a.level,
+      })),
+    ).toEqual([
+      { title: '第二章 终点', startPhysicalPage: 10, order: 2, level: 1 },
+      { title: '小节一', startPhysicalPage: 1, order: 1, level: 2 },
+      { title: '小节二', startPhysicalPage: 10, order: 3, level: 2 },
+      { title: '第一章 起点', startPhysicalPage: 1, order: 0, level: 1 },
+    ]);
+  });
+
   it('leaves flat outlines without sub-sections and already-hierarchical outlines untouched', () => {
     const flatNoSubs: RawChapterAnchor[] = [
       { title: 'Chapter 1', level: 1, startPhysicalPage: 1, order: 0 },

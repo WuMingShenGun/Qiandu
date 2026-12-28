@@ -119,9 +119,15 @@ function clickButtonByText(text, scope = document) {
 }
 
 async function clickEnabledButtonByText(text, scope = document, timeoutMs = 5000) {
+  if (!scope) {
+    throw new Error('Button scope is null or undefined: ' + text);
+  }
   const deadline = Date.now() + timeoutMs;
   let lastState = 'missing';
-  while (Date.now() < deadline) {
+  do {
+    if (scope !== document && !scope.isConnected) {
+      throw new Error('Button scope detached while waiting for enabled button: ' + text);
+    }
     const buttons = Array.from(scope.querySelectorAll('button'));
     const matching = buttons.filter((b) => (b.textContent || '').includes(text));
     const enabled = matching.find((b) => !b.disabled);
@@ -130,8 +136,10 @@ async function clickEnabledButtonByText(text, scope = document, timeoutMs = 5000
       return true;
     }
     lastState = matching.length > 0 ? 'still disabled' : 'missing';
-    await new Promise((r) => setTimeout(r, 25));
-  }
+    if (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  } while (Date.now() < deadline);
   throw new Error('Timed out waiting for enabled button "' + text + '" (' + lastState + ')');
 }
 `;
