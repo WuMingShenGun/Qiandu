@@ -3,6 +3,11 @@ import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import {
+  checkBureaucraticStemStyle,
+  MAX_CJK_STEM_CHARS,
+  MAX_NON_CJK_STEM_WORDS,
+} from '../packages/shared/src/stem-style.ts';
 
 const USAGE = [
   'Usage: node scripts/prep-audit.ts <sqlite-path> [bookId] [--book-id id] [--job-id id] [--summary] [--assert] [--out file.md]',
@@ -106,6 +111,199 @@ interface Hit {
   readonly kind: '论点' | '知识点';
   readonly text: string;
   readonly keywords: readonly string[];
+}
+
+interface AuditedQuestionRow {
+  readonly id: string;
+  readonly question_type: string;
+  readonly stem: string;
+}
+
+interface StemStyleSample {
+  readonly id: string;
+  readonly questionType: string;
+  readonly reasons: readonly string[];
+  readonly excerpt: string;
+}
+
+interface StemStyleMetrics {
+  readonly total: number;
+  readonly cjkCount: number;
+  readonly avgCjkChars: number | null;
+  readonly maxCjkChars: number | null;
+  readonly nonCjkCount: number;
+  readonly avgNonCjkWords: number | null;
+  readonly maxNonCjkWords: number | null;
+  readonly bureaucraticHits: number;
+  readonly lengthOverCapHits: number;
+  readonly flaggedCount: number;
+  readonly bureaucraticHitRate: string | null;
+  readonly hitRate: string | null;
+  readonly samples: readonly StemStyleSample[];
+}
+
+const MAX_STYLE_SAMPLES = 10;
+const MAX_SAMPLE_EXCERPT_CHARS = 80;
+
+function truncateExcerpt(text: string, maxChars: number): string {
+  const normalized = normalizeText(text);
+  const chars = [...normalized];
+  if (chars.length <= maxChars) return normalized;
+  return `${chars.slice(0, maxChars).join('')}…`;
+}
+
+function loadAuditedQuestions(
+  db: DatabaseSync,
+  bookId: string,
+): AuditedQuestionRow[] {
+  if (!tableExists(db, 'questions')) return [];
+  const cols = tableColumns(db, 'questions');
+  if (!cols.has('question_type') || !cols.has('stem')) return [];
+  return db
+    .prepare(
+      `SELECT id, question_type, stem
+       FROM questions
+       WHERE book_id = ?
+         AND question_type IN ('cluster_checkpoint', 'single_checkpoint', 'variant')
+       ORDER BY id`,
+    )
+    .all(bookId) as unknown as AuditedQuestionRow[];
+}
+
+function computeStemStyleMetrics(
+  questions: readonly AuditedQuestionRow[],
+): StemStyleMetrics {
+  let cjkCount = 0;
+  let cjkCharsSum = 0;
+  let maxCjkChars: number | null = null;
+  let nonCjkCount = 0;
+  let nonCjkWordsSum = 0;
+  let maxNonCjkWords: number | null = null;
+  let bureaucraticHits = 0;
+  let lengthOverCapHits = 0;
+  let flaggedCount = 0;
+  const samples: StemStyleSample[] = [];
+
+  for (const question of questions) {
+    const normalized = normalizeText(question.stem);
+    const result = checkBureaucraticStemStyle(normalized);
+    if (result.isCjkDominant) {
+      cjkCount += 1;
+      cjkCharsSum += result.nonWhitespaceLength;
+      maxCjkChars =
+        maxCjkChars === null
+          ? result.nonWhitespaceLength
+          : Math.max(maxCjkChars, result.nonWhitespaceLength);
+    } else {
+      nonCjkCount += 1;
+      nonCjkWordsSum += result.wordCount;
+      maxNonCjkWords =
+        maxNonCjkWords === null
+          ? result.wordCount
+          : Math.max(maxNonCjkWords, result.wordCount);
+    }
+    const reasons: string[] = [];
+    if (result.bureaucraticMatch !== null) {
+      bureaucraticHits += 1;
+      reasons.push(`公文腔「${result.bureaucraticMatch}」`);
+    }
+    if (result.exceedsLengthCap) {
+      lengthOverCapHits += 1;
+      reasons.push(
+        result.isCjkDominant
+          ? `超长 ${result.nonWhitespaceLength} 字`
+          : `超长 ${result.wordCount} 词`,
+      );
+    }
+    if (!result.ok) {
+      flaggedCount += 1;
+      if (samples.length < MAX_STYLE_SAMPLES) {
+        samples.push({
+          id: question.id,
+          questionType: question.question_type,
+          reasons,
+          excerpt: truncateExcerpt(normalized, MAX_SAMPLE_EXCERPT_CHARS),
+        });
+      }
+    }
+  }
+
+  const total = questions.length;
+  return {
+    total,
+    cjkCount,
+    avgCjkChars: cjkCount > 0 ? Math.round(cjkCharsSum / cjkCount) : null,
+    maxCjkChars,
+    nonCjkCount,
+    avgNonCjkWords:
+      nonCjkCount > 0 ? Math.round(nonCjkWordsSum / nonCjkCount) : null,
+    maxNonCjkWords,
+    bureaucraticHits,
+    lengthOverCapHits,
+    flaggedCount,
+    bureaucraticHitRate:
+      total === 0 ? null : `${((bureaucraticHits / total) * 100).toFixed(1)}%`,
+    hitRate:
+      total === 0 ? null : `${((flaggedCount / total) * 100).toFixed(1)}%`,
+    samples,
+  };
+}
+
+function formatStemStyleSummaryLine(metrics: StemStyleMetrics): string {
+  if (metrics.total === 0) {
+    return '- 题干风格：无待审题干（cluster_checkpoint / single_checkpoint / variant）';
+  }
+  const parts: string[] = [`共 ${metrics.total} 题`];
+  if (metrics.cjkCount > 0) {
+    parts.push(
+      `CJK 均值 ${metrics.avgCjkChars} 字（最大 ${metrics.maxCjkChars} 字）`,
+    );
+  }
+  if (metrics.nonCjkCount > 0) {
+    parts.push(
+      `非 CJK 均值 ${metrics.avgNonCjkWords} 词（最大 ${metrics.maxNonCjkWords} 词）`,
+    );
+  }
+  parts.push(
+    `命中 ${metrics.flaggedCount} 题（${metrics.hitRate}，公文腔 ${metrics.bureaucraticHits} / 超长 ${metrics.lengthOverCapHits}）`,
+  );
+  return `- 题干风格：${parts.join('｜')}`;
+}
+
+function renderStemStyleStatistics(
+  lines: string[],
+  metrics: StemStyleMetrics,
+): void {
+  lines.push('### 题干风格', '');
+  lines.push(
+    `- 审计题干总数：${metrics.total}（范围：cluster_checkpoint / single_checkpoint / variant）`,
+  );
+  lines.push(
+    `- CJK 题干：${metrics.cjkCount} 题｜平均非空白长度：${formatNumber(metrics.avgCjkChars)}${metrics.avgCjkChars !== null ? ' 字' : ''}｜最大非空白长度：${formatNumber(metrics.maxCjkChars)}${metrics.maxCjkChars !== null ? ' 字' : ''}`,
+  );
+  if (metrics.nonCjkCount > 0) {
+    lines.push(
+      `- 非 CJK 题干：${metrics.nonCjkCount} 题｜平均词数：${formatNumber(metrics.avgNonCjkWords)} 词｜最大词数：${formatNumber(metrics.maxNonCjkWords)} 词`,
+    );
+  }
+  lines.push(
+    `- 公文腔命中：${metrics.bureaucraticHits}（${metrics.bureaucraticHitRate ?? '—'}）`,
+  );
+  lines.push(
+    `- 超长命中：${metrics.lengthOverCapHits}（阈值：CJK > ${MAX_CJK_STEM_CHARS} 字 / 非 CJK > ${MAX_NON_CJK_STEM_WORDS} 词）`,
+  );
+  lines.push(
+    `- 总命中（公文腔或超长）：${metrics.flaggedCount}（${metrics.hitRate ?? '—'}）`,
+  );
+  if (metrics.samples.length > 0) {
+    lines.push(`- 命中样例（最多 ${MAX_STYLE_SAMPLES} 条）：`);
+    for (const sample of metrics.samples) {
+      lines.push(
+        `  - \`${sample.id}\`（${sample.questionType}）[${sample.reasons.join('、')}]：${sample.excerpt}`,
+      );
+    }
+  }
+  lines.push('');
 }
 
 function normalizeText(text: string): string {
@@ -294,6 +492,11 @@ function renderSummary(db: DatabaseSync, bookId: string): string {
   );
   lines.push(
     `- 总计：活跃 L2 ${totalActiveL2}（孤儿 ${orphanedL2}）/ 论点 ${totalClusters}（stale ${totalStaleClusters}）/ 题目 ${totalQuestions}`,
+  );
+  lines.push(
+    formatStemStyleSummaryLine(
+      computeStemStyleMetrics(loadAuditedQuestions(db, bookId)),
+    ),
   );
 
   if (tableExists(db, 'async_jobs')) {
@@ -850,6 +1053,7 @@ function renderStatistics(
   objectCount: number,
   clusterCount: number,
   logsResult: PrepLogsResult,
+  stemStyleMetrics: StemStyleMetrics,
 ): void {
   const { logs, filteredByBook } = logsResult;
   lines.push('## 统计', '');
@@ -912,6 +1116,7 @@ function renderStatistics(
     `- 成功调用最大输出 token：${formatNumber(maximumOutputTokens(succeeded))}`,
   );
   lines.push('');
+  renderStemStyleStatistics(lines, stemStyleMetrics);
 }
 
 function buildKeywordHits(
@@ -1073,6 +1278,7 @@ function buildFullReport(
     objects.length,
     clusters.length,
     loadPrepLogs(db, bookId),
+    computeStemStyleMetrics(loadAuditedQuestions(db, bookId)),
   );
   const jobPerspective = options.jobId
     ? loadJobPerspective(db, bookId, options.jobId, chapters, chapterStates)

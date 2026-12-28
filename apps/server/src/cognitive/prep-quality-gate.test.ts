@@ -808,7 +808,7 @@ it('rejects cluster_checkpoint with >=3 objects when stem leaks >=12 consecutive
         stance: null,
         questions: [
           makeQuestion('qc_leak', 'cluster_checkpoint', ids, 'c1', {
-            stem: '请从机制、代价与适用边界三个角度说明异步复制为何存在一致性隐患？',
+            stem: '异步复制为什么会出现读写不一致？要避免它又会付出什么代价？',
             answerPoints: [
               { objectId: ids[0]!, text: leakingAnswer },
               { objectId: ids[1]!, text: '短术语' },
@@ -884,7 +884,7 @@ it('forwards QC dimension-skeleton and dimension-leak reasons verbatim to repair
           stem: '请综合说明本章关于分布式缓存的核心观点？',
         }),
         makeQuestion('qc_dim_leak', 'cluster_checkpoint', ids, 'c2', {
-          stem: '请从雪崩、击穿和穿透三个角度说明缓存失效如何应对？',
+          stem: '缓存出现雪崩、击穿和穿透时，各自该怎么应对？',
         }),
         ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
       ],
@@ -1012,4 +1012,302 @@ it('allows cross-chapter l1 edges touching one current cluster and one priorClus
     target: currentId,
     edgeType: 'problem_answer',
   });
+});
+
+it('routes bureaucratic cluster_checkpoint stems into repair with bureaucratic_stem_style and persists plain-language rewrites', async () => {
+  const bureaucraticStems = [
+    '请从生态地位、亲缘归属与演化格局三个维度，说明智人为何胜出？',
+    '从演化代价与转折条件两个角度解释农业为何让人更忙碌？',
+    '说说智人迁出非洲后的变化过程及其深远影响。',
+    '本章对这种常见认知提出了根本挑战，它究竟错在哪里？',
+    '作者在文中指出，想象的秩序靠什么维持大规模协作？',
+    '试论述货币为什么能在陌生人之间建立信任？',
+    '试剖析帝国统治为何总能吸收被征服者的文化？',
+  ];
+
+  for (const stiffStem of bureaucraticStems) {
+    const context = makeContext(3);
+    const ids = context.objects.map((o) => o.objectId);
+    const seenReasons: Array<{ code: string; detail: string }> = [];
+    const rewrittenStem = '智人为什么能在多个人种共存的年代笑到最后？';
+
+    const result = await qualityGate({
+      existingQuestions: [],
+      prepMode: 'full',
+      reuseStructure: false,
+      input: {
+        clusters: [makeCluster('c1', ids, 'Natural question claim')],
+        edges: [],
+        stance: null,
+        questions: [
+          makeQuestion('qc1', 'cluster_checkpoint', ids, 'c1', {
+            stem: stiffStem,
+          }),
+          ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
+        ],
+      },
+      context,
+      resolve: resolveAnchor,
+      bookHash: 'book-hash',
+      chapterId: 'ch-1',
+      chapterTitle: 'Chapter 1',
+      remainingClusterBudget: 6,
+      review: passAllVerdicts,
+      repair: async (failures) => {
+        seenReasons.push(...failures.map((f) => f.reason));
+        return {
+          clusters: [],
+          edges: [],
+          stance: null,
+          questions: [
+            makeQuestion('qc1', 'cluster_checkpoint', ids, 'c1', {
+              stem: rewrittenStem,
+            }),
+          ],
+        };
+      },
+    });
+
+    expect(seenReasons, stiffStem).toHaveLength(1);
+    expect(seenReasons[0]!.code, stiffStem).toBe('bureaucratic_stem_style');
+    expect(seenReasons[0]!.detail, stiffStem).toContain('<= 90 CJK chars');
+    expect(
+      result.questions.find((q) => q.questionKey === 'qc1')?.stem,
+      stiffStem,
+    ).toBe(rewrittenStem);
+    expect(result.incomplete, stiffStem).toBe(false);
+  }
+});
+
+it('allows natural everyday stems that share words like 角度 or 从…看 without triggering repair', async () => {
+  const naturalStems = [
+    '站在农民的角度看，农业革命为什么反而更累？',
+    '从长期来看，这套机制在什么条件下会失灵？',
+    '请从机制与边界说明如何巩固记忆？',
+  ];
+
+  const context = makeContext(3);
+  const ids = context.objects.map((o) => o.objectId);
+  let repairs = 0;
+
+  const result = await qualityGate({
+    existingQuestions: [],
+    prepMode: 'full',
+    reuseStructure: false,
+    input: {
+      clusters: naturalStems.map((_, i) =>
+        makeCluster(`c${i}`, ids, `Claim ${i}`),
+      ),
+      edges: [],
+      stance: null,
+      questions: [
+        ...naturalStems.map((stem, i) =>
+          makeQuestion(`qc${i}`, 'cluster_checkpoint', ids, `c${i}`, { stem }),
+        ),
+        ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
+      ],
+    },
+    context,
+    resolve: resolveAnchor,
+    bookHash: 'book-hash',
+    chapterId: 'ch-1',
+    chapterTitle: 'Chapter 1',
+    remainingClusterBudget: 6,
+    review: passAllVerdicts,
+    repair: async () => {
+      repairs += 1;
+      return { clusters: [], edges: [], stance: null, questions: [] };
+    },
+  });
+
+  expect(repairs).toBe(0);
+  expect(result.incomplete).toBe(false);
+  expect(
+    result.questions.filter((q) => q.questionType === 'cluster_checkpoint'),
+  ).toHaveLength(naturalStems.length);
+});
+
+it('enforces bilingual length caps: >90 CJK chars or >60 English words trigger repair, 22-word English passes', async () => {
+  const context = makeContext(3);
+  const ids = context.objects.map((o) => o.objectId);
+  const longCjk = '为什么'.repeat(30) + '呢？'; // 92 non-whitespace CJK chars
+  const normalEnglish =
+    'Why do spaced retrieval sessions outperform passive rereading when you need to recall an argument clearly weeks after finishing the book?'; // 22 words (~135 chars)
+  const longEnglish = Array.from({ length: 61 }, (_, i) => `word${i}`).join(
+    ' ',
+  );
+  const repairedKeys: Array<{ key: string; code: string }> = [];
+
+  const result = await qualityGate({
+    existingQuestions: [],
+    prepMode: 'full',
+    reuseStructure: false,
+    input: {
+      clusters: [
+        makeCluster('c1', ids, 'Long CJK claim'),
+        makeCluster('c2', ids, 'Normal English claim'),
+        makeCluster('c3', ids, 'Long English claim'),
+      ],
+      edges: [],
+      stance: null,
+      questions: [
+        makeQuestion('qc_cjk', 'cluster_checkpoint', ids, 'c1', {
+          stem: longCjk,
+        }),
+        makeQuestion('qc_en_ok', 'cluster_checkpoint', ids, 'c2', {
+          stem: normalEnglish,
+        }),
+        makeQuestion('qc_en_long', 'cluster_checkpoint', ids, 'c3', {
+          stem: longEnglish,
+        }),
+        ...ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
+      ],
+    },
+    context,
+    resolve: resolveAnchor,
+    bookHash: 'book-hash',
+    chapterId: 'ch-1',
+    chapterTitle: 'Chapter 1',
+    remainingClusterBudget: 6,
+    review: passAllVerdicts,
+    repair: async (failures) => {
+      repairedKeys.push(
+        ...failures.map((f) => ({ key: f.questionKey, code: f.reason.code })),
+      );
+      return {
+        clusters: [],
+        edges: [],
+        stance: null,
+        questions: [
+          makeQuestion('qc_cjk', 'cluster_checkpoint', ids, 'c1', {
+            stem: '为什么反复回想比只看一遍更管用？',
+          }),
+          makeQuestion('qc_en_long', 'cluster_checkpoint', ids, 'c3', {
+            stem: 'Why does spacing beat cramming over time?',
+          }),
+        ],
+      };
+    },
+  });
+
+  expect(repairedKeys).toEqual([
+    { key: 'qc_cjk', code: 'bureaucratic_stem_style' },
+    { key: 'qc_en_long', code: 'bureaucratic_stem_style' },
+  ]);
+  expect(result.incomplete).toBe(false);
+  expect(result.questions.find((q) => q.questionKey === 'qc_en_ok')?.stem).toBe(
+    normalEnglish,
+  );
+});
+
+it('soft-passes bureaucratic_stem_style on retry for cluster_checkpoint and variant, and never drops pre_reading', async () => {
+  const context = makeContext(3);
+  const ids = context.objects.map((o) => o.objectId);
+  const stiffCheckpoint =
+    '请从生态地位、亲缘归属与演化格局三个维度，说明智人为何胜出？';
+  const stiffVariant = '作者在文中指出，这套制度为什么容易失灵？';
+  const stiffPreReading =
+    '如果让你猜，人类为什么会放弃更轻松的采集生活而去种地？' +
+    '你会从哪些日常需求出发去推测当时的取舍？'.repeat(3); // > 90 CJK chars
+  const repaired: Array<{ key: string; code: string }> = [];
+
+  const result = await qualityGate({
+    existingQuestions: [],
+    prepMode: 'full',
+    reuseStructure: false,
+    input: {
+      clusters: [makeCluster('c1', ids, 'Retry soft-pass claim')],
+      edges: [],
+      stance: null,
+      questions: [
+        makeQuestion('warm', 'pre_reading', [ids[0]!], null, {
+          stem: stiffPreReading,
+        }),
+        makeQuestion('qc1', 'cluster_checkpoint', ids, 'c1', {
+          stem: stiffCheckpoint,
+        }),
+        makeQuestion('v0', 'variant', [ids[0]!], null, {
+          stem: stiffVariant,
+        }),
+        makeQuestion('v1', 'variant', [ids[1]!]),
+        makeQuestion('v2', 'variant', [ids[2]!]),
+      ],
+    },
+    context,
+    resolve: resolveAnchor,
+    bookHash: 'book-hash',
+    chapterId: 'ch-1',
+    chapterTitle: 'Chapter 1',
+    remainingClusterBudget: 6,
+    review: passAllVerdicts,
+    repair: async (failures) => {
+      repaired.push(
+        ...failures.map((f) => ({ key: f.questionKey, code: f.reason.code })),
+      );
+      // Repair STILL returns the stiff stems; retry must soft-pass them when hard checks pass.
+      return {
+        clusters: [],
+        edges: [],
+        stance: null,
+        questions: [
+          makeQuestion('qc1', 'cluster_checkpoint', ids, 'c1', {
+            stem: stiffCheckpoint,
+          }),
+          makeQuestion('v0', 'variant', [ids[0]!], null, {
+            stem: stiffVariant,
+          }),
+        ],
+      };
+    },
+  });
+
+  expect(repaired).toEqual([
+    { key: 'qc1', code: 'bureaucratic_stem_style' },
+    { key: 'v0', code: 'bureaucratic_stem_style' },
+  ]);
+  expect(result.incomplete).toBe(false);
+  expect(result.usableClusters.map((c) => c.clusterKey)).toEqual(['c1']);
+  expect(result.questions.some((q) => q.questionKey === 'qc1')).toBe(true);
+  expect(result.questions.some((q) => q.questionKey === 'v0')).toBe(true);
+  expect(result.questions.some((q) => q.questionKey === 'warm')).toBe(true);
+});
+
+it('does not invalidate previously persisted existingQuestions for bureaucratic_stem_style', async () => {
+  const context = makeContext(3);
+  const ids = context.objects.map((o) => o.objectId);
+  const existingCheckpoint = makeQuestion(
+    'existing-qc1',
+    'cluster_checkpoint',
+    ids,
+    'c1',
+    { stem: '请从生态地位、亲缘归属与演化格局三个维度，说明智人为何胜出？' },
+  );
+  let repairs = 0;
+
+  const result = await qualityGate({
+    existingQuestions: [existingCheckpoint],
+    prepMode: 'full',
+    reuseStructure: true,
+    input: {
+      clusters: [makeCluster('c1', ids, 'Existing cluster claim')],
+      edges: [],
+      stance: null,
+      questions: ids.map((id, i) => makeQuestion(`v${i}`, 'variant', [id])),
+    },
+    context,
+    resolve: resolveAnchor,
+    bookHash: 'book-hash',
+    chapterId: 'ch-1',
+    chapterTitle: 'Chapter 1',
+    remainingClusterBudget: 6,
+    review: passAllVerdicts,
+    repair: async () => {
+      repairs += 1;
+      return { clusters: [], edges: [], stance: null, questions: [] };
+    },
+  });
+
+  expect(repairs).toBe(0);
+  expect(result.usableClusters.map((c) => c.clusterKey)).toEqual(['c1']);
+  expect(result.incomplete).toBe(false);
 });
