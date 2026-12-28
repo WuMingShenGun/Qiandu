@@ -13,6 +13,7 @@ import {
   SettingsSectionNav,
   type SettingsSectionKey,
 } from './components/settings/SettingsSectionNav.tsx';
+import { UsageAnalyticsDashboard } from './components/settings/UsageAnalyticsDashboard.tsx';
 import { AuthGatePanel } from './components/AuthGatePanel.tsx';
 import { BookDetailPanel } from './components/BookDetailPanel.tsx';
 import { GraphPage } from './components/GraphPage.tsx';
@@ -189,6 +190,7 @@ export function App() {
   const showAccessSettings = route === '/settings/access';
   const showGlossarySettings = route === '/settings/glossary';
   const showModelSettings = route === '/settings/models';
+  const showUsageSettings = route === '/settings/usage';
   const showOcrSettings = route === '/settings/ocr';
   const showImport = route === '/import';
   const showBookRead = readBookId !== null;
@@ -200,6 +202,7 @@ export function App() {
     showAccessSettings ||
     showGlossarySettings ||
     showModelSettings ||
+    showUsageSettings ||
     showOcrSettings ||
     showImport ||
     showNotes ||
@@ -387,6 +390,7 @@ export function App() {
           )}
 
           {(showModelSettings ||
+            showUsageSettings ||
             showOcrSettings ||
             showAccessSettings ||
             showGlossarySettings) && (
@@ -395,11 +399,13 @@ export function App() {
                 active={
                   (showModelSettings
                     ? 'models'
-                    : showAccessSettings
-                      ? 'access'
-                      : showGlossarySettings
-                        ? 'glossary'
-                        : 'ocr') satisfies SettingsSectionKey
+                    : showUsageSettings
+                      ? 'usage'
+                      : showAccessSettings
+                        ? 'access'
+                        : showGlossarySettings
+                          ? 'glossary'
+                          : 'ocr') satisfies SettingsSectionKey
                 }
               />
 
@@ -435,6 +441,8 @@ export function App() {
                   </>
                 ) : showModelSettings ? (
                   <ModelSettingsPanel />
+                ) : showUsageSettings ? (
+                  <UsageAnalyticsDashboard />
                 ) : showGlossarySettings ? (
                   <GlossarySettingsPanel />
                 ) : showOcrSettings ? (

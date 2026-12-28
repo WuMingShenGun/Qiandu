@@ -1,6 +1,7 @@
-import { Cpu, Shield } from 'lucide-react';
+import { BarChart3, Cpu, Shield } from 'lucide-react';
 
-export type SettingsSectionKey = 'models' | 'access' | 'glossary' | 'ocr';
+export type SettingsSectionKey =
+  'models' | 'usage' | 'access' | 'glossary' | 'ocr';
 
 interface SettingsSectionNavProps {
   readonly active: SettingsSectionKey;
@@ -25,6 +26,16 @@ export function SettingsSectionNav({ active }: SettingsSectionNavProps) {
       >
         <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
         AI 助手
+      </a>
+      <a
+        href="#/settings/usage"
+        aria-current={active === 'usage' ? 'page' : undefined}
+        className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 font-medium transition ${
+          active === 'usage' ? activeClass : inactiveClass
+        }`}
+      >
+        <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+        用量统计
       </a>
       <a
         href="#/settings/access"
