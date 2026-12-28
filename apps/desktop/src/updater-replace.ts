@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -6,7 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { join, resolve, sep, win32 } from 'node:path';
 import { rawFs, withNoAsar } from './raw-fs.ts';
 
 interface RollbackErrorRecord {
@@ -39,9 +40,44 @@ interface MaterializeHelperInput {
 
 export interface MaterializedReplaceHelper {
   readonly platform: NodeJS.Platform;
+  readonly updaterDir: string;
   readonly scriptPath: string;
   readonly logPath: string;
   readonly backupDir: string;
+  readonly handshakePath: string;
+  readonly handshakeToken: string;
+}
+
+export interface ReplaceHelperHandshakeRecord {
+  readonly pid: number;
+  readonly token: string;
+  readonly startedAt: string;
+  readonly parentPid?: number;
+  readonly toVersion?: string;
+}
+
+const HELPER_HANDSHAKE_FILENAME = 'helper-handshake.json';
+const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
+const DEFAULT_HANDSHAKE_POLL_MS = 50;
+
+export function resolveWindowsPowerShellPath(
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  const entries = Object.entries(env);
+  const rawRoot =
+    entries.find(([k]) => k.toLowerCase() === 'systemroot')?.[1] ??
+    entries.find(([k]) => k.toLowerCase() === 'windir')?.[1];
+  const systemRoot =
+    rawRoot && rawRoot.trim().length > 0
+      ? rawRoot.trim().replace(/[\\/]+$/, '')
+      : ['C:', 'Windows'].join('\\');
+  return win32.join(
+    systemRoot,
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
+    'powershell.exe',
+  );
 }
 
 export function stripQianduEnv(
@@ -76,6 +112,7 @@ function shouldRemoveUpdaterArtifact(entry: string): boolean {
   return (
     entry === 'pending-cleanup.json' ||
     entry === 'staged.json' ||
+    entry === HELPER_HANDSHAKE_FILENAME ||
     entry === 'downloads' ||
     entry === 'staging' ||
     entry === 'apply-update.ps1' ||
@@ -110,6 +147,8 @@ function buildWindowsPowerShellScript(config: {
   readonly logPath: string;
   readonly pendingCleanupPath: string;
   readonly lastErrorPath: string;
+  readonly handshakePath: string;
+  readonly handshakeToken: string;
   readonly parentPid: number;
   readonly fromVersion: string;
   readonly toVersion: string;
@@ -128,16 +167,39 @@ $exePath = '${ps(config.exePath)}'
 $logPath = '${ps(config.logPath)}'
 $pendingCleanupPath = '${ps(config.pendingCleanupPath)}'
 $lastErrorPath = '${ps(config.lastErrorPath)}'
+$handshakePath = '${ps(config.handshakePath)}'
+$handshakeToken = '${ps(config.handshakeToken)}'
 $parentPid = ${String(config.parentPid)}
 $fromVersion = '${ps(config.fromVersion)}'
 $toVersion = '${ps(config.toVersion)}'
 $skipRelaunch = $${config.skipRelaunch ? 'true' : 'false'}
 
-New-Item -ItemType Directory -Force -Path $updaterDir | Out-Null
+try {
+  New-Item -ItemType Directory -Force -Path $updaterDir | Out-Null
+} catch {
+  # Best-effort directory creation; replacement will still report real errors if paths are unusable.
+}
 
 function Write-Log([string]$msg) {
-  $line = "$([DateTime]::UtcNow.ToString('o')) $msg"
-  Add-Content -Path $logPath -Value $line -Encoding UTF8
+  try {
+    $line = "$([DateTime]::UtcNow.ToString('o')) $msg"
+    Add-Content -Path $logPath -Value $line -Encoding UTF8 -ErrorAction Stop
+  } catch {
+    # Brief log file locks must never abort replacement, rollback, or relaunch.
+  }
+}
+
+try {
+  $handshake = @{
+    pid = $PID
+    parentPid = $parentPid
+    toVersion = $toVersion
+    token = $handshakeToken
+    startedAt = [DateTime]::UtcNow.ToString('o')
+  } | ConvertTo-Json -Depth 3
+  [System.IO.File]::WriteAllText($handshakePath, $handshake, [System.Text.UTF8Encoding]::new($false))
+} catch {
+  Write-Log "WARN failed to write startup handshake marker: $($_.Exception.Message)"
 }
 
 function Assert-NotDataPath([string]$candidate) {
@@ -164,15 +226,46 @@ function Move-WithRetry([string]$src, [string]$dst) {
   }
 }
 
-function Wait-ParentExit([int]$targetPid) {
-  if ($targetPid -le 0) { return }
+function Get-InstallDirProcesses([string]$installDir) {
+  $resolvedDir = [System.IO.Path]::GetFullPath($installDir).TrimEnd('\\')
+  $prefix = $resolvedDir + '\\'
+  $matched = New-Object System.Collections.Generic.List[int]
+  $allProcs = Get-Process -ErrorAction SilentlyContinue
+  foreach ($proc in $allProcs) {
+    if ($proc.Id -eq $PID) { continue }
+    try {
+      $procPath = $proc.Path
+      if ([string]::IsNullOrEmpty($procPath)) { continue }
+      $resolvedProc = [System.IO.Path]::GetFullPath($procPath)
+      if ($resolvedProc.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $matched.Add($proc.Id)
+      }
+    } catch {
+      # Protected or exiting process; ignore.
+    }
+  }
+  return $matched
+}
+
+function Wait-ParentExit([int]$targetPid, [string]$installDir) {
   $deadline = (Get-Date).AddSeconds(45)
   while ((Get-Date) -lt $deadline) {
-    $proc = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
-    if ($null -eq $proc) { return }
+    $parentAlive = $false
+    if ($targetPid -gt 0) {
+      $parentProc = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
+      if ($null -ne $parentProc) { $parentAlive = $true }
+    }
+    $dirProcs = @(Get-InstallDirProcesses $installDir)
+    if (-not $parentAlive -and $dirProcs.Count -eq 0) { return }
     Start-Sleep -Milliseconds 200
   }
-  throw "Timed out waiting for parent process PID $targetPid to exit."
+  if ($targetPid -gt 0 -and $null -ne (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) {
+    throw "Timed out waiting for parent process PID $targetPid to exit."
+  }
+  $remaining = @(Get-InstallDirProcesses $installDir)
+  if ($remaining.Count -gt 0) {
+    throw "Timed out waiting for install directory processes to exit: $($remaining -join ', ')"
+  }
 }
 
 $movedOld = New-Object System.Collections.Generic.List[string]
@@ -180,7 +273,7 @@ $placedNew = New-Object System.Collections.Generic.List[string]
 
 try {
   Write-Log "INFO starting in-place update $fromVersion -> $toVersion (parentPid=$parentPid)"
-  Wait-ParentExit $parentPid
+  Wait-ParentExit $parentPid $exeDir
   Start-Sleep -Milliseconds 300
 
   New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
@@ -242,17 +335,25 @@ try {
   } catch {
     Write-Log "ERROR rollback encountered secondary error: $($_.Exception.Message)"
   }
-  $errRecord = @{
-    fromVersion = $fromVersion
-    toVersion = $toVersion
-    message = $errMsg
-    logPath = $logPath
-    timestamp = [DateTime]::UtcNow.ToString('o')
-  } | ConvertTo-Json -Depth 4
-  [System.IO.File]::WriteAllText($lastErrorPath, $errRecord, [System.Text.UTF8Encoding]::new($false))
+  try {
+    $errRecord = @{
+      fromVersion = $fromVersion
+      toVersion = $toVersion
+      message = $errMsg
+      logPath = $logPath
+      timestamp = [DateTime]::UtcNow.ToString('o')
+    } | ConvertTo-Json -Depth 4
+    [System.IO.File]::WriteAllText($lastErrorPath, $errRecord, [System.Text.UTF8Encoding]::new($false))
+  } catch {
+    Write-Log "ERROR failed to write last-error.json: $($_.Exception.Message)"
+  }
 
-  if (-not $skipRelaunch -and (Test-Path -LiteralPath $exePath)) {
-    Start-Process -FilePath $exePath -WorkingDirectory $exeDir
+  try {
+    if (-not $skipRelaunch -and (Test-Path -LiteralPath $exePath)) {
+      Start-Process -FilePath $exePath -WorkingDirectory $exeDir
+    }
+  } catch {
+    Write-Log "ERROR failed to relaunch $exePath after rollback: $($_.Exception.Message)"
   }
   exit 1
 }
@@ -271,6 +372,8 @@ function buildPosixNodeScript(config: {
   readonly logPath: string;
   readonly pendingCleanupPath: string;
   readonly lastErrorPath: string;
+  readonly handshakePath: string;
+  readonly handshakeToken: string;
   readonly parentPid: number;
   readonly fromVersion: string;
   readonly toVersion: string;
@@ -284,12 +387,30 @@ import { spawn } from 'node:child_process';
 
 const cfg = ${serialized};
 
-mkdirSync(cfg.updaterDir, { recursive: true });
+try {
+  mkdirSync(cfg.updaterDir, { recursive: true });
+} catch {}
 
 function writeLog(message) {
   try {
     appendFileSync(cfg.logPath, new Date().toISOString() + ' ' + message + '\\n', 'utf8');
   } catch {}
+}
+
+try {
+  writeFileSync(
+    cfg.handshakePath,
+    JSON.stringify({
+      pid: process.pid,
+      parentPid: cfg.parentPid,
+      toVersion: cfg.toVersion,
+      token: cfg.handshakeToken,
+      startedAt: new Date().toISOString(),
+    }) + '\\n',
+    'utf8',
+  );
+} catch (err) {
+  writeLog('WARN failed to write startup handshake marker: ' + (err instanceof Error ? err.message : String(err)));
 }
 
 function isProtectedDataName(name) {
@@ -436,11 +557,19 @@ export function materializeReplaceHelper(
 ): MaterializedReplaceHelper {
   mkdirSync(input.updaterDir, { recursive: true });
   const stamp = `${String(Date.now())}-${String(process.pid)}`;
+  const handshakeToken = `${stamp}-${randomBytes(6).toString('hex')}`;
   const backupDir = join(input.updaterDir, `backup-${stamp}`);
   const failedNewDir = join(input.updaterDir, `failed-new-${stamp}`);
   const logPath = join(input.updaterDir, 'updater.log');
   const pendingCleanupPath = join(input.updaterDir, 'pending-cleanup.json');
   const lastErrorPath = join(input.updaterDir, 'last-error.json');
+  const handshakePath = join(input.updaterDir, HELPER_HANDSHAKE_FILENAME);
+
+  try {
+    rmSync(handshakePath, { force: true });
+  } catch {
+    // Best-effort cleanup of stale handshake marker before writing new script.
+  }
 
   if (input.platform === 'win32') {
     const scriptPath = join(input.updaterDir, 'apply-update.ps1');
@@ -457,6 +586,8 @@ export function materializeReplaceHelper(
       logPath,
       pendingCleanupPath,
       lastErrorPath,
+      handshakePath,
+      handshakeToken,
       parentPid: input.parentPid,
       fromVersion: input.fromVersion,
       toVersion: input.toVersion,
@@ -470,7 +601,15 @@ export function materializeReplaceHelper(
         Buffer.from(script, 'utf8'),
       ]),
     );
-    return { platform: input.platform, scriptPath, logPath, backupDir };
+    return {
+      platform: input.platform,
+      updaterDir: input.updaterDir,
+      scriptPath,
+      logPath,
+      backupDir,
+      handshakePath,
+      handshakeToken,
+    };
   }
 
   const scriptPath = join(input.updaterDir, 'apply-update.mjs');
@@ -487,6 +626,8 @@ export function materializeReplaceHelper(
     logPath,
     pendingCleanupPath,
     lastErrorPath,
+    handshakePath,
+    handshakeToken,
     parentPid: input.parentPid,
     fromVersion: input.fromVersion,
     toVersion: input.toVersion,
@@ -496,18 +637,33 @@ export function materializeReplaceHelper(
       : {}),
   });
   writeFileSync(scriptPath, script, 'utf8');
-  return { platform: input.platform, scriptPath, logPath, backupDir };
+  return {
+    platform: input.platform,
+    updaterDir: input.updaterDir,
+    scriptPath,
+    logPath,
+    backupDir,
+    handshakePath,
+    handshakeToken,
+  };
 }
 
 export function spawnReplaceHelper(
   helper: MaterializedReplaceHelper,
   parentEnv: Readonly<Record<string, string | undefined>>,
-): void {
+  options: {
+    readonly onError?: (error: Error) => void;
+    readonly spawnProcess?: typeof spawn;
+  } = {},
+): ChildProcess {
   const env = stripQianduEnv(parentEnv);
-  if (helper.platform === 'win32') {
-    const child = spawn(
-      'powershell.exe',
-      [
+  const spawnImpl = options.spawnProcess ?? spawn;
+  const isWin = helper.platform === 'win32';
+  const command = isWin
+    ? resolveWindowsPowerShellPath(parentEnv)
+    : process.execPath;
+  const args = isWin
+    ? [
         '-NoProfile',
         '-NonInteractive',
         '-ExecutionPolicy',
@@ -516,24 +672,162 @@ export function spawnReplaceHelper(
         'Hidden',
         '-File',
         helper.scriptPath,
-      ],
-      {
-        env,
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-      },
-    );
-    child.unref();
-    return;
-  }
-
-  const child = spawn(process.execPath, [helper.scriptPath], {
+      ]
+    : [helper.scriptPath];
+  const child = spawnImpl(command, args, {
+    cwd: helper.updaterDir,
     env,
-    detached: true,
+    detached: !isWin,
     stdio: 'ignore',
+    ...(isWin ? { windowsHide: true } : {}),
   });
-  child.unref();
+  child.on('error', (error: Error) => {
+    options.onError?.(error);
+  });
+  child.unref?.();
+  return child;
+}
+
+function readValidHandshake(
+  helper: MaterializedReplaceHelper,
+): ReplaceHelperHandshakeRecord | null {
+  if (!existsSync(helper.handshakePath)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(
+      stripUtf8Bom(readFileSync(helper.handshakePath, 'utf8')),
+    ) as Partial<ReplaceHelperHandshakeRecord>;
+    if (
+      typeof parsed.pid !== 'number' ||
+      !Number.isSafeInteger(parsed.pid) ||
+      parsed.pid <= 0
+    ) {
+      return null;
+    }
+    if (parsed.token !== helper.handshakeToken) {
+      return null;
+    }
+    return {
+      pid: parsed.pid,
+      token: parsed.token,
+      startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : '',
+      ...(typeof parsed.parentPid === 'number'
+        ? { parentPid: parsed.parentPid }
+        : {}),
+      ...(typeof parsed.toVersion === 'string'
+        ? { toVersion: parsed.toVersion }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function waitForReplaceHelperHandshake(
+  helper: MaterializedReplaceHelper,
+  options: {
+    readonly child?: ChildProcess;
+    readonly timeoutMs?: number;
+    readonly pollIntervalMs?: number;
+    readonly signal?: AbortSignal;
+  } = {},
+): Promise<ReplaceHelperHandshakeRecord> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
+  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_HANDSHAKE_POLL_MS;
+  const { child, signal } = options;
+
+  return new Promise<ReplaceHelperHandshakeRecord>((resolveOk, rejectErr) => {
+    let settled = false;
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    const deadline = Date.now() + timeoutMs;
+
+    const cleanup = (): void => {
+      if (pollTimer !== null) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+      child?.off('error', onChildError);
+      child?.off('close', onChildClose);
+      signal?.removeEventListener('abort', onAbort);
+    };
+
+    const succeed = (record: ReplaceHelperHandshakeRecord): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolveOk(record);
+    };
+
+    const fail = (error: Error): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      rejectErr(error);
+    };
+
+    const onAbort = (): void => {
+      fail(new Error('等待更新替换器启动握手已取消'));
+    };
+
+    const onChildError = (error: Error): void => {
+      fail(new Error(`无法启动更新替换器：${error.message}`));
+    };
+
+    const onChildClose = (
+      code: number | null,
+      closeSignal: NodeJS.Signals | null,
+    ): void => {
+      const record = readValidHandshake(helper);
+      if (record !== null) {
+        succeed(record);
+        return;
+      }
+      const desc =
+        closeSignal !== null
+          ? `信号 ${closeSignal}`
+          : `退出码 ${String(code ?? '无')}`;
+      fail(new Error(`更新替换器在完成启动握手前已退出（${desc}）`));
+    };
+
+    const poll = (): void => {
+      if (settled) {
+        return;
+      }
+      const record = readValidHandshake(helper);
+      if (record !== null) {
+        succeed(record);
+        return;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        fail(new Error(`等待更新替换器启动握手超时（${String(timeoutMs)}ms）`));
+        return;
+      }
+      pollTimer = setTimeout(poll, Math.min(pollIntervalMs, remaining));
+      pollTimer.unref?.();
+    };
+
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+
+    const immediate = readValidHandshake(helper);
+    if (immediate !== null) {
+      succeed(immediate);
+      return;
+    }
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+    child?.on('error', onChildError);
+    child?.on('close', onChildClose);
+    poll();
+  });
 }
 
 export function cleanupUpdaterArtifactsAfterStartup(
@@ -542,6 +836,13 @@ export function cleanupUpdaterArtifactsAfterStartup(
 ): StartupUpdaterCleanupResult {
   if (!existsSync(updaterDir)) {
     return { cleaned: false };
+  }
+
+  // Always drop stale startup handshake markers left behind by aborted or crashed attempts.
+  try {
+    rmSync(join(updaterDir, HELPER_HANDSHAKE_FILENAME), { force: true });
+  } catch {
+    // Best-effort cleanup.
   }
 
   let rollbackError: RollbackErrorRecord | undefined;
