@@ -199,6 +199,30 @@ describe('AI chapter recognition & local verification', () => {
       method: 'fallback',
     };
     expect(needsAiChapterRecognition(fallbackReport, pages)).toBe(true);
+
+    const densePages = Array.from({ length: 80 }, (_, i) =>
+      makePage(i + 1, `Page ${i + 1}`),
+    );
+    const denseFlatOutlineReport: ChapterDetectionReport = {
+      chapters: Array.from({ length: 40 }, (_, i) => ({
+        chapterIndex: i,
+        title: `Topic Note ${i + 1}`,
+        level: 1,
+        startPhysicalPage: i * 2 + 1,
+        endPhysicalPage: i * 2 + 2,
+        startPrintedPage: String(i * 2 + 1),
+        endPrintedPage: String(i * 2 + 2),
+        source: 'outline',
+        confidence: 0.95,
+      })),
+      method: 'outline',
+      outlineRejectedAsJunk: false,
+      tocPages: [],
+      tocVerifiedCount: 0,
+    };
+    expect(needsAiChapterRecognition(denseFlatOutlineReport, densePages)).toBe(
+      true,
+    );
   });
 
   it('verifies AI chapters locally, snaps ±1 pages, and drops hallucinated entries without discarding grounded ones', async () => {

@@ -27,8 +27,13 @@ import {
   detectBookChaptersDetailed,
   detectTextChapters,
   detectBookSourceLanguage,
+  type ChapterGranularity,
   type DetectedChapter,
 } from '../library/chapter-detector.ts';
+import {
+  isFragmentedUnhierarchicalOutline,
+  mergeFragmentedFlatChapters,
+} from '../library/chapter-granularity.ts';
 import {
   loadChapterPages,
   type ChapterPage,
@@ -1139,6 +1144,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     readonly pages: readonly ChapterPage[];
     readonly bookId: string;
     readonly bookTitle: string;
+    readonly granularity?: ChapterGranularity;
     readonly signal?: AbortSignal;
   }): Promise<{
     readonly chapters: DetectedChapter[];
@@ -1147,10 +1153,12 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       | { readonly status: 'applied'; readonly droppedCount: number }
       | { readonly status: 'fallback' | 'skipped'; readonly reason: string };
   }> {
+    const granularity = params.granularity ?? 'auto';
     const report = await detectBookChaptersDetailed({
       doc: params.doc,
       pages: params.pages,
       bookTitle: params.bookTitle,
+      granularity,
     });
     if (!needsAiChapterRecognition(report, params.pages)) {
       return {
@@ -1184,8 +1192,14 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
         },
       };
     }
+    const chapters =
+      granularity === 'auto' &&
+      report.method === 'outline' &&
+      isFragmentedUnhierarchicalOutline(report.chapters, params.pages.length)
+        ? mergeFragmentedFlatChapters(report.chapters, params.pages.length)
+        : report.chapters;
     return {
-      chapters: report.chapters,
+      chapters,
       method: report.method,
       aiRecognition: {
         status: aiResult.status,

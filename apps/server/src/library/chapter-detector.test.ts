@@ -574,7 +574,7 @@ describe('inferFlatOutlineLevels', () => {
     );
   });
 
-  it('runs automatically in detectBookChaptersDetailed for flat PDF outlines', async () => {
+  it('infers flat PDF outline levels and auto-folds fine subsections while keeping level2 opt-in', async () => {
     const pdfBytes = buildValidPdfFixture({
       outlines: [
         { title: '封面', pageNumber: 1 },
@@ -592,13 +592,32 @@ describe('inferFlatOutlineLevels', () => {
     );
     const opened = await openPdfDocument(pdfBytes);
     try {
-      const report = await detectBookChaptersDetailed({
+      const autoReport = await detectBookChaptersDetailed({
         doc: opened.doc,
         pages,
         bookTitle: '当下的力量',
       });
-      expect(report.method).toBe('outline');
-      expect(report.chapters.map((c) => [c.title, c.level])).toEqual([
+      expect(autoReport.method).toBe('outline');
+      expect(
+        autoReport.chapters.map((c) => [
+          c.title,
+          c.level,
+          c.startPhysicalPage,
+          c.endPhysicalPage,
+        ]),
+      ).toEqual([
+        ['封面', 1, 1, 1],
+        ['第一章 你不等于你的大脑', 1, 2, 3],
+        ['第二章 意识：摆脱痛苦的途径', 1, 4, 6],
+      ]);
+
+      const level2Report = await detectBookChaptersDetailed({
+        doc: opened.doc,
+        pages,
+        bookTitle: '当下的力量',
+        granularity: 'level2',
+      });
+      expect(level2Report.chapters.map((c) => [c.title, c.level])).toEqual([
         ['封面', 1],
         ['第一章 你不等于你的大脑', 1],
         ['开悟的最大障碍', 2],

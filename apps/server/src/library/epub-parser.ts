@@ -13,9 +13,18 @@ import {
 import { withImmediateTransaction } from '../db/database.ts';
 import type { DataDirLayout } from '../storage/data-dir.ts';
 import {
+  buildDetectedChapters,
   detectBookSourceLanguage,
   type DetectedChapter,
 } from './chapter-detector.ts';
+import {
+  foldChapterAnchors,
+  inferFlatOutlineLevels,
+  isFragmentedUnhierarchicalOutline,
+  mergeFragmentedFlatChapters,
+  type ChapterGranularity,
+  type RawChapterAnchor,
+} from './chapter-granularity.ts';
 import { splitPreSplitSentences } from './pdf-reflow-builder.ts';
 import {
   EpubArchiveError,
@@ -611,9 +620,44 @@ interface ParsedEpubBook {
   readonly metadata: EpubMetadata;
   readonly pages: readonly ParsedEpubPage[];
   readonly chapters: readonly DetectedChapter[];
+  readonly rawChapterAnchors: readonly RawChapterAnchor[];
+  readonly chapterSource: ChapterSource;
+  readonly chapterConfidence: number;
   readonly images: readonly ExtractedEpubImage[];
   readonly footnotes: readonly ExtractedEpubFootnote[];
   readonly sourceLanguage: BookSourceLanguage;
+}
+
+export function detectEpubChaptersFromAnchors(
+  rawAnchors: readonly RawChapterAnchor[],
+  pages: readonly ParsedEpubPage[],
+  chapterSource: ChapterSource,
+  fallbackTitle: string,
+  granularity: ChapterGranularity = 'auto',
+): DetectedChapter[] {
+  const totalPages = pages.length;
+  if (totalPages === 0) {
+    return [];
+  }
+  if (rawAnchors.length === 0) {
+    return [
+      {
+        chapterIndex: 0,
+        title: fallbackTitle.trim().length > 0 ? fallbackTitle.trim() : '正文',
+        level: 1,
+        startPhysicalPage: 1,
+        endPhysicalPage: totalPages,
+        startPrintedPage: '1',
+        endPrintedPage: String(totalPages),
+        source: 'fallback',
+        confidence: 0.5,
+      },
+    ];
+  }
+  const inferred = inferFlatOutlineLevels(rawAnchors);
+  const folded = foldChapterAnchors(inferred, totalPages, granularity);
+  const confidence = chapterSource === 'outline' ? 0.95 : 0.7;
+  return buildDetectedChapters(folded, pages, chapterSource, confidence);
 }
 
 type RawBlock =
@@ -1282,6 +1326,7 @@ export function parseEpubBuffer(
     readonly targetPageChars?: number;
     readonly onlySpineItemId?: string;
     readonly startPhysicalPage?: number;
+    readonly granularity?: ChapterGranularity;
     readonly onSpineProgress?: (
       processedSpines: number,
       totalSpines: number,
@@ -1774,13 +1819,9 @@ export function parseEpubBuffer(
     }
   }
 
-  const totalPages = pages.length;
-  const mappedAnchors: Array<{
-    title: string;
-    level: number;
-    startPhysicalPage: number;
-  }> = [];
+  const rawChapterAnchors: RawChapterAnchor[] = [];
   const seenStarts = new Set<string>();
+  let anchorOrder = 0;
 
   for (const entry of tocEntries) {
     const startPage = spineFirstPage.get(entry.archivePath);
@@ -1792,51 +1833,36 @@ export function parseEpubBuffer(
       continue;
     }
     seenStarts.add(dedupeKey);
-    mappedAnchors.push({
+    rawChapterAnchors.push({
       title: entry.title,
       level: Math.max(1, entry.level),
       startPhysicalPage: startPage,
+      order: anchorOrder,
     });
+    anchorOrder += 1;
   }
 
-  mappedAnchors.sort((a, b) => a.startPhysicalPage - b.startPhysicalPage);
-
-  const chapters: DetectedChapter[] = mappedAnchors.map((anchor, idx) => {
-    const nextAnchor = mappedAnchors[idx + 1];
-    const endPage = nextAnchor
-      ? Math.max(anchor.startPhysicalPage, nextAnchor.startPhysicalPage - 1)
-      : totalPages;
-    return {
-      chapterIndex: idx,
-      title: anchor.title,
-      level: anchor.level,
-      startPhysicalPage: anchor.startPhysicalPage,
-      endPhysicalPage: endPage,
-      startPrintedPage: String(anchor.startPhysicalPage),
-      endPrintedPage: String(endPage),
-      source: chapterSource,
-      confidence: chapterSource === 'outline' ? 0.95 : 0.7,
-    };
-  });
-
-  if (chapters.length === 0) {
-    chapters.push({
-      chapterIndex: 0,
-      title: metadata.title ?? '正文',
-      level: 1,
-      startPhysicalPage: 1,
-      endPhysicalPage: totalPages,
-      startPrintedPage: '1',
-      endPrintedPage: String(totalPages),
-      source: 'fallback',
-      confidence: 0.5,
-    });
-  }
+  const chapterConfidence =
+    rawChapterAnchors.length === 0
+      ? 0.5
+      : chapterSource === 'outline'
+        ? 0.95
+        : 0.7;
+  const chapters = detectEpubChaptersFromAnchors(
+    rawChapterAnchors,
+    pages,
+    chapterSource,
+    metadata.title ?? '正文',
+    options?.granularity ?? 'auto',
+  );
 
   return {
     metadata,
     pages,
     chapters,
+    rawChapterAnchors,
+    chapterSource,
+    chapterConfidence,
     images: Array.from(extractedImagesByKey.values()),
     footnotes: Array.from(allFootnotes.values()),
     sourceLanguage: detectBookSourceLanguage(pages),
@@ -1869,26 +1895,21 @@ export function persistExtractedEpubImages(
   return imageRelPaths;
 }
 
-export function parseAndPersistEpubBook(options: {
+export function persistParsedEpubBook(options: {
   readonly db: DatabaseSync;
   readonly dataDir: DataDirLayout;
   readonly bookId: string;
-  readonly epubBytes: Uint8Array;
+  readonly parsed: ParsedEpubBook;
+  readonly chapters?: readonly DetectedChapter[];
   readonly nowIso: string;
-  readonly onSpineProgress?: (
-    processedSpines: number,
-    totalSpines: number,
-  ) => void;
 }): {
   readonly pageCount: number;
   readonly chapters: readonly DetectedChapter[];
   readonly imageCount: number;
   readonly footnoteCount: number;
 } {
-  const { db, dataDir, bookId, epubBytes, nowIso } = options;
-  const parsed = parseEpubBuffer(epubBytes, {
-    onSpineProgress: options.onSpineProgress,
-  });
+  const { db, dataDir, bookId, parsed, nowIso } = options;
+  const chapters = options.chapters ?? parsed.chapters;
 
   // Persist extracted raster images under derived/epub-assets/<bookId>/
   const imageRelPaths = persistExtractedEpubImages(
@@ -1897,7 +1918,7 @@ export function parseAndPersistEpubBook(options: {
     parsed.images,
   );
 
-  const sectionFields = classifyChaptersByRules(parsed.chapters, parsed.pages);
+  const sectionFields = classifyChaptersByRules(chapters, parsed.pages);
 
   const persist = () => {
     db.prepare(`DELETE FROM book_page_blocks WHERE book_id = ?`).run(bookId);
@@ -1963,7 +1984,7 @@ export function parseAndPersistEpubBook(options: {
     const fileHash = bookRow?.file_hash ?? bookId;
     const usedChapterIds = new Set<string>();
 
-    for (const ch of parsed.chapters) {
+    for (const ch of chapters) {
       let chId = computeDeterministicChapterId(
         fileHash,
         ch.title,
@@ -2065,8 +2086,47 @@ export function parseAndPersistEpubBook(options: {
 
   return {
     pageCount: parsed.pages.length,
-    chapters: parsed.chapters,
+    chapters,
     imageCount: parsed.images.length,
     footnoteCount: parsed.footnotes.length,
   };
+}
+
+export function parseAndPersistEpubBook(options: {
+  readonly db: DatabaseSync;
+  readonly dataDir: DataDirLayout;
+  readonly bookId: string;
+  readonly epubBytes: Uint8Array;
+  readonly nowIso: string;
+  readonly granularity?: ChapterGranularity;
+  readonly onSpineProgress?: (
+    processedSpines: number,
+    totalSpines: number,
+  ) => void;
+}): {
+  readonly pageCount: number;
+  readonly chapters: readonly DetectedChapter[];
+  readonly imageCount: number;
+  readonly footnoteCount: number;
+} {
+  const granularity = options.granularity ?? 'auto';
+  const parsed = parseEpubBuffer(options.epubBytes, {
+    granularity,
+    onSpineProgress: options.onSpineProgress,
+  });
+  const chapters =
+    granularity === 'auto' &&
+    parsed.chapterSource === 'outline' &&
+    isFragmentedUnhierarchicalOutline(parsed.chapters, parsed.pages.length)
+      ? mergeFragmentedFlatChapters(parsed.chapters, parsed.pages.length)
+      : parsed.chapters;
+
+  return persistParsedEpubBook({
+    db: options.db,
+    dataDir: options.dataDir,
+    bookId: options.bookId,
+    parsed,
+    chapters,
+    nowIso: options.nowIso,
+  });
 }

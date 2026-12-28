@@ -4,12 +4,17 @@ import type {
   ChapterSource,
   PdfParagraph,
 } from '@qiandu/shared';
-import type { PDFDocumentProxy } from './pdf-parser.ts';
 import {
-  classifyPageFeature,
-  classifySectionKind,
-  isExplicitContentIntroTitle,
-} from './section-classifier.ts';
+  foldChapterAnchors,
+  inferFlatOutlineLevels,
+  type ChapterGranularity,
+  type RawChapterAnchor,
+} from './chapter-granularity.ts';
+import type { PDFDocumentProxy } from './pdf-parser.ts';
+import { classifyPageFeature } from './section-classifier.ts';
+
+export { foldChapterAnchors, inferFlatOutlineLevels };
+export type { ChapterGranularity, RawChapterAnchor };
 
 export interface ChapterPageInput {
   readonly physicalPage: number;
@@ -68,13 +73,6 @@ export interface DetectedChapter {
   readonly confidence: number;
 }
 
-export interface RawChapterAnchor {
-  readonly title: string;
-  readonly level: number;
-  readonly startPhysicalPage: number;
-  readonly order: number;
-}
-
 interface PdfOutlineNodeLike {
   readonly title?: unknown;
   readonly dest?: unknown;
@@ -127,226 +125,6 @@ const PART_DIVIDER_PATTERN = new RegExp(
   `^(?:${CN_PART_DIVIDER_SOURCE}|part\\s+(?:\\d+|[ivxlcdm]+)\\b)`,
   'i',
 );
-
-const FLAT_OUTLINE_HARD_AUX_PATTERN =
-  /^(?:附录(?:\s*(?:\d+|[零一二三四五六七八九十百千万两〇]+|[a-z](?![a-z])))?|appendix(?:\s+(?:\d+|[ivxlcdm]+|[a-z])(?![a-z]))?|译后记|出版后记|作者后记|编后记|后记|跋|尾声|致读者|写在最后|全书完|afterword|epilogue)(?:\s|$|[:：、.·\-—(（])/i;
-
-const FLAT_OUTLINE_PART_PATTERN = new RegExp(
-  `^(?:${CN_PART_DIVIDER_SOURCE}|(?:part|book|volume|vol\\.?)\\s+(?:\\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)\\b|[上中下前后续][篇编卷部](?:\\s|$|[:：、.·\\-—]))`,
-  'i',
-);
-
-const FLAT_OUTLINE_CHAPTER_PATTERN =
-  /^(?:第\s*[零一二三四五六七八九十百千万两〇\d]+\s*[章回]|chapter\s+(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b)/i;
-
-type FlatOutlineRole = 'aux_hard' | 'aux_soft' | 'part' | 'chapter' | 'other';
-type ResolvedFlatOutlineRole = 'aux_top' | 'part' | 'chapter' | 'other';
-
-function classifyFlatOutlineRole(title: string): FlatOutlineRole {
-  const normalized = title.replace(/\s+/g, ' ').trim();
-  const section = classifySectionKind({ title });
-  if (
-    section.kind === 'front_matter' ||
-    section.kind === 'back_matter' ||
-    section.kind === 'toc' ||
-    FLAT_OUTLINE_HARD_AUX_PATTERN.test(normalized)
-  ) {
-    return 'aux_hard';
-  }
-  if (FLAT_OUTLINE_PART_PATTERN.test(normalized)) {
-    return 'part';
-  }
-  if (FLAT_OUTLINE_CHAPTER_PATTERN.test(normalized)) {
-    return 'chapter';
-  }
-  if (isExplicitContentIntroTitle(normalized)) {
-    return 'aux_soft';
-  }
-  return 'other';
-}
-
-export function inferFlatOutlineLevels(
-  anchors: readonly RawChapterAnchor[],
-): RawChapterAnchor[] {
-  if (anchors.length < 3 || new Set(anchors.map((a) => a.level)).size !== 1) {
-    return [...anchors];
-  }
-
-  const baseLevel = anchors[0]!.level;
-  const sorted = [...anchors].sort((a, b) =>
-    a.startPhysicalPage !== b.startPhysicalPage
-      ? a.startPhysicalPage - b.startPhysicalPage
-      : a.order - b.order,
-  );
-
-  const initialRoles = sorted.map((anchor) =>
-    classifyFlatOutlineRole(anchor.title),
-  );
-
-  const firstParentIdx = initialRoles.findIndex(
-    (role) => role === 'part' || role === 'chapter',
-  );
-  if (firstParentIdx < 0) {
-    return [...anchors];
-  }
-
-  let lastParentIdx = firstParentIdx;
-  for (let i = initialRoles.length - 1; i >= firstParentIdx; i -= 1) {
-    const role = initialRoles[i]!;
-    if (role === 'part' || role === 'chapter') {
-      lastParentIdx = i;
-      break;
-    }
-  }
-  const lastParentStartPage = sorted[lastParentIdx]!.startPhysicalPage;
-
-  const roles: ResolvedFlatOutlineRole[] = initialRoles.map((role, index) => {
-    if (role === 'aux_hard') return 'aux_top';
-    if (role === 'aux_soft') {
-      if (
-        index < firstParentIdx ||
-        (index > lastParentIdx &&
-          sorted[index]!.startPhysicalPage > lastParentStartPage)
-      ) {
-        return 'aux_top';
-      }
-      return 'other';
-    }
-    return role;
-  });
-
-  let partCount = 0;
-  let chapterCount = 0;
-  let activePartIdx: number | null = null;
-  let activeChapterIdx: number | null = null;
-  const partsWithChapters = new Set<number>();
-  const partsWithOthers = new Set<number>();
-  const chaptersWithOthers = new Set<number>();
-  let hasPartSamePageChapter = false;
-  let hasChapterSamePageOther = false;
-  let hasPartSamePageOther = false;
-
-  for (let i = 0; i < roles.length; i += 1) {
-    const role = roles[i]!;
-    const nextRole = roles[i + 1];
-    const samePageNext =
-      nextRole !== undefined &&
-      sorted[i]!.startPhysicalPage === sorted[i + 1]!.startPhysicalPage;
-
-    if (role === 'aux_top') {
-      activePartIdx = null;
-      activeChapterIdx = null;
-    } else if (role === 'part') {
-      partCount += 1;
-      activePartIdx = i;
-      activeChapterIdx = null;
-      if (samePageNext && nextRole === 'chapter') {
-        hasPartSamePageChapter = true;
-      } else if (samePageNext && nextRole === 'other') {
-        hasPartSamePageOther = true;
-      }
-    } else if (role === 'chapter') {
-      chapterCount += 1;
-      if (activePartIdx !== null) {
-        partsWithChapters.add(activePartIdx);
-      }
-      activeChapterIdx = i;
-      if (samePageNext && nextRole === 'other') {
-        hasChapterSamePageOther = true;
-      }
-    } else if (role === 'other') {
-      if (activeChapterIdx !== null) {
-        chaptersWithOthers.add(activeChapterIdx);
-      } else if (activePartIdx !== null) {
-        partsWithOthers.add(activePartIdx);
-      }
-    }
-  }
-
-  const isPartChapterMode =
-    partCount >= 2 &&
-    (partsWithChapters.size >= 2 ||
-      (chapterCount >= 2 && hasPartSamePageChapter));
-  const isChapterSubMode =
-    !isPartChapterMode &&
-    chapterCount >= 2 &&
-    (chaptersWithOthers.size >= 2 || hasChapterSamePageOther);
-  const isPartSubMode =
-    !isPartChapterMode &&
-    !isChapterSubMode &&
-    partCount >= 2 &&
-    (partsWithOthers.size >= 2 || hasPartSamePageOther);
-
-  if (!isPartChapterMode && !isChapterSubMode && !isPartSubMode) {
-    return [...anchors];
-  }
-
-  const assignedLevels = new Map<RawChapterAnchor, number>();
-
-  if (isPartChapterMode) {
-    const nestOthersUnderChapter =
-      chaptersWithOthers.size >= 2 || hasChapterSamePageOther;
-    let activePart = false;
-    let activeChapterLevel: number | null = null;
-    sorted.forEach((anchor, i) => {
-      const role = roles[i]!;
-      let level = baseLevel;
-      if (role === 'aux_top') {
-        activePart = false;
-        activeChapterLevel = null;
-      } else if (role === 'part') {
-        activePart = true;
-        activeChapterLevel = null;
-      } else if (role === 'chapter') {
-        level = activePart ? baseLevel + 1 : baseLevel;
-        activeChapterLevel = level;
-      } else if (activeChapterLevel !== null) {
-        if (nestOthersUnderChapter) {
-          level = activeChapterLevel + 1;
-        } else {
-          level = activePart ? baseLevel + 1 : baseLevel;
-          activeChapterLevel = null;
-        }
-      } else if (activePart) {
-        level = baseLevel + 1;
-      }
-      assignedLevels.set(anchor, level);
-    });
-  } else if (isChapterSubMode) {
-    let inChapter = false;
-    sorted.forEach((anchor, i) => {
-      const role = roles[i]!;
-      let level = baseLevel;
-      if (role === 'aux_top' || role === 'part') {
-        inChapter = false;
-      } else if (role === 'chapter') {
-        inChapter = true;
-      } else {
-        level = inChapter ? baseLevel + 1 : baseLevel;
-      }
-      assignedLevels.set(anchor, level);
-    });
-  } else {
-    let inPart = false;
-    sorted.forEach((anchor, i) => {
-      const role = roles[i]!;
-      let level = baseLevel;
-      if (role === 'aux_top' || role === 'chapter') {
-        inPart = false;
-      } else if (role === 'part') {
-        inPart = true;
-      } else {
-        level = inPart ? baseLevel + 1 : baseLevel;
-      }
-      assignedLevels.set(anchor, level);
-    });
-  }
-
-  return anchors.map((anchor) => ({
-    ...anchor,
-    level: assignedLevels.get(anchor) ?? anchor.level,
-  }));
-}
 
 function getPageText(page: ChapterPageInput): string {
   if (typeof page.canonicalText === 'string' && page.canonicalText.length > 0) {
@@ -1303,8 +1081,9 @@ export async function detectBookChaptersDetailed(options: {
   readonly doc: PDFDocumentProxy;
   readonly pages: readonly ChapterPageInput[];
   readonly bookTitle: string;
+  readonly granularity?: ChapterGranularity;
 }): Promise<ChapterDetectionReport> {
-  const { doc, pages, bookTitle } = options;
+  const { doc, pages, bookTitle, granularity = 'auto' } = options;
   if (pages.length === 0) {
     return {
       chapters: [],
@@ -1321,13 +1100,13 @@ export async function detectBookChaptersDetailed(options: {
     !isJunkOutline(outlineAnchors, pages.length)
   ) {
     const normalizedAnchors = inferFlatOutlineLevels(outlineAnchors);
+    const foldedAnchors = foldChapterAnchors(
+      normalizedAnchors,
+      pages.length,
+      granularity,
+    );
     return {
-      chapters: buildDetectedChapters(
-        normalizedAnchors,
-        pages,
-        'outline',
-        0.95,
-      ),
+      chapters: buildDetectedChapters(foldedAnchors, pages, 'outline', 0.95),
       method: 'outline',
       outlineRejectedAsJunk: false,
       tocPages: [],
@@ -1346,6 +1125,7 @@ export async function detectBookChapters(options: {
   readonly doc: PDFDocumentProxy;
   readonly pages: readonly ChapterPageInput[];
   readonly bookTitle: string;
+  readonly granularity?: ChapterGranularity;
 }): Promise<DetectedChapter[]> {
   const report = await detectBookChaptersDetailed(options);
   return report.chapters;

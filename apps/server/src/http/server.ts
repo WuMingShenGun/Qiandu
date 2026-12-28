@@ -89,7 +89,15 @@ import {
   createBookService,
   type BookService,
 } from '../library/book-service.ts';
-import { parseAndPersistEpubBook } from '../library/epub-parser.ts';
+import {
+  isFragmentedUnhierarchicalOutline,
+  mergeFragmentedFlatChapters,
+} from '../library/chapter-granularity.ts';
+import {
+  parseEpubBuffer,
+  persistParsedEpubBook,
+} from '../library/epub-parser.ts';
+import { recognizeBookChaptersWithAi } from '../cognitive/chapter-recognition.ts';
 import { rebuildBookPageBlocks } from '../library/pdf-reflow-builder.ts';
 import { createRegionCropService } from '../notes/region-crop-service.ts';
 import type { rasterizePdfPage } from '../ocr/pdf-rasterizer.ts';
@@ -1514,12 +1522,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
               return;
             }
 
-            const parsed = parseAndPersistEpubBook({
-              db,
-              dataDir,
-              bookId,
-              epubBytes,
-              nowIso: clock.toIsoString(),
+            const parsedEpub = parseEpubBuffer(epubBytes, {
               onSpineProgress: (processedSpines, totalSpines) => {
                 if (signal.aborted) {
                   return;
@@ -1547,6 +1550,60 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
                   sseHub.publish(parseJobQueue.getJobSnapshot(jobId).job);
                 }
               },
+            });
+
+            if (signal.aborted) {
+              return;
+            }
+
+            let resolvedEpubChapters = parsedEpub.chapters;
+            if (
+              parsedEpub.chapterSource === 'outline' &&
+              isFragmentedUnhierarchicalOutline(
+                parsedEpub.chapters,
+                parsedEpub.pages.length,
+              )
+            ) {
+              const bookTitleRow = db
+                .prepare('SELECT title FROM books WHERE id = ?')
+                .get(bookId) as { readonly title: string } | undefined;
+              const aiResult = await recognizeBookChaptersWithAi({
+                db,
+                gateway: gatewayService ?? undefined,
+                appRoot,
+                promptsDir: options.promptsDir,
+                bookId,
+                bookTitle:
+                  bookTitleRow?.title ?? parsedEpub.metadata.title ?? '正文',
+                pages: parsedEpub.pages,
+                deterministicReport: {
+                  chapters: [...parsedEpub.chapters],
+                  method: 'outline',
+                  outlineRejectedAsJunk: false,
+                  tocPages: [],
+                  tocVerifiedCount: 0,
+                },
+                signal,
+              });
+              if (signal.aborted) {
+                return;
+              }
+              resolvedEpubChapters =
+                aiResult.status === 'applied'
+                  ? aiResult.chapters
+                  : mergeFragmentedFlatChapters(
+                      parsedEpub.chapters,
+                      parsedEpub.pages.length,
+                    );
+            }
+
+            const parsed = persistParsedEpubBook({
+              db,
+              dataDir,
+              bookId,
+              parsed: parsedEpub,
+              chapters: resolvedEpubChapters,
+              nowIso: clock.toIsoString(),
             });
 
             if (signal.aborted) {
