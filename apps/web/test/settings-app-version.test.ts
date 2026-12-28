@@ -5,6 +5,7 @@ import { createServer } from 'vite';
 import { it } from 'vitest';
 import { createManualClock } from '@qiandu/shared';
 import { createQianduServer } from '../../server/src/http/server.ts';
+import packageJson from '../package.json' with { type: 'json' };
 import {
   CdpBrowser,
   detectChromiumBinary,
@@ -21,6 +22,7 @@ function browserAvailable() {
 it.skipIf(!browserAvailable())(
   'shows the server version on every settings tab and falls back to the build version offline',
   async () => {
+    const buildVersion = 'v' + packageJson.version;
     const dataDir = mkdtempSync(`${tmpdir()}/qiandu-settings-version-`);
     const server = createQianduServer({
       host: '127.0.0.1',
@@ -73,7 +75,7 @@ it.skipIf(!browserAvailable())(
       await browser.setOffline(true);
       await browser.waitFor(
         'offline build version displayed',
-        `document.body.innerText.includes('离线状态下无法修改服务端设置') && document.body.innerText.includes('当前版本 v0.7.3')`,
+        `document.body.innerText.includes('离线状态下无法修改服务端设置') && document.body.innerText.includes('当前版本 ${buildVersion}')`,
         10_000,
       );
     } finally {

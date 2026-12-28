@@ -1,3 +1,5 @@
+import type { ChapterConflictReason } from '@qiandu/shared';
+
 interface ApiErrorMessageInput {
   code?: string | null;
   reason?: string | null;
@@ -23,13 +25,13 @@ const messages: Record<string, string> = {
   ANCHOR_RELOCATE_FAILED: '原文出处发生变化，请重新定位',
   QUALITY_GATE_FAILED: '内容质量检查未通过，请重试',
   SUBMISSION_CONFLICT: '这项操作正在处理中，请稍后再试',
-  book_not_readable: '请等待书籍解析完成后再重新识别章节。',
+  book_not_readable: '请等待书籍解析完成后再试。',
   pages_not_extracted: '本书尚未完成页面提取，请等待解析完成后再试。',
-  active_job: '当前书籍正在执行解析或备课任务，请等待任务完成后再试。',
-  needs_clear_prep: '本书已有备课数据，请确认清理旧备课后再重新识别章节。',
+  active_job: '当前书籍正在执行任务，请先等待完成或取消后再试。',
+  needs_clear_prep: '当前数据需要确认清理旧备课后再继续。',
   needs_clear_learning_history:
-    '本书已有学习记录，请确认清空学习记录与旧备课后再重新识别章节。',
-  chapter_operation_in_progress: '本书正在重新识别章节，请稍候。',
+    '当前数据需要确认清空学习记录与旧备课后再继续。',
+  chapter_operation_in_progress: '本书正在执行章节维护操作，请稍候。',
   BACKUP_NEWER_THAN_APP: '该备份来自更高版本的潜读，请先升级程序后再恢复',
   MAINTENANCE_RESTORING: '正在执行数据备份热恢复，请稍候几秒再试',
   ai_off: '全局 AI 功能已关闭',
@@ -65,6 +67,14 @@ const messages: Record<string, string> = {
   INVALID_REQUEST: '请求内容有误，请检查后重试',
   NOT_AUTHORIZED: '当前账号没有权限执行此操作',
 };
+const chapterConflictReasons: readonly ChapterConflictReason[] = [
+  'book_not_readable',
+  'pages_not_extracted',
+  'active_job',
+  'needs_clear_prep',
+  'needs_clear_learning_history',
+  'chapter_operation_in_progress',
+];
 function formatLockedUntil(lockedUntil: string): string {
   const parsed = new Date(lockedUntil);
   if (Number.isNaN(parsed.getTime())) return lockedUntil;
@@ -93,6 +103,13 @@ export function formatApiErrorMessage(input: ApiErrorMessageInput): {
         input.rawMessage ??
         messages.SUBMISSION_CONFLICT)
       : messages[key];
+  if (
+    input.code === 'SUBMISSION_CONFLICT' &&
+    chapterConflictReasons.includes(input.reason as ChapterConflictReason) &&
+    input.rawMessage?.trim()
+  ) {
+    userMessage = input.rawMessage;
+  }
   if (
     key === 'SUBMISSION_CONFLICT' &&
     input.rawMessage?.includes('5-second undo window has expired')

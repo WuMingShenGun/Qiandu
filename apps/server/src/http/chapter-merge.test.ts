@@ -99,9 +99,16 @@ describe('POST /v1/books/:bookId/chapters/merge', () => {
        VALUES ('merge-note',?,'margin','keep me','chapter',2,?,'2026-12-25T00:00:00.000Z','2026-12-25T00:00:00.000Z')`,
     ).run(bookId, second);
     db.prepare(
-      `INSERT INTO reading_progress (book_id,current_physical_page,current_chapter_id,chapter_states_json,updated_at)
-       VALUES (?,2,?,'{}','2026-12-25T00:00:00.000Z')`,
-    ).run(bookId, second);
+      "INSERT INTO reading_progress (book_id,current_physical_page,current_chapter_id,chapter_states_json,pause_point_json,updated_at) VALUES (?,2,?,'{}',?,'2026-12-25T00:00:00.000Z')",
+    ).run(
+      bookId,
+      second,
+      JSON.stringify({
+        chapterId: second,
+        chapterTitle: '第二章',
+        physicalPage: 4,
+      }),
+    );
     const merged = await fetch(url + buildBookChaptersMergeRoute(bookId), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -131,6 +138,17 @@ describe('POST /v1/books/:bookId/chapters/merge', () => {
         )
         .get(bookId),
     ).toMatchObject({ current_chapter_id: first });
+    expect(
+      JSON.parse(
+        (
+          db
+            .prepare(
+              'SELECT pause_point_json FROM reading_progress WHERE book_id=?',
+            )
+            .get(bookId) as { pause_point_json: string }
+        ).pause_point_json,
+      ),
+    ).toMatchObject({ chapterId: first, chapterTitle: '合并后的章节' });
     expect(body.chapters.map((chapter) => chapter.chapterIndex)).toEqual([
       0, 1,
     ]);
@@ -192,5 +210,119 @@ describe('POST /v1/books/:bookId/chapters/merge', () => {
         .prepare('SELECT id FROM learning_events WHERE id=?')
         .get('merge-event'),
     ).toBeUndefined();
+  });
+
+  it('reports secondary graph correction references consistently with the merge guard', async () => {
+    const { server, url } = await startServer();
+    const bookId = await upload(url);
+    const db = server.getDatabase()!.db;
+    const rows = db
+      .prepare(
+        'SELECT id FROM book_chapters WHERE book_id=? ORDER BY chapter_index',
+      )
+      .all(bookId) as Array<{ id: string }>;
+    const first = rows[0]!.id;
+    const second = rows[1]!.id;
+    const now = '2026-12-25T00:00:00.000Z';
+    db.prepare(
+      "INSERT INTO knowledge_objects(id,book_id,chapter_id,object_type,statement,anchors_json,created_at,updated_at) VALUES ('merge-secondary-object',?,?,'concept','Object','[]',?,?)",
+    ).run(bookId, second, now, now);
+    db.prepare(
+      "INSERT INTO graph_corrections(id,book_id,action_type,target_layer,target_id,secondary_id,anchor_fingerprint_json,payload_json,review_status,created_at) VALUES ('merge-secondary-correction',?,'merge_node','l2','unrelated-object','merge-secondary-object','{}','{}','applied',?)",
+    ).run(bookId, now);
+
+    const detail = await fetch(url + '/v1/books/' + bookId);
+    const detailBody = (await detail.json()) as {
+      chapterMaintenance: {
+        chapters: Array<{ chapterId: string; hasPrep: boolean }>;
+      };
+    };
+    expect(
+      detailBody.chapterMaintenance.chapters.find(
+        (chapter) => chapter.chapterId === second,
+      )?.hasPrep,
+    ).toBe(true);
+    const conflict = await fetch(url + buildBookChaptersMergeRoute(bookId), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ chapterIds: [first, second] }),
+    });
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toMatchObject({
+      error: { reason: 'needs_clear_prep' },
+    });
+  });
+
+  it('promotes an empty-own-page content parent and isolates review rows during merge', async () => {
+    const { server, url } = await startServer();
+    const bookId = await upload(url);
+    const db = server.getDatabase()!.db;
+    const rows = db
+      .prepare(
+        'SELECT id FROM book_chapters WHERE book_id=? ORDER BY chapter_index',
+      )
+      .all(bookId) as Array<{ id: string }>;
+    const first = rows[0]!.id;
+    const second = rows[1]!.id;
+    const untouched = rows[2]!.id;
+    const now = '2026-12-25T00:00:00.000Z';
+    db.prepare(
+      "UPDATE book_chapters SET section_kind='content',prep_enabled=0,prep_start_physical_page=NULL,prep_end_physical_page=NULL WHERE id=?",
+    ).run(first);
+    db.prepare(
+      "INSERT INTO knowledge_objects(id,book_id,chapter_id,object_type,statement,anchors_json,created_at,updated_at) VALUES ('merge-review-second',?,?,'concept','Second','[]',?,?),('merge-review-untouched',?,?,'concept','Untouched','[]',?,?)",
+    ).run(bookId, second, now, now, bookId, untouched, now, now);
+    db.prepare(
+      "INSERT INTO review_items(id,book_id,knowledge_object_id,fsrs_state_json,due_at,created_at,updated_at) VALUES ('merge-review-item-second',?,'merge-review-second','{}',?,?,?),('merge-review-item-untouched',?,'merge-review-untouched','{}',?,?,?)",
+    ).run(bookId, now, now, now, bookId, now, now, now);
+    db.prepare(
+      "INSERT INTO review_logs(id,book_id,review_item_id,rating,rating_source,scheduler_before_json,scheduler_after_json,local_day,reviewed_at) VALUES ('merge-review-log-second',?,'merge-review-item-second','good','user_self_rated','{}','{}','2026-12-25',?),('merge-review-log-untouched',?,'merge-review-item-untouched','good','user_self_rated','{}','{}','2026-12-25',?)",
+    ).run(bookId, now, bookId, now);
+
+    const merged = await fetch(url + buildBookChaptersMergeRoute(bookId), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        chapterIds: [first, second],
+        clearExistingPrep: true,
+        clearLearningHistory: true,
+      }),
+    });
+    expect(merged.status).toBe(200);
+    const survivor = db
+      .prepare('SELECT section_kind,prep_enabled FROM book_chapters WHERE id=?')
+      .get(first);
+    expect(survivor).toMatchObject({
+      section_kind: 'content',
+      prep_enabled: 1,
+    });
+    expect(
+      db
+        .prepare(
+          "SELECT count(*) AS count FROM review_items WHERE id='merge-review-item-second'",
+        )
+        .get(),
+    ).toMatchObject({ count: 0 });
+    expect(
+      db
+        .prepare(
+          "SELECT count(*) AS count FROM review_logs WHERE id='merge-review-log-second'",
+        )
+        .get(),
+    ).toMatchObject({ count: 0 });
+    expect(
+      db
+        .prepare(
+          "SELECT count(*) AS count FROM review_items WHERE id='merge-review-item-untouched'",
+        )
+        .get(),
+    ).toMatchObject({ count: 1 });
+    expect(
+      db
+        .prepare(
+          "SELECT count(*) AS count FROM review_logs WHERE id='merge-review-log-untouched'",
+        )
+        .get(),
+    ).toMatchObject({ count: 1 });
   });
 });

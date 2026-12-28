@@ -1241,9 +1241,14 @@ class DesktopController implements DesktopAppController {
     if (this.quitPromise !== null) {
       return this.quitPromise;
     }
-    let abortedSynchronously = false;
-    const promiseRef: { current?: Promise<DesktopExitOutcome> } = {};
-    const promise = (async (): Promise<DesktopExitOutcome> => {
+    let resolveQuit!: (outcome: DesktopExitOutcome) => void;
+    let rejectQuit!: (error: unknown) => void;
+    const promise = new Promise<DesktopExitOutcome>((resolve, reject) => {
+      resolveQuit = resolve;
+      rejectQuit = reject;
+    });
+    this.quitPromise = promise;
+    void (async (): Promise<DesktopExitOutcome> => {
       this.updater?.abortActive();
       if (this.backgroundTasks.size > 0) {
         await Promise.allSettled([...this.backgroundTasks]);
@@ -1265,26 +1270,20 @@ class DesktopController implements DesktopAppController {
               : {}),
           });
         } catch (error) {
-          abortedSynchronously = true;
           const reason = describeError(error);
           this.logger.error(
             `[desktop] aborting exit because update helper launch/handshake failed: ${reason}`,
           );
-          const dialogPromise = this.updater.handleInstallLaunchFailure(
-            reason,
-            pendingHelper,
-          );
+          void this.updater
+            .handleInstallLaunchFailure(reason, pendingHelper)
+            .catch((dialogError: unknown) => {
+              this.logger.error(
+                '[desktop] failed to show update launch error dialog: ' +
+                  describeError(dialogError),
+              );
+            });
           this.explicitQuitting = false;
-          if (
-            promiseRef.current !== undefined &&
-            this.quitPromise === promiseRef.current
-          ) {
-            this.quitPromise = null;
-          }
-          this.trackBackgroundTask(
-            dialogPromise,
-            'install launch failure dialog',
-          );
+          if (this.quitPromise === promise) this.quitPromise = null;
           return {
             appExitCode: 0,
             backendExitCode: null,
@@ -1334,11 +1333,7 @@ class DesktopController implements DesktopAppController {
       }
       this.exitOutcomeResolve?.(outcome);
       return outcome;
-    })();
-    promiseRef.current = promise;
-    if (!abortedSynchronously) {
-      this.quitPromise = promise;
-    }
+    })().then(resolveQuit, rejectQuit);
     return promise;
   }
 

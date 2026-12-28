@@ -90,4 +90,23 @@ describe('formatApiErrorMessage', () => {
         .userMessage,
     ).toBe('这项操作正在处理中，请稍后再试');
   });
+
+  it('uses server-provided redetect and merge conflict messages', () => {
+    expect(
+      formatApiErrorMessage({
+        code: 'SUBMISSION_CONFLICT',
+        reason: 'needs_clear_prep',
+        status: 409,
+        rawMessage: '本书已有备课数据，请确认清理旧备课后再重新识别章节。',
+      }).userMessage,
+    ).toBe('本书已有备课数据，请确认清理旧备课后再重新识别章节。');
+    expect(
+      formatApiErrorMessage({
+        code: 'SUBMISSION_CONFLICT',
+        reason: 'needs_clear_prep',
+        status: 409,
+        rawMessage: '所选章节已有备课数据，请确认清理所选章节旧备课后再合并。',
+      }).userMessage,
+    ).toBe('所选章节已有备课数据，请确认清理所选章节旧备课后再合并。');
+  });
 });

@@ -1921,6 +1921,9 @@ describe('desktop startup coordinator', () => {
 
     const setupStagedApp = async (options?: {
       handshakeTimeoutMs?: number;
+      showDialog?: (
+        dialog: Parameters<NonNullable<DesktopHost['showMessageBox']>>[0],
+      ) => Promise<number>;
     }) => {
       const portableRoot = makeTempDir('qiandu-desktop-handshake-');
       const paths = pathsWithServerEntry(
@@ -2012,9 +2015,9 @@ describe('desktop startup coordinator', () => {
             timeline.push('tray:destroy');
           },
         }),
-        showMessageBox: async (dialogOptions) => {
+        showMessageBox: (dialogOptions) => {
           dialogs.push(dialogOptions);
-          return 0;
+          return options?.showDialog?.(dialogOptions) ?? Promise.resolve(0);
         },
         openExternal: (url) => baseHost.openExternal(url),
         quit: () => baseHost.quit(),
@@ -2176,7 +2179,14 @@ describe('desktop startup coordinator', () => {
 
     // Case 4: Handshake timeout aborts exit, removes stale handshake marker, emits error state, and shows native dialog.
     {
-      const s = await setupStagedApp({ handshakeTimeoutMs: 60 });
+      let releaseDialog!: (choice: number) => void;
+      const pendingDialog = new Promise<number>((resolve) => {
+        releaseDialog = resolve;
+      });
+      const s = await setupStagedApp({
+        handshakeTimeoutMs: 60,
+        showDialog: () => pendingDialog,
+      });
       const updaterReplace = await import('./updater-replace.ts');
       const spawnSpy = vi
         .spyOn(updaterReplace, 'spawnReplaceHelper')
@@ -2207,6 +2217,15 @@ describe('desktop startup coordinator', () => {
         expect(
           readdirSync(s.updaterDir).some((f) => f.startsWith('apply-update.')),
         ).toBe(true);
+        const subsequentQuit = s.app.quit();
+        const quitStarted = await waitUntil(
+          () => s.timeline.includes('backend:shutdown'),
+          500,
+        );
+        if (!quitStarted) releaseDialog(0);
+        expect(quitStarted).toBe(true);
+        await subsequentQuit;
+        releaseDialog(0);
       } finally {
         spawnSpy.mockRestore();
       }

@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   BookChapterSummary,
   BookDetailResponse,
@@ -8,6 +8,18 @@ import type {
 import { libraryClient } from '../../lib/library-client.ts';
 
 type Maintenance = BookDetailResponse['chapterMaintenance'];
+
+function chapterConflictReason(error: unknown): string | null {
+  if (
+    typeof error !== 'object' ||
+    error === null ||
+    !('reason' in error) ||
+    typeof error.reason !== 'string'
+  ) {
+    return null;
+  }
+  return error.reason;
+}
 
 interface ChapterMergeState {
   readonly active: boolean;
@@ -36,6 +48,7 @@ export function useChapterMerge(
   chapters: readonly BookChapterSummary[],
   maintenance: Maintenance | undefined,
   onSuccess?: (result: MergeChaptersResponse) => void,
+  onRefresh?: () => void,
 ): ChapterMergeState {
   const [active, setActive] = useState(false);
   const [selectedIds, setSelectedIds] = useState<readonly string[]>([]);
@@ -44,6 +57,17 @@ export function useChapterMerge(
   const [error, setError] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [confirmedLearningClear, setConfirmedLearningClear] = useState(false);
+  const [escalatedPrep, setEscalatedPrep] = useState(false);
+  const [escalatedLearningHistory, setEscalatedLearningHistory] =
+    useState(false);
+  const manuallyEditedTitle = useRef(false);
+  const controllerRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    return () => {
+      controllerRef.current?.abort();
+      controllerRef.current = null;
+    };
+  }, [bookId]);
   const selectedChapters = useMemo(
     () =>
       chapters
@@ -62,10 +86,12 @@ export function useChapterMerge(
     maintenance?.chapters.map((chapter) => [chapter.chapterId, chapter]) ?? [],
   );
   const hasPrep = selectedChapters.some(
-    (chapter) => maintenanceById.get(chapter.id)?.hasPrep === true,
+    (chapter) =>
+      escalatedPrep || maintenanceById.get(chapter.id)?.hasPrep === true,
   );
   const hasLearningHistory = selectedChapters.some(
     (chapter) =>
+      escalatedLearningHistory ||
       maintenanceById.get(chapter.id)?.hasRealLearningHistory === true,
   );
   const canSubmit = active && contiguous && !pending;
@@ -74,34 +100,37 @@ export function useChapterMerge(
     setActive(true);
     setSelectedIds([]);
     setTitleState('');
+    manuallyEditedTitle.current = false;
+    setEscalatedPrep(false);
+    setEscalatedLearningHistory(false);
     setError(null);
   }
   function finish() {
     setActive(false);
     setSelectedIds([]);
     setTitleState('');
+    manuallyEditedTitle.current = false;
+    setEscalatedPrep(false);
+    setEscalatedLearningHistory(false);
     setError(null);
     setDialogOpen(false);
   }
   function toggle(chapterId: string) {
-    setSelectedIds((current) => {
-      if (current.includes(chapterId)) {
-        const next = current.filter((id) => id !== chapterId);
-        setTitleState(
-          next.length === 0
-            ? ''
-            : (chapters.find((chapter) => chapter.id === next[0])?.title ?? ''),
-        );
-        return next;
-      }
-      const next = [...current, chapterId];
-      if (current.length === 0) {
-        setTitleState(
-          chapters.find((chapter) => chapter.id === chapterId)?.title ?? '',
-        );
-      }
-      return next;
-    });
+    const next = selectedIds.includes(chapterId)
+      ? selectedIds.filter((id) => id !== chapterId)
+      : [...selectedIds, chapterId];
+    setSelectedIds(next);
+    if (next.length === 0) {
+      manuallyEditedTitle.current = false;
+      setTitleState('');
+    } else if (!manuallyEditedTitle.current) {
+      const firstSelected = chapters
+        .filter((chapter) => next.includes(chapter.id))
+        .sort((left, right) => left.chapterIndex - right.chapterIndex)[0];
+      setTitleState(firstSelected?.title ?? '');
+    }
+    setEscalatedPrep(false);
+    setEscalatedLearningHistory(false);
     setError(null);
   }
   function submit() {
@@ -114,27 +143,61 @@ export function useChapterMerge(
     void executeMerge();
   }
   async function executeMerge() {
-    if (!canSubmit) return;
+    if (!canSubmit || controllerRef.current) return;
+    const controller = new AbortController();
+    controllerRef.current = controller;
     setPending(true);
     setError(null);
     try {
-      const result = await libraryClient.mergeBookChapters(bookId, {
-        chapterIds: selectedChapters.map((chapter) => chapter.id),
-        title,
-        clearExistingPrep: hasPrep,
-        clearLearningHistory: hasLearningHistory,
-      });
+      const result = await libraryClient.mergeBookChapters(
+        bookId,
+        {
+          chapterIds: selectedChapters.map((chapter) => chapter.id),
+          title,
+          clearExistingPrep: hasPrep,
+          clearLearningHistory: hasLearningHistory,
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted || controllerRef.current !== controller)
+        return;
       onSuccess?.(result);
       setSelectedIds([]);
       setTitleState('');
+      manuallyEditedTitle.current = false;
+      setEscalatedPrep(false);
+      setEscalatedLearningHistory(false);
       setDialogOpen(false);
       setConfirmedLearningClear(false);
     } catch (cause) {
+      if (controller.signal.aborted || controllerRef.current !== controller)
+        return;
+      const reason = chapterConflictReason(cause);
+      const message = cause instanceof Error ? cause.message : '';
+      if (
+        reason === 'needs_clear_prep' ||
+        message.includes('所选章节已有备课数据')
+      ) {
+        setEscalatedPrep(true);
+        setDialogOpen(true);
+        onRefresh?.();
+      } else if (
+        reason === 'needs_clear_learning_history' ||
+        message.includes('所选章节已有真实学习记录')
+      ) {
+        setEscalatedLearningHistory(true);
+        setConfirmedLearningClear(false);
+        setDialogOpen(true);
+        onRefresh?.();
+      }
       setError(
         cause instanceof Error ? cause.message : '合并章节失败，请重试。',
       );
     } finally {
-      setPending(false);
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
+        if (!controller.signal.aborted) setPending(false);
+      }
     }
   }
   function confirmDialog() {
@@ -158,7 +221,10 @@ export function useChapterMerge(
     start,
     finish,
     toggle,
-    setTitle: setTitleState,
+    setTitle: (nextTitle) => {
+      manuallyEditedTitle.current = true;
+      setTitleState(nextTitle);
+    },
     submit,
     confirm: confirmDialog,
     closeDialog: () => setDialogOpen(false),

@@ -2,8 +2,51 @@ import { expect, it } from 'vitest';
 import {
   resolveBookDetailState,
   resolveQuietReadingNote,
+  isCurrentChapterRefresh,
   type BookDetailState,
 } from './useBookDetailController.ts';
+
+it('rejects chapter detail refreshes from aborted, previous, or different-book requests', () => {
+  const currentSignal = new AbortController().signal;
+  expect(
+    isCurrentChapterRefresh({
+      bookId: 'book-a',
+      activeBookId: 'book-a',
+      requestSequence: 3,
+      activeSequence: 3,
+      signal: currentSignal,
+    }),
+  ).toBe(true);
+  expect(
+    isCurrentChapterRefresh({
+      bookId: 'book-a',
+      activeBookId: 'book-a',
+      requestSequence: 2,
+      activeSequence: 3,
+      signal: currentSignal,
+    }),
+  ).toBe(false);
+  expect(
+    isCurrentChapterRefresh({
+      bookId: 'book-a',
+      activeBookId: 'book-b',
+      requestSequence: 3,
+      activeSequence: 3,
+      signal: currentSignal,
+    }),
+  ).toBe(false);
+  const controller = new AbortController();
+  controller.abort();
+  expect(
+    isCurrentChapterRefresh({
+      bookId: 'book-a',
+      activeBookId: 'book-a',
+      requestSequence: 3,
+      activeSequence: 3,
+      signal: controller.signal,
+    }),
+  ).toBe(false);
+});
 
 it.each([
   [

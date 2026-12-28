@@ -77,6 +77,46 @@ function parseObjectIds(raw: string | null): string[] {
   }
 }
 
+function parseSynthesisTakeaway(rawSkeleton: string, rawNoteBody: string) {
+  let envelope: {
+    distilledTakeawayTitle?: unknown;
+    distilledTakeawayBody?: unknown;
+    evidenceAnchors?: unknown;
+  } = {};
+  try {
+    envelope = JSON.parse(rawSkeleton) as typeof envelope;
+  } catch {
+    // The saved note remains the source of truth for a completed synthesis.
+  }
+  const separator = rawNoteBody.indexOf('\n\n');
+  const titleFromNote =
+    separator >= 0 ? rawNoteBody.slice(0, separator).trim() : '';
+  const bodyFromNote =
+    separator >= 0
+      ? rawNoteBody.slice(separator + 2).trim()
+      : rawNoteBody.trim();
+  const title =
+    titleFromNote ||
+    (typeof envelope.distilledTakeawayTitle === 'string'
+      ? envelope.distilledTakeawayTitle.trim()
+      : '');
+  const body =
+    bodyFromNote ||
+    (typeof envelope.distilledTakeawayBody === 'string'
+      ? envelope.distilledTakeawayBody.trim()
+      : '');
+  const anchors = Array.isArray(envelope.evidenceAnchors)
+    ? envelope.evidenceAnchors
+    : [];
+  const anchorPage = anchors.find(
+    (anchor): anchor is { physicalPage: number } =>
+      typeof anchor === 'object' &&
+      anchor !== null &&
+      typeof (anchor as { physicalPage?: unknown }).physicalPage === 'number',
+  )?.physicalPage;
+  return { title, body, anchorPage: anchorPage ?? null };
+}
+
 export function readBookTakeaways(
   db: DatabaseSync,
   bookId: string,
@@ -196,6 +236,55 @@ export function readBookTakeaways(
         objectIds: [],
         noteId: row.id,
         anchorPage: row.physical_page,
+      },
+      chapterTitle: row.chapter_title,
+      createdAt: row.created_at,
+    });
+  }
+
+  // A completed book synthesis keeps its canonical note and synthesis row even
+  // when its learning event is cleared during chapter redetection. Project it
+  // only when no structured event still supplies the same takeaway.
+  const synthesisRows = db
+    .prepare(
+      'SELECT bs.id, bs.part_chapter_id, bs.skeleton_json, bs.saved_note_id, ' +
+        'n.body, n.created_at, c.title AS chapter_title ' +
+        'FROM book_syntheses bs ' +
+        'JOIN notes n ON n.id = bs.saved_note_id AND n.book_id = bs.book_id ' +
+        'LEFT JOIN book_chapters c ON c.id = bs.part_chapter_id AND c.book_id = bs.book_id ' +
+        "WHERE bs.book_id = ? AND bs.status = 'completed' " +
+        'AND n.deleted_at IS NULL ' +
+        'AND NOT EXISTS (SELECT 1 FROM learning_events e ' +
+        'WHERE e.book_id = bs.book_id AND e.takeaway_json IS NOT NULL ' +
+        'AND e.superseded_by IS NULL ' +
+        "AND json_extract(e.takeaway_json, '$.kind') = 'synthesis' " +
+        "AND json_extract(e.takeaway_json, '$.source.noteId') = bs.saved_note_id) " +
+        'ORDER BY n.created_at ASC, n.rowid ASC',
+    )
+    .all(bookId) as Array<{
+    id: string;
+    part_chapter_id: string | null;
+    skeleton_json: string;
+    saved_note_id: string;
+    body: string;
+    created_at: string;
+    chapter_title: string | null;
+  }>;
+
+  for (const row of synthesisRows) {
+    const takeaway = parseSynthesisTakeaway(row.skeleton_json, row.body);
+    if (!takeaway.title || !takeaway.body) continue;
+    items.push({
+      id: 'synthesis:' + row.id,
+      schemaVer: 1,
+      kind: 'synthesis',
+      title: takeaway.title,
+      body: takeaway.body,
+      source: {
+        chapterId: row.part_chapter_id,
+        objectIds: [],
+        noteId: row.saved_note_id,
+        anchorPage: takeaway.anchorPage,
       },
       chapterTitle: row.chapter_title,
       createdAt: row.created_at,

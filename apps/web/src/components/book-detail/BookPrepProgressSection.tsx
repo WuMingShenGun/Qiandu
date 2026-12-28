@@ -42,6 +42,8 @@ interface Props {
   redetectPending?: boolean;
   redetectNotice?: string | null;
   redetectError?: string | null;
+  redetectNeedsClearPrep?: boolean;
+  redetectNeedsClearLearningHistory?: boolean;
   onRedetectChapters?: (options: RedetectRunOptions) => void;
   onChaptersUpdated?: (
     chapters: readonly BookChapterSummary[],
@@ -85,6 +87,8 @@ export function BookPrepProgressSection({
   redetectPending = false,
   redetectNotice = null,
   redetectError = null,
+  redetectNeedsClearPrep = false,
+  redetectNeedsClearLearningHistory = false,
   onRedetectChapters,
   onChaptersUpdated,
   onBookUpdated,
@@ -242,8 +246,11 @@ export function BookPrepProgressSection({
         : prepClient.rerunBookPrep(id, strategy, signal),
     );
   }
-  const hasLearningHistory = chapterMaintenance.hasRealLearningHistory;
-  const hasExistingPrep = chapterMaintenance.hasExistingPrep;
+  const hasLearningHistory =
+    chapterMaintenance.hasRealLearningHistory ||
+    redetectNeedsClearLearningHistory;
+  const hasExistingPrep =
+    chapterMaintenance.hasExistingPrep || redetectNeedsClearPrep;
   const redetectDisabled =
     pending || !!active || book.importStatus !== 'readable' || !prep;
   return (
