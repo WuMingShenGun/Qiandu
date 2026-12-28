@@ -10,7 +10,15 @@ import {
 import { writeZipArchive } from '../../../../scripts/lib/zip-archive.ts';
 import { openDatabase, type QianduDatabase } from '../db/database.ts';
 import { initializeDataDir } from '../storage/data-dir.ts';
-import { parseEpubBuffer, parseAndPersistEpubBook } from './epub-parser.ts';
+import {
+  detectEpubChaptersFromAnchors,
+  parseEpubBuffer,
+  parseAndPersistEpubBook,
+} from './epub-parser.ts';
+import {
+  classifyChaptersByRules,
+  isPreparableChapter,
+} from './section-classifier.ts';
 
 // Minimal valid 1x1 PNG (67 bytes)
 const TINY_PNG = Buffer.from(
@@ -393,5 +401,182 @@ describe('epub-parser', () => {
       preferred_render_mode: 'reflow',
       page_count: 5,
     });
+  });
+
+  it('folds fine subsections in multi-level and flat EPUB TOCs and preserves Part -> Chapter containers', () => {
+    const spineItems = Array.from({ length: 8 }, (_, idx) => {
+      const id = `sp${idx + 1}`;
+      return {
+        id,
+        path: `OEBPS/text/${id}.xhtml`,
+        body: repeatTextToLength(`第${idx + 1}节正文内容说明。`, 400),
+      };
+    });
+
+    const buildCustomEpub = (navHtml: string): Buffer =>
+      writeZipArchive([
+        { path: 'mimetype', content: 'application/epub+zip' },
+        {
+          path: 'META-INF/container.xml',
+          content: `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`,
+        },
+        {
+          path: 'OEBPS/content.opf',
+          content: `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:epub-folding</dc:identifier>
+    <dc:title>折叠测试书</dc:title>
+    <dc:language>zh-CN</dc:language>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    ${spineItems.map((s) => `<item id="${s.id}" href="text/${s.id}.xhtml" media-type="application/xhtml+xml"/>`).join('\n    ')}
+  </manifest>
+  <spine>
+    ${spineItems.map((s) => `<itemref idref="${s.id}"/>`).join('\n    ')}
+  </spine>
+</package>`,
+        },
+        ...spineItems.map((s) => ({
+          path: s.path,
+          content: `<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><body><p>${s.body}</p></body></html>`,
+        })),
+        {
+          path: 'OEBPS/nav.xhtml',
+          content: `<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc">${navHtml}</nav></body></html>`,
+        },
+      ]);
+
+    // 1. Multi-level Chapter -> fine subsections
+    const twoLevelEpub = buildCustomEpub(`<ol>
+      <li><a href="text/sp1.xhtml">第一章 开端</a>
+        <ol>
+          <li><a href="text/sp1.xhtml">小节 1.1</a></li>
+          <li><a href="text/sp2.xhtml">小节 1.2</a></li>
+          <li><a href="text/sp3.xhtml">小节 1.3</a></li>
+        </ol>
+      </li>
+      <li><a href="text/sp4.xhtml">第二章 发展</a>
+        <ol>
+          <li><a href="text/sp4.xhtml">小节 2.1</a></li>
+          <li><a href="text/sp5.xhtml">小节 2.2</a></li>
+          <li><a href="text/sp6.xhtml">小节 2.3</a></li>
+        </ol>
+      </li>
+      <li><a href="text/sp7.xhtml">第三章 收束</a>
+        <ol>
+          <li><a href="text/sp8.xhtml">小节 3.1</a></li>
+        </ol>
+      </li>
+    </ol>`);
+
+    const autoParsed = parseEpubBuffer(twoLevelEpub);
+    expect(
+      autoParsed.chapters.map((c) => [
+        c.title,
+        c.level,
+        c.startPhysicalPage,
+        c.endPhysicalPage,
+      ]),
+    ).toEqual([
+      ['第一章 开端', 1, 1, 3],
+      ['第二章 发展', 1, 4, 6],
+      ['第三章 收束', 1, 7, 8],
+    ]);
+    // Folded parent chapters MUST be preparable content chapters with full own-page ranges (not 0-own-page containers)
+    const sectionFields = classifyChaptersByRules(
+      autoParsed.chapters,
+      autoParsed.pages,
+    );
+    for (const ch of autoParsed.chapters) {
+      const sf = sectionFields.get(ch.chapterIndex)!;
+      expect(isPreparableChapter(sf)).toBe(true);
+      expect(sf.prepStartPhysicalPage).toBe(ch.startPhysicalPage);
+      expect(sf.prepEndPhysicalPage).toBe(ch.endPhysicalPage);
+    }
+
+    // Switching to level2 keeps subsections
+    const level2Chapters = detectEpubChaptersFromAnchors(
+      autoParsed.rawChapterAnchors,
+      autoParsed.pages,
+      autoParsed.chapterSource,
+      autoParsed.metadata.title ?? '正文',
+      'level2',
+    );
+    expect(level2Chapters).toHaveLength(10);
+
+    // 2. 3-level Part -> Chapter -> subsections
+    const threeLevelEpub = buildCustomEpub(`<ol>
+      <li><a href="text/sp1.xhtml">第一部分 基础</a>
+        <ol>
+          <li><a href="text/sp2.xhtml">第一章 认知</a>
+            <ol>
+              <li><a href="text/sp2.xhtml">注意力的边界</a></li>
+              <li><a href="text/sp3.xhtml">记忆容量</a></li>
+            </ol>
+          </li>
+          <li><a href="text/sp4.xhtml">第二章 实践</a>
+            <ol>
+              <li><a href="text/sp4.xhtml">刻意练习</a></li>
+              <li><a href="text/sp5.xhtml">反馈</a></li>
+            </ol>
+          </li>
+        </ol>
+      </li>
+      <li><a href="text/sp6.xhtml">第二部分 进阶</a>
+        <ol>
+          <li><a href="text/sp7.xhtml">第三章 迁移</a>
+            <ol>
+              <li><a href="text/sp8.xhtml">类比思维</a></li>
+            </ol>
+          </li>
+        </ol>
+      </li>
+    </ol>`);
+
+    const threeLevelParsed = parseEpubBuffer(threeLevelEpub);
+    expect(
+      threeLevelParsed.chapters.map((c) => [
+        c.title,
+        c.level,
+        c.startPhysicalPage,
+        c.endPhysicalPage,
+      ]),
+    ).toEqual([
+      ['第一部分 基础', 1, 1, 5],
+      ['第一章 认知', 2, 2, 3],
+      ['第二章 实践', 2, 4, 5],
+      ['第二部分 进阶', 1, 6, 8],
+      ['第三章 迁移', 2, 7, 8],
+    ]);
+
+    // 3. Flat TOC infers hierarchy and folds subsections automatically
+    const flatEpub = buildCustomEpub(`<ol>
+      <li><a href="text/sp1.xhtml">第一章 起点</a></li>
+      <li><a href="text/sp1.xhtml">小节一</a></li>
+      <li><a href="text/sp2.xhtml">小节二</a></li>
+      <li><a href="text/sp4.xhtml">第二章 终点</a></li>
+      <li><a href="text/sp4.xhtml">小节三</a></li>
+      <li><a href="text/sp6.xhtml">小节四</a></li>
+      <li><a href="text/sp8.xhtml">后记</a></li>
+    </ol>`);
+
+    const flatParsed = parseEpubBuffer(flatEpub);
+    expect(
+      flatParsed.chapters.map((c) => [
+        c.title,
+        c.level,
+        c.startPhysicalPage,
+        c.endPhysicalPage,
+      ]),
+    ).toEqual([
+      ['第一章 起点', 1, 1, 3],
+      ['第二章 终点', 1, 4, 7],
+      ['后记', 1, 8, 8],
+    ]);
   });
 });

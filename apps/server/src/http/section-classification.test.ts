@@ -1111,7 +1111,7 @@ it('automatically batches long books for AI section review and preserves rule fa
   });
 });
 
-it('infers hierarchy for flat OCR outlines so containers are never prepped twice and 1-page chapter dividers become front_matter', async () => {
+it('infers hierarchy for flat Part->Chapter outlines so containers are never prepped twice and 1-page part dividers become front_matter', async () => {
   const { db, requests, upload, finishPrep, setClassifyResponder } =
     await setup();
   let capturedInput:
@@ -1131,7 +1131,7 @@ it('infers hierarchy for flat OCR outlines so containers are never prepped twice
     >;
     const kinds: Record<string, string> = {
       封面: 'front_matter',
-      '第二章 意识：摆脱痛苦的途径': 'front_matter',
+      '第二部分 觉醒之路': 'front_matter',
       后记: 'back_matter',
     };
     return {
@@ -1146,27 +1146,27 @@ it('infers hierarchy for flat OCR outlines so containers are never prepped twice
   const flatPdf = buildValidPdfFixture({
     outlines: [
       { title: '封面', pageNumber: 1 },
+      { title: '第一部分 认知革命', pageNumber: 2 },
       { title: '第一章 你不等于你的大脑', pageNumber: 2 },
-      { title: '开悟的最大障碍', pageNumber: 2 },
-      { title: '第二章 意识：摆脱痛苦的途径', pageNumber: 4 },
-      { title: '别在当下制造更多的痛苦', pageNumber: 5 },
+      { title: '第二部分 觉醒之路', pageNumber: 4 },
+      { title: '第二章 意识：摆脱痛苦的途径', pageNumber: 5 },
       { title: '后记', pageNumber: 6 },
     ],
     pages: [
       { lines: [{ text: '当下的力量', y: 720, fontSize: 24 }] },
       { lines: [{ text: `${sourceText} PAGE_TWO_CONTENT`, y: 700 }] },
       { lines: [{ text: `${sourceText} PAGE_THREE_CONTENT`, y: 700 }] },
-      { lines: [{ text: '第二章 意识：摆脱痛苦的途径', y: 720 }] },
+      { lines: [{ text: '第二部分 觉醒之路', y: 720 }] },
       { lines: [{ text: `${sourceText} PAGE_FIVE_CONTENT`, y: 700 }] },
       { lines: [{ text: '后记 结束语', y: 700 }] },
     ],
   });
 
-  // Path 1: Offline / rules-only verifies 1-page low-text chapter divider becomes front_matter
+  // Path 1: Offline / rules-only verifies 1-page low-text part divider becomes front_matter
   const offlineBookId = await upload(
     flatPdf,
     'readingMode=cognitive&allowOutboundContent=false',
-    'PowerOfNowOffline.pdf',
+    'PartChapterOffline.pdf',
   );
   const offlineRows = db
     .prepare(
@@ -1191,7 +1191,7 @@ it('infers hierarchy for flat OCR outlines so containers are never prepped twice
       prep_end_physical_page: 1,
     },
     {
-      title: '第一章 你不等于你的大脑',
+      title: '第一部分 认知革命',
       level: 1,
       section_kind: 'content',
       kind_source: 'rule',
@@ -1199,7 +1199,7 @@ it('infers hierarchy for flat OCR outlines so containers are never prepped twice
       prep_end_physical_page: null,
     },
     {
-      title: '开悟的最大障碍',
+      title: '第一章 你不等于你的大脑',
       level: 2,
       section_kind: 'content',
       kind_source: 'rule',
@@ -1207,7 +1207,7 @@ it('infers hierarchy for flat OCR outlines so containers are never prepped twice
       prep_end_physical_page: 3,
     },
     {
-      title: '第二章 意识：摆脱痛苦的途径',
+      title: '第二部分 觉醒之路',
       level: 1,
       section_kind: 'front_matter',
       kind_source: 'rule',
@@ -1215,7 +1215,7 @@ it('infers hierarchy for flat OCR outlines so containers are never prepped twice
       prep_end_physical_page: 4,
     },
     {
-      title: '别在当下制造更多的痛苦',
+      title: '第二章 意识：摆脱痛苦的途径',
       level: 2,
       section_kind: 'content',
       kind_source: 'rule',
@@ -1236,17 +1236,17 @@ it('infers hierarchy for flat OCR outlines so containers are never prepped twice
   const onlineFlatPdf = buildValidPdfFixture({
     outlines: [
       { title: '封面', pageNumber: 1 },
+      { title: '第一部分 认知革命', pageNumber: 2 },
       { title: '第一章 你不等于你的大脑', pageNumber: 2 },
-      { title: '开悟的最大障碍', pageNumber: 2 },
-      { title: '第二章 意识：摆脱痛苦的途径', pageNumber: 4 },
-      { title: '别在当下制造更多的痛苦', pageNumber: 5 },
+      { title: '第二部分 觉醒之路', pageNumber: 4 },
+      { title: '第二章 意识：摆脱痛苦的途径', pageNumber: 5 },
       { title: '后记', pageNumber: 6 },
     ],
     pages: [
       { lines: [{ text: '当下的力量（珍藏版）', y: 720, fontSize: 24 }] },
       { lines: [{ text: `${sourceText} PAGE_TWO_CONTENT`, y: 700 }] },
       { lines: [{ text: `${sourceText} PAGE_THREE_CONTENT`, y: 700 }] },
-      { lines: [{ text: '第二章 意识：摆脱痛苦的途径', y: 720 }] },
+      { lines: [{ text: '第二部分 觉醒之路', y: 720 }] },
       { lines: [{ text: `${sourceText} PAGE_FIVE_CONTENT`, y: 700 }] },
       { lines: [{ text: '后记 结束语', y: 700 }] },
     ],
@@ -1254,7 +1254,7 @@ it('infers hierarchy for flat OCR outlines so containers are never prepped twice
   const bookId = await upload(
     onlineFlatPdf,
     'readingMode=cognitive&prepStrategy=full_book&allowOutboundContent=true',
-    'PowerOfNow.pdf',
+    'PartChapterOnline.pdf',
   );
   await finishPrep(bookId);
 
@@ -1262,12 +1262,12 @@ it('infers hierarchy for flat OCR outlines so containers are never prepped twice
   const byTitle = new Map(
     capturedInput!.chapters.map((chapter) => [chapter.title, chapter]),
   );
-  expect(byTitle.get('第一章 你不等于你的大脑')).toMatchObject({
+  expect(byTitle.get('第一部分 认知革命')).toMatchObject({
     hasChildren: true,
     ownPageCount: 0,
     opening: '',
   });
-  expect(byTitle.get('第二章 意识：摆脱痛苦的途径')).toMatchObject({
+  expect(byTitle.get('第二部分 觉醒之路')).toMatchObject({
     hasChildren: true,
     ownPageCount: 1,
   });
@@ -1286,7 +1286,7 @@ it('infers hierarchy for flat OCR outlines so containers are never prepped twice
     prep_end_physical_page: number | null;
   }>;
   expect(rows[1]).toMatchObject({
-    title: '第一章 你不等于你的大脑',
+    title: '第一部分 认知革命',
     level: 1,
     section_kind: 'content',
     kind_source: 'ai',
@@ -1294,7 +1294,7 @@ it('infers hierarchy for flat OCR outlines so containers are never prepped twice
     prep_end_physical_page: null,
   });
   expect(rows[2]).toMatchObject({
-    title: '开悟的最大障碍',
+    title: '第一章 你不等于你的大脑',
     level: 2,
     section_kind: 'content',
     kind_source: 'ai',
@@ -1302,7 +1302,7 @@ it('infers hierarchy for flat OCR outlines so containers are never prepped twice
     prep_end_physical_page: 3,
   });
   expect(rows[3]).toMatchObject({
-    title: '第二章 意识：摆脱痛苦的途径',
+    title: '第二部分 觉醒之路',
     level: 1,
     section_kind: 'front_matter',
     kind_source: 'ai',
@@ -1317,7 +1317,10 @@ it('infers hierarchy for flat OCR outlines so containers are never prepped twice
       )
       .all(bookId) as Array<{ title: string }>
   ).map((row) => row.title);
-  expect(preparedTitles).toEqual(['开悟的最大障碍', '别在当下制造更多的痛苦']);
+  expect(preparedTitles).toEqual([
+    '第一章 你不等于你的大脑',
+    '第二章 意识：摆脱痛苦的途径',
+  ]);
 
   const prepPrompts = requests
     .filter(
@@ -1328,16 +1331,14 @@ it('infers hierarchy for flat OCR outlines so containers are never prepped twice
     )
     .map((entry) => entry.prompt);
   expect(
+    prepPrompts.some((prompt) => prompt.includes('Chapter: 第一部分 认知革命')),
+  ).toBe(false);
+  expect(
+    prepPrompts.some((prompt) => prompt.includes('Chapter: 第二部分 觉醒之路')),
+  ).toBe(false);
+  expect(
     prepPrompts.some((prompt) =>
       prompt.includes('Chapter: 第一章 你不等于你的大脑'),
     ),
-  ).toBe(false);
-  expect(
-    prepPrompts.some((prompt) =>
-      prompt.includes('Chapter: 第二章 意识：摆脱痛苦的途径'),
-    ),
-  ).toBe(false);
-  expect(
-    prepPrompts.some((prompt) => prompt.includes('Chapter: 开悟的最大障碍')),
   ).toBe(true);
 });

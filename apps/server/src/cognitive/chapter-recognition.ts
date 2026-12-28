@@ -11,6 +11,7 @@ import {
   type DetectedChapter,
   type RawChapterAnchor,
 } from '../library/chapter-detector.ts';
+import { isFragmentedUnhierarchicalOutline } from '../library/chapter-granularity.ts';
 import { loadPromptTemplate } from './prompt-registry.ts';
 import { validateChapterRecognition } from './prep-schemas.ts';
 
@@ -61,7 +62,9 @@ export function needsAiChapterRecognition(
   pages: readonly ChapterPageInput[],
 ): boolean {
   if (pages.length < 5) return false;
-  if (report.method === 'outline') return false;
+  if (report.method === 'outline') {
+    return isFragmentedUnhierarchicalOutline(report.chapters, pages.length);
+  }
 
   if (report.method === 'toc') {
     const firstStart = report.chapters[0]?.startPhysicalPage ?? pages.length;
