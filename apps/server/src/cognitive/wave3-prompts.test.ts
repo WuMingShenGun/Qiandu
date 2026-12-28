@@ -41,7 +41,7 @@ describe('Wave 3 prompt builders and output parsers', () => {
       allowedChapters: ['ch-1', 'ch-2'],
       items: [{ itemIndex: 0, lens: 'fallacy_trap', targetObjectIds: ['o1'] }],
     });
-    expect(quizGen).toContain('Task quiz-generate.v1');
+    expect(quizGen).toContain('Task quiz-generate.v2');
     expect(quizGen).toContain('INPUT JSON');
     expect(quizGen).toContain('fallacy_trap');
 
@@ -70,7 +70,7 @@ describe('Wave 3 prompt builders and output parsers', () => {
       clusters: [],
       crossChapterEdges: [],
     });
-    expect(synthInit).toContain('Task book-synthesis-init.v1');
+    expect(synthInit).toContain('Task book-synthesis-init.v2');
     expect(synthInit).toContain('"scopeKind":"book"');
 
     const synthGrade = buildBookSynthesisGradePrompt(appRoot, {

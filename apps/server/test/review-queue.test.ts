@@ -63,7 +63,7 @@ async function setup() {
       calls.canonicalTerms.variantGrade.push(input.canonicalTerms);
     }
     if (prompt.includes('Review variant quality check v1')) calls.qc++;
-    if (prompt.includes('Review variant v1')) {
+    if (prompt.includes('Review variant v2')) {
       calls.generatedVariants++;
       const variantInput = JSON.parse(
         prompt.split('INPUT JSON\n')[1]!.split('\n')[0]!,
