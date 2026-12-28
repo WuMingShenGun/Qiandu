@@ -1,0 +1,47 @@
+# VCS & local workspace metadata
+.git
+.github
+.husky
+.scratch
+.vscode
+.idea
+
+# Dependencies & build outputs
+node_modules
+**/node_modules
+dist
+**/dist
+coverage
+.vite
+*.tsbuildinfo
+
+# Local runtime data, logs & databases
+data/
+logs/
+*.log
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+
+# Environment & secrets
+.env
+.env.*
+*.key
+*.pem
+secrets/
+
+# Desktop shell sources & build outputs
+# Keep apps/desktop/package.json so `pnpm install --frozen-lockfile` matches pnpm-lock.yaml
+apps/desktop/src
+apps/desktop/dist
+apps/desktop/release
+apps/desktop/tsconfig*.json
+
+# OS artifacts
+.DS_Store
+Thumbs.db
