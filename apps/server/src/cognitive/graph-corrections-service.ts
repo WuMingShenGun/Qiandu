@@ -1851,6 +1851,7 @@ export function clearGraphCorrectionsForScope(
   bookId: string,
   chapter?: BookChapterSummary,
   removedNodeIds: readonly string[] = [],
+  options?: { readonly isolateById?: boolean },
 ) {
   if (!chapter) {
     db.prepare('DELETE FROM graph_corrections WHERE book_id = ?').run(bookId);
@@ -1885,6 +1886,7 @@ export function clearGraphCorrectionsForScope(
       payload.chapterId === chapter.id ||
       (payload.chapterIds?.includes(chapter.id) ?? false);
     const matchesPageRange =
+      !options?.isolateById &&
       !hasChapterMeta &&
       (() => {
         const anchors =

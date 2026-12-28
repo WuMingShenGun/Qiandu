@@ -43,7 +43,10 @@ interface Props {
   redetectNotice?: string | null;
   redetectError?: string | null;
   onRedetectChapters?: (options: RedetectRunOptions) => void;
-  onChaptersUpdated?: (chapters: readonly BookChapterSummary[]) => void;
+  onChaptersUpdated?: (
+    chapters: readonly BookChapterSummary[],
+    refresh?: boolean,
+  ) => void;
   onBookUpdated?: (book: BookSummary) => void;
   onJump: (page: number) => void;
 }
@@ -394,7 +397,17 @@ export function BookPrepProgressSection({
         hasActiveJob={chapterMaintenance.hasActiveJob}
         redetectNotice={redetectNotice}
         redetectError={redetectError}
+        mergeDisabled={pending || !!active || book.importStatus !== 'readable'}
         onRedetectChapters={onRedetectChapters}
+        chapterMaintenance={chapterMaintenance}
+        onChaptersUpdated={
+          onChaptersUpdated
+            ? (updatedChapters, shouldRefresh = true) => {
+                onChaptersUpdated(updatedChapters, shouldRefresh);
+                if (!shouldRefresh) refresh();
+              }
+            : undefined
+        }
         onChapterSectionKindChange={changeChapterSectionKind}
         onChapterPrepEnabledChange={changeChapterPrepEnabled}
         onRerun={rerun}

@@ -190,12 +190,34 @@ export function useBookDetailController(bookId: string, isOffline: boolean) {
       .catch(() => undefined);
   };
 
-  const onChaptersUpdated = (chapters: readonly BookChapterSummary[]) => {
+  const onChaptersUpdated = (
+    chapters: readonly BookChapterSummary[],
+    refresh = true,
+  ) => {
     setState((previous) =>
       previous.status === 'ready' && previous.book.id === bookId
         ? { ...previous, chapters }
         : previous,
     );
+    if (refresh) {
+      setRevision((previous) => previous + 1);
+      return;
+    }
+    void libraryClient
+      .getBookDetail(bookId)
+      .then((detail) => {
+        setState((previous) =>
+          previous.status === 'ready' && previous.book.id === bookId
+            ? {
+                ...previous,
+                book: detail.book,
+                chapters: detail.chapters,
+                chapterMaintenance: detail.chapterMaintenance,
+              }
+            : previous,
+        );
+      })
+      .catch(() => undefined);
   };
 
   return {
