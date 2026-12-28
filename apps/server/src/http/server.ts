@@ -811,6 +811,8 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     getOcrConfigService: () => ocrConfigService,
     getNoteService: () => noteService,
     getOfflineSyncService: () => offlineSyncService,
+    getExportContext: () =>
+      database && dataDir ? { db: database.db, dataDir, clock } : null,
     getHostUpdateStore: () => hostUpdateStore,
     getLocalTlsCa: () => localTlsCa,
     getTlsStatusContext: () => ({

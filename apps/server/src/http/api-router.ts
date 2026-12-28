@@ -59,6 +59,8 @@ import { createNotesRouter } from './notes-router.ts';
 import { createOcrRouter } from './ocr-router.ts';
 import { createOfflineRouter } from './offline-router.ts';
 import type { OfflineSyncService } from '../offline/offline-sync-service.ts';
+import { createExportRouter } from './export-router.ts';
+import type { ExportContext } from '../export/export-service.ts';
 import { handleChatRequest } from './chat-router.ts';
 import type { ChatService } from '../chat/chat-service.ts';
 
@@ -101,6 +103,7 @@ interface ApiRouterDeps {
   readonly getOcrConfigService?: () => OcrConfigService | null;
   readonly getNoteService?: () => NoteService | null;
   readonly getOfflineSyncService?: () => OfflineSyncService | null;
+  readonly getExportContext?: () => ExportContext | null;
   readonly getHostUpdateStore?: () => HostUpdateStore | null;
   readonly getLocalTlsCa?: () => LocalTlsCa | null;
   readonly getTlsStatusContext?: () => {
@@ -210,6 +213,11 @@ export function createApiRouter(deps: ApiRouterDeps) {
 
   const handleOfflineRequest = createOfflineRouter({
     getOfflineSyncService: () => deps.getOfflineSyncService?.() ?? null,
+    respond,
+  });
+
+  const handleExportRequest = createExportRouter({
+    getExportContext: () => deps.getExportContext?.() ?? null,
     respond,
   });
 
@@ -740,6 +748,18 @@ export function createApiRouter(deps: ApiRouterDeps) {
       headOnly,
     );
     if (handledByOffline) {
+      return;
+    }
+
+    const handledByExport = await handleExportRequest(
+      req,
+      res,
+      method,
+      pathname,
+      searchParams,
+      headOnly,
+    );
+    if (handledByExport) {
       return;
     }
 

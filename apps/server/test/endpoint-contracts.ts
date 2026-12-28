@@ -1168,6 +1168,27 @@ group('offline-router.ts', [
   ],
 ]);
 
+group('export-router.ts', [
+  [
+    'GET /v1/books/:bookId/export/markdown',
+    'none; query:bundle',
+    '200 application/zip',
+    '400 401 404 405 503:INTERNAL_ERROR',
+  ],
+  [
+    'GET /v1/books/:bookId/export/json',
+    'none',
+    '200 BookExportJsonResponse',
+    '400 401 404 405 503:INTERNAL_ERROR',
+  ],
+  [
+    'GET /v1/export/library.zip',
+    'none',
+    '200 application/zip',
+    '400 401 405 503:INTERNAL_ERROR',
+  ],
+]);
+
 export const ENDPOINT_CONTRACTS: readonly EndpointContract[] = contracts;
 
 // P3 graph and review endpoints are live.

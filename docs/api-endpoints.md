@@ -930,3 +930,20 @@ POST /v1/offline/replay
   Success  200 OfflineReplayResponse
   Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 503 MODEL_UNAVAILABLE
 ~~~
+
+## [export-router.ts](../apps/server/src/http/export-router.ts)
+
+~~~text
+GET /v1/books/:bookId/export/markdown
+  Request  none; query:bundle
+  Success  200 application/zip
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 404 NOT_FOUND, 405 VALIDATION_ERROR, 503 INTERNAL_ERROR
+GET /v1/books/:bookId/export/json
+  Request  none
+  Success  200 BookExportJsonResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 404 NOT_FOUND, 405 VALIDATION_ERROR, 503 INTERNAL_ERROR
+GET /v1/export/library.zip
+  Request  none
+  Success  200 application/zip
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 405 VALIDATION_ERROR, 503 INTERNAL_ERROR
+~~~
