@@ -13,6 +13,12 @@ const intro = '`SelectionQueryRequest` and `SendChatMessageRequest`';
 
 const replacements: Replacement[] = [
   [
+    'GET /v1/usage/export.csv',
+    'text/csv',
+    'text/plain',
+    'GET /v1/usage/export.csv success contract',
+  ],
+  [
     'GET /v1/books/:bookId/crops/:cropFile',
     'image/png',
     'image/jpeg',

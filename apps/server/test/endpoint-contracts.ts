@@ -321,6 +321,18 @@ group('models-router.ts', [
     '200 UsageLogsResponse',
     '400',
   ],
+  [
+    'GET /v1/usage/analytics',
+    'none; query:bookId,dimension,from,providerId,taskType,to,tzOffsetMinutes',
+    '200 UsageAnalyticsResponse',
+    '400',
+  ],
+  [
+    'GET /v1/usage/export.csv',
+    'none; query:bookId,from,providerId,taskType,to,tzOffsetMinutes',
+    '200 text/csv',
+    '400',
+  ],
 ]);
 group('acp-router.ts', [
   ['GET /v1/acp/presets', 'none', '200 AcpPresetsResponse', '401'],

@@ -3,6 +3,7 @@ import {
   GATEWAY_TASK_TYPES,
   COGNITIVE_API_ROUTES,
   MODEL_API_ROUTES,
+  USAGE_ANALYTICS_DIMENSIONS,
   USAGE_LOG_STATUSES,
   type GatewayStreamEvent,
   type GatewayTaskType,
@@ -11,6 +12,8 @@ import {
   type ModelsListResponse,
   type ProviderResponse,
   type ProvidersListResponse,
+  type UsageAnalyticsDimension,
+  type UsageAnalyticsResponse,
   type UsageLogStatus,
   type UsageLogsResponse,
 } from '@qiandu/shared';
@@ -19,6 +22,7 @@ import type { CapabilityCatalogService } from '../models/capability-catalog-serv
 import type { ModelCatalogService } from '../models/catalog-service.ts';
 import { ModelServiceError } from '../models/errors.ts';
 import type { ModelGatewayService } from '../models/gateway-service.ts';
+import type { UsageAnalyticsService } from '../models/usage-analytics-service.ts';
 import { BUILTIN_HTTP_PROVIDER_PRESETS } from '../models/presets.ts';
 import type { ProtocolProbeService } from '../models/probe-service.ts';
 import type { SecretRedactor } from '../secrets/redaction.ts';
@@ -42,6 +46,7 @@ interface ModelsRouterDeps {
   readonly getCapabilityCatalogService?: () => CapabilityCatalogService | null;
   readonly getProbeService: () => ProtocolProbeService | null;
   readonly getGatewayService: () => ModelGatewayService | null;
+  readonly getUsageAnalyticsService?: () => UsageAnalyticsService | null;
   readonly deleteAcpProvider?: (providerId: string) => Promise<boolean>;
   readonly redactor: SecretRedactor;
   readonly respond: ApiResponseHelpers;
@@ -131,6 +136,82 @@ export function createRequestAbortScope(res: ServerResponse): {
   };
 }
 
+function parseUsageFilterQuery(searchParams: URLSearchParams): {
+  readonly from?: string;
+  readonly to?: string;
+  readonly providerId?: string;
+  readonly bookId?: string;
+  readonly taskType?: GatewayTaskType;
+  readonly tzOffsetMinutes?: number;
+} {
+  const fromRaw = searchParams.get('from');
+  const from =
+    fromRaw !== null && fromRaw.trim().length > 0 ? fromRaw.trim() : undefined;
+  const toRaw = searchParams.get('to');
+  const to =
+    toRaw !== null && toRaw.trim().length > 0 ? toRaw.trim() : undefined;
+  const providerIdRaw = searchParams.get('providerId');
+  const providerId =
+    providerIdRaw !== null && providerIdRaw.length > 0
+      ? providerIdRaw
+      : undefined;
+  const bookIdRaw = searchParams.get('bookId');
+  const bookId =
+    bookIdRaw !== null && bookIdRaw.length > 0 ? bookIdRaw : undefined;
+
+  const rawTaskType = searchParams.get('taskType');
+  let taskType: GatewayTaskType | undefined;
+  if (rawTaskType !== null && rawTaskType.length > 0) {
+    if (!GATEWAY_TASK_TYPES.includes(rawTaskType as GatewayTaskType)) {
+      throw new ModelServiceError({
+        statusCode: 400,
+        code: 'VALIDATION_ERROR',
+        category: 'network',
+        message: `Invalid taskType filter "${rawTaskType}".`,
+        retryable: false,
+      });
+    }
+    taskType = rawTaskType as GatewayTaskType;
+  }
+
+  const rawTz = searchParams.get('tzOffsetMinutes');
+  let tzOffsetMinutes: number | undefined;
+  if (rawTz !== null && rawTz.trim().length > 0) {
+    const trimmedTz = rawTz.trim();
+    if (!/^-?\d+$/.test(trimmedTz)) {
+      throw new ModelServiceError({
+        statusCode: 400,
+        code: 'VALIDATION_ERROR',
+        category: 'network',
+        message:
+          'Query parameter "tzOffsetMinutes" must be an integer in [-840, 840].',
+        retryable: false,
+      });
+    }
+    const parsedTz = Number(trimmedTz);
+    if (!Number.isInteger(parsedTz) || Math.abs(parsedTz) > 840) {
+      throw new ModelServiceError({
+        statusCode: 400,
+        code: 'VALIDATION_ERROR',
+        category: 'network',
+        message:
+          'Query parameter "tzOffsetMinutes" must be an integer in [-840, 840].',
+        retryable: false,
+      });
+    }
+    tzOffsetMinutes = parsedTz;
+  }
+
+  return {
+    from,
+    to,
+    providerId,
+    bookId,
+    taskType,
+    tzOffsetMinutes,
+  };
+}
+
 export function createModelsRouter(deps: ModelsRouterDeps) {
   const { respond, redactor } = deps;
 
@@ -147,7 +228,9 @@ export function createModelsRouter(deps: ModelsRouterDeps) {
       pathname.startsWith(PROVIDERS_PREFIX) ||
       pathname === MODEL_API_ROUTES.models ||
       pathname.startsWith(MODELS_PREFIX) ||
-      pathname === MODEL_API_ROUTES.usageLogs;
+      pathname === MODEL_API_ROUTES.usageLogs ||
+      pathname === MODEL_API_ROUTES.usageAnalytics ||
+      pathname === MODEL_API_ROUTES.usageExportCsv;
 
     if (!isModelRoute) {
       return false;
@@ -710,6 +793,97 @@ export function createModelsRouter(deps: ModelsRouterDeps) {
         }),
       };
       respond.sendJson(res, 200, payload, { headOnly });
+      return true;
+    }
+
+    // 8. GET /v1/usage/analytics
+    if (pathname === MODEL_API_ROUTES.usageAnalytics) {
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendMethodNotAllowed(respond, res, method, pathname, headOnly);
+        return true;
+      }
+      const usageAnalytics = deps.getUsageAnalyticsService?.() ?? null;
+      if (!usageAnalytics) {
+        respond.sendError(
+          res,
+          503,
+          {
+            error: {
+              code: 'INTERNAL_ERROR',
+              category: 'network',
+              message: 'Usage analytics service is not initialized.',
+              retryable: true,
+            },
+          },
+          { headOnly },
+        );
+        return true;
+      }
+      const rawDimension = parsedUrl.searchParams.get('dimension');
+      const dimensionRaw =
+        rawDimension !== null && rawDimension.trim().length > 0
+          ? rawDimension.trim()
+          : 'day';
+      if (
+        !USAGE_ANALYTICS_DIMENSIONS.includes(
+          dimensionRaw as UsageAnalyticsDimension,
+        )
+      ) {
+        throw new ModelServiceError({
+          statusCode: 400,
+          code: 'VALIDATION_ERROR',
+          category: 'network',
+          message: `Invalid dimension "${dimensionRaw}". Expected one of: ${USAGE_ANALYTICS_DIMENSIONS.join(', ')}.`,
+          retryable: false,
+        });
+      }
+      const filters = parseUsageFilterQuery(parsedUrl.searchParams);
+      const payload: UsageAnalyticsResponse = usageAnalytics.getAnalytics({
+        dimension: dimensionRaw as UsageAnalyticsDimension,
+        ...filters,
+      });
+      respond.sendJson(res, 200, payload, { headOnly });
+      return true;
+    }
+
+    // 9. GET /v1/usage/export.csv
+    if (pathname === MODEL_API_ROUTES.usageExportCsv) {
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendMethodNotAllowed(respond, res, method, pathname, headOnly);
+        return true;
+      }
+      const usageAnalytics = deps.getUsageAnalyticsService?.() ?? null;
+      if (!usageAnalytics) {
+        respond.sendError(
+          res,
+          503,
+          {
+            error: {
+              code: 'INTERNAL_ERROR',
+              category: 'network',
+              message: 'Usage analytics service is not initialized.',
+              retryable: true,
+            },
+          },
+          { headOnly },
+        );
+        return true;
+      }
+      const filters = parseUsageFilterQuery(parsedUrl.searchParams);
+      const exported = usageAnalytics.exportCsv(filters);
+      res.writeHead(200, {
+        'content-type': 'text/csv; charset=utf-8',
+        'content-length': exported.body.byteLength,
+        'content-disposition': `attachment; filename="${exported.filename}"`,
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+      });
+      if (headOnly) {
+        res.end();
+      } else {
+        res.end(exported.body);
+      }
       return true;
     }
 
