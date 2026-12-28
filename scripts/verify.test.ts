@@ -1088,7 +1088,7 @@ fi`,
   expect(dirs.some((name) => name.startsWith('qiandu-build-apps-'))).toBe(true);
 });
 
-it('keeps deleted prompt files narrow and includes new prompt tests and terminology guard', () => {
+it('keeps deleted prompt files narrow and includes new prompt tests', () => {
   const { root, run, git } = harness();
   mkdirSync(join(root, 'apps/server/prompts'), { recursive: true });
   mkdirSync(join(root, 'apps/server/src/cognitive'), { recursive: true });
@@ -1101,7 +1101,6 @@ it('keeps deleted prompt files narrow and includes new prompt tests and terminol
     'apps/server/src/cognitive/prompt-registry.test.ts',
     'apps/server/src/cognitive/wave3-prompts.test.ts',
     'apps/server/src/http/section-classification.test.ts',
-    'apps/web/src/lib/terminology-guard.test.ts',
   ]) {
     writeFileSync(join(root, testFile), '// test\n');
   }
@@ -1136,14 +1135,42 @@ it('keeps deleted prompt files narrow and includes new prompt tests and terminol
   expect(promptStep).toContain(
     './apps/server/src/http/section-classification.test.ts',
   );
+});
 
-  writeFileSync(join(root, 'apps/web/src/lib/example.ts'), '// web\n');
-  git('add', 'apps/web/src/lib/example.ts');
-  const webEdit = run(['commit']);
-  expect(webEdit.status, webEdit.stderr).toBe(0);
-  expect(webEdit.steps.at(-1)).toContain(
-    './apps/web/src/lib/terminology-guard.test.ts',
+it('acquires and releases the cross-worktree host lock in fast mode unless QIANDU_VERIFY_NO_HOST_LOCK=1', () => {
+  const { root, run } = harness(false);
+  const lockPath = join(root, '.git', 'qiandu-verify-host.lock');
+  const lockObserved = join(root, 'lock-observed');
+  const pnpmPath = join(root, 'pnpm');
+  writeFileSync(
+    pnpmPath,
+    readFileSync(pnpmPath, 'utf8').replace(
+      'echo "pnpm $*" >> steps',
+      `echo "pnpm $*" >> steps
+if test "$1" = 'lint'; then
+  if test -f "${lockPath}"; then echo "present" > "${lockObserved}"; else echo "absent" > "${lockObserved}"; fi
+fi`,
+    ),
   );
+  writeFileSync(join(root, 'scripts/changed.test.ts'), '// untracked\n');
+
+  const locked = run(['fast']);
+  expect(locked.status, locked.stderr).toBe(0);
+  expect(readFileSync(lockObserved, 'utf8').trim()).toBe('present');
+  expect(existsSync(lockPath)).toBe(false);
+
+  const foreignLock = {
+    pid: process.pid,
+    token: 'foreign-token',
+    mode: 'full',
+    root: '/sibling-worktree',
+    acquiredAt: new Date().toISOString(),
+  };
+  writeFileSync(lockPath, JSON.stringify(foreignLock));
+  const unlocked = run(['fast'], { QIANDU_VERIFY_NO_HOST_LOCK: '1' });
+  expect(unlocked.status, unlocked.stderr).toBe(0);
+  expect(JSON.parse(readFileSync(lockPath, 'utf8'))).toEqual(foreignLock);
+  rmSync(lockPath, { force: true });
 });
 
 it('emits GitHub Actions error annotations when E2E smoke fails in CI', () => {

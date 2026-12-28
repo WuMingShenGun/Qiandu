@@ -1,20 +1,34 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import {
+  linkSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { stripQianduEnv } from './child-env.ts';
 
 const DEFAULT_HOST_LOCK_POLL_MS = 500;
 const DEFAULT_HOST_LOCK_TIMEOUT_MS = 20 * 60_000;
+const RECLAIM_MUTEX_STALE_MS = 5_000;
 const MAX_ANNOTATION_MESSAGE_CHARS = 1500;
 const MAX_ANNOTATION_TAIL_LINES = 20;
 
 interface HostLockPayload {
   readonly pid: number;
+  readonly token: string;
   readonly mode: string;
   readonly root: string;
   readonly acquiredAt: string;
 }
+
+type LockReadState =
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'corrupt' }
+  | { readonly kind: 'ok'; readonly payload: HostLockPayload };
 
 interface HostVerifyLockOptions {
   readonly root: string;
@@ -39,7 +53,7 @@ export class VerifyCommandError extends Error {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -50,11 +64,11 @@ function isProcessAlive(pid: number): boolean {
     return true;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    return code === 'EPERM';
+    return code !== 'ESRCH';
   }
 }
 
-function resolveGitCommonDir(root: string): string | undefined {
+export function resolveGitCommonDir(root: string): string | undefined {
   const result = spawnSync('git', ['rev-parse', '--git-common-dir'], {
     cwd: root,
     encoding: 'utf8',
@@ -65,28 +79,81 @@ function resolveGitCommonDir(root: string): string | undefined {
   return common ? resolve(root, common) : undefined;
 }
 
-function readLockPayload(lockPath: string): HostLockPayload | undefined {
+function readLockState(lockPath: string): LockReadState {
+  let raw: string;
   try {
-    const parsed: unknown = JSON.parse(readFileSync(lockPath, 'utf8'));
+    raw = readFileSync(lockPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { kind: 'missing' };
+    }
+    return { kind: 'corrupt' };
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
     if (
       !isRecord(parsed) ||
       typeof parsed.pid !== 'number' ||
       !Number.isInteger(parsed.pid) ||
+      typeof parsed.token !== 'string' ||
+      parsed.token.length === 0 ||
       typeof parsed.mode !== 'string' ||
       typeof parsed.root !== 'string' ||
       typeof parsed.acquiredAt !== 'string'
     ) {
-      return undefined;
+      return { kind: 'corrupt' };
     }
     return {
-      pid: parsed.pid,
-      mode: parsed.mode,
-      root: parsed.root,
-      acquiredAt: parsed.acquiredAt,
+      kind: 'ok',
+      payload: {
+        pid: parsed.pid,
+        token: parsed.token,
+        mode: parsed.mode,
+        root: parsed.root,
+        acquiredAt: parsed.acquiredAt,
+      },
     };
   } catch {
-    return undefined;
+    return { kind: 'corrupt' };
   }
+}
+
+function tryAcquireReclaimMutex(reclaimPath: string): boolean {
+  try {
+    writeFileSync(reclaimPath, `${process.pid}\n`, { flag: 'wx' });
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+      return false;
+    }
+  }
+  try {
+    const stats = statSync(reclaimPath);
+    if (Date.now() - stats.mtimeMs > RECLAIM_MUTEX_STALE_MS) {
+      rmSync(reclaimPath, { force: true });
+      writeFileSync(reclaimPath, `${process.pid}\n`, { flag: 'wx' });
+      return true;
+    }
+  } catch {
+    // Another waiter may have created or removed the reclaim mutex concurrently.
+  }
+  return false;
+}
+
+function withReclaimMutex(reclaimPath: string, action: () => void): boolean {
+  if (!tryAcquireReclaimMutex(reclaimPath)) {
+    return false;
+  }
+  try {
+    action();
+  } finally {
+    try {
+      rmSync(reclaimPath, { force: true });
+    } catch {
+      // Ignore best-effort reclaim mutex cleanup failure.
+    }
+  }
+  return true;
 }
 
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
@@ -104,15 +171,26 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
   });
 }
 
-function createReleaseHandle(lockPath: string): HostVerifyLockHandle {
+function createReleaseHandle(
+  lockPath: string,
+  token: string,
+): HostVerifyLockHandle {
   let released = false;
   return {
     release() {
       if (released) return;
       released = true;
-      const current = readLockPayload(lockPath);
-      if (!current || current.pid === process.pid) {
-        rmSync(lockPath, { force: true });
+      try {
+        const state = readLockState(lockPath);
+        if (
+          state.kind === 'ok' &&
+          state.payload.pid === process.pid &&
+          state.payload.token === token
+        ) {
+          rmSync(lockPath, { force: true });
+        }
+      } catch {
+        // Best-effort unlock: never mask a verification error on cleanup.
       }
     },
   };
@@ -134,6 +212,7 @@ export async function acquireHostVerifyLock(
     return { release() {} };
   }
   const lockPath = resolve(commonDir, 'qiandu-verify-host.lock');
+  const reclaimPath = `${lockPath}.reclaim`;
   const deadline = Date.now() + timeoutMs;
   let loggedWait = false;
   let sawCorruptOnce = false;
@@ -144,21 +223,40 @@ export async function acquireHostVerifyLock(
         'Verification aborted while waiting for cross-worktree lock.',
       );
     }
+    const token = randomUUID();
     const payload: HostLockPayload = {
       pid: process.pid,
+      token,
       mode,
       root,
       acquiredAt: new Date().toISOString(),
     };
+    const tmpPath = `${lockPath}.${process.pid}.${token}.tmp`;
+    let acquired = false;
     try {
-      writeFileSync(lockPath, JSON.stringify(payload), { flag: 'wx' });
-      return createReleaseHandle(lockPath);
+      writeFileSync(tmpPath, JSON.stringify(payload));
+      linkSync(tmpPath, lockPath);
+      acquired = true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    } finally {
+      try {
+        rmSync(tmpPath, { force: true });
+      } catch {
+        // Ignore temp cleanup failure on Windows or already-removed file.
+      }
+    }
+    if (acquired) {
+      return createReleaseHandle(lockPath, token);
     }
 
-    const existing = readLockPayload(lockPath);
-    if (!existing) {
+    const state = readLockState(lockPath);
+    if (state.kind === 'missing') {
+      sawCorruptOnce = false;
+      continue;
+    }
+
+    if (state.kind === 'corrupt') {
       if (!sawCorruptOnce) {
         sawCorruptOnce = true;
         const ok = await sleepAbortable(Math.min(pollMs, 50), signal);
@@ -169,20 +267,80 @@ export async function acquireHostVerifyLock(
         }
         continue;
       }
-      log(
-        `[verify] Reclaiming stale cross-worktree lock (corrupt/unreadable): ${lockPath}`,
+      const reclaimed = withReclaimMutex(reclaimPath, () => {
+        const recheck = readLockState(lockPath);
+        if (recheck.kind === 'corrupt') {
+          log(
+            `[verify] Reclaiming stale cross-worktree lock (corrupt/unreadable): ${lockPath}`,
+          );
+          try {
+            rmSync(lockPath, { force: true });
+          } catch {
+            // Retry on next poll if Windows temporarily denies unlink.
+          }
+        }
+      });
+      if (reclaimed) {
+        sawCorruptOnce = false;
+        continue;
+      }
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        throw new Error(
+          `Timed out after ${timeoutMs}ms waiting for cross-worktree lock ${lockPath} (corrupt/unreadable).`,
+        );
+      }
+      const ok = await sleepAbortable(
+        Math.min(pollMs, 25, remainingMs),
+        signal,
       );
-      rmSync(lockPath, { force: true });
-      sawCorruptOnce = false;
+      if (!ok) {
+        throw new Error(
+          'Verification aborted while waiting for cross-worktree lock.',
+        );
+      }
       continue;
     }
 
+    const existing = state.payload;
     if (!isProcessAlive(existing.pid)) {
-      log(
-        `[verify] Reclaiming stale cross-worktree lock (dead PID ${existing.pid}, mode=${existing.mode}): ${lockPath}`,
-      );
-      rmSync(lockPath, { force: true });
+      const reclaimed = withReclaimMutex(reclaimPath, () => {
+        const recheck = readLockState(lockPath);
+        if (
+          recheck.kind === 'ok' &&
+          recheck.payload.pid === existing.pid &&
+          recheck.payload.token === existing.token &&
+          !isProcessAlive(recheck.payload.pid)
+        ) {
+          log(
+            `[verify] Reclaiming stale cross-worktree lock (dead PID ${recheck.payload.pid}, mode=${recheck.payload.mode}): ${lockPath}`,
+          );
+          try {
+            rmSync(lockPath, { force: true });
+          } catch {
+            // Retry on next poll if Windows temporarily denies unlink.
+          }
+        }
+      });
       sawCorruptOnce = false;
+      if (reclaimed) {
+        continue;
+      }
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        throw new Error(
+          `Timed out after ${timeoutMs}ms waiting for cross-worktree lock ${lockPath} (stale PID ${existing.pid}, mode=${existing.mode}).`,
+        );
+      }
+      const ok = await sleepAbortable(
+        Math.min(pollMs, 25, remainingMs),
+        signal,
+      );
+      if (!ok) {
+        throw new Error(
+          'Verification aborted while waiting for cross-worktree lock.',
+        );
+      }
       continue;
     }
 
@@ -215,6 +373,26 @@ function escapeGitHubAnnotationData(value: string): string {
     .replaceAll('\n', '%0A');
 }
 
+function escapeGitHubAnnotationProperty(value: string): string {
+  return escapeGitHubAnnotationData(value)
+    .replaceAll(':', '%3A')
+    .replaceAll(',', '%2C');
+}
+
+function truncateHead(value: string, maxCodePoints: number): string {
+  const chars = Array.from(value);
+  return chars.length <= maxCodePoints
+    ? value
+    : chars.slice(0, maxCodePoints).join('');
+}
+
+function truncateTail(value: string, maxCodePoints: number): string {
+  const chars = Array.from(value);
+  return chars.length <= maxCodePoints
+    ? value
+    : chars.slice(-maxCodePoints).join('');
+}
+
 function lastMeaningfulLines(raw: string): string {
   const lines = stripVTControlCharacters(raw)
     .split(/\r?\n/)
@@ -231,28 +409,40 @@ export function formatGitHubErrorAnnotation(
   if (error instanceof VerifyCommandError) {
     const header = stripVTControlCharacters(error.message).trim();
     const tail = lastMeaningfulLines(error.capturedOutput);
-    if (!tail) {
-      message = header;
+    if (!header && !tail) {
+      message = 'Verification failed';
+    } else if (!header) {
+      message =
+        Array.from(tail).length <= MAX_ANNOTATION_MESSAGE_CHARS
+          ? tail
+          : '...' + truncateTail(tail, MAX_ANNOTATION_MESSAGE_CHARS - 3);
+    } else if (!tail) {
+      message = truncateHead(header, MAX_ANNOTATION_MESSAGE_CHARS);
     } else {
       const combined = `${header}\n${tail}`;
-      if (combined.length <= MAX_ANNOTATION_MESSAGE_CHARS) {
+      if (Array.from(combined).length <= MAX_ANNOTATION_MESSAGE_CHARS) {
         message = combined;
       } else {
-        const budget = MAX_ANNOTATION_MESSAGE_CHARS - header.length - 4;
+        const budget =
+          MAX_ANNOTATION_MESSAGE_CHARS - Array.from(header).length - 4;
         message =
           budget > 0
-            ? `${header}\n...${tail.slice(-budget)}`
-            : header.slice(0, MAX_ANNOTATION_MESSAGE_CHARS);
+            ? `${header}\n...${truncateTail(tail, budget)}`
+            : truncateHead(header, MAX_ANNOTATION_MESSAGE_CHARS);
       }
     }
   } else {
     const raw = error instanceof Error ? error.message : String(error);
     const tail = lastMeaningfulLines(raw);
-    message =
-      tail.length <= MAX_ANNOTATION_MESSAGE_CHARS
-        ? tail
-        : '...' + tail.slice(-(MAX_ANNOTATION_MESSAGE_CHARS - 3));
+    if (!tail) {
+      message = 'Verification failed';
+    } else {
+      message =
+        Array.from(tail).length <= MAX_ANNOTATION_MESSAGE_CHARS
+          ? tail
+          : '...' + truncateTail(tail, MAX_ANNOTATION_MESSAGE_CHARS - 3);
+    }
   }
-  const safeMode = escapeGitHubAnnotationData(mode);
+  const safeMode = escapeGitHubAnnotationProperty(mode);
   return `::error title=verify (${safeMode})::${escapeGitHubAnnotationData(message)}`;
 }

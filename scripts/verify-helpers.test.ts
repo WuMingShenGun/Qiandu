@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import {
   existsSync,
   mkdtempSync,
@@ -41,19 +42,32 @@ function createTempGitRepo(): { root: string; lockPath: string } {
   return { root, lockPath: join(root, '.git', 'qiandu-verify-host.lock') };
 }
 
+function getDeadPid(): number {
+  const child = spawnSync(process.execPath, ['-e', ''], {
+    encoding: 'utf8',
+    env: {},
+  });
+  expect(child.status).toBe(0);
+  expect(typeof child.pid).toBe('number');
+  return child.pid!;
+}
+
 describe('acquireHostVerifyLock', () => {
-  it('creates a lock file with metadata and removes it on release', async () => {
+  it('creates a lock file with metadata and token, and removes it on release', async () => {
     const { root, lockPath } = createTempGitRepo();
     const handle = await acquireHostVerifyLock({ root, mode: 'core' });
 
     expect(existsSync(lockPath)).toBe(true);
     const payload = JSON.parse(readFileSync(lockPath, 'utf8')) as {
       pid: number;
+      token: string;
       mode: string;
       root: string;
       acquiredAt: string;
     };
     expect(payload.pid).toBe(process.pid);
+    expect(typeof payload.token).toBe('string');
+    expect(payload.token.length).toBeGreaterThan(0);
     expect(payload.mode).toBe('core');
     expect(payload.root).toBe(root);
     expect(Number.isNaN(Date.parse(payload.acquiredAt))).toBe(false);
@@ -67,10 +81,12 @@ describe('acquireHostVerifyLock', () => {
 
   it('reclaims a stale lock left by a dead PID', async () => {
     const { root, lockPath } = createTempGitRepo();
+    const deadPid = getDeadPid();
     writeFileSync(
       lockPath,
       JSON.stringify({
-        pid: 999_999,
+        pid: deadPid,
+        token: randomUUID(),
         mode: 'full',
         root: '/nonexistent-sibling',
         acquiredAt: '2026-01-01T00:00:00.000Z',
@@ -87,14 +103,68 @@ describe('acquireHostVerifyLock', () => {
       expect(logs.some((msg) => msg.includes('Reclaiming stale'))).toBe(true);
       const payload = JSON.parse(readFileSync(lockPath, 'utf8')) as {
         pid: number;
+        token: string;
         mode: string;
       };
       expect(payload.pid).toBe(process.pid);
+      expect(payload.token.length).toBeGreaterThan(0);
       expect(payload.mode).toBe('fast');
     } finally {
       handle.release();
     }
     expect(existsSync(lockPath)).toBe(false);
+  });
+
+  it('serializes two concurrent waiters racing to reclaim a dead lock', async () => {
+    const { root, lockPath } = createTempGitRepo();
+    const deadPid = getDeadPid();
+    writeFileSync(
+      lockPath,
+      JSON.stringify({
+        pid: deadPid,
+        token: randomUUID(),
+        mode: 'full',
+        root: '/dead-sibling',
+        acquiredAt: '2026-01-01T00:00:00.000Z',
+      }),
+    );
+
+    const events: string[] = [];
+    let activeHolders = 0;
+    let maxConcurrentHolders = 0;
+
+    const runWaiter = async (name: string) => {
+      const handle = await acquireHostVerifyLock({
+        root,
+        mode: name,
+        pollMs: 15,
+        timeoutMs: 5_000,
+        log: () => {},
+      });
+      activeHolders += 1;
+      maxConcurrentHolders = Math.max(maxConcurrentHolders, activeHolders);
+      events.push(`acquire:${name}`);
+      await new Promise((r) => setTimeout(r, 80));
+      events.push(`release:${name}`);
+      activeHolders -= 1;
+      handle.release();
+    };
+
+    await Promise.all([runWaiter('waiter-a'), runWaiter('waiter-b')]);
+
+    expect(maxConcurrentHolders).toBe(1);
+    expect(events).toHaveLength(4);
+    expect(events[0]?.startsWith('acquire:')).toBe(true);
+    const first = events[0]!.slice('acquire:'.length);
+    const second = first === 'waiter-a' ? 'waiter-b' : 'waiter-a';
+    expect(events).toEqual([
+      `acquire:${first}`,
+      `release:${first}`,
+      `acquire:${second}`,
+      `release:${second}`,
+    ]);
+    expect(existsSync(lockPath)).toBe(false);
+    expect(existsSync(`${lockPath}.reclaim`)).toBe(false);
   });
 
   it('reclaims a corrupt lock after waiting briefly once', async () => {
@@ -119,12 +189,30 @@ describe('acquireHostVerifyLock', () => {
     }
   });
 
+  it('does not delete a replacement lock owned by another token on release', async () => {
+    const { root, lockPath } = createTempGitRepo();
+    const handle = await acquireHostVerifyLock({ root, mode: 'core' });
+    const foreignPayload = {
+      pid: process.pid,
+      token: randomUUID(),
+      mode: 'other',
+      root: '/other-worktree',
+      acquiredAt: new Date().toISOString(),
+    };
+    writeFileSync(lockPath, JSON.stringify(foreignPayload));
+
+    handle.release();
+    expect(existsSync(lockPath)).toBe(true);
+    expect(JSON.parse(readFileSync(lockPath, 'utf8'))).toEqual(foreignPayload);
+  });
+
   it('waits for a live PID to release the lock and then acquires it', async () => {
     const { root, lockPath } = createTempGitRepo();
     writeFileSync(
       lockPath,
       JSON.stringify({
         pid: process.pid,
+        token: randomUUID(),
         mode: 'full',
         root: '/sibling-worktree',
         acquiredAt: new Date().toISOString(),
@@ -161,12 +249,38 @@ describe('acquireHostVerifyLock', () => {
     }
   });
 
+  it('throws on timeoutMs expiry without deleting the live lock', async () => {
+    const { root, lockPath } = createTempGitRepo();
+    writeFileSync(
+      lockPath,
+      JSON.stringify({
+        pid: process.pid,
+        token: randomUUID(),
+        mode: 'full',
+        root: '/sibling-worktree',
+        acquiredAt: new Date().toISOString(),
+      }),
+    );
+
+    await expect(
+      acquireHostVerifyLock({
+        root,
+        mode: 'core',
+        pollMs: 15,
+        timeoutMs: 50,
+        log: () => {},
+      }),
+    ).rejects.toThrow(/Timed out after 50ms/);
+    expect(existsSync(lockPath)).toBe(true);
+  });
+
   it('cancels waiting cleanly when AbortSignal fires without deleting the live lock', async () => {
     const { root, lockPath } = createTempGitRepo();
     writeFileSync(
       lockPath,
       JSON.stringify({
         pid: process.pid,
+        token: randomUUID(),
         mode: 'worker',
         root: '/sibling-worktree',
         acquiredAt: new Date().toISOString(),
@@ -213,6 +327,35 @@ describe('formatGitHubErrorAnnotation', () => {
     );
   });
 
+  it('escapes colons and commas in the annotation title property (e.g. build:shared)', () => {
+    const annotation = formatGitHubErrorAnnotation(
+      'build:shared,v2',
+      new Error('compile failed'),
+    );
+    expect(annotation).toBe(
+      '::error title=verify (build%3Ashared%2Cv2)::compile failed',
+    );
+  });
+
+  it('falls back to "Verification failed" for empty or whitespace errors', () => {
+    expect(formatGitHubErrorAnnotation('core', new Error('   \n  '))).toBe(
+      '::error title=verify (core)::Verification failed',
+    );
+    expect(
+      formatGitHubErrorAnnotation('core', new VerifyCommandError('  ', '\n\t')),
+    ).toBe('::error title=verify (core)::Verification failed');
+  });
+
+  it('omits leading %0A when VerifyCommandError has an empty header', () => {
+    const annotation = formatGitHubErrorAnnotation(
+      'core',
+      new VerifyCommandError('', '\nfirst detail\nsecond detail\n'),
+    );
+    expect(annotation).toBe(
+      '::error title=verify (core)::first detail%0Asecond detail',
+    );
+  });
+
   it('extracts at most the last 20 meaningful lines and caps message length around 1500 chars', () => {
     const output = Array.from(
       { length: 40 },
@@ -233,6 +376,19 @@ describe('formatGitHubErrorAnnotation', () => {
     expect(decoded).toContain('vitest failed (1)');
     expect(decoded).toContain('line-40:');
     expect(decoded).not.toContain('line-1:');
+  });
+
+  it('does not split UTF-16 surrogate pairs when truncating', () => {
+    const output = '😀'.repeat(1600);
+    const annotation = formatGitHubErrorAnnotation(
+      'core',
+      new VerifyCommandError('emoji fail', output),
+    );
+    const body = annotation.slice('::error title=verify (core)::'.length);
+    const decoded = body.replaceAll('%0A', '\n');
+    expect(decoded.includes('\uFFFD')).toBe(false);
+    expect(decoded).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    expect(decoded).not.toMatch(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
   });
 
   it('handles plain Error instances with ANSI and escaping', () => {

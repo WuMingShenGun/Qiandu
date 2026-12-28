@@ -1575,9 +1575,11 @@ const FORBIDDEN_READER_TERMS = [
 
 const FORBIDDEN_BOOK_NOT_AUTHORIZED_PATTERN = /(?<!\.)book_not_authorized/;
 
-const E2E_SCRIPT_PATTERN = /^scripts\/(?:e2e-.*\.ts|lib\/.*smoke.*\.ts)$/;
-const BARE_E2E_SLEEP_PATTERN = /\bsetTimeout\s*\([^\n]*,\s*\d+/;
+const E2E_SCRIPT_PATTERN =
+  /^scripts\/(?:e2e-[^/]+\.ts|lib\/[^/]*smoke[^/]*\.ts)$/;
+const BARE_E2E_SLEEP_PATTERN = /\bsetTimeout\s*\([\s\S]{0,160}?,\s*\d+\b/g;
 const E2E_SLEEP_OK_MARKER = '// e2e-sleep-ok:';
+const E2E_SLEEP_OK_PATTERN = /\/\/\s*e2e-sleep-ok:\s*\S+/;
 
 // Frozen legacy budgets for existing E2E scripts predating no-uncommented-e2e-sleep.
 // New E2E files have a budget of 0; lower counts here as legacy sleeps are removed.
@@ -1588,7 +1590,7 @@ const LEGACY_E2E_SLEEP_BUDGET: ReadonlyMap<string, number> = new Map([
 ]);
 
 function hasE2eSleepMarker(lines: readonly string[], index: number): boolean {
-  if (lines[index]?.includes(E2E_SLEEP_OK_MARKER)) {
+  if (E2E_SLEEP_OK_PATTERN.test(lines[index] ?? '')) {
     return true;
   }
   for (let prev = index - 1; prev >= 0; prev -= 1) {
@@ -1596,9 +1598,25 @@ function hasE2eSleepMarker(lines: readonly string[], index: number): boolean {
     if (text.trim().length === 0) {
       continue;
     }
-    return text.includes(E2E_SLEEP_OK_MARKER);
+    return E2E_SLEEP_OK_PATTERN.test(text);
   }
   return false;
+}
+
+function lineIndexAtOffset(content: string, offset: number): number {
+  let lineIndex = 0;
+  for (let i = 0; i < offset; i += 1) {
+    if (content.charCodeAt(i) === 10) {
+      lineIndex += 1;
+    }
+  }
+  return lineIndex;
+}
+
+function startsInsideLineComment(content: string, offset: number): boolean {
+  const lineStart = content.lastIndexOf('\n', offset - 1) + 1;
+  const prefix = content.slice(lineStart, offset);
+  return /(?:^|[^:])\/\//.test(prefix);
 }
 
 function checkVersionSync(rootDir: string, violations: GateViolation[]): void {
@@ -1687,21 +1705,24 @@ export function runArchitectureGate(
     const isDeclFile = relPath.endsWith('.d.ts');
 
     if (
-      !relPath.endsWith('.test.ts') &&
-      !relPath.endsWith('.test.tsx') &&
+      !isTestFile &&
       !isDeclFile &&
       (ext === '.ts' || ext === '.tsx') &&
       relPath.startsWith('apps/web/src/')
     ) {
       lines.forEach((line, index) => {
+        let lineForTerms = line;
         for (const term of FORBIDDEN_READER_TERMS) {
-          if (line.includes(term)) {
+          if (lineForTerms.includes(term)) {
             violations.push({
               rule: 'no-forbidden-reader-terms',
               file: relPath,
               line: index + 1,
               message: `Forbidden internal term "${term}" in reader-facing web source; check GLOSSARY.md for reader terminology.`,
             });
+            if (term === '论证簇') {
+              lineForTerms = lineForTerms.replaceAll('论证簇', '');
+            }
           }
         }
         if (
@@ -1721,14 +1742,16 @@ export function runArchitectureGate(
 
     if (!isTestFile && !isDeclFile && E2E_SCRIPT_PATTERN.test(relPath)) {
       const uncommentedLines: number[] = [];
-      lines.forEach((line, index) => {
-        if (
-          BARE_E2E_SLEEP_PATTERN.test(line) &&
-          !hasE2eSleepMarker(lines, index)
-        ) {
-          uncommentedLines.push(index + 1);
+      for (const match of content.matchAll(BARE_E2E_SLEEP_PATTERN)) {
+        const offset = match.index ?? 0;
+        if (startsInsideLineComment(content, offset)) {
+          continue;
         }
-      });
+        const lineIndex = lineIndexAtOffset(content, offset);
+        if (!hasE2eSleepMarker(lines, lineIndex)) {
+          uncommentedLines.push(lineIndex + 1);
+        }
+      }
       const budget = LEGACY_E2E_SLEEP_BUDGET.get(relPath) ?? 0;
       if (uncommentedLines.length > budget) {
         violations.push({

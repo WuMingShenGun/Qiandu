@@ -22,6 +22,8 @@ import { detectChromiumBinary } from './lib/cdp-browser.ts';
 import {
   acquireHostVerifyLock,
   formatGitHubErrorAnnotation,
+  isRecord,
+  resolveGitCommonDir,
   VerifyCommandError,
   type HostVerifyLockHandle,
 } from './lib/verify-helpers.ts';
@@ -386,9 +388,6 @@ function runRelatedTests(paths: string[]) {
   if (touchedVersionSync) {
     addExistingTests(related, VERSION_SYNC_TESTS);
   }
-  if (paths.some((path) => path.startsWith('apps/web/'))) {
-    addExistingTests(related, ['apps/web/src/lib/terminology-guard.test.ts']);
-  }
   if (paths.some((path) => path.startsWith('apps/'))) {
     // Server integration suites load app modules via Vite or scan source files
     // directly, so Vitest's import graph cannot see every dependency. Keep
@@ -440,13 +439,8 @@ function isSharedEnvKey(name: string) {
 }
 
 function sharedCacheDir(): string | undefined {
-  try {
-    const common = capture('git', 'rev-parse', '--git-common-dir').trim();
-    if (!common) return undefined;
-    return resolve(root, common, 'qiandu-verify-cache');
-  } catch {
-    return undefined;
-  }
+  const common = resolveGitCommonDir(root);
+  return common ? resolve(common, 'qiandu-verify-cache') : undefined;
 }
 
 function installationFingerprint(file: string): string | null {
@@ -494,10 +488,6 @@ function cacheKey(
       installationFingerprint(installation),
     ]),
   );
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isCount(value: unknown): value is number {
@@ -756,14 +746,48 @@ async function main() {
     if (cleaned) return;
     cleaned = true;
     if (acquired) {
-      rmSync(lease, { force: true });
       acquired = false;
+      try {
+        rmSync(lease, { force: true });
+      } catch {
+        // Best-effort lease cleanup; never skip hostLock.release().
+      }
     }
-    rmSync(temporary, { recursive: true, force: true, maxRetries: 3 });
+    try {
+      rmSync(temporary, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      // Best-effort temp cleanup (e.g., Windows EBUSY/EPERM); never skip hostLock.release().
+    }
     if (hostLock) {
       hostLock.release();
       hostLock = null;
     }
+  };
+
+  const waitForProcessGroupExit = (child: ChildProcess, onDone: () => void) => {
+    if (process.platform === 'win32' || typeof child.pid !== 'number') {
+      onDone();
+      return;
+    }
+    const pid = child.pid;
+    const deadline = Date.now() + 500;
+    const poll = () => {
+      try {
+        process.kill(-pid, 0);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+          onDone();
+          return;
+        }
+      }
+      if (Date.now() >= deadline) {
+        onDone();
+        return;
+      }
+      const waitTimer = setTimeout(poll, 25);
+      waitTimer.unref();
+    };
+    poll();
   };
 
   const handleSignal = (signal: 'SIGINT' | 'SIGTERM') => {
@@ -772,21 +796,26 @@ async function main() {
     lockAbort.abort();
     const code = signal === 'SIGINT' ? 130 : 143;
     const child = activeChild;
+    let finished = false;
     const finish = () => {
+      if (finished) return;
+      finished = true;
       cleanupResources();
       process.exit(code);
     };
     if (child && child.exitCode === null && child.signalCode === null) {
       killChildGroup(child, signal);
-      const timer = setTimeout(() => {
-        killChildGroup(child, 'SIGKILL');
-        finish();
-      }, 1500);
-      timer.unref();
-      child.once('close', () => {
+      const onClose = () => {
         clearTimeout(timer);
         finish();
-      });
+      };
+      const timer = setTimeout(() => {
+        child.off('close', onClose);
+        killChildGroup(child, 'SIGKILL');
+        waitForProcessGroupExit(child, finish);
+      }, 1500);
+      timer.unref();
+      child.once('close', onClose);
       return;
     }
     finish();

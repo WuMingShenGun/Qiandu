@@ -890,32 +890,28 @@ describe('static architecture and OSS hygiene gate', () => {
     );
 
     const result = runArchitectureGate(root);
-    const violations = result.violations.filter(
-      (v) => v.rule === 'no-forbidden-reader-terms',
+    const badTermViolations = result.violations.filter(
+      (v) =>
+        v.rule === 'no-forbidden-reader-terms' &&
+        v.file === 'apps/web/src/components/BadTerms.tsx',
     );
-    expect(
-      violations.filter(
-        (v) => v.file === 'apps/web/src/components/BadTerms.tsx',
-      ),
-    ).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          line: 1,
-          message: expect.stringContaining('能力表'),
-        }),
-        expect.objectContaining({
-          line: 2,
-          message: expect.stringContaining('论证簇'),
-        }),
-        expect.objectContaining({
-          line: 3,
-          message: expect.stringContaining('book_not_authorized'),
-        }),
-      ]),
-    );
+    expect(badTermViolations).toEqual([
+      expect.objectContaining({
+        line: 1,
+        message: expect.stringContaining('能力表'),
+      }),
+      expect.objectContaining({
+        line: 2,
+        message: expect.stringContaining('论证簇'),
+      }),
+      expect.objectContaining({
+        line: 3,
+        message: expect.stringContaining('book_not_authorized'),
+      }),
+    ]);
   });
 
-  it('blocks new bare setTimeout sleeps in E2E scripts unless annotated with e2e-sleep-ok (no-uncommented-e2e-sleep)', () => {
+  it('blocks new bare setTimeout sleeps in E2E scripts (including multi-line, missing reason, lib smoke, and legacy budget overflow)', () => {
     const root = createCleanFixtureRepo();
     writeFixtureFile(
       root,
@@ -924,9 +920,27 @@ describe('static architecture and OSS hygiene gate', () => {
         'export async function wait() {',
         '  // e2e-sleep-ok: poll interval',
         '  await new Promise((r) => setTimeout(r, 25));',
+        '  // e2e-sleep-ok:',
         '  await new Promise((r) => setTimeout(r, 30));',
+        '  await new Promise((r) => setTimeout(',
+        '    r,',
+        '    100,',
+        '  ));',
         '}',
       ].join('\n') + '\n',
+    );
+    writeFixtureFile(
+      root,
+      'scripts/lib/custom-smoke.ts',
+      'export async function smokeWait() { await new Promise((r) => setTimeout(r, 10)); }\n',
+    );
+    writeFixtureFile(
+      root,
+      'scripts/e2e-p0-smoke.ts',
+      Array.from(
+        { length: 7 },
+        () => 'await new Promise((r) => setTimeout(r, 10));',
+      ).join('\n') + '\n',
     );
 
     const result = runArchitectureGate(root);
@@ -936,8 +950,19 @@ describe('static architecture and OSS hygiene gate', () => {
     expect(violations).toEqual([
       expect.objectContaining({
         rule: 'no-uncommented-e2e-sleep',
+        file: 'scripts/e2e-p0-smoke.ts',
+        line: 7,
+        message: expect.stringContaining('budget: 6'),
+      }),
+      expect.objectContaining({
+        rule: 'no-uncommented-e2e-sleep',
         file: 'scripts/e2e-sample.ts',
-        line: 4,
+        line: 5,
+      }),
+      expect.objectContaining({
+        rule: 'no-uncommented-e2e-sleep',
+        file: 'scripts/lib/custom-smoke.ts',
+        line: 1,
       }),
     ]);
 
@@ -954,7 +979,9 @@ describe('static architecture and OSS hygiene gate', () => {
     );
     expect(
       runArchitectureGate(root).violations.filter(
-        (v) => v.rule === 'no-uncommented-e2e-sleep',
+        (v) =>
+          v.rule === 'no-uncommented-e2e-sleep' &&
+          v.file === 'scripts/e2e-sample.ts',
       ),
     ).toEqual([]);
   });
