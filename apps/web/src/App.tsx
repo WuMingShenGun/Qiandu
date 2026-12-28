@@ -1,5 +1,5 @@
 import { useResponsiveShell } from './lib/use-responsive-layout.ts';
-import { AlertCircle, Cpu, Loader2, RefreshCw, Shield } from 'lucide-react';
+import { AlertCircle, Loader2, RefreshCw } from 'lucide-react';
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import type {
   AuthStatusResponse,
@@ -9,6 +9,10 @@ import type {
 } from '@qiandu/shared';
 import { AccessPrivacySettingsPanel } from './components/AccessPrivacySettingsPanel.tsx';
 import { GlossarySettingsPanel } from './components/settings/GlossarySettingsPanel.tsx';
+import {
+  SettingsSectionNav,
+  type SettingsSectionKey,
+} from './components/settings/SettingsSectionNav.tsx';
 import { AuthGatePanel } from './components/AuthGatePanel.tsx';
 import { BookDetailPanel } from './components/BookDetailPanel.tsx';
 import { GraphPage } from './components/GraphPage.tsx';
@@ -387,53 +391,17 @@ export function App() {
             showAccessSettings ||
             showGlossarySettings) && (
             <main className="mx-auto w-full max-w-4xl px-4 py-8 sm:px-6">
-              <nav
-                aria-label="设置分区"
-                className="mb-5 flex flex-wrap items-center gap-2 font-sans text-xs"
-              >
-                <a
-                  href="#/settings/models"
-                  aria-current={showModelSettings ? 'page' : undefined}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 font-medium transition ${
-                    showModelSettings
-                      ? 'bg-[var(--qiandu-accent)] text-[var(--qiandu-contrast)]'
-                      : 'border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] text-[var(--qiandu-muted)] hover:bg-[var(--qiandu-wash)] hover:text-[var(--qiandu-ink)]'
-                  }`}
-                >
-                  <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
-                  AI 助手
-                </a>
-                <a
-                  href="#/settings/access"
-                  aria-current={showAccessSettings ? 'page' : undefined}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 font-medium transition ${
-                    showAccessSettings
-                      ? 'bg-[var(--qiandu-accent)] text-[var(--qiandu-contrast)]'
-                      : 'border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] text-[var(--qiandu-muted)] hover:bg-[var(--qiandu-wash)] hover:text-[var(--qiandu-ink)]'
-                  }`}
-                >
-                  <Shield className="h-3.5 w-3.5" aria-hidden="true" />
-                  访问与隐私
-                </a>
-                <a
-                  href="#/settings/glossary"
-                  aria-current={showGlossarySettings ? 'page' : undefined}
-                  className="inline-flex items-center rounded-lg px-3.5 py-2 font-medium"
-                >
-                  术语说明
-                </a>
-                <a
-                  href="#/settings/ocr"
-                  aria-current={showOcrSettings ? 'page' : undefined}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 font-medium transition ${
-                    showOcrSettings
-                      ? 'bg-[var(--qiandu-accent)] text-[var(--qiandu-contrast)]'
-                      : 'border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] text-[var(--qiandu-muted)] hover:bg-[var(--qiandu-wash)] hover:text-[var(--qiandu-ink)]'
-                  }`}
-                >
-                  OCR 设置
-                </a>
-              </nav>
+              <SettingsSectionNav
+                active={
+                  (showModelSettings
+                    ? 'models'
+                    : showAccessSettings
+                      ? 'access'
+                      : showGlossarySettings
+                        ? 'glossary'
+                        : 'ocr') satisfies SettingsSectionKey
+                }
+              />
 
               <section className="space-y-5 rounded-2xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-6 shadow-xs sm:p-8">
                 {isOffline ? (

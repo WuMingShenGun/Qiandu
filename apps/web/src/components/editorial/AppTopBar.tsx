@@ -57,8 +57,7 @@ export function AppTopBar({
 
   const isBookshelf = route === '/';
   const isImport = route === '/import';
-  const isSettings =
-    route === '/settings/models' || route === '/settings/access';
+  const isSettings = route.startsWith('/settings/');
 
   const navLinkClass = (active: boolean) =>
     `inline-flex items-center gap-1.5 rounded-lg px-1 md:px-2.5 py-1.5 font-sans text-[13px] font-medium whitespace-nowrap transition ${
