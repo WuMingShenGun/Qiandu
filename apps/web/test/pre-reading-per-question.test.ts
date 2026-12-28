@@ -98,9 +98,11 @@ it.skipIf(!browserAvailable())(
       mkdirSync(resolve(dataDir, 'books'), { recursive: true });
       writeFileSync(resolve(dataDir, 'books/pre.pdf'), pdf);
 
-      for (const [bookId, chapterId, title] of [
-        ['book_pre_main', 'ch_pre_main', '读前逐题测试书'],
-        ['book_pre_skip', 'ch_pre_skip', '跳过补答测试书'],
+      const longChapterTitle =
+        '第一章 认知学习中的主动提取、间隔练习与长期记忆形成机制';
+      for (const [bookId, chapterId, title, chapterTitle] of [
+        ['book_pre_main', 'ch_pre_main', '读前逐题测试书', longChapterTitle],
+        ['book_pre_skip', 'ch_pre_skip', '跳过补答测试书', '第一章'],
       ] as const) {
         db.prepare(
           `INSERT INTO books (id,file_hash,title,original_filename,file_size_bytes,original_pdf_path,reading_mode,sub_genre,allow_outbound_content,page_count,import_status,reading_goal,created_at,updated_at)
@@ -112,8 +114,8 @@ it.skipIf(!browserAvailable())(
         ).run(bookId, sourceText, sourceText.length, now);
         db.prepare(
           `INSERT INTO book_chapters (id,book_id,chapter_index,title,level,start_physical_page,end_physical_page,start_printed_page,end_printed_page,source,confidence,created_at)
-           VALUES (?,?,0,'第一章',1,1,1,'1','1','outline',1,?)`,
-        ).run(chapterId, bookId, now);
+           VALUES (?,?,0,?,1,1,1,'1','1','outline',1,?)`,
+        ).run(chapterId, bookId, chapterTitle, now);
         const mapJson = JSON.stringify({
           schemaVer: 1,
           promptVersion: 'prep-questions.v5',
@@ -199,6 +201,24 @@ it.skipIf(!browserAvailable())(
             && !reasonInput.disabled;
         })()`,
       );
+      await browser.waitFor(
+        'long chapter title wraps while header controls retain their space',
+        `(() => {
+          const panel = document.querySelector('section[aria-label="本章读前"]');
+          const title = Array.from(panel?.querySelectorAll('h3') ?? []).find((node) => node.textContent?.includes(${JSON.stringify(longChapterTitle)}));
+          const endSession = Array.from(panel?.querySelectorAll('button') ?? []).find((button) => button.innerText.trim() === '结束会话');
+          const hint = panel?.querySelector('button[aria-label^="什么是"]');
+          if (!title || !endSession || !hint) return false;
+          return title.scrollHeight > parseFloat(getComputedStyle(title).lineHeight) * 1.5
+            && hint.getBoundingClientRect().width >= 20
+            && endSession.getBoundingClientRect().width > 0
+            && hint.getBoundingClientRect().right <= endSession.getBoundingClientRect().left;
+        })()`,
+      );
+      await browser.evaluate(`
+        const panel = document.querySelector('section[aria-label="本章读前"]');
+        if (Array.from(panel?.querySelectorAll('button') ?? []).some((button) => button.innerText.trim() === '开始阅读')) throw new Error('Unexpected start-reading button');
+      `);
       await browser.evaluate(`
         window.__setInput('input[aria-label="本章目标"]', '掌握提取效应');
         document.querySelector('section[aria-label="本章读前"] [role="radio"]').click();
@@ -244,6 +264,23 @@ it.skipIf(!browserAvailable())(
             && panel.innerText.includes('我的读前直觉：A · 一直都这么学')
             && document.querySelector('input[aria-label="本章目标"]').value === '掌握提取效应';
         })()`,
+      );
+      await browser.evaluate(
+        `document.querySelector('[data-sidebar-tab="notes"]')?.click()`,
+      );
+      await browser.waitFor(
+        'chapter summary exposes its full native title hint',
+        `(() => {
+          const summary = document.querySelector('dd[title="${longChapterTitle}"]');
+          return !!summary && summary.textContent?.includes(${JSON.stringify(longChapterTitle)});
+        })()`,
+      );
+      await browser.evaluate(
+        `document.querySelector('button[aria-label="打开章节目录"]')?.click()`,
+      );
+      await browser.waitFor(
+        'chapter drawer exposes its full native title hint',
+        `!!document.querySelector('[aria-label="章节目录"] span[title="${longChapterTitle}"]')`,
       );
 
       // Flow 2: skip exempts reclaim; later stance C with reason re-enables reclaim.
@@ -311,6 +348,24 @@ it.skipIf(!browserAvailable())(
           reason: '想先看证据',
         },
       });
+      db.prepare(
+        'UPDATE chapter_prep_states SET pre_reading_map_json = NULL WHERE chapter_id = ?',
+      ).run('ch_pre_skip');
+      await browser.reload();
+      await browser.waitFor(
+        'reader loaded with empty pre-reading state',
+        `document.body.innerText.includes('第一章')`,
+      );
+      await browser.evaluate(`window.__clickText('', '伴读')`);
+      await browser.waitFor(
+        'empty pre-reading state shows guidance without a start-reading button',
+        `(() => {
+          const panel = document.querySelector('section[aria-label="本章读前"]');
+          return !!panel
+            && panel.innerText.includes('本章暂无读前设问，可直接阅读正文')
+            && !Array.from(panel.querySelectorAll('button')).some((button) => button.innerText.trim() === '开始阅读');
+        })()`,
+      );
     } finally {
       await browser?.close();
       await vite.close();

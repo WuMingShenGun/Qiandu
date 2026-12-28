@@ -79,27 +79,31 @@ export function PreReadingPanel({ learning }: { learning: Learning }) {
   if (!state || !chapter) return null;
   const { preReadingStatus } = state;
   const chapterGoal = goal.trim() || null;
-  const skip = () => learning.submit({ action: 'skip', chapterGoal });
   return (
     <section
       aria-label="本章读前"
       className="space-y-4 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-4 leading-relaxed"
     >
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="flex min-w-0 items-center gap-1 truncate font-serif text-base font-semibold">
-          <span className="truncate">读前 · {chapter.title}</span>
-          <TermHint term="pre-reading" />
+      <div className="space-y-1">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex shrink-0 items-center gap-1 font-serif text-base font-semibold">
+            <span>读前</span>
+            <TermHint term="pre-reading" />
+          </div>
+          {session && (
+            <button
+              type="button"
+              className={link}
+              disabled={busy}
+              onClick={() => void learning.close()}
+            >
+              结束会话
+            </button>
+          )}
+        </div>
+        <h3 className="min-w-0 break-words font-serif text-base font-semibold">
+          {chapter.title}
         </h3>
-        {session && (
-          <button
-            type="button"
-            className={link}
-            disabled={busy}
-            onClick={() => void learning.close()}
-          >
-            结束会话
-          </button>
-        )}
       </div>
       <div className="space-y-2">
         <p className="text-xs text-[var(--qiandu-muted)]">
@@ -152,7 +156,6 @@ export function PreReadingPanel({ learning }: { learning: Learning }) {
             chapterGoal,
           })
         }
-        onSkip={() => void skip()}
       />
       {error && (
         <p role="status">

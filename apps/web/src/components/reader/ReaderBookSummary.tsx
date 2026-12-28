@@ -40,7 +40,10 @@ export function ReaderBookSummary({
         </div>
         <div className="col-span-2">
           <dt className="text-[var(--qiandu-muted)]">当前章节</dt>
-          <dd className="mt-0.5 min-w-0 truncate font-medium">
+          <dd
+            title={currentChapter?.title}
+            className="mt-0.5 min-w-0 truncate font-medium"
+          >
             {currentChapter ? currentChapter.title : '未划分章节'}
           </dd>
         </div>
