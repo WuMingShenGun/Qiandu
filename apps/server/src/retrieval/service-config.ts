@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Clock } from '@qiandu/shared';
 import { ModelServiceError } from '../models/errors.ts';
-import type { SecretCipher } from '../secrets/crypto.ts';
+import { SecretDecryptionError, type SecretCipher } from '../secrets/crypto.ts';
 import { maskSecretTail4, type SecretRedactor } from '../secrets/redaction.ts';
 import { allowedProvider, localEndpoint, requestText } from './outbound.ts';
 
@@ -93,7 +93,18 @@ export function serviceKeys({ cipher }: ServiceDeps, context: string) {
     encrypted: string | null,
     sameEndpoint: boolean,
   ) {
-    const previous = sameEndpoint ? read(encrypted) : '';
+    let previous = '';
+    if (sameEndpoint && encrypted) {
+      try {
+        previous = read(encrypted);
+      } catch (error) {
+        if (!(error instanceof SecretDecryptionError)) {
+          throw error;
+        }
+        // Cross-machine master.key mismatch: allow saving a fresh key or disabling.
+        previous = '';
+      }
+    }
     const plain = key === undefined ? previous : (key?.trim() ?? '');
     if (plain && !/^[!-~]+$/.test(plain)) invalid('密钥包含无效字符。');
     return {

@@ -33,7 +33,7 @@ import {
   type UpdateProviderRequest,
   type UpstreamModelInfo,
 } from '@qiandu/shared';
-import type { SecretCipher } from '../secrets/crypto.ts';
+import { SecretDecryptionError, type SecretCipher } from '../secrets/crypto.ts';
 import { maskSecretTail4, type SecretRedactor } from '../secrets/redaction.ts';
 import { ModelServiceError } from './errors.ts';
 import { resolvePresetUrls } from './presets.ts';
@@ -571,7 +571,14 @@ export function createModelCatalogService(options: ModelCatalogServiceOptions) {
     if (!row.api_key_encrypted) {
       return null;
     }
-    return cipher.decrypt(row.api_key_encrypted, providerKeyAad(row.id));
+    try {
+      return cipher.decrypt(row.api_key_encrypted, providerKeyAad(row.id));
+    } catch (error) {
+      if (error instanceof SecretDecryptionError) {
+        return null;
+      }
+      throw error;
+    }
   }
 
   // Register all persisted provider secrets with the redactor immediately on startup.

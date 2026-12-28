@@ -7,6 +7,7 @@ import {
   API_ROUTES,
   APP_CODENAME,
   AUTH_PAIRING_API_ROUTES,
+  BACKUP_API_ROUTES,
   type ApiErrorBody,
   type AuthActionResponse,
   type AuthMode,
@@ -22,6 +23,8 @@ import type { CapabilitiesService } from '../capabilities/capabilities-service.t
 import { handleSettingsRequest } from './settings-router.ts';
 import { handleHostUpdateRequest } from './host-update-router.ts';
 import type { HostUpdateStore } from '../system/host-update-store.ts';
+import { handleBackupRequest } from './backup-router.ts';
+import type { BackupRestoreService } from '../backup/backup-restore-service.ts';
 import {
   handleProtectedSystemTlsRequest,
   handlePublicSystemTlsRequest,
@@ -102,6 +105,8 @@ interface ApiRouterDeps {
   readonly getNoteService?: () => NoteService | null;
   readonly getOfflineSyncService?: () => OfflineSyncService | null;
   readonly getHostUpdateStore?: () => HostUpdateStore | null;
+  readonly getBackupRestoreService?: () => BackupRestoreService | null;
+  readonly maxBackupUploadBytes?: number;
   readonly getLocalTlsCa?: () => LocalTlsCa | null;
   readonly getTlsStatusContext?: () => {
     readonly port: number;
@@ -274,6 +279,7 @@ export function createApiRouter(deps: ApiRouterDeps) {
         return;
       }
 
+      const backupStatus = deps.getBackupRestoreService?.()?.getStatus();
       const health: HealthResponse = {
         status: 'ok',
         service: APP_CODENAME,
@@ -281,8 +287,35 @@ export function createApiRouter(deps: ApiRouterDeps) {
         schemaVersion: deps.getSchemaVersion(),
         timestamp: deps.clock.toIsoString(),
         authMode: deps.authMode,
+        ...(backupStatus?.isRestoring ? { restoring: true } : {}),
       };
       respond.sendJson(res, 200, health, { headOnly });
+      return;
+    }
+
+    const backupService = deps.getBackupRestoreService?.();
+    if (backupService && backupService.getStatus().isRestoring) {
+      if (pathname === BACKUP_API_ROUTES.restoreStatus) {
+        if (method !== 'GET' && method !== 'HEAD') {
+          sendMethodNotAllowed(res, method, pathname, headOnly);
+          return;
+        }
+        respond.sendJson(res, 200, backupService.getStatus(), { headOnly });
+        return;
+      }
+      respond.sendError(
+        res,
+        503,
+        {
+          error: {
+            code: 'MAINTENANCE_RESTORING',
+            category: 'network',
+            message: '正在执行数据备份热恢复，请稍候几秒再试',
+            retryable: true,
+          },
+        },
+        { headOnly, extraHeaders: { 'retry-after': '2' } },
+      );
       return;
     }
 
@@ -685,6 +718,22 @@ export function createApiRouter(deps: ApiRouterDeps) {
         hostUpdateStore,
         respond,
         () => sendMethodNotAllowed(res, method, pathname, headOnly),
+      ))
+    )
+      return;
+
+    if (
+      backupService &&
+      (await handleBackupRequest(
+        req,
+        res,
+        method,
+        pathname,
+        headOnly,
+        backupService,
+        respond,
+        () => sendMethodNotAllowed(res, method, pathname, headOnly),
+        deps.maxBackupUploadBytes,
       ))
     )
       return;

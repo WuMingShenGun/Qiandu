@@ -23,6 +23,8 @@ const messages: Record<string, string> = {
   ANCHOR_RELOCATE_FAILED: '原文出处发生变化，请重新定位',
   QUALITY_GATE_FAILED: '内容质量检查未通过，请重试',
   SUBMISSION_CONFLICT: '这项操作正在处理中，请稍后再试',
+  BACKUP_NEWER_THAN_APP: '该备份来自更高版本的潜读，请先升级程序后再恢复',
+  MAINTENANCE_RESTORING: '正在执行数据备份热恢复，请稍候几秒再试',
   ai_off: '全局 AI 功能已关闭',
   auth_missing: '请先登录',
   book_not_authorized: '本书尚未开启原文外发',

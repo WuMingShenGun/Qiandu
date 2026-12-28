@@ -930,3 +930,20 @@ POST /v1/offline/replay
   Success  200 OfflineReplayResponse
   Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 503 MODEL_UNAVAILABLE
 ~~~
+
+## [backup-router.ts](../apps/server/src/http/backup-router.ts)
+
+~~~text
+POST /v1/backup/create
+  Request  CreateBackupRequest
+  Success  200 application/zip
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 503 MAINTENANCE_RESTORING
+POST /v1/backup/restore
+  Request  application/zip
+  Success  200 RestoreBackupResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED, 413 VALIDATION_ERROR, 422 VALIDATION_ERROR, 422 BACKUP_NEWER_THAN_APP, 503 MAINTENANCE_RESTORING
+GET /v1/backup/restore/status
+  Request  none
+  Success  200 RestoreStatusResponse
+  Errors   401 UNAUTHORIZED
+~~~

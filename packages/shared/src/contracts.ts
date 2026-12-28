@@ -51,6 +51,8 @@ export const API_ERROR_CODES = [
   'ANCHOR_RELOCATE_FAILED',
   'QUALITY_GATE_FAILED',
   'SUBMISSION_CONFLICT',
+  'BACKUP_NEWER_THAN_APP',
+  'MAINTENANCE_RESTORING',
 ] as const;
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
@@ -91,6 +93,7 @@ export interface HealthResponse {
   schemaVersion: number;
   timestamp: string;
   authMode: AuthMode;
+  restoring?: boolean;
 }
 
 export interface AuthStatusResponse {
