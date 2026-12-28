@@ -1,6 +1,7 @@
 import {
   LIBRARY_API_ROUTES,
   buildBookChaptersReclassifyRoute,
+  buildBookChaptersMergeRoute,
   buildBookChaptersRedetectRoute,
   buildBookChaptersRoute,
   buildBookCropMarginsRecomputeRoute,
@@ -35,6 +36,8 @@ import {
   type RecomputeBookCropMarginsResponse,
   type RedetectChaptersRequest,
   type RedetectChaptersResponse,
+  type MergeChaptersRequest,
+  type MergeChaptersResponse,
   type ReflectiveSubGenre,
   type RestoreBookResponse,
   type SoftDeleteBookResponse,
@@ -384,6 +387,21 @@ export function createLibraryClient(options?: LibraryClientOptions) {
         buildBookChaptersReclassifyRoute(bookId),
         {
           method: 'POST',
+          signal,
+        },
+      );
+    },
+
+    mergeBookChapters(
+      bookId: string,
+      request: MergeChaptersRequest,
+      signal?: AbortSignal,
+    ): Promise<MergeChaptersResponse> {
+      return requestJson<MergeChaptersResponse>(
+        buildBookChaptersMergeRoute(bookId),
+        {
+          method: 'POST',
+          body: request,
           signal,
         },
       );

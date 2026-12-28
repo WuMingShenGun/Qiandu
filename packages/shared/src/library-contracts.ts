@@ -221,6 +221,10 @@ export function buildBookChaptersReclassifyRoute(bookId: string): string {
   return `${buildBookChaptersRoute(bookId)}/reclassify`;
 }
 
+export function buildBookChaptersMergeRoute(bookId: string): string {
+  return `${buildBookChaptersRoute(bookId)}/merge`;
+}
+
 export function buildBookCropMarginsRecomputeRoute(bookId: string): string {
   return `${buildBookRoute(bookId)}/crop-margins/recompute`;
 }
@@ -457,6 +461,22 @@ export interface ReparseEpubSpineResponse {
 export interface BookChaptersResponse {
   readonly bookId: string;
   readonly chapters: readonly BookChapterSummary[];
+}
+
+export interface MergeChaptersRequest {
+  readonly chapterIds: readonly string[];
+  readonly title?: string;
+  readonly clearExistingPrep?: boolean;
+  readonly clearLearningHistory?: boolean;
+}
+
+export interface MergeChaptersResponse {
+  readonly bookId: string;
+  readonly mergedChapter: BookChapterSummary;
+  readonly chapters: readonly BookChapterSummary[];
+  readonly clearedExistingPrep: boolean;
+  readonly clearedLearningHistory: boolean;
+  readonly reboundNotesCount: number;
 }
 
 export type ChapterGranularity = 'auto' | 'level1' | 'level2';

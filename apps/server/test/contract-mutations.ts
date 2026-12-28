@@ -10,9 +10,16 @@ const relocation = '422 ANCHOR_RELOCATE_FAILED';
 const missing = '422 VALIDATION_ERROR';
 const wrong = '422 QUALITY_GATE_FAILED';
 const redetectRoute = 'POST /v1/books/:bookId/chapters/redetect';
+const mergeRoute = 'POST /v1/books/:bookId/chapters/merge';
 const intro = '`SelectionQueryRequest` and `SendChatMessageRequest`';
 
 const replacements: Replacement[] = [
+  [
+    mergeRoute,
+    'MergeChaptersRequest',
+    'RedetectChaptersRequest',
+    'merge request contract',
+  ],
   [
     redetectRoute,
     'RedetectChaptersRequest',

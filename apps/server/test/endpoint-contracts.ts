@@ -556,6 +556,12 @@ group('library-router.ts', [
     '400 404 409',
   ],
   [
+    'POST /v1/books/:bookId/chapters/merge',
+    'MergeChaptersRequest',
+    '200 MergeChaptersResponse',
+    '400 404 409',
+  ],
+  [
     'POST /v1/books/:bookId/chapters/reclassify',
     'optional-empty',
     '200 ReclassifyChaptersResponse',

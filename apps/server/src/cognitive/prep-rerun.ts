@@ -64,6 +64,7 @@ export function clearPrepHistory(
   bookId: string,
   chapter?: BookChapterSummary,
   now?: string,
+  options?: { readonly isolateDependents?: boolean },
 ) {
   if (chapter) {
     const objects = db
@@ -74,17 +75,30 @@ export function clearPrepHistory(
       .prepare('SELECT id FROM argument_clusters WHERE chapter_id=?')
       .all(chapter.id)
       .map((row) => String(row.id));
-    invalidateDependents(db, chapter, objects);
-    if (objects.length)
-      db.prepare(
-        `DELETE FROM questions WHERE book_id=? AND EXISTS (SELECT 1 FROM json_each(coverage_object_ids_json)
-        WHERE value IN (SELECT value FROM json_each(?)))`,
-      ).run(bookId, JSON.stringify(objects));
+    if (!options?.isolateDependents) {
+      invalidateDependents(db, chapter, objects);
+    }
+    if (objects.length) {
+      if (options?.isolateDependents) {
+        db.prepare(
+          `DELETE FROM questions WHERE book_id=? AND chapter_id=? AND EXISTS (SELECT 1 FROM json_each(coverage_object_ids_json)
+          WHERE value IN (SELECT value FROM json_each(?)))`,
+        ).run(bookId, chapter.id, JSON.stringify(objects));
+      } else {
+        db.prepare(
+          `DELETE FROM questions WHERE book_id=? AND EXISTS (SELECT 1 FROM json_each(coverage_object_ids_json)
+          WHERE value IN (SELECT value FROM json_each(?)))`,
+        ).run(bookId, JSON.stringify(objects));
+      }
+    }
     removeEdges(db, bookId, [...objects, ...clusters]);
-    clearGraphCorrectionsForScope(db, bookId, chapter, [
-      ...objects,
-      ...clusters,
-    ]);
+    clearGraphCorrectionsForScope(
+      db,
+      bookId,
+      chapter,
+      [...objects, ...clusters],
+      { isolateById: options?.isolateDependents },
+    );
     db.prepare(
       `DELETE FROM review_items WHERE book_id=? AND knowledge_object_id IN (SELECT id FROM knowledge_objects WHERE chapter_id=?)`,
     ).run(bookId, chapter.id);
@@ -112,6 +126,7 @@ export function clearPrepHistory(
     `DELETE FROM checkpoint_messages WHERE book_id=? AND (? IS NULL OR thread_id IN (SELECT id FROM checkpoint_threads WHERE book_id=? AND chapter_id=?))`,
   ).run(bookId, chapter?.id ?? null, bookId, chapter?.id ?? null);
   for (const table of [
+    'learning_sessions',
     'checkpoint_threads',
     'learning_events',
     'questions',

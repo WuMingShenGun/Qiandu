@@ -6,6 +6,11 @@ import {
   type useRedetectChapters,
 } from './RedetectChaptersDialog.tsx';
 import { ReflectiveStructureSection } from './ReflectiveStructureSection.tsx';
+import {
+  ChapterMergeCheckbox,
+  ChapterMergeControls,
+  useChapterMerge,
+} from './ChapterMergeControls.tsx';
 import type { BookDetailState } from './useBookDetailController.ts';
 
 interface BookChaptersAndPrepSectionProps {
@@ -18,6 +23,7 @@ interface BookChaptersAndPrepSectionProps {
   readonly handlePrepareChapter: (physicalPage: number) => void;
   readonly onChaptersUpdated?: (
     chapters: readonly BookChapterSummary[],
+    refresh?: boolean,
   ) => void;
   readonly onBookUpdated?: (book: BookSummary) => void;
 }
@@ -50,6 +56,14 @@ export function BookChaptersAndPrepSection({
   const chapters = state.status === 'ready' ? state.chapters : [];
   const maintenance =
     state.status === 'ready' ? state.chapterMaintenance : undefined;
+  const mergeState = useChapterMerge(
+    bookId,
+    chapters,
+    maintenance,
+    onChaptersUpdated
+      ? (result) => onChaptersUpdated(result.chapters, false)
+      : undefined,
+  );
 
   return (
     <>
@@ -99,18 +113,24 @@ export function BookChaptersAndPrepSection({
                 点击章节直达对应页码
               </span>
               {state.status === 'ready' && !isOffline && (
-                <RedetectChaptersDialog
-                  disabled={state.book.importStatus !== 'readable'}
-                  pending={redetect.pending}
-                  hasExistingPrep={
-                    maintenance?.hasExistingPrep ?? redetect.needsClearPrep
-                  }
-                  hasLearningHistory={
-                    maintenance?.hasRealLearningHistory ?? false
-                  }
-                  hasActiveJob={maintenance?.hasActiveJob ?? false}
-                  onConfirm={redetect.run}
-                />
+                <>
+                  <RedetectChaptersDialog
+                    disabled={state.book.importStatus !== 'readable'}
+                    pending={redetect.pending}
+                    hasExistingPrep={
+                      maintenance?.hasExistingPrep ?? redetect.needsClearPrep
+                    }
+                    hasLearningHistory={
+                      maintenance?.hasRealLearningHistory ?? false
+                    }
+                    hasActiveJob={maintenance?.hasActiveJob ?? false}
+                    onConfirm={redetect.run}
+                  />
+                  <ChapterMergeControls
+                    disabled={state.book.importStatus !== 'readable'}
+                    state={mergeState}
+                  />
+                </>
               )}
             </div>
           </div>
@@ -128,6 +148,7 @@ export function BookChaptersAndPrepSection({
             chapters={chapters}
             readUrl={readUrl}
             handlePrepareChapter={handlePrepareChapter}
+            mergeState={mergeState}
           />
         </section>
       )}
@@ -139,27 +160,32 @@ function BookChapterLinks({
   chapters,
   readUrl,
   handlePrepareChapter,
+  mergeState,
 }: {
   readonly chapters: readonly BookChapterSummary[];
   readonly readUrl: string;
   readonly handlePrepareChapter: (physicalPage: number) => void;
+  readonly mergeState: ReturnType<typeof useChapterMerge>;
 }) {
   return (
     <ol className="space-y-1.5">
       {chapters.map((chapter) => (
         <li key={chapter.id} data-chapter-id={chapter.id}>
-          <a
-            href={readUrl}
-            onClick={() => handlePrepareChapter(chapter.startPhysicalPage)}
-            className="flex w-full items-center justify-between gap-2 rounded-lg bg-[var(--qiandu-surface)] px-3 py-2 text-left transition hover:bg-[var(--qiandu-wash)]"
-          >
-            <span className="truncate font-serif text-[13px] font-medium text-[var(--qiandu-ink)]">
-              {chapter.title}
-            </span>
-            <span className="shrink-0 font-mono text-[11px] text-[var(--qiandu-muted)]">
-              p.{chapter.startPrintedPage}–{chapter.endPrintedPage}
-            </span>
-          </a>
+          <div className="flex w-full items-center gap-2 rounded-lg bg-[var(--qiandu-surface)] px-3 py-2 transition hover:bg-[var(--qiandu-wash)]">
+            <ChapterMergeCheckbox chapter={chapter} state={mergeState} />
+            <a
+              href={readUrl}
+              onClick={() => handlePrepareChapter(chapter.startPhysicalPage)}
+              className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
+            >
+              <span className="truncate font-serif text-[13px] font-medium text-[var(--qiandu-ink)]">
+                {chapter.title}
+              </span>
+              <span className="shrink-0 font-mono text-[11px] text-[var(--qiandu-muted)]">
+                p.{chapter.startPrintedPage}–{chapter.endPrintedPage}
+              </span>
+            </a>
+          </div>
         </li>
       ))}
     </ol>

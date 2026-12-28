@@ -1,6 +1,7 @@
 import {
   type BookChapterSummary,
   type BookPrepResponse,
+  type BookDetailResponse,
   type PrepRerunStrategy,
   type SectionKind,
 } from '@qiandu/shared';
@@ -19,6 +20,11 @@ import { TermHint } from '../shared/TermHint.tsx';
 import { PrepRerunDialog } from './PrepRerunDialog.tsx';
 import { RedetectChaptersDialog } from './RedetectChaptersDialog.tsx';
 import type { RedetectRunOptions } from './RedetectChaptersDialog.tsx';
+import {
+  ChapterMergeCheckbox,
+  ChapterMergeControls,
+  useChapterMerge,
+} from './ChapterMergeControls.tsx';
 import {
   chapterBadge,
   hasExtractedKnowledge,
@@ -41,7 +47,13 @@ interface PrepChapterListSectionProps {
   readonly hasActiveJob?: boolean;
   readonly redetectNotice?: string | null;
   readonly redetectError?: string | null;
+  readonly mergeDisabled?: boolean;
   readonly onRedetectChapters?: (options: RedetectRunOptions) => void;
+  readonly chapterMaintenance?: BookDetailResponse['chapterMaintenance'];
+  readonly onChaptersUpdated?: (
+    chapters: readonly BookChapterSummary[],
+    refresh?: boolean,
+  ) => void;
   readonly onChapterSectionKindChange: (
     chapterId: string,
     sectionKind: SectionKind,
@@ -73,12 +85,28 @@ export function PrepChapterListSection({
   hasActiveJob = false,
   redetectNotice = null,
   redetectError = null,
+  mergeDisabled = false,
   onRedetectChapters,
+  chapterMaintenance,
+  onChaptersUpdated,
   onChapterSectionKindChange,
   onChapterPrepEnabledChange,
   onRerun,
   onJump,
 }: PrepChapterListSectionProps) {
+  const mergeState = useChapterMerge(
+    bookId,
+    chapters,
+    chapterMaintenance ?? {
+      hasActiveJob,
+      hasExistingPrep,
+      hasRealLearningHistory: hasLearningHistory,
+      chapters: [],
+    },
+    onChaptersUpdated
+      ? (result) => onChaptersUpdated(result.chapters, false)
+      : undefined,
+  );
   if (chapters.length === 0) return null;
   const displayChapters = chapters.map((chapter) =>
     mergeChapterClassification(chapter, kindOverrides.get(chapter.id)),
@@ -95,16 +123,22 @@ export function PrepChapterListSection({
           <TermHint term="chapter-group" />
         </h2>
         {onRedetectChapters && (
-          <RedetectChaptersDialog
-            disabled={redetectDisabled}
-            pending={redetectPending}
-            hasExistingPrep={hasExistingPrep}
-            hasLearningHistory={hasLearningHistory}
-            hasActiveJob={hasActiveJob}
-            onConfirm={onRedetectChapters}
-          />
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <RedetectChaptersDialog
+              disabled={redetectDisabled}
+              pending={redetectPending}
+              hasExistingPrep={hasExistingPrep}
+              hasLearningHistory={hasLearningHistory}
+              hasActiveJob={hasActiveJob}
+              onConfirm={onRedetectChapters}
+            />
+            <ChapterMergeControls disabled={mergeDisabled} state={mergeState} />
+          </div>
         )}
       </div>
+      {mergeState.active && !onRedetectChapters && (
+        <ChapterMergeControls disabled={mergeDisabled} state={mergeState} />
+      )}
       {redetectNotice && (
         <p role="status" className="text-[var(--qiandu-sage)]">
           {redetectNotice}
@@ -132,6 +166,7 @@ export function PrepChapterListSection({
                 className="space-y-2 rounded-lg bg-[var(--qiandu-surface)] px-3 py-2 text-[var(--qiandu-muted)]"
               >
                 <div className="flex flex-wrap items-center gap-3">
+                  <ChapterMergeCheckbox chapter={chapter} state={mergeState} />
                   <a
                     href={`${buildBookReadHashUrl(bookId)}?page=${chapter.startPhysicalPage}`}
                     onClick={() => onJump(chapter.startPhysicalPage)}
@@ -264,6 +299,7 @@ export function PrepChapterListSection({
                 data-chapter-id={chapter.id}
                 className="flex flex-wrap items-center gap-3 rounded-md bg-[var(--qiandu-paper)] px-2 py-1.5 text-[var(--qiandu-muted)]"
               >
+                <ChapterMergeCheckbox chapter={chapter} state={mergeState} />
                 <a
                   href={`${buildBookReadHashUrl(bookId)}?page=${chapter.startPhysicalPage}`}
                   onClick={() => onJump(chapter.startPhysicalPage)}

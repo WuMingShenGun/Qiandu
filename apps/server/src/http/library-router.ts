@@ -23,6 +23,7 @@ import {
   type PrepStrategy,
   type ReadingMode,
   type RecomputeBookCropMarginsResponse,
+  type MergeChaptersRequest,
   type ReflectiveSubGenre,
   type TextLayerType,
   type UpdateBookMetadataRequest,
@@ -1049,6 +1050,74 @@ export function createLibraryRouter(deps: LibraryRouterDeps) {
         } finally {
           res.off('close', onClose);
         }
+        return true;
+      }
+
+      if (routeShape === '/v1/books/:bookId/chapters/merge') {
+        if (method !== 'POST') {
+          sendMethodNotAllowed(res, method, pathname, headOnly);
+          return true;
+        }
+        const parseQueue = deps.getParseJobQueue();
+        if (parseQueue === null) {
+          respond.sendError(
+            res,
+            503,
+            {
+              error: {
+                code: 'INTERNAL_ERROR',
+                category: 'network',
+                message: 'Parse job queue is not initialized.',
+                retryable: true,
+              },
+            },
+            { headOnly },
+          );
+          return true;
+        }
+        const body = await readJsonBody(req);
+        if (
+          !Array.isArray(body.chapterIds) ||
+          body.chapterIds.length < 2 ||
+          body.chapterIds.some(
+            (chapterId: unknown) =>
+              typeof chapterId !== 'string' || chapterId.trim().length === 0,
+          )
+        ) {
+          throw new LibraryServiceError({
+            statusCode: 400,
+            code: 'VALIDATION_ERROR',
+            message:
+              'Field "chapterIds" must be an array containing at least two non-empty strings.',
+          });
+        }
+        for (const key of [
+          'clearExistingPrep',
+          'clearLearningHistory',
+        ] as const) {
+          if (body[key] !== undefined && typeof body[key] !== 'boolean') {
+            throw new LibraryServiceError({
+              statusCode: 400,
+              code: 'VALIDATION_ERROR',
+              message: `Field "${key}" must be a boolean.`,
+            });
+          }
+        }
+        if (body.title !== undefined && typeof body.title !== 'string') {
+          throw new LibraryServiceError({
+            statusCode: 400,
+            code: 'VALIDATION_ERROR',
+            message: 'Field "title" must be a string.',
+          });
+        }
+        const request: MergeChaptersRequest = {
+          chapterIds: body.chapterIds as string[],
+          title: body.title as string | undefined,
+          clearExistingPrep: body.clearExistingPrep === true,
+          clearLearningHistory: body.clearLearningHistory === true,
+        };
+        const result = await parseQueue.mergeBookChapters(bookId, request);
+        respond.sendJson(res, 200, result);
         return true;
       }
 

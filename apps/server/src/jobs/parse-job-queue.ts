@@ -11,6 +11,8 @@ import {
   type Clock,
   type JobResponse,
   type JobStatus,
+  type MergeChaptersRequest,
+  type MergeChaptersResponse,
   type ParseJobSummary,
   type ParseStage,
   type ReclassifyChaptersResponse,
@@ -72,6 +74,7 @@ import { readBookTakeaways } from '../cognitive/book-takeaways-service.ts';
 import { getChapterMaintenanceSummary } from '../library/chapter-maintenance.ts';
 import { parseEpubBuffer } from '../library/epub-parser.ts';
 import { reviewBookSections } from '../cognitive/section-classification.ts';
+import { computeChapterPrepRanges } from '../library/section-classifier.ts';
 import type { SseHub } from './sse-hub.ts';
 
 interface ParsePageHookContext {
@@ -1562,6 +1565,491 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     }
   }
 
+  async function mergeBookChapters(
+    bookId: string,
+    mergeOptions: MergeChaptersRequest,
+  ): Promise<MergeChaptersResponse> {
+    if (activeRedetects.has(bookId)) {
+      throw new LibraryServiceError({
+        statusCode: 409,
+        code: 'SUBMISSION_CONFLICT',
+        reason: 'chapter_operation_in_progress',
+        message: '本书正在进行章节维护操作，请稍候。',
+      });
+    }
+
+    const bookRow = db
+      .prepare(
+        `SELECT import_status FROM books WHERE id=? AND deleted_at IS NULL`,
+      )
+      .get(bookId) as { readonly import_status: string } | undefined;
+    if (!bookRow) {
+      throw new LibraryServiceError({
+        statusCode: 404,
+        code: 'NOT_FOUND',
+        message: `Book not found: ${bookId}`,
+      });
+    }
+    if (bookRow.import_status !== 'readable') {
+      throw new LibraryServiceError({
+        statusCode: 409,
+        code: 'SUBMISSION_CONFLICT',
+        reason: 'book_not_readable',
+        message: '请等待书籍解析完成后再合并章节。',
+      });
+    }
+    const activeJob = db
+      .prepare(
+        `SELECT 1 FROM async_jobs
+         WHERE book_id=? AND status IN ('queued','running','retrying') LIMIT 1`,
+      )
+      .get(bookId);
+    if (activeJob) {
+      throw new LibraryServiceError({
+        statusCode: 409,
+        code: 'SUBMISSION_CONFLICT',
+        reason: 'active_job',
+        message: '当前书籍正在执行解析或备课任务，请先等待完成后再合并章节。',
+      });
+    }
+
+    const controller = new AbortController();
+    let resolveSettled!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      resolveSettled = resolve;
+    });
+    activeRedetects.set(bookId, { controller, settled });
+
+    try {
+      const result = withImmediateTransaction(db, () => {
+        const verifiedBook = db
+          .prepare(
+            `SELECT import_status FROM books WHERE id=? AND deleted_at IS NULL`,
+          )
+          .get(bookId) as { readonly import_status: string } | undefined;
+        if (!verifiedBook) {
+          throw new LibraryServiceError({
+            statusCode: 404,
+            code: 'NOT_FOUND',
+            message: `Book not found: ${bookId}`,
+          });
+        }
+        if (verifiedBook.import_status !== 'readable') {
+          throw new LibraryServiceError({
+            statusCode: 409,
+            code: 'SUBMISSION_CONFLICT',
+            reason: 'book_not_readable',
+            message: '请等待书籍解析完成后再合并章节。',
+          });
+        }
+        if (
+          db
+            .prepare(
+              `SELECT 1 FROM async_jobs
+               WHERE book_id=? AND status IN ('queued','running','retrying') LIMIT 1`,
+            )
+            .get(bookId)
+        ) {
+          throw new LibraryServiceError({
+            statusCode: 409,
+            code: 'SUBMISSION_CONFLICT',
+            reason: 'active_job',
+            message:
+              '当前书籍正在执行解析或备课任务，请先等待完成后再合并章节。',
+          });
+        }
+        const chapterIds = mergeOptions.chapterIds;
+        const title =
+          mergeOptions.title === undefined
+            ? undefined
+            : mergeOptions.title.trim();
+        const clearExistingPrep = mergeOptions.clearExistingPrep === true;
+        const clearLearningHistory = mergeOptions.clearLearningHistory === true;
+        if (
+          !Array.isArray(chapterIds) ||
+          chapterIds.length < 2 ||
+          chapterIds.some(
+            (id) => typeof id !== 'string' || id.trim().length === 0,
+          )
+        ) {
+          throw new LibraryServiceError({
+            statusCode: 400,
+            code: 'VALIDATION_ERROR',
+            message:
+              'Field "chapterIds" must contain at least two chapter IDs.',
+          });
+        }
+        const distinctIds = [...new Set(chapterIds)];
+        if (distinctIds.length !== chapterIds.length) {
+          throw new LibraryServiceError({
+            statusCode: 400,
+            code: 'VALIDATION_ERROR',
+            message: 'Field "chapterIds" must contain distinct chapter IDs.',
+          });
+        }
+
+        type MergeChapterRow = {
+          readonly id: string;
+          readonly chapter_index: number;
+          readonly title: string;
+          readonly level: number;
+          readonly start_physical_page: number;
+          readonly end_physical_page: number;
+          readonly start_printed_page: string;
+          readonly end_printed_page: string;
+          readonly source: 'outline' | 'heuristic' | 'fallback';
+          readonly confidence: number;
+          readonly created_at: string;
+          readonly section_kind:
+            'content' | 'front_matter' | 'back_matter' | 'toc';
+          readonly kind_source: 'rule' | 'ai' | 'user';
+          readonly kind_confidence: number;
+          readonly kind_disagreement: number;
+          readonly prep_enabled: number;
+          readonly prep_start_physical_page: number | null;
+          readonly prep_end_physical_page: number | null;
+        };
+        const selected = db
+          .prepare(
+            `SELECT id,chapter_index,title,level,start_physical_page,end_physical_page,
+                    start_printed_page,end_printed_page,source,confidence,created_at,
+                    section_kind,kind_source,kind_confidence,kind_disagreement,
+                    prep_enabled,prep_start_physical_page,prep_end_physical_page
+             FROM book_chapters WHERE book_id=? AND id IN (${distinctIds
+               .map(() => '?')
+               .join(',')}) ORDER BY chapter_index`,
+          )
+          .all(bookId, ...distinctIds) as unknown as MergeChapterRow[];
+        if (selected.length !== distinctIds.length) {
+          throw new LibraryServiceError({
+            statusCode: 400,
+            code: 'VALIDATION_ERROR',
+            message: 'All chapter IDs must belong to this book.',
+          });
+        }
+        for (let index = 1; index < selected.length; index += 1) {
+          if (
+            selected[index]!.chapter_index !==
+            selected[index - 1]!.chapter_index + 1
+          ) {
+            throw new LibraryServiceError({
+              statusCode: 400,
+              code: 'VALIDATION_ERROR',
+              message: '只能合并目录中严格连续相邻的章节。',
+            });
+          }
+        }
+
+        const selectedChapterIds = selected.map((chapter) => chapter.id);
+        const hasPrep = (chapterId: string): boolean =>
+          Boolean(
+            db
+              .prepare(
+                `SELECT 1 FROM chapter_prep_states WHERE chapter_id=?
+                 AND status NOT IN ('not_started','needs_ocr')
+                 UNION ALL SELECT 1 FROM reading_units WHERE chapter_id=?
+                 UNION ALL SELECT 1 FROM knowledge_objects WHERE chapter_id=?
+                 UNION ALL SELECT 1 FROM argument_clusters WHERE chapter_id=?
+                 UNION ALL SELECT 1 FROM questions WHERE chapter_id=?
+                 UNION ALL SELECT 1 FROM graph_corrections
+                   WHERE book_id=? AND (
+                     target_id IN (SELECT id FROM knowledge_objects WHERE chapter_id=?)
+                     OR target_id IN (SELECT id FROM argument_clusters WHERE chapter_id=?)
+                     OR secondary_id IN (SELECT id FROM knowledge_objects WHERE chapter_id=?)
+                     OR secondary_id IN (SELECT id FROM argument_clusters WHERE chapter_id=?)
+                     OR json_extract(payload_json, '$.chapterId')=?
+                     OR EXISTS (
+                       SELECT 1 FROM json_each(json_extract(payload_json, '$.chapterIds'))
+                       WHERE value=?
+                     )
+                   )
+                 UNION ALL SELECT 1 FROM parse_checkpoints
+                   WHERE book_id=? AND stage IN ('prep','qc')
+                   AND item_key LIKE ? ESCAPE '\\' LIMIT 1`,
+              )
+              .get(
+                chapterId,
+                chapterId,
+                chapterId,
+                chapterId,
+                chapterId,
+                bookId,
+                chapterId,
+                chapterId,
+                chapterId,
+                chapterId,
+                chapterId,
+                chapterId,
+                bookId,
+                `chapter:${chapterId.replace(/[\\%_]/g, '\\$&')}:%`,
+              ),
+          );
+        const hasLearningHistory = (chapterId: string): boolean =>
+          Boolean(
+            db
+              .prepare(
+                `SELECT 1 FROM learning_events WHERE chapter_id=? AND answer_mode!='skipped'
+                 UNION ALL SELECT 1 FROM checkpoint_threads WHERE chapter_id=?
+                 UNION ALL SELECT 1 FROM review_items ri
+                   JOIN knowledge_objects ko ON ko.id=ri.knowledge_object_id
+                   WHERE ko.chapter_id=?
+                 UNION ALL SELECT 1 FROM review_logs rl
+                   JOIN review_items ri ON ri.id=rl.review_item_id
+                   JOIN knowledge_objects ko ON ko.id=ri.knowledge_object_id
+                   WHERE ko.chapter_id=? LIMIT 1`,
+              )
+              .get(chapterId, chapterId, chapterId, chapterId),
+          );
+        const hasPrepArtifacts = selectedChapterIds.some(hasPrep);
+        const hasRealLearningHistory =
+          selectedChapterIds.some(hasLearningHistory);
+        if (hasRealLearningHistory && !clearLearningHistory) {
+          throw new LibraryServiceError({
+            statusCode: 409,
+            code: 'SUBMISSION_CONFLICT',
+            reason: 'needs_clear_learning_history',
+            message:
+              '所选章节已有真实学习记录，请确认清空所选章节的学习记录与复习进度后再合并。',
+          });
+        }
+        if (hasPrepArtifacts && !clearExistingPrep) {
+          throw new LibraryServiceError({
+            statusCode: 409,
+            code: 'SUBMISSION_CONFLICT',
+            reason: 'needs_clear_prep',
+            message: '所选章节已有备课数据，请确认清理所选章节旧备课后再合并。',
+          });
+        }
+
+        const timestamp = clock.toIsoString();
+        // clearPrepHistory is scoped by chapter ID. Calling it for every
+        // selected chapter also removes skipped events and empty sessions,
+        // which are intentionally non-blocking.
+        for (const chapter of selected) {
+          clearPrepHistory(
+            db,
+            bookId,
+            {
+              id: chapter.id,
+              bookId,
+              chapterIndex: chapter.chapter_index,
+              title: chapter.title,
+              level: chapter.level,
+              startPhysicalPage: chapter.start_physical_page,
+              endPhysicalPage: chapter.end_physical_page,
+              startPrintedPage: chapter.start_printed_page,
+              endPrintedPage: chapter.end_printed_page,
+              source: chapter.source,
+              confidence: chapter.confidence,
+              createdAt: chapter.created_at,
+              sectionKind: chapter.section_kind,
+              kindSource: chapter.kind_source,
+              kindConfidence: chapter.kind_confidence,
+              kindDisagreement: chapter.kind_disagreement !== 0,
+              prepEnabled: chapter.prep_enabled !== 0,
+              prepStartPhysicalPage: chapter.prep_start_physical_page,
+              prepEndPhysicalPage: chapter.prep_end_physical_page,
+            },
+            timestamp,
+            { isolateDependents: true },
+          );
+        }
+
+        const survivor = selected[0]!;
+        const droppedIds = selected.slice(1).map((chapter) => chapter.id);
+        let reboundNotesCount = 0;
+        if (droppedIds.length > 0) {
+          const noteResult = db
+            .prepare(
+              `UPDATE notes SET chapter_id=?,updated_at=?
+               WHERE book_id=? AND chapter_id IN (${droppedIds.map(() => '?').join(',')})`,
+            )
+            .run(survivor.id, timestamp, bookId, ...droppedIds);
+          reboundNotesCount = Number(noteResult.changes);
+          db.prepare(
+            `UPDATE reading_progress SET current_chapter_id=?,updated_at=?
+             WHERE book_id=? AND current_chapter_id IN (${droppedIds.map(() => '?').join(',')})`,
+          ).run(survivor.id, timestamp, bookId, ...droppedIds);
+          db.prepare(
+            `UPDATE book_chunks SET chapter_id=? WHERE book_id=? AND chapter_id IN (${droppedIds.map(() => '?').join(',')})`,
+          ).run(survivor.id, bookId, ...droppedIds);
+          db.prepare(
+            `UPDATE chat_threads SET chapter_id=? WHERE book_id=? AND chapter_id IN (${droppedIds.map(() => '?').join(',')})`,
+          ).run(survivor.id, bookId, ...droppedIds);
+          db.prepare(
+            `UPDATE book_syntheses SET part_chapter_id=? WHERE book_id=? AND part_chapter_id IN (${droppedIds.map(() => '?').join(',')})`,
+          ).run(survivor.id, bookId, ...droppedIds);
+          const quizSessions = db
+            .prepare(
+              'SELECT id,allowed_chapter_ids_json FROM quiz_sessions WHERE book_id=?',
+            )
+            .all(bookId) as Array<{
+            readonly id: string;
+            readonly allowed_chapter_ids_json: string;
+          }>;
+          for (const session of quizSessions) {
+            let ids: unknown;
+            try {
+              ids = JSON.parse(session.allowed_chapter_ids_json);
+            } catch {
+              continue;
+            }
+            if (!Array.isArray(ids)) continue;
+            const next = ids.map((id) =>
+              droppedIds.includes(String(id)) ? survivor.id : id,
+            );
+            if (JSON.stringify(next) !== JSON.stringify(ids)) {
+              db.prepare(
+                'UPDATE quiz_sessions SET allowed_chapter_ids_json=?,updated_at=? WHERE id=?',
+              ).run(JSON.stringify([...new Set(next)]), timestamp, session.id);
+            }
+          }
+        }
+
+        const oldStates = db
+          .prepare(
+            'SELECT chapter_states_json FROM reading_progress WHERE book_id=?',
+          )
+          .get(bookId) as { readonly chapter_states_json?: string } | undefined;
+        if (oldStates?.chapter_states_json) {
+          try {
+            const states = JSON.parse(oldStates.chapter_states_json) as Record<
+              string,
+              unknown
+            >;
+            for (const chapterId of selectedChapterIds)
+              delete states[chapterId];
+            db.prepare(
+              'UPDATE reading_progress SET chapter_states_json=?,updated_at=? WHERE book_id=?',
+            ).run(JSON.stringify(states), timestamp, bookId);
+          } catch {
+            // Keep malformed legacy state untouched rather than risking data loss.
+          }
+        }
+
+        const mergedTitle = title && title.length > 0 ? title : survivor.title;
+        const mergedEnd = selected.at(-1)!;
+        const promoteOwnPageContainer =
+          survivor.prep_start_physical_page === null &&
+          survivor.prep_end_physical_page === null &&
+          survivor.section_kind !== 'content' &&
+          survivor.kind_source !== 'user';
+        db.prepare(
+          `UPDATE book_chapters SET title=?,start_physical_page=?,start_printed_page=?,
+             end_physical_page=?,end_printed_page=?,
+             section_kind=CASE WHEN ? THEN 'content' ELSE section_kind END,
+             kind_source=CASE WHEN ? THEN 'rule' ELSE kind_source END,
+             kind_disagreement=CASE WHEN ? THEN 0 ELSE kind_disagreement END,
+             prep_enabled=CASE WHEN ? THEN 1 ELSE prep_enabled END
+             WHERE id=? AND book_id=?`,
+        ).run(
+          mergedTitle,
+          survivor.start_physical_page,
+          survivor.start_printed_page,
+          mergedEnd.end_physical_page,
+          mergedEnd.end_printed_page,
+          promoteOwnPageContainer ? 1 : 0,
+          promoteOwnPageContainer ? 1 : 0,
+          promoteOwnPageContainer ? 1 : 0,
+          promoteOwnPageContainer ? 1 : 0,
+          survivor.id,
+          bookId,
+        );
+        if (droppedIds.length > 0) {
+          db.prepare(
+            `DELETE FROM book_chapters WHERE book_id=? AND id IN (${droppedIds.map(() => '?').join(',')})`,
+          ).run(bookId, ...droppedIds);
+        }
+
+        const chapterRows = db
+          .prepare(
+            `SELECT id,chapter_index,level,start_physical_page,end_physical_page,source
+             FROM book_chapters WHERE book_id=? ORDER BY chapter_index`,
+          )
+          .all(bookId) as Array<{
+          readonly id: string;
+          readonly chapter_index: number;
+          readonly level: number;
+          readonly start_physical_page: number;
+          readonly end_physical_page: number;
+          readonly source: 'outline' | 'heuristic' | 'fallback';
+        }>;
+        const temporary = 1_000_000;
+        db.prepare(
+          'UPDATE book_chapters SET chapter_index=chapter_index+? WHERE book_id=?',
+        ).run(temporary, bookId);
+        const updateIndex = db.prepare(
+          'UPDATE book_chapters SET chapter_index=? WHERE id=? AND book_id=?',
+        );
+        for (const [index, chapter] of chapterRows.entries()) {
+          updateIndex.run(index, chapter.id, bookId);
+        }
+        const pages = loadChapterPages(db, bookId);
+        const ranges = computeChapterPrepRanges(
+          chapterRows.map((chapter, index) => ({
+            chapterIndex: index,
+            level: chapter.id === survivor.id ? survivor.level : chapter.level,
+            startPhysicalPage:
+              chapter.id === survivor.id
+                ? survivor.start_physical_page
+                : chapter.start_physical_page,
+            endPhysicalPage:
+              chapter.id === survivor.id
+                ? mergedEnd.end_physical_page
+                : chapter.end_physical_page,
+            source:
+              chapter.id === survivor.id ? survivor.source : chapter.source,
+          })),
+          pages,
+        );
+        const updateRange = db.prepare(
+          'UPDATE book_chapters SET prep_start_physical_page=?,prep_end_physical_page=? WHERE id=? AND book_id=?',
+        );
+        for (const [index, chapter] of chapterRows.entries()) {
+          const range = ranges.get(index);
+          if (range)
+            updateRange.run(
+              range.prepStartPhysicalPage,
+              range.prepEndPhysicalPage,
+              chapter.id,
+              bookId,
+            );
+        }
+        db.prepare(
+          `UPDATE books SET prep_status=(
+             SELECT CASE
+               WHEN count(*)=0 THEN 'not_started'
+               WHEN count(*)=count(*) FILTER (WHERE s.status='ready') THEN 'completed'
+               WHEN count(*) FILTER (WHERE s.status IN ('ready','partial_available','needs_ocr'))>0 THEN 'partial'
+               ELSE 'not_started' END
+             FROM book_chapters ch LEFT JOIN chapter_prep_states s ON s.chapter_id=ch.id
+             WHERE ch.book_id=? AND ch.prep_enabled=1 AND ch.section_kind='content'
+               AND ch.prep_start_physical_page IS NOT NULL
+               AND ch.prep_end_physical_page IS NOT NULL
+           ),updated_at=? WHERE id=? AND deleted_at IS NULL`,
+        ).run(bookId, timestamp, bookId);
+        rebalanceBookQuota(db, bookId, timestamp);
+
+        const chapters = bookService.getBookChapters(bookId);
+        return {
+          bookId,
+          mergedChapter: chapters.find(
+            (chapter) => chapter.id === survivor.id,
+          )!,
+          chapters,
+          clearedExistingPrep: hasPrepArtifacts,
+          clearedLearningHistory:
+            clearLearningHistory && hasRealLearningHistory,
+          reboundNotesCount,
+        };
+      });
+      return result;
+    } finally {
+      activeRedetects.delete(bookId);
+      resolveSettled();
+    }
+  }
+
   function inspectReclassifyPreconditions(bookId: string): {
     readonly title: string;
   } {
@@ -2878,6 +3366,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     cancelJobsForBook,
     retryJob,
     redetectBookChapters,
+    mergeBookChapters,
     reclassifyBookChapters,
     recoverInterruptedJobs,
     shutdown,
