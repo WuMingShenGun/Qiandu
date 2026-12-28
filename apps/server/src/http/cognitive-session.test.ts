@@ -518,7 +518,7 @@ it('serves pre_reading_map_json, validates stance submissions, keeps stance appe
 
   const map = {
     schemaVer: 1,
-    promptVersion: 'prep-questions.v4',
+    promptVersion: 'prep-questions.v5',
     generatedAt: '2026-12-26T00:00:00.000Z',
     questions: [
       {

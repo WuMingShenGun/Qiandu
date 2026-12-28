@@ -47,8 +47,8 @@ export const PROMPT_REGISTRY = [
   },
   {
     promptId: 'prep-questions',
-    promptVersion: 'v4',
-    filename: 'prep-questions.v4.md',
+    promptVersion: 'v5',
+    filename: 'prep-questions.v5.md',
     taskType: 'prep',
   },
   {
@@ -95,8 +95,8 @@ export const PROMPT_REGISTRY = [
   },
   {
     promptId: 'review-variant',
-    promptVersion: 'v1',
-    filename: 'review-variant.v1.md',
+    promptVersion: 'v2',
+    filename: 'review-variant.v2.md',
     taskType: 'review',
   },
   {
@@ -113,8 +113,8 @@ export const PROMPT_REGISTRY = [
   },
   {
     promptId: 'post-apply-scenario',
-    promptVersion: 'v2',
-    filename: 'post-apply-scenario.v2.md',
+    promptVersion: 'v3',
+    filename: 'post-apply-scenario.v3.md',
     taskType: 'post',
   },
   {
@@ -149,8 +149,8 @@ export const PROMPT_REGISTRY = [
   },
   {
     promptId: 'prep-qc-chapter',
-    promptVersion: 'v2',
-    filename: 'prep-qc-chapter.v2.md',
+    promptVersion: 'v3',
+    filename: 'prep-qc-chapter.v3.md',
     taskType: 'prep',
   },
   {
@@ -173,8 +173,8 @@ export const PROMPT_REGISTRY = [
   },
   {
     promptId: 'quiz-generate',
-    promptVersion: 'v1',
-    filename: 'quiz-generate.v1.md',
+    promptVersion: 'v2',
+    filename: 'quiz-generate.v2.md',
     taskType: 'learn',
   },
   {
@@ -191,8 +191,8 @@ export const PROMPT_REGISTRY = [
   },
   {
     promptId: 'book-synthesis-init',
-    promptVersion: 'v1',
-    filename: 'book-synthesis-init.v1.md',
+    promptVersion: 'v2',
+    filename: 'book-synthesis-init.v2.md',
     taskType: 'post',
   },
   {

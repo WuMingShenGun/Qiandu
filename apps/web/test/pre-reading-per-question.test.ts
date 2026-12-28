@@ -116,7 +116,7 @@ it.skipIf(!browserAvailable())(
         ).run(chapterId, bookId, now);
         const mapJson = JSON.stringify({
           schemaVer: 1,
-          promptVersion: 'prep-questions.v4',
+          promptVersion: 'prep-questions.v5',
           generatedAt: now,
           questions: [
             {

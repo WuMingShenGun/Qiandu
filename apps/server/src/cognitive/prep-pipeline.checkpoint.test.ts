@@ -1293,7 +1293,7 @@ it('persists pre_reading_map_json from v4 questions+stance, drops failing stance
   expect(row.status).toBe('ready');
   const map = JSON.parse(row.pre_reading_map_json);
   expect(map.schemaVer).toBe(1);
-  expect(map.promptVersion).toBe('prep-questions.v4');
+  expect(map.promptVersion).toBe('prep-questions.v5');
   expect(map.questions).toHaveLength(2);
   expect(map.stance).toEqual(stance);
   expect(

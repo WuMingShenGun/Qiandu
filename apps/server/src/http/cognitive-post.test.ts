@@ -477,7 +477,7 @@ it('recovers full mode, confirms only recall and surfaces explanations, intentio
   for (const heading of [
     '# Post free recall grade v2',
     '# Post explain followup v2',
-    '# Post apply scenario v2',
+    '# Post apply scenario v3',
   ]) {
     const match = hits.find((prompt) => prompt.includes(heading));
     expect(match, heading).toBeDefined();
@@ -820,7 +820,7 @@ it('reclaims only answered guesses and preserves guesses even after a prior skip
 it('keeps reclaim open for stance A, surfaces map questions+stance, and writes belief_reversal takeaway_json', async () => {
   const map = {
     schemaVer: 1,
-    promptVersion: 'prep-questions.v4',
+    promptVersion: 'prep-questions.v5',
     generatedAt: '2026-12-26T00:00:00.000Z',
     questions: [
       {

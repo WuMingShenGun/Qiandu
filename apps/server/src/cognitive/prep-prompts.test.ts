@@ -18,8 +18,8 @@ it('registers current versions for extraction, structure, questions, chapter QC,
   for (const [promptId, promptVersion] of [
     ['prep-extract-chapter', 'v3'],
     ['prep-structure', 'v4'],
-    ['prep-questions', 'v4'],
-    ['prep-qc-chapter', 'v2'],
+    ['prep-questions', 'v5'],
+    ['prep-qc-chapter', 'v3'],
     ['cognitive-infer-archetype', 'v1'],
   ] as const) {
     expect(
@@ -134,13 +134,13 @@ it('caps clusters at six children, tells structure not to pad, and enforces D82 
 
 it('lets the questions prompt return nothing when there is nothing to ask', () => {
   const prompt = loadPromptTemplate(appRoot, 'prep-questions');
-  expect(prompt).toContain('Task prep-questions.v4');
+  expect(prompt).toContain('Task prep-questions.v5');
   expect(prompt).toContain('fewer than three current objects');
   expect(prompt).toContain('"questions": []');
   expect(prompt).toContain('"stance": null');
 });
 
-it('defines pre-reading chain + stance choice, 4+1 cognitiveArchetype lenses, and non-leaking dimension skeleton in prep-questions.v4', () => {
+it('defines pre-reading chain + stance choice, 4+1 cognitiveArchetype lenses, and non-leaking dimension skeleton in prep-questions.v5', () => {
   const prompt = loadPromptTemplate(appRoot, 'prep-questions');
   expect(prompt).toMatch(/2[–-]4\s+`?pre_reading`?/i);
   expect(prompt).toContain('"stance"');
@@ -161,9 +161,9 @@ it('defines pre-reading chain + stance choice, 4+1 cognitiveArchetype lenses, an
   expect(prompt).toMatch(/4[–-]6\b/);
 });
 
-it('upgrades prep-qc-chapter.v2 to verify stance choice and cluster dimension skeleton with four booleans', () => {
+it('upgrades prep-qc-chapter.v3 to verify stance choice and cluster dimension skeleton with four booleans', () => {
   const qcPrompt = loadPromptTemplate(appRoot, 'prep-qc-chapter');
-  expect(qcPrompt).toContain('Task prep-qc-chapter.v2');
+  expect(qcPrompt).toContain('Task prep-qc-chapter.v3');
   expect(qcPrompt).toContain('stance.questionKey');
   expect(qcPrompt).toContain('暂无直觉');
   expect(qcPrompt).toContain('clusterSizes');
@@ -416,22 +416,22 @@ it('guides reader-facing feedback and follow-up prompts to cite physical pages a
   }
 });
 
-it('registers v2 files for the six grading and follow-up prompts with bounded canonicalTerms homophone tolerance', () => {
+it('registers current versions for the six grading and follow-up prompts with bounded canonicalTerms homophone tolerance', () => {
   const upgraded = [
-    ['learn-checkpoint-grade', 'learn', '# Learn checkpoint grade v2'],
-    ['post-free-recall-grade', 'post', '# Post free recall grade v2'],
-    ['post-explain-followup', 'post', '# Post explain followup v2'],
-    ['post-apply-scenario', 'post', '# Post apply scenario v2'],
-    ['review-grade', 'review', '# Review grade v2'],
-    ['review-variant-grade', 'review', '# Review variant grade v2'],
+    ['learn-checkpoint-grade', 'v2', 'learn', '# Learn checkpoint grade v2'],
+    ['post-free-recall-grade', 'v2', 'post', '# Post free recall grade v2'],
+    ['post-explain-followup', 'v2', 'post', '# Post explain followup v2'],
+    ['post-apply-scenario', 'v3', 'post', '# Post apply scenario v3'],
+    ['review-grade', 'v2', 'review', '# Review grade v2'],
+    ['review-variant-grade', 'v2', 'review', '# Review variant grade v2'],
   ] as const;
 
-  for (const [promptId, taskType, heading] of upgraded) {
+  for (const [promptId, promptVersion, taskType, heading] of upgraded) {
     expect(
       PROMPT_REGISTRY.find((entry) => entry.promptId === promptId),
     ).toMatchObject({
-      promptVersion: 'v2',
-      filename: `${promptId}.v2.md`,
+      promptVersion,
+      filename: `${promptId}.${promptVersion}.md`,
       taskType,
     });
     const prompt = loadPromptTemplate(appRoot, promptId);
@@ -506,10 +506,10 @@ it('supports optional crossChapterLink callback follow-up in learn-checkpoint-gr
 
 it('registers all seven Wave 3 prompt templates with exact versions and task types', () => {
   const wave3Entries = [
-    ['quiz-generate', 'v1', 'learn'],
+    ['quiz-generate', 'v2', 'learn'],
     ['quiz-grade', 'v1', 'learn'],
     ['quiz-followup', 'v1', 'learn'],
-    ['book-synthesis-init', 'v1', 'post'],
+    ['book-synthesis-init', 'v2', 'post'],
     ['book-synthesis-grade', 'v1', 'post'],
     ['region-visual-query', 'v1', 'chat'],
     ['local-search-query', 'v1', 'classify'],
@@ -527,9 +527,9 @@ it('registers all seven Wave 3 prompt templates with exact versions and task typ
   }
 });
 
-it('enforces anti-spoiler fence, six lenses, fallacy_trap ratio, and plain-text rules in quiz-generate.v1', () => {
+it('enforces anti-spoiler fence, six lenses, fallacy_trap ratio, and plain-text rules in quiz-generate.v2', () => {
   const prompt = loadPromptTemplate(appRoot, 'quiz-generate');
-  expect(prompt).toContain('Task quiz-generate.v1');
+  expect(prompt).toContain('Task quiz-generate.v2');
   expect(prompt).toContain('allowedChapters');
   expect(prompt).toMatch(/never\b.*unread|spoil/i);
   expect(prompt).toContain('cognitiveArchetype');
@@ -596,7 +596,7 @@ it('enforces dual verdicts, qiandu-quiz-verdict fence, and bounded canonicalTerm
 
 it('enforces blind-box skeleton, tension questions, and qiandu-synthesis-verdict in book synthesis prompts', () => {
   const init = loadPromptTemplate(appRoot, 'book-synthesis-init');
-  expect(init).toContain('Task book-synthesis-init.v1');
+  expect(init).toContain('Task book-synthesis-init.v2');
   for (const token of [
     'overviewPremise',
     'skeletonNodes',
@@ -684,4 +684,67 @@ it('enforces page citation rules across Wave 3 reader-facing prompts', () => {
       /never\b.*\binvent\b/i,
     );
   }
+});
+
+it('enforces crisp plain-language companion voice, non-Sapiens Good/Bad pairs, and anti-bureaucratic rules across the six refactored prompts', () => {
+  const prepQuestions = loadPromptTemplate(appRoot, 'prep-questions');
+  expect(prepQuestions).toContain('克制、利落的聪明书友');
+  expect(prepQuestions).toContain('请从…三个维度/角度');
+  expect(prepQuestions).toContain('及其深远影响');
+  expect(prepQuestions).toMatch(/1[–-]3\s+crisp\s+short\s+sentences/i);
+  expect(prepQuestions).toMatch(/30[–-]70\s+Chinese\s+characters/i);
+  expect(prepQuestions).toMatch(/20[–-]45\s+English\s+words/i);
+  expect(prepQuestions).toContain('<= 35');
+  expect(prepQuestions).toContain('<= 45');
+  expect(prepQuestions).toContain('<= 65');
+  expect(prepQuestions.match(/^Good: /gm)).toHaveLength(3);
+  expect(prepQuestions.match(/^Bad: /gm)).toHaveLength(3);
+  for (const forbidden of [
+    '人类简史',
+    'Sapiens',
+    '智人',
+    '食物链',
+    '大脑负担',
+  ]) {
+    expect(prepQuestions).not.toContain(forbidden);
+  }
+
+  const prepQc = loadPromptTemplate(appRoot, 'prep-qc-chapter');
+  expect(prepQc).toContain('missing non-leaking dimension skeleton');
+  expect(prepQc).toContain('请从…三个维度/角度');
+  expect(prepQc).toContain('及其深远影响');
+  expect(prepQc).toContain('> 85');
+  expect(prepQc).toContain('> 55');
+  expect(prepQc).toContain('<= 70');
+  expect(prepQc).toContain('<= 45');
+
+  const quizGen = loadPromptTemplate(appRoot, 'quiz-generate');
+  expect(quizGen).toContain('克制、利落的聪明书友');
+  expect(quizGen).toContain('<= 12');
+  expect(quizGen).toMatch(/40[–-]85\s+Chinese\s+characters/i);
+  expect(quizGen).toMatch(/60[–-]105\s+Chinese\s+characters/i);
+  expect(quizGen).toContain('这个推论站得住脚吗？为什么？');
+
+  const synthInit = loadPromptTemplate(appRoot, 'book-synthesis-init');
+  expect(synthInit).toContain('克制、利落的聪明书友');
+  expect(synthInit).toContain('<= 40');
+  expect(synthInit).toContain('<= 75');
+
+  expect(
+    PROMPT_REGISTRY.find((entry) => entry.promptId === 'review-variant'),
+  ).toMatchObject({
+    promptVersion: 'v2',
+    filename: 'review-variant.v2.md',
+    taskType: 'review',
+  });
+  const reviewVariant = loadPromptTemplate(appRoot, 'review-variant');
+  expect(reviewVariant.startsWith('# Review variant v2')).toBe(true);
+  expect(reviewVariant).toContain('克制、利落的聪明书友');
+  expect(reviewVariant).toContain('<= 65');
+
+  const postApply = loadPromptTemplate(appRoot, 'post-apply-scenario');
+  expect(postApply.startsWith('# Post apply scenario v3')).toBe(true);
+  expect(postApply).toContain('克制、利落的聪明书友');
+  expect(postApply).toMatch(/45[–-]80\s+Chinese\s+characters/i);
+  expect(postApply).toContain('小明是某互联网公司产品经理');
 });
