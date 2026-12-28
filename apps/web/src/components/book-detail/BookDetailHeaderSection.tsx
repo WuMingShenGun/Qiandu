@@ -1,6 +1,7 @@
 import { ArrowLeft, BookOpen, ExternalLink, Info, WifiOff } from 'lucide-react';
 import { buildBookPdfRoute } from '@qiandu/shared';
 import { BookCoverArt } from '../editorial/EditorialArtwork.tsx';
+import { BookExportActions } from './BookExportActions.tsx';
 import { GraphEntryLink } from './GraphEntryLink.tsx';
 import {
   IMPORT_STATUS_LABELS,
@@ -56,6 +57,7 @@ export function BookDetailHeaderSection({
           </div>
 
           <BookDetailLinks state={state} readUrl={readUrl} />
+          <BookExportActions bookId={book.id} offline={state.offline} />
         </div>
       </div>
 

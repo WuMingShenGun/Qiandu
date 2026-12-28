@@ -1,6 +1,7 @@
-import { Cpu, Shield } from 'lucide-react';
+import { Cpu, DatabaseBackup, Shield } from 'lucide-react';
 
-export type SettingsSectionKey = 'models' | 'access' | 'glossary' | 'ocr';
+export type SettingsSectionKey =
+  'models' | 'access' | 'glossary' | 'ocr' | 'backup';
 
 interface SettingsSectionNavProps {
   readonly active: SettingsSectionKey;
@@ -53,6 +54,16 @@ export function SettingsSectionNav({ active }: SettingsSectionNavProps) {
         }`}
       >
         OCR 设置
+      </a>
+      <a
+        href="#/settings/backup"
+        aria-current={active === 'backup' ? 'page' : undefined}
+        className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 font-medium transition ${
+          active === 'backup' ? activeClass : inactiveClass
+        }`}
+      >
+        <DatabaseBackup className="h-3.5 w-3.5" aria-hidden="true" />
+        导出与备份
       </a>
     </nav>
   );

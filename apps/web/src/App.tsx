@@ -8,6 +8,7 @@ import type {
   ReviewQueueSummaryResponse,
 } from '@qiandu/shared';
 import { AccessPrivacySettingsPanel } from './components/AccessPrivacySettingsPanel.tsx';
+import { ExportAndBackupPanel } from './components/settings/ExportAndBackupPanel.tsx';
 import { GlossarySettingsPanel } from './components/settings/GlossarySettingsPanel.tsx';
 import {
   SettingsSectionNav,
@@ -162,6 +163,14 @@ export function App() {
     setState({ status: 'loading' });
     setReloadTick((count) => count + 1);
   }, []);
+  const handleRestoreCompleted = useCallback(() => {
+    capabilitiesClient.invalidate();
+    setReviewAvailable(false);
+  }, []);
+  const handleReturnToBookshelf = useCallback(() => {
+    window.location.hash = '#/';
+    handleRefresh();
+  }, [handleRefresh]);
   const { pairNotice, isPairError } = usePairHashBootstrap(handleRefresh);
 
   useEffect(() => {
@@ -187,6 +196,7 @@ export function App() {
   const notesBookId = parseBookNotesRouteId(route);
   const showNotes = route === '/notes' || notesBookId !== null;
   const showAccessSettings = route === '/settings/access';
+  const showBackupSettings = route === '/settings/backup';
   const showGlossarySettings = route === '/settings/glossary';
   const showModelSettings = route === '/settings/models';
   const showOcrSettings = route === '/settings/ocr';
@@ -196,11 +206,19 @@ export function App() {
   const showGraph = graphBookId !== null;
   const showQuiz = quizBookId !== null;
   const showReview = route === '/review';
+  const settingsSection: SettingsSectionKey | null = showModelSettings
+    ? 'models'
+    : showAccessSettings
+      ? 'access'
+      : showBackupSettings
+        ? 'backup'
+        : showGlossarySettings
+          ? 'glossary'
+          : showOcrSettings
+            ? 'ocr'
+            : null;
   const showBookshelf = !(
-    showAccessSettings ||
-    showGlossarySettings ||
-    showModelSettings ||
-    showOcrSettings ||
+    settingsSection !== null ||
     showImport ||
     showNotes ||
     showBookDetail ||
@@ -386,22 +404,9 @@ export function App() {
             </main>
           )}
 
-          {(showModelSettings ||
-            showOcrSettings ||
-            showAccessSettings ||
-            showGlossarySettings) && (
+          {settingsSection !== null && (
             <main className="mx-auto w-full max-w-4xl px-4 py-8 sm:px-6">
-              <SettingsSectionNav
-                active={
-                  (showModelSettings
-                    ? 'models'
-                    : showAccessSettings
-                      ? 'access'
-                      : showGlossarySettings
-                        ? 'glossary'
-                        : 'ocr') satisfies SettingsSectionKey
-                }
-              />
+              <SettingsSectionNav active={settingsSection} />
 
               <section className="space-y-5 rounded-2xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-6 shadow-xs sm:p-8">
                 {isOffline ? (
@@ -435,6 +440,11 @@ export function App() {
                   </>
                 ) : showModelSettings ? (
                   <ModelSettingsPanel />
+                ) : showBackupSettings ? (
+                  <ExportAndBackupPanel
+                    onRestoreCompleted={handleRestoreCompleted}
+                    onReturnToBookshelf={handleReturnToBookshelf}
+                  />
                 ) : showGlossarySettings ? (
                   <GlossarySettingsPanel />
                 ) : showOcrSettings ? (
