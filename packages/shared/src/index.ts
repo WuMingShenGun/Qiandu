@@ -23,6 +23,7 @@ export * from './piece-table-domain.ts';
 export * from './synthesis-contracts.ts';
 export * from './offline-contracts.ts';
 export * from './backup-contracts.ts';
+export * from './export-contracts.ts';
 
 export { createManualClock, createSystemClock, type Clock } from './clock.ts';
 

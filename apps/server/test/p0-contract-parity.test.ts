@@ -37,6 +37,7 @@ import {
   NOTE_API_ROUTES,
   OFFLINE_API_ROUTES,
   BACKUP_API_ROUTES,
+  EXPORT_API_ROUTES,
   PRIVACY_SETTINGS_API_ROUTES,
   RETRIEVAL_API_ROUTES,
   buildWebSearchProviderRoute,
@@ -176,6 +177,7 @@ const SHARED_ROUTE_OBJECTS: Readonly<
   NOTE_API_ROUTES,
   OFFLINE_API_ROUTES,
   BACKUP_API_ROUTES,
+  EXPORT_API_ROUTES,
   PRIVACY_SETTINGS_API_ROUTES,
   RETRIEVAL_API_ROUTES,
   REFLECTIVE_PREP_API_ROUTES,
@@ -1077,6 +1079,7 @@ function successShape(text: string) {
   else if (/application\/x-apple-aspen-config/.test(text))
     shape = 'application/x-apple-aspen-config';
   else if (/application\/zip/.test(text)) shape = 'application/zip';
+  else if (/text\/markdown/.test(text)) shape = 'text/markdown';
   else if (/\bbinary\b/.test(text)) shape = 'binary';
   else if (/text\/event-stream/.test(text)) {
     const stream = names.find((name) => /(?:Event|Payload)$/.test(name));
@@ -1858,6 +1861,7 @@ describe('P0 + P1 + P2 + P3 API & Error Contract 1-to-1 parity', () => {
       buildNoteUndoDeleteRoute(':noteId'),
       ...Object.values(OFFLINE_API_ROUTES),
       ...Object.values(BACKUP_API_ROUTES),
+      ...Object.values(EXPORT_API_ROUTES),
     ];
 
     expect(new Set(expectedSharedRoutes.map(normalizeRouteShape))).toEqual(
