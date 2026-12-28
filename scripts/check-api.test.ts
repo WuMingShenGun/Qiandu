@@ -35,6 +35,8 @@ function harness() {
     'verify.ts',
     'lib/build-fingerprint.ts',
     'lib/cdp-browser.ts',
+    'lib/child-env.ts',
+    'lib/verify-helpers.ts',
   ]) {
     copyFileSync(join(import.meta.dirname, file), join(root, 'scripts', file));
   }
