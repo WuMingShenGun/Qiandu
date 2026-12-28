@@ -2,10 +2,13 @@ import type { PdfParagraph } from '@qiandu/shared';
 import { describe, expect, it } from 'vitest';
 import { buildValidPdfFixture } from '../../test/pdf-fixture.ts';
 import {
+  buildDetectedChapters,
   detectBookChaptersDetailed,
   detectTextChapters,
   detectTocPages,
+  inferFlatOutlineLevels,
   type ChapterPageInput,
+  type RawChapterAnchor,
 } from './chapter-detector.ts';
 import { openPdfDocument } from './pdf-parser.ts';
 
@@ -283,5 +286,234 @@ describe('chapter-detector hardened rules', () => {
       '第一章',
       '第二章 心流何时有',
     ]);
+  });
+});
+
+describe('inferFlatOutlineLevels', () => {
+  it('restores chapter -> sub-section hierarchy on a flat Power of Now outline', () => {
+    const anchors: RawChapterAnchor[] = [
+      { title: '封面', level: 1, startPhysicalPage: 1, order: 0 },
+      { title: '书名', level: 1, startPhysicalPage: 2, order: 1 },
+      { title: '版权', level: 1, startPhysicalPage: 3, order: 2 },
+      { title: '前言', level: 1, startPhysicalPage: 5, order: 3 },
+      { title: '目录', level: 1, startPhysicalPage: 10, order: 4 },
+      {
+        title: '第一章 你不等于你的大脑',
+        level: 1,
+        startPhysicalPage: 29,
+        order: 5,
+      },
+      { title: '开悟的最大障碍', level: 1, startPhysicalPage: 29, order: 6 },
+      {
+        title: '从你的大脑中解放出来',
+        level: 1,
+        startPhysicalPage: 36,
+        order: 7,
+      },
+      {
+        title: '第二章 意识：摆脱痛苦的途径',
+        level: 1,
+        startPhysicalPage: 55,
+        order: 8,
+      },
+      {
+        title: '别在当下制造更多的痛苦',
+        level: 1,
+        startPhysicalPage: 55,
+        order: 9,
+      },
+      {
+        title: '第三章 思维逃避当下的策略',
+        level: 1,
+        startPhysicalPage: 103,
+        order: 10,
+      },
+      {
+        title: '丧失当下时刻：幻象的核心',
+        level: 1,
+        startPhysicalPage: 103,
+        order: 11,
+      },
+      { title: '后记', level: 1, startPhysicalPage: 120, order: 12 },
+      { title: '致谢', level: 1, startPhysicalPage: 125, order: 13 },
+    ];
+
+    const inferred = inferFlatOutlineLevels(anchors);
+    expect(inferred.map((a) => ({ title: a.title, level: a.level }))).toEqual([
+      { title: '封面', level: 1 },
+      { title: '书名', level: 1 },
+      { title: '版权', level: 1 },
+      { title: '前言', level: 1 },
+      { title: '目录', level: 1 },
+      { title: '第一章 你不等于你的大脑', level: 1 },
+      { title: '开悟的最大障碍', level: 2 },
+      { title: '从你的大脑中解放出来', level: 2 },
+      { title: '第二章 意识：摆脱痛苦的途径', level: 1 },
+      { title: '别在当下制造更多的痛苦', level: 2 },
+      { title: '第三章 思维逃避当下的策略', level: 1 },
+      { title: '丧失当下时刻：幻象的核心', level: 2 },
+      { title: '后记', level: 1 },
+      { title: '致谢', level: 1 },
+    ]);
+
+    const pages = Array.from({ length: 130 }, (_, i) =>
+      makePage(i + 1, [`Page ${i + 1}`]),
+    );
+    const detected = buildDetectedChapters(inferred, pages, 'outline', 0.95);
+    const byTitle = new Map(detected.map((c) => [c.title, c]));
+    expect(byTitle.get('第一章 你不等于你的大脑')).toMatchObject({
+      level: 1,
+      startPhysicalPage: 29,
+      endPhysicalPage: 54,
+    });
+    expect(byTitle.get('开悟的最大障碍')).toMatchObject({
+      level: 2,
+      startPhysicalPage: 29,
+      endPhysicalPage: 35,
+    });
+    expect(byTitle.get('从你的大脑中解放出来')).toMatchObject({
+      level: 2,
+      startPhysicalPage: 36,
+      endPhysicalPage: 54,
+    });
+    expect(byTitle.get('第二章 意识：摆脱痛苦的途径')).toMatchObject({
+      level: 1,
+      startPhysicalPage: 55,
+      endPhysicalPage: 102,
+    });
+    expect(byTitle.get('别在当下制造更多的痛苦')).toMatchObject({
+      level: 2,
+      startPhysicalPage: 55,
+      endPhysicalPage: 102,
+    });
+    expect(byTitle.get('第三章 思维逃避当下的策略')).toMatchObject({
+      level: 1,
+      startPhysicalPage: 103,
+      endPhysicalPage: 119,
+    });
+    expect(byTitle.get('丧失当下时刻：幻象的核心')).toMatchObject({
+      level: 2,
+      startPhysicalPage: 103,
+      endPhysicalPage: 119,
+    });
+  });
+
+  it('restores 3-level part -> chapter -> sub-section hierarchy and closes scope on trailing back matter', () => {
+    const anchors: RawChapterAnchor[] = [
+      { title: '第一部分 基础', level: 1, startPhysicalPage: 1, order: 0 },
+      { title: '第一章 认知', level: 1, startPhysicalPage: 2, order: 1 },
+      { title: '注意力的边界', level: 1, startPhysicalPage: 2, order: 2 },
+      { title: '第二部分 进阶', level: 1, startPhysicalPage: 20, order: 3 },
+      { title: '第二章 实践', level: 1, startPhysicalPage: 21, order: 4 },
+      { title: '刻意练习', level: 1, startPhysicalPage: 21, order: 5 },
+      { title: '参考文献', level: 1, startPhysicalPage: 40, order: 6 },
+    ];
+
+    const inferred = inferFlatOutlineLevels(anchors);
+    expect(inferred.map((a) => ({ title: a.title, level: a.level }))).toEqual([
+      { title: '第一部分 基础', level: 1 },
+      { title: '第一章 认知', level: 2 },
+      { title: '注意力的边界', level: 3 },
+      { title: '第二部分 进阶', level: 1 },
+      { title: '第二章 实践', level: 2 },
+      { title: '刻意练习', level: 3 },
+      { title: '参考文献', level: 1 },
+    ]);
+  });
+
+  it('nests chapter-internal intro/conclusion while keeping leading and trailing book-level intro/conclusion at top level', () => {
+    const anchors: RawChapterAnchor[] = [
+      { title: '前言', level: 1, startPhysicalPage: 1, order: 0 },
+      { title: '第一章 起点', level: 1, startPhysicalPage: 5, order: 1 },
+      { title: '引言', level: 1, startPhysicalPage: 5, order: 2 },
+      { title: '结语', level: 1, startPhysicalPage: 10, order: 3 },
+      { title: '第二章 终点', level: 1, startPhysicalPage: 12, order: 4 },
+      { title: '引言', level: 1, startPhysicalPage: 12, order: 5 },
+      { title: '结语', level: 1, startPhysicalPage: 20, order: 6 },
+    ];
+
+    const inferred = inferFlatOutlineLevels(anchors);
+    expect(
+      inferred.map((a) => [a.title, a.startPhysicalPage, a.level]),
+    ).toEqual([
+      ['前言', 1, 1],
+      ['第一章 起点', 5, 1],
+      ['引言', 5, 2],
+      ['结语', 10, 2],
+      ['第二章 终点', 12, 1],
+      ['引言', 12, 2],
+      ['结语', 20, 1],
+    ]);
+  });
+
+  it('restores part -> sub-section hierarchy when a flat outline has parts without chapters', () => {
+    const anchors: RawChapterAnchor[] = [
+      { title: 'Part I', level: 1, startPhysicalPage: 1, order: 0 },
+      { title: 'Overview', level: 1, startPhysicalPage: 2, order: 1 },
+      { title: 'Part II', level: 1, startPhysicalPage: 10, order: 2 },
+      { title: 'Application', level: 1, startPhysicalPage: 11, order: 3 },
+    ];
+
+    const inferred = inferFlatOutlineLevels(anchors);
+    expect(inferred.map((a) => [a.title, a.level])).toEqual([
+      ['Part I', 1],
+      ['Overview', 2],
+      ['Part II', 1],
+      ['Application', 2],
+    ]);
+  });
+
+  it('leaves flat outlines without sub-sections and already-hierarchical outlines untouched', () => {
+    const flatNoSubs: RawChapterAnchor[] = [
+      { title: 'Chapter 1', level: 1, startPhysicalPage: 1, order: 0 },
+      { title: 'Chapter 2', level: 1, startPhysicalPage: 10, order: 1 },
+      { title: '作者的话', level: 1, startPhysicalPage: 20, order: 2 },
+    ];
+    expect(inferFlatOutlineLevels(flatNoSubs)).toEqual(flatNoSubs);
+
+    const alreadyHierarchical: RawChapterAnchor[] = [
+      { title: '第一章', level: 1, startPhysicalPage: 1, order: 0 },
+      { title: '第一节', level: 2, startPhysicalPage: 1, order: 1 },
+      { title: '第二章', level: 1, startPhysicalPage: 10, order: 2 },
+    ];
+    expect(inferFlatOutlineLevels(alreadyHierarchical)).toEqual(
+      alreadyHierarchical,
+    );
+  });
+
+  it('runs automatically in detectBookChaptersDetailed for flat PDF outlines', async () => {
+    const pdfBytes = buildValidPdfFixture({
+      outlines: [
+        { title: '封面', pageNumber: 1 },
+        { title: '第一章 你不等于你的大脑', pageNumber: 2 },
+        { title: '开悟的最大障碍', pageNumber: 2 },
+        { title: '第二章 意识：摆脱痛苦的途径', pageNumber: 4 },
+        { title: '别在当下制造更多的痛苦', pageNumber: 5 },
+      ],
+      pages: Array.from({ length: 6 }, (_, i) => ({
+        lines: [{ text: `Page ${i + 1}`, y: 700, fontSize: 12 }],
+      })),
+    });
+    const pages = Array.from({ length: 6 }, (_, i) =>
+      makePage(i + 1, [`Page ${i + 1}`]),
+    );
+    const opened = await openPdfDocument(pdfBytes);
+    try {
+      const report = await detectBookChaptersDetailed({
+        doc: opened.doc,
+        pages,
+        bookTitle: '当下的力量',
+      });
+      expect(report.method).toBe('outline');
+      expect(report.chapters.map((c) => [c.title, c.level])).toEqual([
+        ['封面', 1],
+        ['第一章 你不等于你的大脑', 1],
+        ['开悟的最大障碍', 2],
+        ['第二章 意识：摆脱痛苦的途径', 1],
+        ['别在当下制造更多的痛苦', 2],
+      ]);
+    } finally {
+      await opened.destroy();
+    }
   });
 });

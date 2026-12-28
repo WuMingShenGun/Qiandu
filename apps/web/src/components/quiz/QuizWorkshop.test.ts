@@ -1,8 +1,8 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { QuizItemView } from '@qiandu/shared';
-import { QuizConfigForm } from './QuizConfigForm.tsx';
+import type { BookChapterSummary, QuizItemView } from '@qiandu/shared';
+import { QuizConfigForm, selectableQuizChapters } from './QuizConfigForm.tsx';
 import { QuizActiveCard } from './QuizActiveCard.tsx';
 import { QuizVerdictCard } from './QuizVerdictCard.tsx';
 const item = (overrides: Partial<QuizItemView> = {}) =>
@@ -130,5 +130,56 @@ describe('quiz workshop components', () => {
     expect(savedHtml).toContain('取消追问');
     expect(savedHtml).toContain('知识点 1');
     expect(savedHtml).toContain('知识点 2（薄弱）');
+  });
+
+  it('excludes 0-own-page parent containers and non-content chapters from quiz selection', () => {
+    const baseChapter = (
+      overrides: Partial<BookChapterSummary> &
+        Pick<BookChapterSummary, 'id' | 'title'>,
+    ): BookChapterSummary => ({
+      bookId: 'b',
+      chapterIndex: 0,
+      level: 1,
+      startPhysicalPage: 1,
+      endPhysicalPage: 5,
+      startPrintedPage: '1',
+      endPrintedPage: '5',
+      source: 'outline',
+      confidence: 0.95,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      sectionKind: 'content',
+      kindSource: 'ai',
+      kindConfidence: 0.9,
+      kindDisagreement: false,
+      prepEnabled: true,
+      prepStartPhysicalPage: 1,
+      prepEndPhysicalPage: 5,
+      ...overrides,
+    });
+    const selectable = selectableQuizChapters([
+      baseChapter({ id: 'cover', title: '封面', sectionKind: 'front_matter' }),
+      baseChapter({
+        id: 'container',
+        title: '第一章 你不等于你的大脑',
+        prepStartPhysicalPage: null,
+        prepEndPhysicalPage: null,
+      }),
+      baseChapter({
+        id: 'sub1',
+        title: '开悟的最大障碍',
+        level: 2,
+        prepStartPhysicalPage: 1,
+        prepEndPhysicalPage: 3,
+      }),
+      baseChapter({
+        id: 'sub2',
+        title: '从你的大脑中解放出来',
+        level: 2,
+        prepStartPhysicalPage: 4,
+        prepEndPhysicalPage: 5,
+      }),
+      baseChapter({ id: 'after', title: '致谢', sectionKind: 'back_matter' }),
+    ]);
+    expect(selectable.map((chapter) => chapter.id)).toEqual(['sub1', 'sub2']);
   });
 });
