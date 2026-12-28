@@ -207,7 +207,21 @@ describe('UsageAnalyticsDashboard', () => {
     expect(html).not.toContain('Infinity');
   });
 
-  it('renders Chinese task type labels in task_type horizontal bar mode', () => {
+  it('renders Chinese task type labels for all 8 GatewayTaskType values in task_type horizontal bar mode', () => {
+    const allTasks: ReadonlyArray<readonly [string, string]> = [
+      ['prep', '备课'],
+      ['learn', '读中回顾'],
+      ['post', '读后沉淀'],
+      ['review', '日常复习'],
+      ['chat', '对话'],
+      ['parse', '解析识别'],
+      ['classify', '分类检索'],
+      ['research', '深化检索'],
+    ];
+    for (const [key, expectedLabel] of allTasks) {
+      expect(formatTaskTypeLabel(key)).toBe(expectedLabel);
+    }
+
     const html = renderToStaticMarkup(
       createElement(
         UsageAnalyticsDashboardView,
@@ -216,24 +230,18 @@ describe('UsageAnalyticsDashboard', () => {
           analytics: {
             ...SAMPLE_DAY_ANALYTICS,
             dimension: 'task_type',
-            buckets: [
-              {
-                ...SAMPLE_DAY_ANALYTICS.buckets[0]!,
-                key: 'prep',
-                label: 'prep',
-              },
-              {
-                ...SAMPLE_DAY_ANALYTICS.buckets[1]!,
-                key: 'classification',
-                label: 'classification',
-              },
-            ],
+            buckets: allTasks.map(([key]) => ({
+              ...SAMPLE_DAY_ANALYTICS.buckets[0]!,
+              key,
+              label: key,
+            })),
           },
         }),
       ),
     );
-    expect(html).toContain(formatTaskTypeLabel('prep'));
-    expect(html).toContain(formatTaskTypeLabel('classification'));
+    for (const [, expectedLabel] of allTasks) {
+      expect(html).toContain(expectedLabel);
+    }
     expect(html).toContain('任务类型 Token 占比图');
     expect(html).toContain('role="img"');
   });

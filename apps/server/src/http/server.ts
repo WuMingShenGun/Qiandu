@@ -951,22 +951,22 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     serveStaticAsset(res, webDistRoot, rawPathPart, headOnly);
   }
 
-  function waitForActiveRequestsToDrain(timeoutMs = 5000): Promise<void> {
+  function waitForActiveRequestsToDrain(timeoutMs = 5000): Promise<boolean> {
     if (activeNonRestoreRequests === 0) {
-      return Promise.resolve();
+      return Promise.resolve(true);
     }
-    return new Promise<void>((resolveDrain) => {
+    return new Promise<boolean>((resolveDrain) => {
       const timer = setTimeout(() => {
         const idx = drainWaiters.indexOf(onDrained);
         if (idx >= 0) {
           drainWaiters.splice(idx, 1);
         }
-        resolveDrain();
+        resolveDrain(activeNonRestoreRequests === 0);
       }, timeoutMs);
       timer.unref?.();
       const onDrained = () => {
         clearTimeout(timer);
-        resolveDrain();
+        resolveDrain(true);
       };
       drainWaiters.push(onDrained);
     });
@@ -1107,7 +1107,16 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
           getDatabase: () => database,
           quiesceAndDrain: async () => {
             await quiesceRuntimeServices();
-            await waitForActiveRequestsToDrain(5000);
+            const drained = await waitForActiveRequestsToDrain(5000);
+            if (!drained) {
+              throw new BackupRestoreError({
+                statusCode: 503,
+                code: 'MAINTENANCE_RESTORING',
+                message:
+                  'Active requests did not drain in time for backup restore.',
+                retryable: true,
+              });
+            }
           },
           closeDatabase: () => {
             closeDatabaseHandle();

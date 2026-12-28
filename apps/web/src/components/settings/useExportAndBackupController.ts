@@ -23,8 +23,7 @@ function resolveFriendlyError(error: unknown, fallback: string): string {
 
 function isMaintenanceRestoring(error: unknown): boolean {
   return (
-    error instanceof ApiClientError &&
-    (error.code === 'MAINTENANCE_RESTORING' || error.status === 503)
+    error instanceof ApiClientError && error.code === 'MAINTENANCE_RESTORING'
   );
 }
 
@@ -211,7 +210,8 @@ export function useExportAndBackupController({
       stopPolling();
       setRestoreStep(null);
       if (isMaintenanceRestoring(error)) {
-        setRestoreStatusMessage(maintenanceCopy);
+        setRestoreStatusMessage(null);
+        setActionNotice(maintenanceCopy);
       } else {
         setRestoreStatusMessage(null);
         setErrorMessage(

@@ -55,6 +55,14 @@ function normalizeBaseUrl(baseUrl?: string): string {
   return baseUrl.replace(/\/+$/, '');
 }
 
+function sanitizeDownloadFilename(candidate: string): string | null {
+  const cleaned = candidate.replace(/[/\\"\r\n\0]/g, '').trim();
+  if (cleaned.length === 0 || cleaned === '.' || cleaned === '..') {
+    return null;
+  }
+  return cleaned;
+}
+
 export function parseContentDispositionFilename(
   header: string | null,
   fallback: string,
@@ -64,21 +72,25 @@ export function parseContentDispositionFilename(
   const utf8Match = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header);
   if (utf8Match?.[1]) {
     try {
-      const decoded = decodeURIComponent(utf8Match[1].trim());
-      if (decoded.length > 0) return decoded;
+      const sanitized = sanitizeDownloadFilename(
+        decodeURIComponent(utf8Match[1].trim()),
+      );
+      if (sanitized) return sanitized;
     } catch {
       // Fall through to ASCII filename parameter when percent-encoding is malformed.
     }
   }
 
   const quotedMatch = /filename\s*=\s*"([^"]+)"/i.exec(header);
-  if (quotedMatch?.[1]?.trim()) {
-    return quotedMatch[1].trim();
+  if (quotedMatch?.[1]) {
+    const sanitized = sanitizeDownloadFilename(quotedMatch[1]);
+    if (sanitized) return sanitized;
   }
 
   const plainMatch = /filename\s*=\s*([^;\s]+)/i.exec(header);
-  if (plainMatch?.[1]?.trim()) {
-    return plainMatch[1].trim();
+  if (plainMatch?.[1]) {
+    const sanitized = sanitizeDownloadFilename(plainMatch[1]);
+    if (sanitized) return sanitized;
   }
 
   return fallback;

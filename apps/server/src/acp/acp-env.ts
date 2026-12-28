@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { AcpDriver } from '@qiandu/shared';
-import type { SecretCipher } from '../secrets/crypto.ts';
+import { SecretDecryptionError, type SecretCipher } from '../secrets/crypto.ts';
 import type { SecretRedactor } from '../secrets/redaction.ts';
 
 const VALID_ENV_KEY_REGEX = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -296,7 +296,15 @@ export function decryptAcpEnv(
   if (!encrypted) {
     return buildParsedAcpEnvFromEntries({});
   }
-  const rawJson = cipher.decrypt(encrypted, acpEnvAad(providerId));
+  let rawJson: string;
+  try {
+    rawJson = cipher.decrypt(encrypted, acpEnvAad(providerId));
+  } catch (error) {
+    if (error instanceof SecretDecryptionError) {
+      return buildParsedAcpEnvFromEntries({});
+    }
+    throw error;
+  }
   const rawObj = JSON.parse(rawJson) as Record<string, unknown>;
   const entries: Record<string, string | null> = {};
   for (const [key, val] of Object.entries(rawObj)) {

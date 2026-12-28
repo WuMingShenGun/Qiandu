@@ -269,17 +269,16 @@ export function createOcrConfigService(options: OcrConfigServiceOptions) {
       row.api_key_encrypted !== null && row.api_key_encrypted.length > 0;
     let apiKeyMasked: string | null = null;
     if (hasApiKey) {
-      if (row.api_key_masked && row.api_key_masked.length > 0) {
-        apiKeyMasked = row.api_key_masked;
+      const decrypted = decryptStoredKey(row);
+      if (decrypted && decrypted.length > 0) {
+        apiKeyMasked =
+          row.api_key_masked && row.api_key_masked.length > 0
+            ? row.api_key_masked
+            : maskSecretTail4(decrypted);
       } else {
-        const decrypted = decryptStoredKey(row);
-        if (decrypted) {
-          apiKeyMasked = maskSecretTail4(decrypted);
-        } else {
-          // Cross-machine master.key mismatch: prompt user to re-enter API key.
-          hasApiKey = false;
-          apiKeyMasked = null;
-        }
+        // Cross-machine master.key mismatch: prompt user to re-enter API key.
+        hasApiKey = false;
+        apiKeyMasked = null;
       }
     }
 

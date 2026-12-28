@@ -1,4 +1,5 @@
 import type {
+  GatewayTaskType,
   UsageAnalyticsBucket,
   UsageAnalyticsDimension,
   UsageCurrencyCost,
@@ -19,15 +20,15 @@ export const USAGE_DIMENSIONS: readonly UsageDimensionMeta[] = [
   { key: 'book', label: '按书籍' },
 ];
 
-const TASK_TYPE_LABELS: Readonly<Record<string, string>> = {
+const TASK_TYPE_LABELS: Readonly<Record<GatewayTaskType, string>> = {
   prep: '备课',
-  mid_read: '读中回顾',
-  post_read: '读后沉淀',
+  learn: '读中回顾',
+  post: '读后沉淀',
   review: '日常复习',
   chat: '对话',
   parse: '解析识别',
-  classification: '分类检索',
-  retrieval: '深化检索',
+  classify: '分类检索',
+  research: '深化检索',
 };
 
 interface TokenSeriesMeta {
@@ -57,7 +58,9 @@ const CURRENCY_SYMBOLS: Readonly<Record<string, string>> = {
 };
 
 export function formatTaskTypeLabel(taskType: string): string {
-  return TASK_TYPE_LABELS[taskType] ?? taskType;
+  return (
+    (TASK_TYPE_LABELS as Readonly<Record<string, string>>)[taskType] ?? taskType
+  );
 }
 
 export function formatBucketLabel(
@@ -65,11 +68,8 @@ export function formatBucketLabel(
   bucket: Pick<UsageAnalyticsBucket, 'key' | 'label'>,
 ): string {
   if (dimension === 'task_type') {
-    return (
-      TASK_TYPE_LABELS[bucket.key] ??
-      TASK_TYPE_LABELS[bucket.label] ??
-      bucket.label
-    );
+    const labels = TASK_TYPE_LABELS as Readonly<Record<string, string>>;
+    return labels[bucket.key] ?? labels[bucket.label] ?? bucket.label;
   }
   if (dimension === 'book') {
     return bucket.label.trim().length > 0 ? bucket.label : '未关联书籍';

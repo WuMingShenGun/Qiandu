@@ -52,22 +52,29 @@ export function createWebProviderStore(deps: ServiceDeps) {
     return db
       .prepare(
         `SELECT id,preset,display_name AS displayName,base_url AS baseUrl,api_key_masked AS apiKeyMasked,
-      length(api_key_encrypted)>0 AS hasApiKey,
+      api_key_encrypted AS apiKeyEncrypted,
       auth_header AS authHeader,auth_prefix AS authPrefix,http_method AS httpMethod,enable_fetch AS enableFetch,
       enabled,is_default AS isDefault,sort_order AS sortOrder,created_at AS createdAt,updated_at AS updatedAt
       FROM web_search_providers ORDER BY sort_order,created_at,rowid`,
       )
       .all()
-      .map(
-        (row) =>
-          ({
-            ...row,
-            hasApiKey: !!row.hasApiKey,
-            enabled: !!row.enabled,
-            enableFetch: !!row.enableFetch,
-            isDefault: !!row.isDefault,
-          }) as unknown as WebSearchProviderRecord,
-      );
+      .map((row) => {
+        const id = String(row.id);
+        const encryptedKey = row.apiKeyEncrypted as string | null;
+        const canDecryptKey =
+          !!encryptedKey && serviceKeys(deps, id).read(encryptedKey).length > 0;
+        const { apiKeyEncrypted: _unused, ...rest } = row;
+        return {
+          ...rest,
+          apiKeyMasked: canDecryptKey
+            ? (row.apiKeyMasked as string | null)
+            : null,
+          hasApiKey: canDecryptKey,
+          enabled: !!row.enabled,
+          enableFetch: !!row.enableFetch,
+          isDefault: !!row.isDefault,
+        } as unknown as WebSearchProviderRecord;
+      });
   }
   function get(id: string) {
     const result = list().find((row) => row.id === id);

@@ -470,7 +470,10 @@ function safeJsonParse<T>(raw: string | null, fallback: T): T {
   }
 }
 
-function mapProviderRow(row: ProviderRow): ModelProviderSummary {
+function mapProviderRow(
+  row: ProviderRow,
+  hasDecryptableKey = row.api_key_encrypted !== null,
+): ModelProviderSummary {
   const protocolBaseUrls = safeJsonParse<ProtocolBaseUrls>(
     row.protocol_base_urls_json,
     {},
@@ -481,8 +484,8 @@ function mapProviderRow(row: ProviderRow): ModelProviderSummary {
     displayName: row.display_name,
     defaultProtocol: row.default_protocol,
     ...resolvePresetUrls(row.preset, row.base_url, protocolBaseUrls),
-    hasApiKey: row.api_key_encrypted !== null,
-    apiKeyMasked: row.api_key_masked,
+    hasApiKey: hasDecryptableKey,
+    apiKeyMasked: hasDecryptableKey ? row.api_key_masked : null,
     preset: row.preset,
     allowFallback: row.allow_fallback === 1,
     maxConcurrency: row.max_concurrency,
@@ -600,13 +603,19 @@ export function createModelCatalogService(options: ModelCatalogServiceOptions) {
     }
   }
 
+  function toProviderSummary(row: ProviderRow): ModelProviderSummary {
+    const hasDecryptableKey =
+      row.api_key_encrypted !== null && decryptProviderKey(row) !== null;
+    return mapProviderRow(row, hasDecryptableKey);
+  }
+
   function listProviders(): ModelProviderSummary[] {
     const rows = db
       .prepare(
         `SELECT * FROM model_providers ORDER BY sort_order ASC, created_at ASC`,
       )
       .all() as unknown as ProviderRow[];
-    return rows.map(mapProviderRow);
+    return rows.map(toProviderSummary);
   }
 
   function getProviderRow(providerId: string): ProviderRow | null {
@@ -618,7 +627,7 @@ export function createModelCatalogService(options: ModelCatalogServiceOptions) {
 
   function getProviderById(providerId: string): ModelProviderSummary | null {
     const row = getProviderRow(providerId);
-    return row ? mapProviderRow(row) : null;
+    return row ? toProviderSummary(row) : null;
   }
 
   function getProviderInternal(
@@ -633,7 +642,7 @@ export function createModelCatalogService(options: ModelCatalogServiceOptions) {
       redactor.register(apiKey);
     }
     return {
-      summary: mapProviderRow(row),
+      summary: mapProviderRow(row, apiKey !== null),
       apiKey,
     };
   }
@@ -954,7 +963,7 @@ export function createModelCatalogService(options: ModelCatalogServiceOptions) {
     if (!existing) {
       return false;
     }
-    options.onBeforeProviderDelete?.(mapProviderRow(existing));
+    options.onBeforeProviderDelete?.(toProviderSummary(existing));
     const result = db
       .prepare('DELETE FROM model_providers WHERE id = ?')
       .run(providerId);

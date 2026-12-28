@@ -24,6 +24,7 @@ import {
   type RestoreBackupResponse,
   type RestoreStatusResponse,
 } from '@qiandu/shared';
+import { decryptAcpEnv } from '../acp/acp-env.ts';
 import {
   createBackupRestoreService,
   type BackupRestoreTestHooks,
@@ -32,6 +33,7 @@ import { writeBackupZipFile } from '../backup/backup-zip.ts';
 import { openDatabase } from '../db/database.ts';
 import { DEFAULT_MIGRATIONS, LATEST_SCHEMA_VERSION } from '../db/migrations.ts';
 import { createSecretCipher } from '../secrets/crypto.ts';
+import { createSecretRedactor } from '../secrets/redaction.ts';
 import { initializeDataDir } from '../storage/data-dir.ts';
 import { openSafeZipBuffer } from '../library/safe-zip-reader.ts';
 import { createQianduServer } from './server.ts';
@@ -620,8 +622,12 @@ describe('Online backup & 7-step MaintenanceBarrier hot-restore', () => {
             barrierObservations.healthStatus = healthRes.status;
             const healthBody = (await healthRes.json()) as {
               restoring?: boolean;
+              step?: string | null;
             };
-            barrierObservations.healthRestoring = healthBody.restoring === true;
+            barrierObservations.healthRestoring =
+              healthBody.restoring === true &&
+              typeof healthBody.step === 'string' &&
+              healthBody.step.length > 0;
 
             barrierObservations.statusHttp = statusRes.status;
             const statusBody =
@@ -765,6 +771,8 @@ describe('Online backup & 7-step MaintenanceBarrier hot-restore', () => {
       const walSentinel = Buffer.from('WAL_SENTINEL_BYTES_123');
       const shmSentinel = Buffer.from('SHM_SENTINEL_BYTES_456');
       let tripleMovedBeforeSwap: string[] = [];
+      let rolledBackWalBytes: Buffer | null = null;
+      let rolledBackShmBytes: Buffer | null = null;
 
       const service = createBackupRestoreService({
         appVersion: '0.7.0',
@@ -780,6 +788,14 @@ describe('Online backup & 7-step MaintenanceBarrier hot-restore', () => {
             writeFileSync(join(dbDir, 'qiandu.sqlite-shm'), shmSentinel);
           },
           openAndMigrateDatabase: () => {
+            const walPath = join(dbDir, 'qiandu.sqlite-wal');
+            const shmPath = join(dbDir, 'qiandu.sqlite-shm');
+            rolledBackWalBytes = existsSync(walPath)
+              ? readFileSync(walPath)
+              : null;
+            rolledBackShmBytes = existsSync(shmPath)
+              ? readFileSync(shmPath)
+              : null;
             opened = openDatabase({ dataDir, clock });
             return opened;
           },
@@ -809,9 +825,60 @@ describe('Online backup & 7-step MaintenanceBarrier hot-restore', () => {
 
       await expect(service.restoreBackup(snapZip)).rejects.toThrow();
       expect(tripleMovedBeforeSwap).toEqual([]);
-      // Note: openAndMigrateDatabase() may clean/recover wal on reopen, so verify
-      // original file remained intact and rollback directory was cleaned up.
+      expect(rolledBackWalBytes).not.toBeNull();
+      expect(rolledBackShmBytes).not.toBeNull();
+      expect(rolledBackWalBytes!.equals(walSentinel)).toBe(true);
+      expect(rolledBackShmBytes!.equals(shmSentinel)).toBe(true);
       expect(existsSync(join(dbDir, 'qiandu.sqlite'))).toBe(true);
+      opened.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('resumes services if Step 2 quiesceAndDrain fails before closing database', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'qiandu-quiesce-fail-'));
+    try {
+      const dataDir = initializeDataDir(root);
+      const clock = createManualClock('2026-12-28T03:30:00.000Z');
+      const opened = openDatabase({ dataDir, clock });
+      let resumedCount = 0;
+
+      const service = createBackupRestoreService({
+        appVersion: '0.7.0',
+        latestSchemaVersion: LATEST_SCHEMA_VERSION,
+        clock,
+        runtime: {
+          getDataDir: () => dataDir,
+          getDatabase: () => opened,
+          quiesceAndDrain: async () => {
+            throw new Error('DRAIN_TIMEOUT_SIMULATED');
+          },
+          closeDatabase: () => {
+            throw new Error('closeDatabase must not run when quiesce fails');
+          },
+          openAndMigrateDatabase: () => opened,
+          mountServices: () => undefined,
+          resumeAfterFailedRestore: () => {
+            resumedCount += 1;
+          },
+        },
+      });
+
+      const snapZip = buildBackupZipFromSqlite({
+        schemaVersion: 19,
+        sqliteBytes: buildV19SnapshotBytes({
+          bookId: 'v19-quiesce',
+          bookTitle: 'Quiesce test',
+          noteBody: 'note',
+        }),
+      });
+
+      await expect(service.restoreBackup(snapZip)).rejects.toThrow(
+        'DRAIN_TIMEOUT_SIMULATED',
+      );
+      expect(resumedCount).toBe(1);
+      expect(service.getStatus().isRestoring).toBe(false);
       opened.close();
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -841,16 +908,16 @@ describe('Online backup & 7-step MaintenanceBarrier hot-restore', () => {
       const dbA = serverA.getDatabase()!.db;
       const nowIso = '2026-12-28T04:00:00.000Z';
 
-      // OCR settings with encrypted key and NULL masked value to force decrypt fallback path.
+      // OCR settings with encrypted key AND populated api_key_masked (real updateSettings shape).
       dbA
         .prepare(
           `INSERT INTO ocr_settings (
            id, enabled, engine, model, base_url, api_key_encrypted,
            api_key_masked, dpi, poll_interval_ms, timeout_ms, updated_at
-         ) VALUES (1, 1, 'paddleocr', 'PaddleOCR-VL-1.8', 'https://ocr.example.com', ?, NULL, 200, 1000, 60000, ?)
+         ) VALUES (1, 1, 'paddleocr', 'PaddleOCR-VL-1.8', 'https://ocr.example.com', ?, '****ocr1', 200, 1000, 60000, ?)
          ON CONFLICT(id) DO UPDATE SET
            api_key_encrypted = excluded.api_key_encrypted,
-           api_key_masked = NULL,
+           api_key_masked = excluded.api_key_masked,
            updated_at = excluded.updated_at`,
         )
         .run(cipherA.encrypt('sk-ocr-machine-a', 'ocr:api_key'), nowIso);
@@ -869,6 +936,29 @@ describe('Online backup & 7-step MaintenanceBarrier hot-restore', () => {
           nowIso,
           nowIso,
         );
+
+      // ACP provider config with encrypted env_encrypted under machine A key.
+      dbA
+        .prepare(
+          `INSERT INTO model_providers (
+           id, kind, display_name, base_url, default_protocol,
+           protocol_base_urls_json, api_key_encrypted, api_key_masked,
+           max_concurrency, enabled, sort_order, created_at, updated_at
+         ) VALUES ('acp-a', 'acp', 'ACP Provider A', '', NULL, '{}', NULL, NULL, 1, 1, 1, ?, ?)`,
+        )
+        .run(nowIso, nowIso);
+      const acpEnvCiphertext = cipherA.encrypt(
+        JSON.stringify({ OPENAI_API_KEY: 'sk-acp-machine-a' }),
+        'acp:acp-a:env',
+      );
+      dbA
+        .prepare(
+          `INSERT INTO acp_provider_configs (
+           provider_id, driver, command, args_json, auth_home, auth_status,
+           env_encrypted, env_keys_json, env_hash, updated_at
+         ) VALUES ('acp-a', 'agy', 'node', '[]', 'secrets/acp/acp-a', 'logged_in', ?, '["OPENAI_API_KEY"]', 'hash-a', ?)`,
+        )
+        .run(acpEnvCiphertext, nowIso);
 
       // Embedding settings with encrypted key.
       dbA
@@ -909,7 +999,7 @@ describe('Online backup & 7-step MaintenanceBarrier hot-restore', () => {
       });
       const { url: urlB } = await serverB.start();
 
-      // All settings/list APIs MUST return 200 without crashing.
+      // All settings/list APIs MUST return 200 and mark un-decryptable keys as needing re-entry!
       const ocrRes = await fetch(`${urlB}${OCR_API_ROUTES.settings}`);
       expect(ocrRes.status).toBe(200);
       const ocrPayload = (await ocrRes.json()) as {
@@ -917,12 +1007,53 @@ describe('Online backup & 7-step MaintenanceBarrier hot-restore', () => {
       };
       expect(ocrPayload.settings.hasApiKey).toBe(false);
       expect(ocrPayload.settings.apiKeyMasked).toBeNull();
+
       const provRes = await fetch(`${urlB}${MODEL_API_ROUTES.providers}`);
       expect(provRes.status).toBe(200);
+      const provPayload = (await provRes.json()) as {
+        providers: Array<{
+          id: string;
+          hasApiKey: boolean;
+          apiKeyMasked: string | null;
+        }>;
+      };
+      const provA = provPayload.providers.find((p) => p.id === 'prov-a');
+      expect(provA).toBeDefined();
+      expect(provA!.hasApiKey).toBe(false);
+      expect(provA!.apiKeyMasked).toBeNull();
+
       const embRes = await fetch(`${urlB}${RETRIEVAL_API_ROUTES.embedding}`);
       expect(embRes.status).toBe(200);
+      const embPayload = (await embRes.json()) as {
+        hasApiKey: boolean;
+        apiKeyMasked: string | null;
+      };
+      expect(embPayload.hasApiKey).toBe(false);
+      expect(embPayload.apiKeyMasked).toBeNull();
+
       const wsRes = await fetch(`${urlB}${RETRIEVAL_API_ROUTES.webSearch}`);
       expect(wsRes.status).toBe(200);
+      const wsPayload = (await wsRes.json()) as {
+        providers: Array<{
+          id: string;
+          hasApiKey: boolean;
+          apiKeyMasked: string | null;
+        }>;
+      };
+      const wsA = wsPayload.providers.find((p) => p.id === 'ws-a');
+      expect(wsA).toBeDefined();
+      expect(wsA!.hasApiKey).toBe(false);
+      expect(wsA!.apiKeyMasked).toBeNull();
+
+      // ACP env decryption degrades cleanly to empty env rather than throwing SecretDecryptionError.
+      const cipherB = createSecretCipher(Buffer.from(keyB, 'hex'));
+      const decryptedAcp = decryptAcpEnv(
+        'acp-a',
+        acpEnvCiphertext,
+        cipherB,
+        createSecretRedactor(),
+      );
+      expect(decryptedAcp.keys).toEqual([]);
 
       // Updating OCR / embedding / web search settings without passing a new key must not 500.
       const embPatch = await fetch(`${urlB}${RETRIEVAL_API_ROUTES.embedding}`, {

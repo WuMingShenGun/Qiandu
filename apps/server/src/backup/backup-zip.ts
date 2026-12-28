@@ -87,6 +87,9 @@ export function isForbiddenBackupPath(rawPath: string): boolean {
 }
 
 function assertBackupEntryAllowed(entryPath: string): string {
+  if (entryPath.startsWith('/') || entryPath.startsWith('\\')) {
+    throw new Error(`Unsafe backup ZIP entry path rejected: "${entryPath}".`);
+  }
   const normalized = normalizeRelativeZipPath(entryPath);
   if (!isSafeZipEntryPath(normalized)) {
     throw new Error(`Unsafe backup ZIP entry path rejected: "${entryPath}".`);
@@ -217,6 +220,12 @@ export function writeBackupZipFile(
       writeSync(fd, header);
       writeSync(fd, record.nameBytes);
       centralDirSize += header.byteLength + record.nameBytes.byteLength;
+    }
+
+    if (centralRecords.length > 0xffff) {
+      throw new Error(
+        `Backup ZIP entry count (${centralRecords.length}) exceeds standard ZIP limit (65535).`,
+      );
     }
 
     const eocd = Buffer.alloc(22);

@@ -86,25 +86,22 @@ export function validateFields(
 
 export function serviceKeys({ cipher }: ServiceDeps, context: string) {
   function read(encrypted: string | null) {
-    return encrypted ? cipher.decrypt(encrypted, context) : '';
+    if (!encrypted) return '';
+    try {
+      return cipher.decrypt(encrypted, context);
+    } catch (error) {
+      if (error instanceof SecretDecryptionError) {
+        return '';
+      }
+      throw error;
+    }
   }
   function update(
     key: string | null | undefined,
     encrypted: string | null,
     sameEndpoint: boolean,
   ) {
-    let previous = '';
-    if (sameEndpoint && encrypted) {
-      try {
-        previous = read(encrypted);
-      } catch (error) {
-        if (!(error instanceof SecretDecryptionError)) {
-          throw error;
-        }
-        // Cross-machine master.key mismatch: allow saving a fresh key or disabling.
-        previous = '';
-      }
-    }
+    const previous = sameEndpoint ? read(encrypted) : '';
     const plain = key === undefined ? previous : (key?.trim() ?? '');
     if (plain && !/^[!-~]+$/.test(plain)) invalid('密钥包含无效字符。');
     return {

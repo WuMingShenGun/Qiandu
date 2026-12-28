@@ -68,15 +68,19 @@ export function createEmbeddingConfig(deps: ServiceDeps) {
     const row = db
       .prepare('SELECT * FROM embedding_settings WHERE id=1')
       .get()!;
+    const encryptedKey = row.api_key_encrypted as string | null;
+    const canDecryptKey = !!encryptedKey && keys.read(encryptedKey).length > 0;
     return {
       enabled: row.enabled === 1,
       preset: row.preset === 'custom' ? 'custom' : 'zhipu-embedding-3',
       baseUrl: String(row.base_url),
       modelId: String(row.model_id),
       dimensions: Number(row.dimensions),
-      apiKeyEncrypted: row.api_key_encrypted as string | null,
-      apiKeyMasked: row.api_key_masked as string | null,
-      hasApiKey: !!row.api_key_encrypted,
+      apiKeyEncrypted: encryptedKey,
+      apiKeyMasked: canDecryptKey
+        ? (row.api_key_masked as string | null)
+        : null,
+      hasApiKey: canDecryptKey,
       isLocal: row.is_local === 1,
       updatedAt: String(row.updated_at),
     };

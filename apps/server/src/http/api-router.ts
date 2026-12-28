@@ -295,7 +295,9 @@ export function createApiRouter(deps: ApiRouterDeps) {
         schemaVersion: deps.getSchemaVersion(),
         timestamp: deps.clock.toIsoString(),
         authMode: deps.authMode,
-        ...(backupStatus?.isRestoring ? { restoring: true } : {}),
+        ...(backupStatus?.isRestoring
+          ? { restoring: true, step: backupStatus.currentStep }
+          : {}),
       };
       respond.sendJson(res, 200, health, { headOnly });
       return;
@@ -308,7 +310,33 @@ export function createApiRouter(deps: ApiRouterDeps) {
           sendMethodNotAllowed(res, method, pathname, headOnly);
           return;
         }
-        respond.sendJson(res, 200, backupService.getStatus(), { headOnly });
+        if (deps.authMode === 'password' && !readSessionTokenFromRequest(req)) {
+          respond.sendError(
+            res,
+            401,
+            {
+              error: {
+                code: 'UNAUTHORIZED',
+                category: 'auth',
+                message: 'Authentication required.',
+                retryable: false,
+              },
+            },
+            { headOnly },
+          );
+          return;
+        }
+        const status = backupService.getStatus();
+        respond.sendJson(
+          res,
+          200,
+          {
+            isRestoring: status.isRestoring,
+            currentStep: status.currentStep,
+            lastResult: null,
+          },
+          { headOnly },
+        );
         return;
       }
       respond.sendError(

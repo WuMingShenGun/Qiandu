@@ -443,8 +443,7 @@ export function createModelsClient(options?: ModelsClientOptions) {
       query?: Omit<UsageAnalyticsQuery, 'dimension'>,
       signal?: AbortSignal,
     ): Promise<{ readonly filename: string; readonly bytes: Uint8Array }> {
-      const search = buildUsageFilterParams(query);
-      const url = `${MODEL_API_ROUTES.usageExportCsv}?${search.toString()}`;
+      const url = this.buildUsageExportCsvUrl(query);
       const response = await fetchImpl(url, {
         method: 'GET',
         credentials: 'same-origin',

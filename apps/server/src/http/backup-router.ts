@@ -49,11 +49,24 @@ export async function handleBackupRequest(
       sendMethodNotAllowed();
       return true;
     }
-    const contentLength = Number(req.headers['content-length'] ?? '0');
-    const body =
-      contentLength > 0 || req.headers['transfer-encoding']
-        ? await readJsonBody(req)
-        : {};
+    const rawContentLength = req.headers['content-length'];
+    let hasBody = Boolean(req.headers['transfer-encoding']);
+    if (rawContentLength !== undefined) {
+      const trimmed = String(rawContentLength).trim();
+      if (!/^\d+$/.test(trimmed)) {
+        respond.sendError(res, 400, {
+          error: {
+            code: 'VALIDATION_ERROR',
+            category: 'network',
+            message: 'Header "content-length" must be a non-negative integer.',
+            retryable: false,
+          },
+        });
+        return true;
+      }
+      hasBody = hasBody || Number(trimmed) > 0;
+    }
+    const body = hasBody ? await readJsonBody(req) : {};
     if (
       body.includeBooks !== undefined &&
       typeof body.includeBooks !== 'boolean'

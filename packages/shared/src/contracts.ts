@@ -94,6 +94,7 @@ export interface HealthResponse {
   timestamp: string;
   authMode: AuthMode;
   restoring?: boolean;
+  step?: string | null;
 }
 
 export interface AuthStatusResponse {

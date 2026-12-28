@@ -601,6 +601,7 @@ export function createBackupRestoreService(
     let movedDerived = false;
     let movedBooks = false;
 
+    let servicesQuiesced = false;
     let dbClosed = false;
     let reopenedDb: QianduDatabase | null = null;
 
@@ -608,6 +609,7 @@ export function createBackupRestoreService(
       if (hooks?.onBarrierHeld) {
         await hooks.onBarrierHeld();
       }
+      servicesQuiesced = true;
       await options.runtime.quiesceAndDrain();
       options.runtime.closeDatabase();
       dbClosed = true;
@@ -742,10 +744,18 @@ export function createBackupRestoreService(
         }
 
         // Reopen original database & remount services (reinstalling TEMP FTS triggers).
+        let originalDb: QianduDatabase | null = null;
         try {
-          const originalDb = options.runtime.openAndMigrateDatabase();
+          originalDb = options.runtime.openAndMigrateDatabase();
           options.runtime.resumeAfterFailedRestore(originalDb);
         } catch (rollbackOpenError) {
+          if (originalDb !== null) {
+            try {
+              originalDb.close();
+            } catch {
+              // Best-effort close on double failure.
+            }
+          }
           const message = `Restore failed AND rollback reopen failed: ${rollbackOpenError instanceof Error ? rollbackOpenError.message : String(rollbackOpenError)}`;
           lastResult = {
             ok: false,
@@ -756,6 +766,27 @@ export function createBackupRestoreService(
           isRestoring = false;
           currentStep = null;
           removeIfExists(stagingDir);
+          throw new BackupRestoreError({
+            statusCode: 500,
+            code: 'INTERNAL_ERROR',
+            message,
+          });
+        }
+      } else if (servicesQuiesced) {
+        try {
+          options.runtime.resumeAfterFailedRestore(liveDb);
+        } catch (resumeError) {
+          const message = `Restore failed during quiesce AND service resume failed: ${resumeError instanceof Error ? resumeError.message : String(resumeError)}`;
+          lastResult = {
+            ok: false,
+            at: options.clock.toIsoString(),
+            errorCode: 'INTERNAL_ERROR',
+            errorMessage: message,
+          };
+          isRestoring = false;
+          currentStep = null;
+          removeIfExists(stagingDir);
+          removeIfExists(rollbackDir);
           throw new BackupRestoreError({
             statusCode: 500,
             code: 'INTERNAL_ERROR',
