@@ -1217,6 +1217,12 @@ describe('end-to-end scanned-page OCR, segregated dual text layers, graceful deg
     expect(stub.submissions.every((s) => s.filename === 'page-1.png')).toBe(
       true,
     );
+
+    // No OCR layer rows were written for skipped divider/cover pages.
+    const ocrLayerRes = (await (
+      await fetch(`${url}${buildBookPagesRoute(bookId, 'ocr')}`)
+    ).json()) as BookPagesResponse;
+    expect(ocrLayerRes.pages).toHaveLength(0);
   });
 
   it('still fails pure scanned PDFs cleanly with RATE_LIMITED and parse_failed on persistent Baidu code 10010', async () => {
@@ -1297,5 +1303,9 @@ describe('end-to-end scanned-page OCR, segregated dual text layers, graceful deg
       await fetch(`${url}${buildBookRoute(bookId)}`)
     ).json()) as BookDetailResponse;
     expect(detail.book.importStatus).toBe('parse_failed');
+    expect(stub.submissions).toHaveLength(3);
+    expect(stub.submissions.every((s) => s.filename === 'page-1.png')).toBe(
+      true,
+    );
   });
 });

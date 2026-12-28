@@ -1275,4 +1275,48 @@ describe('PaddleOCR official async adapter & word-box alignment', () => {
     expect(res.message).toContain('任务提交队列已满，请稍后重试');
     expect(res.message).not.toContain(apiKey);
   });
+
+  it('honors Retry-After overriding small backoff and fast-fails when Retry-After exceeds remaining timeout budget', async () => {
+    const apiKey = 'retry-after-budget-key';
+    const stub = await startPaddleOcrStubServer({
+      expectedApiKey: apiKey,
+      onSubmit() {
+        return {
+          submitStatusCode: 429,
+          submitHeaders: { 'retry-after': '2' },
+          submitBody: { msg: 'Slow down' },
+        };
+      },
+    });
+    stubs.push(stub);
+
+    const adapter = createPaddleOcrAdapter({
+      rateLimitBackoffMs: [5, 10],
+    });
+    const startedAt = Date.now();
+    await expect(
+      adapter.recognizePage({
+        imageBytes: TINY_PNG,
+        mimeType: 'image/png',
+        filename: 'p-budget.png',
+        imageWidth: 100,
+        imageHeight: 100,
+        config: {
+          engine: 'paddleocr',
+          model: 'PP-OCRv6',
+          baseUrl: stub.baseUrl,
+          apiKey,
+          pollIntervalMs: 10,
+          timeoutMs: 300,
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: 'RATE_LIMITED',
+      statusCode: 429,
+      retryable: true,
+    });
+    // Must fast-fail on attempt 1 without sleeping because Retry-After (2000ms) > timeoutMs (300ms)!
+    expect(Date.now() - startedAt).toBeLessThan(250);
+    expect(stub.submissions).toHaveLength(1);
+  });
 });

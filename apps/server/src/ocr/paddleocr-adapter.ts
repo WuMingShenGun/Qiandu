@@ -473,19 +473,23 @@ function parseRetryAfterMs(headerValue: string | null): number | null {
     return null;
   }
   const trimmed = headerValue.trim();
-  if (!/^\d+$/.test(trimmed)) {
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (!Number.isSafeInteger(seconds)) {
+      return null;
+    }
+    return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, seconds * 1000));
+  }
+  const timestampMs = Date.parse(trimmed);
+  if (Number.isNaN(timestampMs)) {
     return null;
   }
-  const seconds = Number(trimmed);
-  if (!Number.isSafeInteger(seconds)) {
-    return null;
-  }
-  return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, seconds * 1000));
+  return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, timestampMs - Date.now()));
 }
 
 function extractBodyCode(parsed: Record<string, unknown>): number | null {
   const rawCode = parsed.code;
-  if (typeof rawCode === 'number' && Number.isInteger(rawCode)) {
+  if (typeof rawCode === 'number' && Number.isSafeInteger(rawCode)) {
     return rawCode;
   }
   if (typeof rawCode === 'string') {
@@ -503,7 +507,7 @@ function extractBodyCode(parsed: Record<string, unknown>): number | null {
 function isRateLimitOrQueueFull(
   status: number,
   bodyCode: number | null,
-  detail: string,
+  rawDetail: string,
 ): boolean {
   if (status === 429) {
     return true;
@@ -511,10 +515,27 @@ function isRateLimitOrQueueFull(
   if (status === 400) {
     return (
       bodyCode === 10010 ||
-      /队列已满|queue\s*(?:is\s*)?full|too\s*many\s*requests/i.test(detail)
+      /队列已满|queue\s*(?:is\s*)?full|too\s*many\s*requests/i.test(rawDetail)
     );
   }
   return false;
+}
+
+function pickErrorMessageField(parsed: Record<string, unknown>): string | null {
+  for (const key of ['message', 'errorMsg', 'msg', 'error'] as const) {
+    const value = parsed[key];
+    if (typeof value === 'string' && value.trim().length > 0) {
+      return value;
+    }
+  }
+  if (
+    isRecord(parsed.error) &&
+    typeof parsed.error.message === 'string' &&
+    parsed.error.message.trim().length > 0
+  ) {
+    return parsed.error.message;
+  }
+  return null;
 }
 
 async function parseErrorResponse(
@@ -522,49 +543,34 @@ async function parseErrorResponse(
   apiKey: string,
 ): Promise<{
   readonly detail: string;
+  readonly rawDetail: string;
   readonly bodyCode: number | null;
   readonly retryAfterMs: number | null;
 }> {
   const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
+  const fallback = {
+    detail: `HTTP ${response.status}`,
+    rawDetail: `HTTP ${response.status}`,
+    bodyCode: null,
+    retryAfterMs,
+  } as const;
   let rawText: string;
   try {
     rawText = await response.text();
   } catch {
-    return {
-      detail: `HTTP ${response.status}`,
-      bodyCode: null,
-      retryAfterMs,
-    };
+    return fallback;
   }
   if (rawText.trim().length === 0) {
-    return {
-      detail: `HTTP ${response.status}`,
-      bodyCode: null,
-      retryAfterMs,
-    };
+    return fallback;
   }
   try {
     const parsed = JSON.parse(rawText) as unknown;
     if (isRecord(parsed)) {
       const bodyCode = extractBodyCode(parsed);
-      const msg =
-        typeof parsed.message === 'string' && parsed.message.trim().length > 0
-          ? parsed.message
-          : typeof parsed.errorMsg === 'string' &&
-              parsed.errorMsg.trim().length > 0
-            ? parsed.errorMsg
-            : typeof parsed.msg === 'string' && parsed.msg.trim().length > 0
-              ? parsed.msg
-              : typeof parsed.error === 'string' &&
-                  parsed.error.trim().length > 0
-                ? parsed.error
-                : isRecord(parsed.error) &&
-                    typeof parsed.error.message === 'string' &&
-                    parsed.error.message.trim().length > 0
-                  ? parsed.error.message
-                  : rawText;
+      const rawDetail = pickErrorMessageField(parsed) ?? rawText;
       return {
-        detail: sanitizeMessage(msg, apiKey),
+        detail: sanitizeMessage(rawDetail, apiKey),
+        rawDetail,
         bodyCode,
         retryAfterMs,
       };
@@ -574,6 +580,7 @@ async function parseErrorResponse(
   }
   return {
     detail: sanitizeMessage(rawText, apiKey),
+    rawDetail: rawText,
     bodyCode: null,
     retryAfterMs,
   };
@@ -587,10 +594,8 @@ async function classifyHttpErrorWithMeta(
   readonly error: OcrEngineError;
   readonly retryAfterMs: number | null;
 }> {
-  const { detail, bodyCode, retryAfterMs } = await parseErrorResponse(
-    response,
-    apiKey,
-  );
+  const { detail, rawDetail, bodyCode, retryAfterMs } =
+    await parseErrorResponse(response, apiKey);
   const status = response.status;
 
   if (status === 401 || status === 403) {
@@ -606,7 +611,7 @@ async function classifyHttpErrorWithMeta(
     };
   }
 
-  if (status === 404 && /model/i.test(detail)) {
+  if (status === 404 && /model/i.test(rawDetail)) {
     return {
       error: new OcrEngineError({
         category: 'model_unavailable',
@@ -619,7 +624,7 @@ async function classifyHttpErrorWithMeta(
     };
   }
 
-  if (isRateLimitOrQueueFull(status, bodyCode, detail)) {
+  if (isRateLimitOrQueueFull(status, bodyCode, rawDetail)) {
     return {
       error: new OcrEngineError({
         category: 'upstream',
@@ -912,19 +917,18 @@ export function createPaddleOcrAdapter(
 
     try {
       // 1. Submit async OCR job via multipart/form-data (never follows redirects so API keys cannot leak).
+      const imageBlob = new Blob([Uint8Array.from(input.imageBytes)], {
+        type: 'image/png',
+      });
+      const serializedOptionalPayload = JSON.stringify(
+        buildOptionalPayloadForModel(config.model),
+      );
       let submitRes: Response;
       for (let attempt = 0; ; attempt += 1) {
         const form = new FormData();
-        form.append(
-          'file',
-          new Blob([Uint8Array.from(input.imageBytes)], { type: 'image/png' }),
-          input.filename,
-        );
+        form.append('file', imageBlob, input.filename);
         form.append('model', config.model);
-        form.append(
-          'optionalPayload',
-          JSON.stringify(buildOptionalPayloadForModel(config.model)),
-        );
+        form.append('optionalPayload', serializedOptionalPayload);
 
         submitRes = await request('提交任务', jobsEndpoint, {
           method: 'POST',
@@ -947,11 +951,20 @@ export function createPaddleOcrAdapter(
           config.apiKey,
         );
 
+        if (ctx.isExternallyAborted() || ctx.isTimedOut()) {
+          throw classifyNetworkOrAbortError(
+            ctx.signal.reason,
+            ctx,
+            config.apiKey,
+            config.timeoutMs,
+            '提交任务',
+          );
+        }
+
         const canRetryRateLimit =
           submitOptions.allowRateLimitRetry &&
           error.code === 'RATE_LIMITED' &&
-          attempt < rateLimitBackoffMs.length &&
-          !ctx.signal.aborted;
+          attempt < rateLimitBackoffMs.length;
 
         if (!canRetryRateLimit) {
           throw error;

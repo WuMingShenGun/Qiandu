@@ -558,13 +558,17 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
         }
         continue;
       }
-      const extracted = await extractNativePdfPage(
-        doc,
-        pageNum,
-        String(pageNum),
-      );
-      if (extracted.hasNativeText) {
-        nativeHits += 1;
+      try {
+        const extracted = await extractNativePdfPage(
+          doc,
+          pageNum,
+          String(pageNum),
+        );
+        if (extracted.hasNativeText) {
+          nativeHits += 1;
+        }
+      } catch {
+        // Never let a corrupt sample page mask the original OCR error; treat as non-native.
       }
     }
     return nativeHits > 0 && nativeHits / samplePages.length >= 0.5;
