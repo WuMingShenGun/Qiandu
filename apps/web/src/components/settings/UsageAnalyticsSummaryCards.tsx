@@ -80,7 +80,7 @@ export function UsageAnalyticsSummaryCards({
           {formatReferenceCosts(totals.referenceCosts)}
         </p>
         <p className="mt-2 text-[10px] leading-relaxed text-[var(--qiandu-muted)]">
-          基于模型能力表公开单价估算，ACP 订阅额度与未标价本地模型不计入金额
+          基于模型目录公开单价估算，ACP 订阅额度与未标价本地模型不计入金额
         </p>
       </div>
     </div>
