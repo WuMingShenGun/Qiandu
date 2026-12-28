@@ -1762,7 +1762,7 @@ describe('desktop startup coordinator', () => {
     const { DesktopUpdater } = await import('./updater.ts');
     const launchSpy = vi
       .spyOn(DesktopUpdater.prototype, 'launchPreparedHelper')
-      .mockImplementation(() => undefined);
+      .mockResolvedValue(undefined);
     try {
       const runWithStaged = async (triggerApplyAction: boolean) => {
         const portableRoot = makeTempDir('qiandu-desktop-staged-ipc-');
@@ -1911,6 +1911,305 @@ describe('desktop startup coordinator', () => {
       expect(launchSpy).toHaveBeenCalledTimes(1);
     } finally {
       launchSpy.mockRestore();
+    }
+  });
+
+  it('waits for replace helper startup handshake before stopping backend, and aborts exit cleanly on prepare failure, spawn error, or handshake timeout', async () => {
+    const { EventEmitter } = await import('node:events');
+    const { mkdirSync, readdirSync, writeFileSync } = await import('node:fs');
+    const { DesktopUpdater } = await import('./updater.ts');
+
+    const setupStagedApp = async (options?: {
+      handshakeTimeoutMs?: number;
+    }) => {
+      const portableRoot = makeTempDir('qiandu-desktop-handshake-');
+      const paths = pathsWithServerEntry(
+        portableRoot,
+        join(portableRoot, 'fake-server.js'),
+      );
+      const updaterDir = join(paths.dataDir, 'updater');
+      const stagingRoot = join(updaterDir, 'staging', '9.9.9');
+      mkdirSync(stagingRoot, { recursive: true });
+      writeFileSync(
+        join(updaterDir, 'staged.json'),
+        JSON.stringify({
+          version: '9.9.9',
+          tag: 'v9.9.9',
+          assetName: 'Qiandu-9.9.9-win-x64-portable.zip',
+          sha256: 'a'.repeat(64),
+          zipPath: join(updaterDir, 'downloads', 'Qiandu-9.9.9.zip'),
+          stagingContainerDir: stagingRoot,
+          stagingRoot,
+          releasePageUrl: 'https://github.com/example/qiandu/releases/v9.9.9',
+          stagedAt: '2026-12-28T00:00:00.000Z',
+        }),
+      );
+
+      const timeline: string[] = [];
+      const sentMessages: Array<Record<string, unknown>> = [];
+      const dialogs: Array<{
+        type: string;
+        title: string;
+        message: string;
+        detail?: string;
+        buttons: readonly string[];
+      }> = [];
+      let trayDestroyed = false;
+
+      class FakeChild extends EventEmitter {
+        stdout = new EventEmitter();
+        stderr = new EventEmitter();
+        pid = 55667;
+        exitCode: number | null = null;
+        signalCode: NodeJS.Signals | null = null;
+        connected = true;
+        send(msg: unknown) {
+          if (typeof msg === 'object' && msg !== null) {
+            const rec = msg as Record<string, unknown>;
+            sentMessages.push(rec);
+            if (rec.type === 'qiandu:shutdown') {
+              timeline.push('backend:shutdown');
+              this.exitCode = 0;
+              setImmediate(() => this.emit('close', 0, null));
+            }
+          }
+          return true;
+        }
+        kill() {
+          this.exitCode = 0;
+          this.emit('close', 0, null);
+          return true;
+        }
+      }
+
+      const fakeChild = new FakeChild();
+      const baseHost = new FakeHost({
+        portableRootOverride: portableRoot,
+        execPath: join(portableRoot, 'Qiandu.exe'),
+      });
+      const host: DesktopHost = {
+        isPackaged: baseHost.isPackaged,
+        execPath: baseHost.execPath,
+        platform: baseHost.platform,
+        env: baseHost.env,
+        devRepoRoot: baseHost.devRepoRoot,
+        portableRootOverride: baseHost.portableRootOverride,
+        appVersion: '0.1.0',
+        updateFetchImpl: async () => new Response('nope', { status: 500 }),
+        setPath: (name, path) => baseHost.setPath(name, path),
+        requestSingleInstanceLock: () => baseHost.requestSingleInstanceLock(),
+        onSecondInstance: (listener) => baseHost.onSecondInstance(listener),
+        whenReady: () => baseHost.whenReady(),
+        onWindowAllClosed: (listener) => baseHost.onWindowAllClosed(listener),
+        onBeforeQuit: (listener) => baseHost.onBeforeQuit(listener),
+        createMainWindow: () => baseHost.createMainWindow(),
+        createTray: () => ({
+          setContextMenu: () => undefined,
+          setToolTip: () => undefined,
+          onClick: () => undefined,
+          destroy: () => {
+            trayDestroyed = true;
+            timeline.push('tray:destroy');
+          },
+        }),
+        showMessageBox: async (dialogOptions) => {
+          dialogs.push(dialogOptions);
+          return 0;
+        },
+        openExternal: (url) => baseHost.openExternal(url),
+        quit: () => baseHost.quit(),
+        exit: (code) => {
+          timeline.push(`host:exit:${code}`);
+          baseHost.exit(code);
+        },
+      };
+
+      const startPromise = startDesktopApp(host, {
+        paths,
+        preferredPort: 0,
+        readyTimeoutMs: 5_000,
+        healthTimeoutMs: 2_000,
+        ...(options?.handshakeTimeoutMs !== undefined
+          ? { handshakeTimeoutMs: options.handshakeTimeoutMs }
+          : {}),
+        handshakePollIntervalMs: 10,
+        spawnProcess: (() => fakeChild) as unknown as typeof nodeSpawn,
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ status: 'ok' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      });
+      await waitUntil(() => fakeChild.listenerCount('message') > 0, 2_000);
+      fakeChild.emit('message', {
+        type: 'qiandu:ready',
+        host: '127.0.0.1',
+        port: 41240,
+        url: 'http://127.0.0.1:41240',
+        authMode: 'none',
+        schemaVersion: 22,
+      });
+
+      const result = await startPromise;
+      expect(result.status).toBe('running');
+      if (result.status !== 'running') {
+        throw new Error(`expected running, got ${result.status}`);
+      }
+      track(result.app);
+
+      return {
+        app: result.app,
+        baseHost,
+        updaterDir,
+        timeline,
+        sentMessages,
+        dialogs,
+        fakeChild,
+        isTrayDestroyed: () => trayDestroyed,
+      };
+    };
+
+    // Case 1: Normal handshake completes strictly BEFORE backend shutdown, tray destroy, and exit.
+    {
+      const s = await setupStagedApp();
+      const launchSpy = vi
+        .spyOn(DesktopUpdater.prototype, 'launchPreparedHelper')
+        .mockImplementation(async () => {
+          expect(s.timeline).not.toContain('backend:shutdown');
+          s.timeline.push('helper:handshake');
+        });
+      try {
+        s.fakeChild.emit('message', {
+          channel: 'qiandu:host-update-action',
+          action: 'apply_and_restart',
+        });
+        const outcome = await s.app.whenExited();
+        expect(outcome.appExitCode).toBe(0);
+        expect(s.timeline.indexOf('helper:handshake')).toBeGreaterThan(-1);
+        expect(s.timeline.indexOf('helper:handshake')).toBeLessThan(
+          s.timeline.indexOf('backend:shutdown'),
+        );
+        expect(s.timeline.indexOf('backend:shutdown')).toBeLessThan(
+          s.timeline.indexOf('tray:destroy'),
+        );
+        expect(s.timeline.indexOf('tray:destroy')).toBeLessThan(
+          s.timeline.indexOf('host:exit:0'),
+        );
+        expect(s.dialogs).toEqual([]);
+      } finally {
+        launchSpy.mockRestore();
+      }
+    }
+
+    // Case 2: Prepare failure aborts exit, keeps backend & tray alive, emits error IPC, shows native error dialog.
+    {
+      const s = await setupStagedApp();
+      const prepareSpy = vi
+        .spyOn(DesktopUpdater.prototype, 'preparePendingInstallHelper')
+        .mockImplementationOnce(() => {
+          throw new Error('磁盘空间不足');
+        });
+      try {
+        s.fakeChild.emit('message', {
+          channel: 'qiandu:host-update-action',
+          action: 'apply_and_restart',
+        });
+        expect(await waitUntil(() => s.dialogs.length === 1, 2_000)).toBe(true);
+        expect(s.timeline).not.toContain('backend:shutdown');
+        expect(s.isTrayDestroyed()).toBe(false);
+        expect(s.baseHost.exitCodes).toEqual([]);
+        expect(s.dialogs[0]?.type).toBe('error');
+        expect(s.dialogs[0]?.detail).toContain('磁盘空间不足');
+        expect(s.dialogs[0]?.detail).toContain(s.updaterDir);
+        expect(s.dialogs[0]?.detail).toContain(
+          'https://github.com/example/qiandu/releases/v9.9.9',
+        );
+        const errorStateMsg = [...s.sentMessages]
+          .reverse()
+          .find(
+            (m) =>
+              m.channel === 'qiandu:host-update' &&
+              (m.state as { phase?: string } | undefined)?.phase === 'error',
+          );
+        expect(errorStateMsg?.state).toMatchObject({
+          phase: 'error',
+          version: '9.9.9',
+          releasePageUrl: 'https://github.com/example/qiandu/releases/v9.9.9',
+        });
+
+        // Subsequent normal quit must work cleanly without trying to install again.
+        const outcome = await s.app.quit();
+        expect(outcome.appExitCode).toBe(0);
+        expect(s.baseHost.exitCodes).toEqual([0]);
+      } finally {
+        prepareSpy.mockRestore();
+      }
+    }
+
+    // Case 3: Spawn error aborts exit cleanly and keeps backend alive.
+    {
+      const s = await setupStagedApp();
+      const launchSpy = vi
+        .spyOn(DesktopUpdater.prototype, 'launchPreparedHelper')
+        .mockRejectedValueOnce(new Error('无法启动更新替换器：ENOENT'));
+      try {
+        s.fakeChild.emit('message', {
+          channel: 'qiandu:host-update-action',
+          action: 'apply_and_restart',
+        });
+        expect(await waitUntil(() => s.dialogs.length === 1, 2_000)).toBe(true);
+        expect(s.timeline).not.toContain('backend:shutdown');
+        expect(s.baseHost.exitCodes).toEqual([]);
+        expect(s.dialogs[0]?.detail).toContain('ENOENT');
+        expect(s.dialogs[0]?.detail).toContain(s.updaterDir);
+        expect(
+          s.sentMessages.some(
+            (m) =>
+              m.channel === 'qiandu:host-update' &&
+              (m.state as { phase?: string } | undefined)?.phase === 'error',
+          ),
+        ).toBe(true);
+      } finally {
+        launchSpy.mockRestore();
+      }
+    }
+
+    // Case 4: Handshake timeout aborts exit, removes stale handshake marker, emits error state, and shows native dialog.
+    {
+      const s = await setupStagedApp({ handshakeTimeoutMs: 60 });
+      const updaterReplace = await import('./updater-replace.ts');
+      const spawnSpy = vi
+        .spyOn(updaterReplace, 'spawnReplaceHelper')
+        .mockImplementationOnce(() => {
+          return Object.assign(new EventEmitter(), {
+            exitCode: null,
+            signalCode: null,
+            kill: vi.fn(),
+            unref: vi.fn(),
+          }) as unknown as ReturnType<typeof nodeSpawn>;
+        });
+      try {
+        s.fakeChild.emit('message', {
+          channel: 'qiandu:host-update-action',
+          action: 'apply_and_restart',
+        });
+        expect(await waitUntil(() => s.dialogs.length === 1, 2_000)).toBe(true);
+        expect(s.timeline).not.toContain('backend:shutdown');
+        expect(s.baseHost.exitCodes).toEqual([]);
+        expect(s.dialogs[0]?.detail).toContain('超时');
+        expect(s.dialogs[0]?.detail).toContain(s.updaterDir);
+        expect(s.dialogs[0]?.detail).toContain(
+          'https://github.com/example/qiandu/releases/v9.9.9',
+        );
+        expect(existsSync(join(s.updaterDir, 'helper-handshake.json'))).toBe(
+          false,
+        );
+        expect(
+          readdirSync(s.updaterDir).some((f) => f.startsWith('apply-update.')),
+        ).toBe(true);
+      } finally {
+        spawnSpy.mockRestore();
+      }
     }
   });
 

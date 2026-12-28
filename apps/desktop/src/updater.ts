@@ -24,6 +24,7 @@ import {
   cleanupUpdaterArtifactsAfterStartup,
   materializeReplaceHelper,
   spawnReplaceHelper,
+  waitForReplaceHelperHandshake,
   type MaterializedReplaceHelper,
 } from './updater-replace.ts';
 
@@ -732,17 +733,103 @@ export class DesktopUpdater {
     });
   }
 
-  launchPreparedHelper(helper: MaterializedReplaceHelper): void {
+  async launchPreparedHelper(
+    helper: MaterializedReplaceHelper,
+    options: {
+      readonly handshakeTimeoutMs?: number;
+      readonly handshakePollIntervalMs?: number;
+      readonly signal?: AbortSignal;
+    } = {},
+  ): Promise<void> {
+    let earlySpawnError: Error | null = null;
+    const child = spawnReplaceHelper(helper, this.options.env, {
+      onError: (error) => {
+        earlySpawnError = error;
+        this.log(
+          'ERROR',
+          `external update helper process error: ${errorText(error)}`,
+        );
+      },
+    });
     try {
-      spawnReplaceHelper(helper, this.options.env);
+      const handshake = await waitForReplaceHelperHandshake(helper, {
+        child,
+        ...(options.handshakeTimeoutMs !== undefined
+          ? { timeoutMs: options.handshakeTimeoutMs }
+          : {}),
+        ...(options.handshakePollIntervalMs !== undefined
+          ? { pollIntervalMs: options.handshakePollIntervalMs }
+          : {}),
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
+      });
+      if (earlySpawnError !== null) {
+        throw earlySpawnError;
+      }
       this.log(
         'INFO',
-        `spawned external update helper at ${helper.scriptPath}`,
+        `external update helper confirmed startup handshake (pid=${String(handshake.pid)}) at ${helper.scriptPath}`,
       );
     } catch (error) {
+      if (
+        child.exitCode === null &&
+        child.signalCode === null &&
+        typeof child.kill === 'function'
+      ) {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Best-effort cleanup so a stuck helper cannot replace files later.
+        }
+      }
+      throw error;
+    }
+  }
+
+  async handleInstallLaunchFailure(
+    reason: string,
+    helper?: MaterializedReplaceHelper | null,
+  ): Promise<void> {
+    const staged = this.staged;
+    const releasePageUrl = staged?.releasePageUrl ?? DEFAULT_RELEASES_PAGE_URL;
+    this.pendingInstall = false;
+    if (helper?.handshakePath) {
+      try {
+        rmSync(helper.handshakePath, { force: true });
+      } catch {
+        // Best-effort cleanup of stale handshake marker.
+      }
+    }
+    this.log(
+      'ERROR',
+      `aborting quit because update helper failed to start: ${reason}`,
+    );
+    this.emitState({
+      phase: 'error',
+      version: staged?.version ?? null,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      percent: null,
+      message: sanitizeStatusMessage(reason),
+      releasePageUrl,
+      updatedAt: new Date().toISOString(),
+    });
+    try {
+      const choice = await this.options.showMessageBox({
+        type: 'error',
+        title: '无法启动自动更新',
+        message: '更新替换程序未能启动，已取消退出，当前版本仍可继续使用。',
+        detail: `原因：${reason}\n日志目录：${this.updaterDir}\n手动下载：${releasePageUrl}`,
+        buttons: ['知道了', '打开发布页'],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (choice === 1) {
+        this.openExternalSafely(releasePageUrl);
+      }
+    } catch (dialogError) {
       this.log(
-        'ERROR',
-        `failed to spawn external update helper: ${errorText(error)}`,
+        'WARN',
+        `failed to show install launch failure dialog: ${errorText(dialogError)}`,
       );
     }
   }
