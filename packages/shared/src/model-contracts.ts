@@ -82,6 +82,8 @@ export const MODEL_API_ROUTES = {
   capabilityCatalog: '/v1/models/capability-catalog',
   capabilityCatalogRefresh: '/v1/models/capability-catalog/refresh',
   usageLogs: '/v1/usage/logs',
+  usageAnalytics: '/v1/usage/analytics',
+  usageExportCsv: '/v1/usage/export.csv',
 } as const;
 
 type CapabilityCatalogSource = 'cached' | 'bundled';
@@ -417,4 +419,56 @@ export interface ModelUsageLogEntry {
 
 export interface UsageLogsResponse {
   readonly logs: readonly ModelUsageLogEntry[];
+}
+
+export const USAGE_ANALYTICS_DIMENSIONS = [
+  'day',
+  'provider',
+  'model',
+  'task_type',
+  'book',
+] as const;
+export type UsageAnalyticsDimension =
+  (typeof USAGE_ANALYTICS_DIMENSIONS)[number];
+
+export interface UsageAnalyticsQuery {
+  readonly dimension: UsageAnalyticsDimension;
+  readonly from?: string;
+  readonly to?: string;
+  readonly providerId?: string;
+  readonly bookId?: string;
+  readonly taskType?: GatewayTaskType;
+  readonly tzOffsetMinutes?: number;
+}
+
+export interface UsageCurrencyCost {
+  readonly currency: string;
+  readonly amount: number;
+  readonly pricedCallCount: number;
+}
+
+export interface UsageAnalyticsBucket {
+  readonly key: string;
+  readonly label: string;
+  readonly totalCalls: number;
+  readonly succeededCalls: number;
+  readonly failedCalls: number;
+  readonly canceledCalls: number;
+  readonly estimatedUsageCalls: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheHitTokens: number;
+  readonly cacheWriteTokens: number;
+  /** cacheHitTokens / (inputTokens + cacheHitTokens + cacheWriteTokens); null when denominator is 0. */
+  readonly cacheHitRate: number | null;
+  /** succeededCalls / (succeededCalls + failedCalls) (excludes canceled calls); null when denominator is 0. */
+  readonly successRate: number | null;
+  readonly avgLatencyMs: number | null;
+  readonly referenceCosts: readonly UsageCurrencyCost[];
+}
+
+export interface UsageAnalyticsResponse {
+  readonly dimension: UsageAnalyticsDimension;
+  readonly totals: Omit<UsageAnalyticsBucket, 'key' | 'label'>;
+  readonly buckets: readonly UsageAnalyticsBucket[];
 }

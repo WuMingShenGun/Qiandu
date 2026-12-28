@@ -263,6 +263,14 @@ GET /v1/usage/logs
   Request  none; query:bookId,limit,modelId,providerId,status,taskType
   Success  200 UsageLogsResponse
   Errors   400 VALIDATION_ERROR
+GET /v1/usage/analytics
+  Request  none; query:bookId,dimension,from,providerId,taskType,to,tzOffsetMinutes
+  Success  200 UsageAnalyticsResponse
+  Errors   400 VALIDATION_ERROR
+GET /v1/usage/export.csv
+  Request  none; query:bookId,from,providerId,taskType,to,tzOffsetMinutes
+  Success  200 text/csv
+  Errors   400 VALIDATION_ERROR
 ~~~
 
 ## [acp-router.ts](../apps/server/src/http/acp-router.ts)

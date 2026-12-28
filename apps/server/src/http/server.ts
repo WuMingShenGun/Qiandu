@@ -152,6 +152,10 @@ import { createAcpRouter } from './acp-router.ts';
 import { createApiRouter } from './api-router.ts';
 import { isLoopbackHost } from './host-safety.ts';
 import { JsonBodyError } from './json-body.ts';
+import {
+  createUsageAnalyticsService,
+  type UsageAnalyticsService,
+} from '../models/usage-analytics-service.ts';
 import { createModelsRouter } from './models-router.ts';
 
 export interface ServerLogger {
@@ -533,6 +537,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
   let capabilityCatalogService: CapabilityCatalogService | null = null;
   let probeService: ProtocolProbeService | null = null;
   let gatewayService: ModelGatewayService | null = null;
+  let usageAnalyticsService: UsageAnalyticsService | null = null;
   let ocrConfigService: OcrConfigService | null = null;
   let noteService: NoteService | null = null;
   let noteBackground: NoteBackgroundAiService | null = null;
@@ -761,6 +766,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     getCapabilityCatalogService: () => capabilityCatalogService,
     getProbeService: () => probeService,
     getGatewayService: () => gatewayService,
+    getUsageAnalyticsService: () => usageAnalyticsService,
     deleteAcpProvider: (providerId) =>
       acpAuthService
         ? acpAuthService.deleteProvider(providerId)
@@ -933,6 +939,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     capabilityCatalogService = null;
     probeService = null;
     gatewayService = null;
+    usageAnalyticsService = null;
     acpAuthService = null;
     acpProcessManager = null;
     localTlsCa?.detachHttpsServer();
@@ -1122,6 +1129,12 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         sleep: options.gateway?.sleep,
         defaultTaskTypeLimit: options.gateway?.defaultTaskTypeLimit,
         taskTypeLimits: { prep: 10 },
+      });
+
+      usageAnalyticsService = createUsageAnalyticsService({
+        db: database.db,
+        clock,
+        redactor,
       });
 
       const ocrEngine = options.ocrEngine ?? createPaddleOcrAdapter();

@@ -1068,6 +1068,7 @@ function successShape(text: string) {
   if (inline) shape = inline.replace(/\s/g, '');
   else if (/application\/pdf/.test(text)) shape = 'pdf';
   else if (/image\/png/.test(text)) shape = 'image/png';
+  else if (/text\/csv/.test(text)) shape = 'text/csv';
   else if (/application\/x-x509-ca-cert/.test(text))
     shape = 'application/x-x509-ca-cert';
   else if (/application\/x-apple-aspen-config/.test(text))
