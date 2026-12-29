@@ -580,7 +580,12 @@ group('library-router.ts', [
     '200 sse:ParseJobSsePayload',
     '404 429',
   ],
-  ['POST /v1/jobs/:jobId/retry', 'none', '200 JobResponse', '403 404 409 503'],
+  [
+    'POST /v1/jobs/:jobId/retry',
+    'RetryJobRequest',
+    '200 JobResponse',
+    '400 403 404 409 503',
+  ],
   ['POST /v1/jobs/:jobId/cancel', 'none', '200 JobResponse', '404 409'],
 ]);
 group('cognitive-prep-router.ts', [

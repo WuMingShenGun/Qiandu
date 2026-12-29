@@ -1,5 +1,6 @@
 import type {
   BookSummary,
+  OcrEngineKind,
   ParseJobSummary,
   PrepStrategy,
   ReadingMode,
@@ -50,6 +51,7 @@ export function uploadWizardBookFile(params: {
 
 export async function runWizardJobAction(params: {
   readonly action: 'cancel' | 'retry';
+  readonly overrideOcrEngine?: OcrEngineKind;
   readonly job: ParseJobSummary | null;
   readonly book: BookSummary | null;
   readonly readingMode: ReadingMode;
@@ -77,7 +79,13 @@ export async function runWizardJobAction(params: {
     const res =
       params.action === 'cancel'
         ? await libraryClient.cancelJob(params.job.id, signal)
-        : await libraryClient.retryJob(params.job.id, signal);
+        : await libraryClient.retryJob(
+            params.job.id,
+            signal,
+            params.overrideOcrEngine
+              ? { overrideOcrEngine: params.overrideOcrEngine }
+              : undefined,
+          );
     if (signal.aborted) return;
     params.setJob(res.job);
     if (params.action === 'cancel') {

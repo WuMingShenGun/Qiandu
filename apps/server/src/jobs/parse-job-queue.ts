@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  OCR_ENGINES,
   computeDeterministicChapterId,
   isBookParseJobType,
   isTerminalJobStatus,
@@ -13,6 +14,7 @@ import {
   type JobStatus,
   type MergeChaptersRequest,
   type MergeChaptersResponse,
+  type OcrEngineKind,
   type ParseJobSummary,
   type ParseStage,
   type ReclassifyChaptersResponse,
@@ -53,9 +55,15 @@ import {
 } from '../ocr/ocr-config-service.ts';
 import {
   OcrEngineError,
+  resolveOcrEngineAdapter,
   type OcrEngine,
-  type OcrRuntimeConfig,
+  type OcrEngineRegistry,
 } from '../ocr/ocr-engine.ts';
+import { resolveOcrPolicy } from '../ocr/ocr-privacy.ts';
+import {
+  createOcrTaskScheduler,
+  type OcrTaskScheduler,
+} from '../ocr/ocr-scheduler.ts';
 import { rasterizePdfPage } from '../ocr/pdf-rasterizer.ts';
 import type { SecretRedactor } from '../secrets/redaction.ts';
 import type { DataDirLayout } from '../storage/data-dir.ts';
@@ -121,6 +129,7 @@ interface ParseJobQueueOptions {
   readonly capabilitiesService?: CapabilitiesService;
   readonly ocrConfigService?: OcrConfigService;
   readonly ocrEngine?: OcrEngine;
+  readonly ocrEngines?: OcrEngineRegistry;
   readonly redactor?: SecretRedactor;
   readonly hooks?: ParseQueueHooks;
   readonly epubParseHandler?: (ctx: EpubParseHandlerContext) => Promise<void>;
@@ -144,6 +153,9 @@ export interface AsyncJobRow {
   readonly attempt: number;
   readonly error_code: string | null;
   readonly error_message: string | null;
+  readonly ocr_engine: OcrEngineKind | null;
+  readonly ocr_fallback_from: OcrEngineKind | null;
+  readonly ocr_engine_override: OcrEngineKind | null;
   readonly created_at: string;
   readonly updated_at: string;
   readonly started_at: string | null;
@@ -176,6 +188,10 @@ export function mapJobRow(row: AsyncJobRow): ParseJobSummary {
     updatedAt: row.updated_at,
     startedAt: row.started_at,
     finishedAt: row.finished_at,
+    ...(row.ocr_engine ? { ocrEngine: row.ocr_engine } : {}),
+    ...(row.ocr_fallback_from
+      ? { ocrFallbackFrom: row.ocr_fallback_from }
+      : {}),
   };
 }
 
@@ -203,6 +219,12 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     redactor,
     hooks,
   } = options;
+  const ocrEngineRegistry: OcrEngineRegistry = {
+    ...(ocrEngine ? { [ocrEngine.kind]: ocrEngine } : {}),
+    ...options.ocrEngines,
+  };
+  const hasAnyOcrEngine =
+    ocrEngine !== undefined || Object.keys(ocrEngineRegistry).length > 0;
   const maxConcurrency = Math.max(1, options.maxConcurrency ?? 2);
 
   let shuttingDown = false;
@@ -241,6 +263,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       .prepare(
         `SELECT id, job_type, book_id, status, stage, progress_percent,
                 processed_pages, total_pages, attempt, error_code, error_message,
+                ocr_engine, ocr_fallback_from, ocr_engine_override,
                 created_at, updated_at, started_at, finished_at
          FROM async_jobs
          WHERE id = ? AND job_type IN ('pdf_parse','epub_parse','ocr')`,
@@ -274,6 +297,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       .prepare(
         `SELECT id, job_type, book_id, status, stage, progress_percent,
                 processed_pages, total_pages, attempt, error_code, error_message,
+                ocr_engine, ocr_fallback_from, ocr_engine_override,
                 created_at, updated_at, started_at, finished_at
          FROM async_jobs
          WHERE book_id = ? AND job_type IN ('pdf_parse','epub_parse','ocr')
@@ -308,6 +332,9 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     readonly totalPages?: number;
     readonly errorCode?: string | null;
     readonly errorMessage?: string | null;
+    readonly ocrEngine?: OcrEngineKind | null;
+    readonly ocrFallbackFrom?: OcrEngineKind | null;
+    readonly ocrEngineOverride?: OcrEngineKind | null;
     readonly startedAt?: string | null;
     readonly finishedAt?: string | null;
   }
@@ -333,6 +360,16 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       patch.errorMessage !== undefined
         ? patch.errorMessage
         : current.error_message;
+    const nextOcrEngine =
+      patch.ocrEngine !== undefined ? patch.ocrEngine : current.ocr_engine;
+    const nextOcrFallbackFrom =
+      patch.ocrFallbackFrom !== undefined
+        ? patch.ocrFallbackFrom
+        : current.ocr_fallback_from;
+    const nextOcrEngineOverride =
+      patch.ocrEngineOverride !== undefined
+        ? patch.ocrEngineOverride
+        : current.ocr_engine_override;
     const nextStartedAt =
       patch.startedAt !== undefined ? patch.startedAt : current.started_at;
     const nextFinishedAt =
@@ -347,6 +384,9 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
            total_pages = ?,
            error_code = ?,
            error_message = ?,
+           ocr_engine = ?,
+           ocr_fallback_from = ?,
+           ocr_engine_override = ?,
            updated_at = ?,
            started_at = ?,
            finished_at = ?
@@ -359,6 +399,9 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       nextTotal,
       nextErrorCode,
       nextErrorMessage,
+      nextOcrEngine,
+      nextOcrFallbackFrom,
+      nextOcrEngineOverride,
       updatedAt,
       nextStartedAt,
       nextFinishedAt,
@@ -493,48 +536,57 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
   type OcrGateResolution =
     | {
         readonly allowed: true;
-        readonly dpi: number;
-        readonly runtime: OcrRuntimeConfig;
+        readonly effectiveEngine: OcrEngineKind;
+        readonly fallbackEngine: OcrEngineKind | null;
+        readonly fallbackFrom: OcrEngineKind | null;
+        readonly autoSelectedLocalFallback: boolean;
       }
     | {
         readonly allowed: false;
         readonly reason: CapabilityReasonCode;
       };
 
-  function resolveOcrAvailabilityForBook(bookId: string): OcrGateResolution {
-    if (capabilitiesService) {
-      const runtimeSettings = capabilitiesService.readRuntimeSettings();
-      if (!runtimeSettings.aiEnabled) {
-        return { allowed: false, reason: 'ai_off' };
-      }
-    }
-
-    if (!ocrConfigService || !ocrEngine || !dataDir) {
+  function resolveOcrAvailabilityForBook(
+    bookId: string,
+    overrideEngine?: OcrEngineKind | null,
+  ): OcrGateResolution {
+    if (!ocrConfigService || !hasAnyOcrEngine || !dataDir) {
       return { allowed: false, reason: 'provider_not_configured' };
     }
 
-    const ocrState = ocrConfigService.getRuntimeState();
-    if (!ocrState.enabled) {
-      return { allowed: false, reason: 'feature_disabled' };
-    }
-
+    const aiEnabled = capabilitiesService
+      ? capabilitiesService.readRuntimeSettings().aiEnabled
+      : true;
+    const settings = ocrConfigService.getSettingsView();
     const bookRow = db
       .prepare(
         'SELECT allow_outbound_content FROM books WHERE id = ? AND deleted_at IS NULL',
       )
       .get(bookId) as { readonly allow_outbound_content: number } | undefined;
-    if (!bookRow || bookRow.allow_outbound_content !== 1) {
-      return { allowed: false, reason: 'book_not_authorized' };
-    }
+    const bookAuthorized = bookRow
+      ? bookRow.allow_outbound_content === 1
+      : false;
 
-    if (!ocrState.configured || ocrState.runtime === null) {
-      return { allowed: false, reason: 'provider_not_configured' };
+    const policy = resolveOcrPolicy({
+      aiEnabled,
+      enabled: settings.enabled,
+      primaryEngine: settings.primaryEngine,
+      fallbackEngine: settings.fallbackEngine,
+      bookAuthorized,
+      overrideEngine,
+      getEngineStatus: (kind) => ocrConfigService.getEngineStatus(kind),
+    });
+
+    if (!policy.allowed) {
+      return { allowed: false, reason: policy.reason };
     }
 
     return {
       allowed: true,
-      dpi: ocrState.dpi,
-      runtime: ocrState.runtime,
+      effectiveEngine: policy.effectiveEngine,
+      fallbackEngine: policy.fallbackEngine,
+      fallbackFrom: policy.fallbackFrom,
+      autoSelectedLocalFallback: policy.autoSelectedLocalFallback,
     };
   }
 
@@ -629,15 +681,36 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     readonly jobId: string;
     readonly physicalPage: number;
     readonly printedPage: string;
-    readonly dpi: number;
-    readonly runtime: OcrRuntimeConfig;
+    readonly scheduler: OcrTaskScheduler;
+    readonly progressPercent?: number;
+    readonly processedPages?: number;
+    readonly totalPages?: number;
   }): Promise<boolean> {
-    const { task, bookId, jobId, physicalPage, printedPage, dpi, runtime } =
+    const { task, bookId, jobId, physicalPage, printedPage, scheduler } =
       params;
-    if (!dataDir || !ocrEngine) {
+    if (!dataDir || !ocrConfigService || !hasAnyOcrEngine) {
       return false;
     }
 
+    const preState = scheduler.getState();
+    updateAndPublishJob(jobId, {
+      stage: 'ocr',
+      ocrEngine: preState.activeEngine,
+      ocrFallbackFrom: preState.fallbackFrom,
+      ...(params.progressPercent !== undefined
+        ? { progressPercent: params.progressPercent }
+        : {}),
+      ...(params.processedPages !== undefined
+        ? { processedPages: params.processedPages }
+        : {}),
+      ...(params.totalPages !== undefined
+        ? { totalPages: params.totalPages }
+        : {}),
+    });
+
+    const initialConfig = ocrConfigService.getEngineRuntime(
+      preState.activeEngine,
+    );
     const pdfLocation = bookService.resolveActiveBookPdfPath(bookId);
     const ocrTmpDir = dataDir.resolveRelative(
       'derived',
@@ -648,7 +721,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     const rasterized = await rasterizePdfPage({
       pdfPath: pdfLocation.absolutePath,
       pageNumber: physicalPage,
-      dpi,
+      dpi: initialConfig.dpi,
       tempDir: ocrTmpDir,
       appRoot: options.appRoot,
       pdftoppmPath: options.pdftoppmPath,
@@ -659,17 +732,34 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       return false;
     }
 
-    const recognized = await ocrEngine.recognizePage(
-      {
-        imageBytes: rasterized.pngBytes,
-        mimeType: 'image/png',
-        filename: `page-${physicalPage}.png`,
-        imageWidth: rasterized.width,
-        imageHeight: rasterized.height,
-        config: runtime,
+    const scheduled = await scheduler.runPage({
+      signal: task.controller.signal,
+      recognizeWithEngine: async (engineKind) => {
+        const engineConfig = ocrConfigService.getEngineRuntime(engineKind);
+        const adapter = resolveOcrEngineAdapter(ocrEngineRegistry, engineKind);
+        return adapter.recognizePage(
+          {
+            imageBytes: rasterized.pngBytes,
+            mimeType: 'image/png',
+            filename: `page-${physicalPage}.png`,
+            imageWidth: rasterized.width,
+            imageHeight: rasterized.height,
+            config: engineConfig.runtime,
+          },
+          task.controller.signal,
+        );
       },
-      task.controller.signal,
-    );
+      onFallbackActivated: ({ from, to, circuitBroken }) => {
+        if (circuitBroken) {
+          updateAndPublishJob(jobId, {
+            stage: 'ocr',
+            ocrEngine: to,
+            ocrFallbackFrom: from,
+          });
+        }
+      },
+    });
+    const recognized = scheduled.result;
 
     if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
       return false;
@@ -744,7 +834,10 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
         `ocr-page:${physicalPage}`,
         JSON.stringify({
           outcome: 'ocr',
-          engine: runtime.engine,
+          engine: scheduled.engineUsed,
+          ...(scheduled.fallbackFrom
+            ? { fallbackFrom: scheduled.fallbackFrom }
+            : {}),
           model: recognized.model,
           wordBoxCount: recognized.wordBoxes.length,
           charCount: recognized.canonicalText.length,
@@ -823,13 +916,32 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     const targetPages = loadOcrJobTargetPages(jobId, bookId);
     const completedOcrPages = loadCompletedOcrCheckpoints(bookId, jobId);
 
+    const initialGate = resolveOcrAvailabilityForBook(
+      bookId,
+      initialRow.ocr_engine_override,
+    );
+    const initialScheduler = initialGate.allowed
+      ? createOcrTaskScheduler({
+          primaryEngine: initialGate.effectiveEngine,
+          fallbackEngine: initialGate.fallbackEngine,
+          initialFallbackFrom: initialGate.fallbackFrom,
+        })
+      : null;
+
     const startedSummary = withImmediateTransaction(db, () => {
       if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
         return null;
       }
+      const state = initialScheduler?.getState();
       return updateJobRow(jobId, {
         status: 'running',
-        stage: 'parse',
+        stage: 'ocr',
+        ...(state
+          ? {
+              ocrEngine: state.activeEngine,
+              ocrFallbackFrom: state.fallbackFrom,
+            }
+          : {}),
         totalPages: targetPages.length,
         processedPages: completedOcrPages.size,
         progressPercent: computeParseProgress(
@@ -844,6 +956,8 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       return;
     }
     sseHub.publish(startedSummary);
+
+    let activeScheduler: OcrTaskScheduler | null = initialScheduler;
 
     for (const physicalPage of targetPages) {
       if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
@@ -867,13 +981,24 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
         return;
       }
 
-      const gate = resolveOcrAvailabilityForBook(bookId);
+      const gate = resolveOcrAvailabilityForBook(
+        bookId,
+        initialRow.ocr_engine_override,
+      );
       if (!gate.allowed) {
         throw new OcrEngineError({
           category: 'task_failed',
           code: 'FORBIDDEN',
           retryable: false,
           message: `OCR job aborted because OCR is unavailable (${gate.reason}).`,
+        });
+      }
+
+      if (!activeScheduler) {
+        activeScheduler = createOcrTaskScheduler({
+          primaryEngine: gate.effectiveEngine,
+          fallbackEngine: gate.fallbackEngine,
+          initialFallbackFrom: gate.fallbackFrom,
         });
       }
 
@@ -884,8 +1009,13 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
         jobId,
         physicalPage,
         printedPage,
-        dpi: gate.dpi,
-        runtime: gate.runtime,
+        scheduler: activeScheduler,
+        processedPages: completedOcrPages.size,
+        totalPages: targetPages.length,
+        progressPercent: computeParseProgress(
+          completedOcrPages.size,
+          Math.max(1, targetPages.length),
+        ),
       });
 
       if (!committed || !isCurrentAttempt(task)) {
@@ -894,9 +1024,12 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
 
       completedOcrPages.add(physicalPage);
       const processedCount = completedOcrPages.size;
+      const state = activeScheduler.getState();
 
       updateAndPublishJob(jobId, {
-        stage: 'parse',
+        stage: 'ocr',
+        ocrEngine: state.activeEngine,
+        ocrFallbackFrom: state.fallbackFrom,
         processedPages: processedCount,
         totalPages: targetPages.length,
         progressPercent: computeParseProgress(
@@ -2361,6 +2494,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       let cachedPredominantlyNative: boolean | null = null;
       let skipRemainingIncidentalOcr = false;
       let consecutiveOcrFailures = 0;
+      let parseOcrScheduler: OcrTaskScheduler | null = null;
       let processedCount = completedPages.size;
       let didRunOcr = false;
 
@@ -2489,14 +2623,18 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
         }
 
         // Automatic scanned-page OCR when native text layer is empty.
+        let ranOcrOnPage = false;
         if (
           !hasNativeText &&
           !completedOcrPages.has(physicalPage) &&
           ocrConfigService !== undefined &&
-          ocrEngine !== undefined &&
+          hasAnyOcrEngine &&
           dataDir !== undefined
         ) {
-          const gate = resolveOcrAvailabilityForBook(bookId);
+          const gate = resolveOcrAvailabilityForBook(
+            bookId,
+            initialRow.ocr_engine_override,
+          );
           if (!gate.allowed) {
             const skipCommitted = recordOcrSkipCheckpoint(
               task,
@@ -2522,6 +2660,13 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
             }
             completedOcrPages.add(physicalPage);
           } else {
+            if (!parseOcrScheduler) {
+              parseOcrScheduler = createOcrTaskScheduler({
+                primaryEngine: gate.effectiveEngine,
+                fallbackEngine: gate.fallbackEngine,
+                initialFallbackFrom: gate.fallbackFrom,
+              });
+            }
             try {
               const ocrCommitted = await runOcrForSinglePage({
                 task,
@@ -2529,8 +2674,13 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
                 jobId,
                 physicalPage,
                 printedPage,
-                dpi: gate.dpi,
-                runtime: gate.runtime,
+                scheduler: parseOcrScheduler,
+                processedPages: processedCount,
+                totalPages,
+                progressPercent: computeParseProgress(
+                  processedCount,
+                  totalPages,
+                ),
               });
               if (!ocrCommitted || !isCurrentAttempt(task)) {
                 return;
@@ -2538,6 +2688,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
               consecutiveOcrFailures = 0;
               completedOcrPages.add(physicalPage);
               didRunOcr = true;
+              ranOcrOnPage = true;
             } catch (ocrError) {
               if (
                 shuttingDown ||
@@ -2595,8 +2746,15 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
           continue;
         }
 
+        const ocrState = ranOcrOnPage ? parseOcrScheduler?.getState() : null;
         updateAndPublishJob(jobId, {
-          stage: 'parse',
+          stage: ranOcrOnPage ? 'ocr' : 'parse',
+          ...(ocrState
+            ? {
+                ocrEngine: ocrState.activeEngine,
+                ocrFallbackFrom: ocrState.fallbackFrom,
+              }
+            : {}),
           processedPages: processedCount,
           totalPages,
           progressPercent: computeParseProgress(processedCount, totalPages),
@@ -3050,10 +3208,19 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       db.prepare(
         `INSERT INTO async_jobs (
            id, job_type, book_id, status, stage, progress_percent,
-           processed_pages, total_pages, attempt, created_at, updated_at
+           processed_pages, total_pages, attempt, ocr_engine, ocr_fallback_from,
+           created_at, updated_at
          )
-         VALUES (?, 'ocr', ?, 'queued', 'parse', 5, 0, ?, 1, ?, ?)`,
-      ).run(jobId, bookId, targetPages.length, nowIso, nowIso);
+         VALUES (?, 'ocr', ?, 'queued', 'ocr', 5, 0, ?, 1, ?, ?, ?, ?)`,
+      ).run(
+        jobId,
+        bookId,
+        targetPages.length,
+        gate.effectiveEngine,
+        gate.fallbackFrom,
+        nowIso,
+        nowIso,
+      );
 
       if (hasTable('ocr_job_targets')) {
         db.prepare(
@@ -3215,7 +3382,10 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     }
   }
 
-  function retryJob(jobId: string): JobResponse {
+  function retryJob(
+    jobId: string,
+    retryOptions?: { readonly overrideOcrEngine?: OcrEngineKind },
+  ): JobResponse {
     const row = readJobRow(jobId);
     if (!row) {
       throw new LibraryServiceError({
@@ -3239,6 +3409,28 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
         code: 'NOT_FOUND',
         message: `Book not found or deleted: ${row.book_id}`,
       });
+    }
+
+    const overrideEngine = retryOptions?.overrideOcrEngine ?? null;
+    if (overrideEngine !== null) {
+      if (!(OCR_ENGINES as readonly string[]).includes(overrideEngine)) {
+        throw new LibraryServiceError({
+          statusCode: 400,
+          code: 'VALIDATION_ERROR',
+          message: `Unsupported overrideOcrEngine "${String(overrideEngine)}".`,
+        });
+      }
+      const gate = resolveOcrAvailabilityForBook(row.book_id, overrideEngine);
+      if (!gate.allowed) {
+        throw new LibraryServiceError({
+          statusCode: gate.reason === 'provider_not_configured' ? 400 : 403,
+          code:
+            gate.reason === 'provider_not_configured'
+              ? 'VALIDATION_ERROR'
+              : 'FORBIDDEN',
+          message: `Cannot retry with OCR engine "${overrideEngine}" (${gate.reason}).`,
+        });
+      }
     }
 
     const nowIso = clock.toIsoString();
@@ -3283,10 +3475,21 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
              processed_pages = ?,
              error_code = NULL,
              error_message = NULL,
+             ocr_engine_override = ?,
+             ocr_engine = CASE WHEN ? IS NOT NULL THEN ? ELSE ocr_engine END,
+             ocr_fallback_from = CASE WHEN ? IS NOT NULL THEN NULL ELSE ocr_fallback_from END,
              finished_at = NULL,
              updated_at = ?
          WHERE id = ?`,
-      ).run(completedPages, nowIso, jobId);
+      ).run(
+        completedPages,
+        overrideEngine,
+        overrideEngine,
+        overrideEngine,
+        overrideEngine,
+        nowIso,
+        jobId,
+      );
 
       if (isBookParseJobType(row.job_type)) {
         db.prepare(

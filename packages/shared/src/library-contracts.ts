@@ -1,5 +1,5 @@
 import type { NormalizedRegionBox } from './note-contracts.ts';
-import type { OcrWordBox } from './ocr-contracts.ts';
+import type { OcrEngineKind, OcrWordBox } from './ocr-contracts.ts';
 import type { BookCropMargins } from './pdf-crop-domain.ts';
 
 export const READING_MODES = ['cognitive', 'reflective'] as const;
@@ -51,7 +51,8 @@ export type SectionKindSource = (typeof SECTION_KIND_SOURCES)[number];
 export type JobStatus =
   'queued' | 'running' | 'succeeded' | 'failed' | 'canceled' | 'retrying';
 
-export type ParseStage = 'upload' | 'parse' | 'chapterize' | 'prep' | 'qc';
+export type ParseStage =
+  'upload' | 'parse' | 'ocr' | 'chapterize' | 'prep' | 'qc';
 
 export type BookFileFormat = 'pdf' | 'epub';
 
@@ -343,6 +344,12 @@ export interface ParseJobSummary {
   readonly updatedAt: string;
   readonly startedAt: string | null;
   readonly finishedAt: string | null;
+  readonly ocrEngine?: OcrEngineKind | null;
+  readonly ocrFallbackFrom?: OcrEngineKind | null;
+}
+
+export interface RetryJobRequest {
+  readonly overrideOcrEngine?: OcrEngineKind;
 }
 
 export interface ParseJobSsePayload {

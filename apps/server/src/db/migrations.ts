@@ -17,7 +17,7 @@ export interface DatabaseMigration {
   up(db: DatabaseSync, appliedAt?: string): void;
 }
 
-export const LATEST_SCHEMA_VERSION = 22;
+export const LATEST_SCHEMA_VERSION = 23;
 
 export const DEFAULT_MIGRATIONS: readonly DatabaseMigration[] = [
   {
@@ -2231,6 +2231,241 @@ export const DEFAULT_MIGRATIONS: readonly DatabaseMigration[] = [
           'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
         ).run(22, 'epub_reflow_page_blocks_and_device_pairing', appliedAt);
         db.exec('PRAGMA user_version = 22;');
+        db.exec('COMMIT;');
+      } catch (err) {
+        failed = true;
+        migrationError = err;
+        if (db.isTransaction) {
+          db.exec('ROLLBACK;');
+        }
+      } finally {
+        db.exec('PRAGMA foreign_keys = ON;');
+      }
+
+      const fkOnRow = db.prepare('PRAGMA foreign_keys;').get() as
+        { foreign_keys: number } | undefined;
+      if (fkOnRow?.foreign_keys !== 1) {
+        throw new Error(
+          'CRITICAL_MIGRATION_ABORT: PRAGMA foreign_keys failed to restore ON',
+        );
+      }
+      if (failed) {
+        throw migrationError;
+      }
+    },
+  },
+  {
+    version: 23,
+    name: 'multi_ocr_settings_and_async_jobs_ocr_stage',
+    manageOwnTransaction: true,
+    up(db, appliedAt = new Date().toISOString()) {
+      if (db.isTransaction) {
+        throw new Error(
+          'CRITICAL_MIGRATION_ABORT: v23 must not enter inside an active transaction',
+        );
+      }
+
+      db.exec('PRAGMA foreign_keys = OFF;');
+      const fkOffRow = db.prepare('PRAGMA foreign_keys;').get() as
+        { foreign_keys: number } | undefined;
+      if (fkOffRow?.foreign_keys !== 0) {
+        db.exec('PRAGMA foreign_keys = ON;');
+        throw new Error(
+          'CRITICAL_MIGRATION_ABORT: PRAGMA foreign_keys failed to turn OFF (active outer transaction detected)',
+        );
+      }
+      db.exec('PRAGMA legacy_alter_table = OFF;');
+
+      let failed = false;
+      let migrationError: unknown;
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        // 1. Rebuild ocr_settings with multi-engine isolated columns while preserving legacy PaddleOCR columns.
+        db.exec(`
+          CREATE TABLE ocr_settings_v23 (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+            engine TEXT NOT NULL DEFAULT 'paddleocr'
+              CHECK (engine IN ('local_ppocr', 'paddleocr', 'mineru', 'vision')),
+            fallback_engine TEXT
+              CHECK (fallback_engine IS NULL OR fallback_engine IN ('local_ppocr', 'paddleocr', 'mineru', 'vision')),
+            model TEXT NOT NULL DEFAULT 'PP-OCRv6'
+              CHECK (model IN ('PP-OCRv6', 'PaddleOCR-VL-1.8')),
+            base_url TEXT NOT NULL DEFAULT 'https://paddleocr.aistudio-app.com',
+            api_key_encrypted TEXT,
+            api_key_masked TEXT,
+            dpi INTEGER NOT NULL DEFAULT 200 CHECK (dpi >= 72 AND dpi <= 600),
+            poll_interval_ms INTEGER NOT NULL DEFAULT 1000
+              CHECK (poll_interval_ms >= 20 AND poll_interval_ms <= 60000),
+            timeout_ms INTEGER NOT NULL DEFAULT 120000
+              CHECK (timeout_ms >= 100 AND timeout_ms <= 600000),
+            mineru_base_url TEXT NOT NULL DEFAULT 'https://mineru.net',
+            mineru_api_key_encrypted TEXT,
+            mineru_api_key_masked TEXT,
+            mineru_model_version TEXT NOT NULL DEFAULT 'vlm',
+            mineru_batch_size INTEGER NOT NULL DEFAULT 10
+              CHECK (mineru_batch_size >= 1 AND mineru_batch_size <= 50),
+            mineru_poll_interval_ms INTEGER NOT NULL DEFAULT 1000
+              CHECK (mineru_poll_interval_ms >= 20 AND mineru_poll_interval_ms <= 60000),
+            mineru_timeout_ms INTEGER NOT NULL DEFAULT 120000
+              CHECK (mineru_timeout_ms >= 100 AND mineru_timeout_ms <= 600000),
+            local_ppocr_tier TEXT NOT NULL DEFAULT 'small'
+              CHECK (local_ppocr_tier IN ('small', 'medium')),
+            local_ppocr_model_dir TEXT NOT NULL DEFAULT '',
+            local_ppocr_mirror_url TEXT NOT NULL DEFAULT 'https://www.modelscope.cn/models',
+            vision_model_id TEXT,
+            vision_dpi INTEGER NOT NULL DEFAULT 150
+              CHECK (vision_dpi >= 72 AND vision_dpi <= 600),
+            vision_concurrency INTEGER NOT NULL DEFAULT 2
+              CHECK (vision_concurrency >= 1 AND vision_concurrency <= 5),
+            updated_at TEXT NOT NULL,
+            CHECK (fallback_engine IS NULL OR fallback_engine != engine)
+          ) STRICT;
+
+          INSERT INTO ocr_settings_v23 (
+            id, enabled, engine, model, base_url, api_key_encrypted, api_key_masked,
+            dpi, poll_interval_ms, timeout_ms, updated_at
+          )
+          SELECT
+            id, enabled, engine, model, base_url, api_key_encrypted, api_key_masked,
+            dpi, poll_interval_ms, timeout_ms, updated_at
+          FROM ocr_settings;
+
+          DROP TABLE ocr_settings;
+          ALTER TABLE ocr_settings_v23 RENAME TO ocr_settings;
+        `);
+
+        // 2. Capture and drop all persistent & TEMP triggers attached to async_jobs.
+        const persistentTriggers = db
+          .prepare(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'async_jobs' AND sql IS NOT NULL",
+          )
+          .all() as Array<{ name: string; sql: string }>;
+        for (const trigger of persistentTriggers) {
+          db.exec(
+            `DROP TRIGGER IF EXISTS main."${trigger.name.replaceAll('"', '""')}";`,
+          );
+        }
+        const tempTriggers = db
+          .prepare(
+            "SELECT name FROM sqlite_temp_master WHERE type = 'trigger' AND tbl_name = 'async_jobs'",
+          )
+          .all() as Array<{ name: string }>;
+        for (const trigger of tempTriggers) {
+          db.exec(
+            `DROP TRIGGER IF EXISTS temp."${trigger.name.replaceAll('"', '""')}";`,
+          );
+        }
+
+        // 3. Capture rowid invariants before rebuilding async_jobs.
+        const beforeStats = db
+          .prepare(
+            'SELECT COUNT(*) AS cnt, MIN(rowid) AS min_id, MAX(rowid) AS max_id, SUM(rowid) AS sum_id FROM async_jobs',
+          )
+          .get() as {
+          cnt: number;
+          min_id: number | null;
+          max_id: number | null;
+          sum_id: number | null;
+        };
+
+        // 4. Rebuild async_jobs to add 'ocr' stage and active/fallback/override OCR columns.
+        db.exec(`
+          CREATE TABLE async_jobs_v23 (
+            id TEXT PRIMARY KEY,
+            job_type TEXT NOT NULL DEFAULT 'pdf_parse'
+              CHECK (job_type IN ('pdf_parse', 'epub_parse', 'ocr', 'prep', 'qc')),
+            book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+            status TEXT NOT NULL
+              CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'canceled', 'retrying')),
+            stage TEXT NOT NULL
+              CHECK (stage IN ('upload', 'parse', 'ocr', 'chapterize', 'prep', 'qc')),
+            progress_percent INTEGER NOT NULL DEFAULT 0
+              CHECK (progress_percent >= 0 AND progress_percent <= 100),
+            processed_pages INTEGER NOT NULL DEFAULT 0 CHECK (processed_pages >= 0),
+            total_pages INTEGER NOT NULL DEFAULT 0 CHECK (total_pages >= 0),
+            attempt INTEGER NOT NULL DEFAULT 1 CHECK (attempt >= 1),
+            error_code TEXT,
+            error_message TEXT,
+            ocr_engine TEXT
+              CHECK (ocr_engine IS NULL OR ocr_engine IN ('local_ppocr', 'paddleocr', 'mineru', 'vision')),
+            ocr_fallback_from TEXT
+              CHECK (ocr_fallback_from IS NULL OR ocr_fallback_from IN ('local_ppocr', 'paddleocr', 'mineru', 'vision')),
+            ocr_engine_override TEXT
+              CHECK (ocr_engine_override IS NULL OR ocr_engine_override IN ('local_ppocr', 'paddleocr', 'mineru', 'vision')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            started_at TEXT,
+            finished_at TEXT
+          ) STRICT;
+
+          INSERT INTO async_jobs_v23 (
+            rowid, id, job_type, book_id, status, stage, progress_percent,
+            processed_pages, total_pages, attempt, error_code, error_message,
+            created_at, updated_at, started_at, finished_at
+          )
+          SELECT
+            rowid, id, job_type, book_id, status, stage, progress_percent,
+            processed_pages, total_pages, attempt, error_code, error_message,
+            created_at, updated_at, started_at, finished_at
+          FROM async_jobs;
+        `);
+
+        const afterStats = db
+          .prepare(
+            'SELECT COUNT(*) AS cnt, MIN(rowid) AS min_id, MAX(rowid) AS max_id, SUM(rowid) AS sum_id FROM async_jobs_v23',
+          )
+          .get() as {
+          cnt: number;
+          min_id: number | null;
+          max_id: number | null;
+          sum_id: number | null;
+        };
+        if (
+          afterStats.cnt !== beforeStats.cnt ||
+          afterStats.min_id !== beforeStats.min_id ||
+          afterStats.max_id !== beforeStats.max_id ||
+          afterStats.sum_id !== beforeStats.sum_id
+        ) {
+          throw new Error(
+            `CRITICAL_MIGRATION_ABORT: async_jobs rowid stats mismatch (before=${JSON.stringify(beforeStats)}, after=${JSON.stringify(afterStats)})`,
+          );
+        }
+
+        // 5. Swap table and restore indexes + persistent triggers.
+        db.exec(`
+          DROP TABLE async_jobs;
+          ALTER TABLE async_jobs_v23 RENAME TO async_jobs;
+
+          CREATE INDEX IF NOT EXISTS idx_async_jobs_book_created
+            ON async_jobs (book_id, created_at);
+
+          CREATE INDEX IF NOT EXISTS idx_async_jobs_status
+            ON async_jobs (status);
+        `);
+        for (const trigger of persistentTriggers) {
+          db.exec(trigger.sql);
+        }
+
+        // 6. Verify whole-database FK integrity and record migration atomically.
+        const fkViolations = db.prepare('PRAGMA foreign_key_check;').all();
+        if (fkViolations.length > 0) {
+          throw new Error(
+            `Foreign key check failed after v23 table rebuild: ${JSON.stringify(fkViolations.slice(0, 5))}`,
+          );
+        }
+
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+          ) STRICT;
+        `);
+        db.prepare(
+          'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+        ).run(23, 'multi_ocr_settings_and_async_jobs_ocr_stage', appliedAt);
+        db.exec('PRAGMA user_version = 23;');
         db.exec('COMMIT;');
       } catch (err) {
         failed = true;

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   BookChapterSummary,
   BookSummary,
+  OcrEngineKind,
   ParseJobSummary,
   PrepStrategy,
   ReadingMode,
@@ -270,8 +271,12 @@ export function ImportWizardPanel({
   };
   const handleCancelParse = () =>
     runWizardJobAction({ action: 'cancel', ...jobActionDeps });
-  const handleRetryParse = () =>
-    runWizardJobAction({ action: 'retry', ...jobActionDeps });
+  const handleRetryParse = (overrideOcrEngine?: OcrEngineKind) =>
+    runWizardJobAction({
+      action: 'retry',
+      overrideOcrEngine,
+      ...jobActionDeps,
+    });
 
   const handleConfirmSubGenre = async (skip = false) => {
     if (
@@ -421,7 +426,9 @@ export function ImportWizardPanel({
               job={job}
               busy={busy}
               onCancel={() => void handleCancelParse()}
-              onRetry={() => void handleRetryParse()}
+              onRetry={(overrideOcrEngine) =>
+                void handleRetryParse(overrideOcrEngine)
+              }
               onReset={handleReset}
             />
           )}

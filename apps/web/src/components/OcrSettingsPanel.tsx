@@ -4,58 +4,32 @@ import {
   Loader2,
   PlugZap,
   ScanText,
-  Trash2,
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import {
-  DEFAULT_OCR_DPI,
   DEFAULT_OCR_ENGINE,
-  DEFAULT_OCR_MODEL,
-  DEFAULT_PADDLEOCR_BASE_URL,
-  MAX_OCR_DPI,
-  MIN_OCR_DPI,
+  OCR_ENGINES,
+  OCR_ENGINE_LABELS,
   type CapabilitiesResponse,
   type OcrEngineKind,
-  type OcrModel,
   type OcrSettingsView,
   type TestOcrConnectionRequest,
   type TestOcrConnectionResponse,
+  type UpdateOcrSettingsRequest,
 } from '@qiandu/shared';
 import { capabilitiesClient } from '../lib/capabilities-client.ts';
 import { ocrClient } from '../lib/ocr-client.ts';
-
-const OCR_ENGINE_OPTIONS: ReadonlyArray<{
-  readonly value: OcrEngineKind;
-  readonly label: string;
-  readonly hint: string;
-}> = [
-  {
-    value: 'paddleocr',
-    label: 'PaddleOCR（官方异步 v2 API / 自部署兼容）',
-    hint: '可插拔 OCR 引擎默认实现；仅填写 API Key 即可使用官方默认服务地址，也可切换至自部署地址。',
-  },
-];
-
-const OCR_MODEL_OPTIONS: ReadonlyArray<{
-  readonly value: OcrModel;
-  readonly label: string;
-  readonly hint: string;
-}> = [
-  {
-    value: 'PP-OCRv6',
-    label: 'PP-OCRv6（默认快速词框路径）',
-    hint: '开启 returnWordBox 词级坐标，适合日常扫描页精读与精准划词定位。',
-  },
-  {
-    value: 'PaddleOCR-VL-1.8',
-    label: 'PaddleOCR-VL-1.8（版面增强）',
-    hint: '适合多栏文档、公式和表格，支持 Markdown 输出。',
-  },
-];
-
-function normalizeCompareUrl(raw: string): string {
-  return raw.trim().replace(/\/+$/, '');
-}
+import {
+  OcrEngineConfigSection,
+  type OcrFormDraft,
+} from './ocr-settings/OcrEngineConfigSection.tsx';
+import { getOcrTroubleshootingHint } from './ocr-settings/ocr-error-hint.ts';
+import {
+  EMPTY_OCR_DRAFT,
+  buildTestOcrPayload,
+  buildUpdateOcrPayload,
+  draftFromSettings,
+} from './ocr-settings/ocr-form-utils.ts';
 
 export function OcrSettingsPanel() {
   const [saved, setSaved] = useState<OcrSettingsView | null>(null);
@@ -68,11 +42,11 @@ export function OcrSettingsPanel() {
   >(null);
 
   const [enabled, setEnabled] = useState(true);
-  const [engine, setEngine] = useState<OcrEngineKind>(DEFAULT_OCR_ENGINE);
-  const [baseUrl, setBaseUrl] = useState<string>(DEFAULT_PADDLEOCR_BASE_URL);
-  const [apiKeyInput, setApiKeyInput] = useState('');
-  const [model, setModel] = useState<OcrModel>(DEFAULT_OCR_MODEL);
-  const [dpi, setDpi] = useState(String(DEFAULT_OCR_DPI));
+  const [primaryEngine, setPrimaryEngine] =
+    useState<OcrEngineKind>(DEFAULT_OCR_ENGINE);
+  const [fallbackEngine, setFallbackEngine] = useState<OcrEngineKind | ''>('');
+  const [configTab, setConfigTab] = useState<OcrEngineKind>(DEFAULT_OCR_ENGINE);
+  const [draft, setDraft] = useState<OcrFormDraft>(EMPTY_OCR_DRAFT);
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
@@ -81,82 +55,85 @@ export function OcrSettingsPanel() {
 
   useEffect(() => {
     const controller = new AbortController();
-
     void Promise.all([
       ocrClient.getSettings(controller.signal),
       capabilitiesClient.get({ signal: controller.signal }),
     ]).then(
       ([ocrRes, capsRes]) => {
-        if (controller.signal.aborted) {
-          return;
-        }
+        if (controller.signal.aborted) return;
         const s = ocrRes.settings;
         setSaved(s);
         setEnabled(s.enabled);
-        setEngine(s.engine);
-        setBaseUrl(s.baseUrl || DEFAULT_PADDLEOCR_BASE_URL);
-        setModel(s.model);
-        setDpi(String(s.dpi));
+        setPrimaryEngine(s.primaryEngine);
+        setFallbackEngine(s.fallbackEngine ?? '');
+        setConfigTab(s.primaryEngine);
+        setDraft(draftFromSettings(s));
         setCapabilities(capsRes);
         setLoading(false);
       },
       (error: unknown) => {
-        if (controller.signal.aborted) {
-          return;
-        }
+        if (controller.signal.aborted) return;
         setErrorMessage(
           error instanceof Error ? error.message : '加载 OCR 配置失败。',
         );
         setLoading(false);
       },
     );
-
     return () => {
       controller.abort();
     };
   }, []);
+
+  const updateDraft = <K extends keyof OcrFormDraft>(
+    key: K,
+    value: OcrFormDraft[K],
+  ) => {
+    setDraft((prev) => ({ ...prev, [key]: value }));
+  };
 
   const handleSave = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setErrorMessage(null);
     setNoticeMessage(null);
 
-    const parsedDpi = Number(dpi);
-    if (
-      !Number.isInteger(parsedDpi) ||
-      parsedDpi < MIN_OCR_DPI ||
-      parsedDpi > MAX_OCR_DPI
-    ) {
+    let payload: UpdateOcrSettingsRequest;
+    try {
+      payload = buildUpdateOcrPayload({
+        enabled,
+        primaryEngine,
+        fallbackEngine,
+        draft,
+      });
+    } catch (error) {
       setErrorMessage(
-        `渲染 DPI 须为 ${MIN_OCR_DPI} 到 ${MAX_OCR_DPI} 之间的整数。`,
+        error instanceof Error ? error.message : '表单参数校验失败。',
       );
       return;
     }
 
     setBusyAction('save');
     try {
-      const trimmedKey = apiKeyInput.trim();
-      const targetBaseUrl = baseUrl.trim() || DEFAULT_PADDLEOCR_BASE_URL;
-      const hadSavedKey = saved?.hasApiKey ?? false;
-      const res = await ocrClient.updateSettings({
-        enabled,
-        engine,
-        model,
-        baseUrl: targetBaseUrl,
-        dpi: parsedDpi,
-        ...(trimmedKey.length > 0 ? { apiKey: trimmedKey } : {}),
-      });
+      const hadPaddleKey = saved?.paddleocr.hasApiKey ?? false;
+      const hadMineruKey = saved?.mineru.hasApiKey ?? false;
+      const res = await ocrClient.updateSettings(payload);
       capabilitiesClient.invalidate();
       const freshCaps = await capabilitiesClient.get({ force: true });
       setSaved(res.settings);
-      setEngine(res.settings.engine);
-      setBaseUrl(res.settings.baseUrl || DEFAULT_PADDLEOCR_BASE_URL);
-      setDpi(String(res.settings.dpi));
-      setApiKeyInput('');
+      setPrimaryEngine(res.settings.primaryEngine);
+      setFallbackEngine(res.settings.fallbackEngine ?? '');
+      setDraft(draftFromSettings(res.settings));
       setCapabilities(freshCaps);
+      const paddleCleared =
+        hadPaddleKey &&
+        !res.settings.paddleocr.hasApiKey &&
+        draft.paddleApiKey.trim().length === 0;
+      const mineruCleared =
+        hadMineruKey &&
+        !res.settings.mineru.hasApiKey &&
+        draft.mineruApiKey.trim().length === 0;
       setNoticeMessage(
-        hadSavedKey && !res.settings.hasApiKey && trimmedKey.length === 0
-          ? '服务地址源已切换，为防止密钥泄漏已自动清除旧 API Key，请重新填写新地址对应的密钥。'
+        paddleCleared || mineruCleared
+          ? '服务地址源已切换，为防止密钥泄漏已仅清除变更引擎自身的旧密钥，请重新填写。'
           : 'OCR 配置已保存并立即生效。',
       );
     } catch (error) {
@@ -168,21 +145,30 @@ export function OcrSettingsPanel() {
     }
   };
 
-  const handleClearKey = async () => {
+  const handleClearCloudKey = async (target: 'paddleocr' | 'mineru') => {
     setErrorMessage(null);
     setNoticeMessage(null);
     setBusyAction('clear');
     try {
-      const res = await ocrClient.updateSettings({ apiKey: null });
+      const res = await ocrClient.updateSettings(
+        target === 'paddleocr'
+          ? { paddleocr: { apiKey: null } }
+          : { mineru: { apiKey: null } },
+      );
       capabilitiesClient.invalidate();
       const freshCaps = await capabilitiesClient.get({ force: true });
       setSaved(res.settings);
-      setApiKeyInput('');
+      setDraft((prev) => ({
+        ...prev,
+        ...(target === 'paddleocr'
+          ? { paddleApiKey: '' }
+          : { mineruApiKey: '' }),
+      }));
       setCapabilities(freshCaps);
-      setNoticeMessage('已清除本地保存的 OCR API Key。');
+      setNoticeMessage(`已清除本地保存的 ${OCR_ENGINE_LABELS[target]} 密钥。`);
     } catch (error) {
       setErrorMessage(
-        error instanceof Error ? error.message : '清除 OCR API Key 失败。',
+        error instanceof Error ? error.message : '清除密钥失败。',
       );
     } finally {
       setBusyAction(null);
@@ -194,34 +180,18 @@ export function OcrSettingsPanel() {
     setNoticeMessage(null);
     setTestResult(null);
 
-    const trimmedBase = normalizeCompareUrl(
-      baseUrl.trim() || DEFAULT_PADDLEOCR_BASE_URL,
-    );
-    const savedBase = normalizeCompareUrl(
-      saved?.baseUrl || DEFAULT_PADDLEOCR_BASE_URL,
-    );
-    const trimmedKey = apiKeyInput.trim();
-    const baseUrlChanged = trimmedBase !== savedBase;
-
-    if (trimmedBase.length === 0) {
-      setErrorMessage('请先填写 OCR 服务地址（baseUrl）。');
-      return;
-    }
-    if (baseUrlChanged && trimmedKey.length === 0) {
+    let payload: TestOcrConnectionRequest;
+    try {
+      payload = buildTestOcrPayload({ engine: configTab, saved, draft });
+    } catch (error) {
       setErrorMessage(
-        '服务地址与已保存配置不同，出于密钥防泄漏保护，请同时填写对应的 API Key 后再测试。',
+        error instanceof Error ? error.message : '测试参数校验失败。',
       );
       return;
     }
 
     setBusyAction('test');
     try {
-      const payload: TestOcrConnectionRequest = {
-        engine,
-        model,
-        baseUrl: trimmedBase,
-        ...(trimmedKey.length > 0 ? { apiKey: trimmedKey } : {}),
-      };
       const result = await ocrClient.testConnection(payload);
       setTestResult(result);
     } catch (error) {
@@ -243,6 +213,10 @@ export function OcrSettingsPanel() {
   }
 
   const ocrCap = capabilities?.features.ocr;
+  const testHint =
+    testResult && !testResult.ok
+      ? getOcrTroubleshootingHint(testResult.errorCategory, testResult.message)
+      : null;
 
   return (
     <div className="space-y-5 font-sans text-sm">
@@ -252,11 +226,11 @@ export function OcrSettingsPanel() {
             className="h-4 w-4 text-[var(--qiandu-accent)]"
             aria-hidden="true"
           />
-          <h2 className="text-base font-semibold">PaddleOCR 扫描识别配置</h2>
+          <h2 className="text-base font-semibold">OCR 扫描识别配置</h2>
         </div>
         {ocrCap && (
           <span className="rounded-full bg-[var(--qiandu-paper)] px-2.5 py-0.5 font-mono text-xs text-[var(--qiandu-muted)]">
-            OCR 能力：
+            OCR 状态：
             {ocrCap.available ? 'available' : (ocrCap.reason ?? 'unavailable')}
           </span>
         )}
@@ -305,10 +279,11 @@ export function OcrSettingsPanel() {
           <div className="space-y-0.5">
             <p className="font-medium">
               {testResult.ok
-                ? `连通性测试通过（${testResult.latencyMs}ms）`
+                ? `连通性测试通过（${OCR_ENGINE_LABELS[testResult.engine]}，${testResult.latencyMs}ms）`
                 : `连通性测试失败（分类：${testResult.errorCategory ?? 'network'}）`}
             </p>
             <p>{testResult.message}</p>
+            {testHint && <p className="opacity-90">{testHint}</p>}
           </div>
         </div>
       )}
@@ -321,7 +296,8 @@ export function OcrSettingsPanel() {
           <div>
             <p className="text-sm font-medium">启用扫描页自动 OCR</p>
             <p className="text-xs text-[var(--qiandu-muted)]">
-              关闭后扫描页将优雅降级为纯本地阅读（能力码：feature_disabled），原生文字层不受影响。
+              关闭后扫描页仅保留原版图片阅读；纯本地 OCR 可在隐私书籍与全局 AI
+              关闭时继续使用。
             </p>
           </div>
           <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium">
@@ -334,115 +310,82 @@ export function OcrSettingsPanel() {
           </label>
         </div>
 
-        <label className="block space-y-1">
-          <span className="text-xs text-[var(--qiandu-muted)]">
-            OCR 引擎（可插拔架构）
-          </span>
-          <select
-            value={engine}
-            onChange={(e) => setEngine(e.target.value as OcrEngineKind)}
-            className="w-full rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-3 py-1.5 text-xs outline-none focus:border-[var(--qiandu-accent)]"
-          >
-            {OCR_ENGINE_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-          <p className="text-[11px] text-[var(--qiandu-muted)]">
-            {OCR_ENGINE_OPTIONS.find((opt) => opt.value === engine)?.hint}
-          </p>
-        </label>
-
-        <label className="block space-y-1">
-          <span className="text-xs text-[var(--qiandu-muted)]">
-            PaddleOCR 服务地址（baseUrl，默认官方接口，支持自定义覆盖）
-          </span>
-          <input
-            type="url"
-            value={baseUrl}
-            onChange={(e) => setBaseUrl(e.target.value)}
-            placeholder={DEFAULT_PADDLEOCR_BASE_URL}
-            className="w-full rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-3 py-1.5 font-mono text-xs outline-none focus:border-[var(--qiandu-accent)]"
-          />
-        </label>
-
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block space-y-1">
             <span className="text-xs text-[var(--qiandu-muted)]">
-              API Key（服务端 AES-256-GCM 加密存储，接口仅返回末 4 位）
+              主 OCR 引擎（四选一）
             </span>
-            <a
-              href="https://aistudio.baidu.com/paddleocr"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-xs text-[var(--qiandu-accent)] hover:underline"
-            >
-              获取 API Key ↗
-            </a>
-            {saved?.hasApiKey && (
-              <div className="flex items-center gap-2">
-                <span className="rounded bg-[var(--qiandu-wash)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--qiandu-accent)]">
-                  已配置 {saved.apiKeyMasked ?? '****'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void handleClearKey()}
-                  disabled={busyAction !== null}
-                  className="inline-flex items-center gap-1 text-[11px] text-[var(--qiandu-danger-text)] hover:underline disabled:opacity-50"
-                >
-                  <Trash2 className="h-3 w-3" aria-hidden="true" />
-                  清除密钥
-                </button>
-              </div>
-            )}
-          </div>
-          <input
-            type="password"
-            value={apiKeyInput}
-            onChange={(e) => setApiKeyInput(e.target.value)}
-            placeholder={
-              saved?.hasApiKey
-                ? '留空保留当前加密密钥，输入新密钥将覆盖'
-                : '输入 PaddleOCR API Key / Access Token'
-            }
-            autoComplete="off"
-            className="w-full rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-3 py-1.5 font-mono text-xs outline-none focus:border-[var(--qiandu-accent)]"
-          />
-        </div>
-
-        <div className="grid gap-3 sm:grid-cols-3">
-          <label className="block space-y-1 sm:col-span-2">
-            <span className="text-xs text-[var(--qiandu-muted)]">识别模型</span>
             <select
-              value={model}
-              onChange={(e) => setModel(e.target.value as OcrModel)}
+              value={primaryEngine}
+              onChange={(e) => {
+                const next = e.target.value as OcrEngineKind;
+                setPrimaryEngine(next);
+                setConfigTab(next);
+                if (fallbackEngine === next) {
+                  setFallbackEngine('');
+                }
+              }}
               className="w-full rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-3 py-1.5 text-xs outline-none focus:border-[var(--qiandu-accent)]"
             >
-              {OCR_MODEL_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
+              {OCR_ENGINES.map((kind) => (
+                <option key={kind} value={kind}>
+                  {OCR_ENGINE_LABELS[kind]}
                 </option>
               ))}
             </select>
-            <p className="text-[11px] text-[var(--qiandu-muted)]">
-              {OCR_MODEL_OPTIONS.find((opt) => opt.value === model)?.hint}
-            </p>
           </label>
-
           <label className="block space-y-1">
             <span className="text-xs text-[var(--qiandu-muted)]">
-              光栅化 DPI（{MIN_OCR_DPI}–{MAX_OCR_DPI}）
+              失败自动回退引擎（连续失败 2 次自动熔断）
             </span>
-            <input
-              type="number"
-              min={MIN_OCR_DPI}
-              max={MAX_OCR_DPI}
-              value={dpi}
-              onChange={(e) => setDpi(e.target.value)}
-              className="w-full rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-3 py-1.5 font-mono text-xs outline-none focus:border-[var(--qiandu-accent)]"
-            />
+            <select
+              value={fallbackEngine}
+              onChange={(e) =>
+                setFallbackEngine(e.target.value as OcrEngineKind | '')
+              }
+              className="w-full rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-3 py-1.5 text-xs outline-none focus:border-[var(--qiandu-accent)]"
+            >
+              <option value="">不启用自动回退</option>
+              {OCR_ENGINES.map((kind) => (
+                <option
+                  key={kind}
+                  value={kind}
+                  disabled={kind === primaryEngine}
+                >
+                  {OCR_ENGINE_LABELS[kind]}
+                  {kind === primaryEngine ? '（与主引擎相同）' : ''}
+                </option>
+              ))}
+            </select>
           </label>
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex flex-wrap gap-1.5">
+            {OCR_ENGINES.map((kind) => (
+              <button
+                key={kind}
+                type="button"
+                onClick={() => setConfigTab(kind)}
+                className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                  configTab === kind
+                    ? 'border-[var(--qiandu-accent)] bg-[var(--qiandu-wash)] text-[var(--qiandu-accent)]'
+                    : 'border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] text-[var(--qiandu-muted)] hover:text-[var(--qiandu-ink)]'
+                }`}
+              >
+                {OCR_ENGINE_LABELS[kind]}
+              </button>
+            ))}
+          </div>
+
+          <OcrEngineConfigSection
+            engine={configTab}
+            saved={saved}
+            draft={draft}
+            busy={busyAction !== null}
+            onChange={updateDraft}
+            onClearCloudKey={(target) => void handleClearCloudKey(target)}
+          />
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-2 pt-1">

@@ -28,6 +28,7 @@ import {
   type PaddleOcrStubServer,
 } from '../../test/paddleocr-stub.ts';
 import { buildValidPdfFixture } from '../../test/pdf-fixture.ts';
+import { OcrEngineError, type OcrEngine } from '../ocr/ocr-engine.ts';
 import { createPaddleOcrAdapter } from '../ocr/paddleocr-adapter.ts';
 import { createQianduServer, type QianduServer } from './server.ts';
 
@@ -1307,5 +1308,454 @@ describe('end-to-end scanned-page OCR, segregated dual text layers, graceful deg
     expect(stub.submissions.every((s) => s.filename === 'page-1.png')).toBe(
       true,
     );
+  });
+
+  it('reports stage="ocr", falls back per page, and trips task-level circuit breaker after 2 consecutive primary failures', async () => {
+    let primaryCalls = 0;
+    let localCalls = 0;
+    const seenStages: string[] = [];
+    const seenFallbackMeta: Array<{
+      readonly ocrEngine?: string | null;
+      readonly ocrFallbackFrom?: string | null;
+    }> = [];
+
+    const failingPrimary: OcrEngine = {
+      kind: 'paddleocr',
+      isConfigured: () => true,
+      async recognizePage() {
+        primaryCalls += 1;
+        throw new OcrEngineError({
+          category: 'upstream',
+          code: 'UPSTREAM_ERROR',
+          isTimeout: true,
+          retryable: true,
+          message: 'Upstream timeout after 5000ms',
+        });
+      },
+      async testConnection() {
+        return {
+          ok: true,
+          engine: 'paddleocr',
+          model: 'PP-OCRv6',
+          latencyMs: 1,
+          message: 'ok',
+        };
+      },
+    };
+    const localFallback: OcrEngine = {
+      kind: 'local_ppocr',
+      isConfigured: () => true,
+      async recognizePage(input) {
+        localCalls += 1;
+        const text = `Local OCR ${input.filename}`;
+        return {
+          canonicalText: text,
+          paragraphs: [
+            {
+              index: 0,
+              startOffset: 0,
+              endOffset: text.length,
+              text,
+              yTop: 0.1,
+              yBottom: 0.15,
+              fontSize: 12,
+              lineCount: 1,
+            },
+          ],
+          wordBoxes: [
+            {
+              index: 0,
+              text,
+              startOffset: 0,
+              endOffset: text.length,
+              x: 0.1,
+              y: 0.1,
+              width: 0.5,
+              height: 0.05,
+            },
+          ],
+          pageWidth: input.imageWidth,
+          pageHeight: input.imageHeight,
+          model: 'PP-OCRv6-small',
+        };
+      },
+      async testConnection() {
+        return {
+          ok: true,
+          engine: 'local_ppocr',
+          model: 'PP-OCRv6-small',
+          latencyMs: 1,
+          message: 'ok',
+        };
+      },
+    };
+
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: makeTempDir('qiandu-ocr-cb-data-'),
+      webDistDir: makeTempDir('qiandu-ocr-cb-web-'),
+      authMode: 'none',
+      clock: createManualClock('2026-12-29T05:20:00.000Z'),
+      ocrEngines: { paddleocr: failingPrimary, local_ppocr: localFallback },
+    });
+    runningServers.push(server);
+    const { url } = await server.start();
+
+    const cfgRes = await fetch(`${url}${OCR_API_ROUTES.settings}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        enabled: true,
+        primaryEngine: 'paddleocr',
+        fallbackEngine: 'local_ppocr',
+        dpi: 150,
+        paddleocr: {
+          baseUrl: 'https://paddleocr.aistudio-app.com',
+          apiKey: 'secret-key-0001',
+        },
+      }),
+    });
+    expect(cfgRes.status).toBe(200);
+
+    const threePageScanned = buildValidPdfFixture({
+      pages: [1, 2, 3].map(() => ({
+        width: 144,
+        height: 216,
+        lines: [],
+        scannedImage: { width: 16, height: 16 },
+      })),
+    });
+
+    const uploadRes = await fetch(`${url}${LIBRARY_API_ROUTES.booksUpload}`, {
+      method: 'POST',
+      body: makeUploadForm(threePageScanned, 'three-scanned.pdf', {
+        allowOutboundContent: true,
+      }),
+    });
+    expect(uploadRes.status).toBe(201);
+    const uploaded = (await uploadRes.json()) as UploadBookResponse;
+    const jobId = uploaded.job!.id;
+    const bookId = uploaded.book.id;
+
+    // Collect SSE updates to verify stage='ocr' and fallback metadata were emitted.
+    const sseRes = await fetch(`${url}${buildJobEventsRoute(jobId)}`, {
+      headers: { accept: 'text/event-stream' },
+    });
+    expect(sseRes.status).toBe(200);
+    const reader = sseRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalJob: ParseJobSsePayload['job'] | null = null;
+    while (!finalJob) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split('\n\n');
+      buffer = blocks.pop() ?? '';
+      for (const block of blocks) {
+        const dataLine = block
+          .split('\n')
+          .find((line) => line.startsWith('data:'));
+        if (!dataLine) continue;
+        const evt = JSON.parse(dataLine.slice(5).trim()) as ParseJobSsePayload;
+        seenStages.push(evt.job.stage);
+        seenFallbackMeta.push({
+          ocrEngine: evt.job.ocrEngine,
+          ocrFallbackFrom: evt.job.ocrFallbackFrom,
+        });
+        if (
+          evt.job.status === 'succeeded' ||
+          evt.job.status === 'failed' ||
+          evt.job.status === 'canceled'
+        ) {
+          finalJob = evt.job;
+        }
+      }
+    }
+    await reader.cancel();
+
+    expect(finalJob?.status).toBe('succeeded');
+    expect(seenStages).toContain('ocr');
+    expect(
+      seenFallbackMeta.some(
+        (m) =>
+          m.ocrEngine === 'local_ppocr' && m.ocrFallbackFrom === 'paddleocr',
+      ),
+    ).toBe(true);
+    // Task-level circuit breaker tripped after 2 consecutive failures -> page 3 skipped primary!
+    expect(primaryCalls).toBe(2);
+    expect(localCalls).toBe(3);
+
+    const ocrPages = (await (
+      await fetch(`${url}${buildBookPagesRoute(bookId, 'ocr')}`)
+    ).json()) as BookPagesResponse;
+    expect(ocrPages.pages).toHaveLength(3);
+    expect(ocrPages.pages[2]?.canonicalText).toContain('Local OCR page-3.png');
+  });
+
+  it('auto-selects ready local_ppocr fallback on private books without calling cloud primary', async () => {
+    let cloudCalls = 0;
+    let localCalls = 0;
+    const cloudPrimary: OcrEngine = {
+      kind: 'paddleocr',
+      isConfigured: () => true,
+      async recognizePage() {
+        cloudCalls += 1;
+        throw new Error('cloud MUST NOT be called for private book');
+      },
+      async testConnection() {
+        return {
+          ok: true,
+          engine: 'paddleocr',
+          model: 'PP-OCRv6',
+          latencyMs: 1,
+          message: 'ok',
+        };
+      },
+    };
+    const localFallback: OcrEngine = {
+      kind: 'local_ppocr',
+      isConfigured: () => true,
+      async recognizePage(input) {
+        localCalls += 1;
+        const text = 'Private local OCR';
+        return {
+          canonicalText: text,
+          paragraphs: [
+            {
+              index: 0,
+              startOffset: 0,
+              endOffset: text.length,
+              text,
+              yTop: 0.1,
+              yBottom: 0.15,
+              fontSize: 12,
+              lineCount: 1,
+            },
+          ],
+          wordBoxes: [],
+          pageWidth: input.imageWidth,
+          pageHeight: input.imageHeight,
+          model: 'PP-OCRv6-small',
+        };
+      },
+      async testConnection() {
+        return {
+          ok: true,
+          engine: 'local_ppocr',
+          model: 'PP-OCRv6-small',
+          latencyMs: 1,
+          message: 'ok',
+        };
+      },
+    };
+
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: makeTempDir('qiandu-ocr-priv-auto-data-'),
+      webDistDir: makeTempDir('qiandu-ocr-priv-auto-web-'),
+      authMode: 'none',
+      clock: createManualClock('2026-12-29T05:25:00.000Z'),
+      ocrEngines: { paddleocr: cloudPrimary, local_ppocr: localFallback },
+    });
+    runningServers.push(server);
+    const { url } = await server.start();
+
+    await fetch(`${url}${OCR_API_ROUTES.settings}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        enabled: true,
+        primaryEngine: 'paddleocr',
+        fallbackEngine: 'local_ppocr',
+        dpi: 150,
+        paddleocr: {
+          baseUrl: 'https://paddleocr.aistudio-app.com',
+          apiKey: 'secret-key-0002',
+        },
+      }),
+    });
+
+    const scannedPdf = buildValidPdfFixture({
+      pages: [
+        {
+          width: 144,
+          height: 216,
+          lines: [],
+          scannedImage: { width: 16, height: 16 },
+        },
+      ],
+    });
+    const uploadRes = await fetch(`${url}${LIBRARY_API_ROUTES.booksUpload}`, {
+      method: 'POST',
+      body: makeUploadForm(scannedPdf, 'private-scan.pdf', {
+        allowOutboundContent: false,
+      }),
+    });
+    expect(uploadRes.status).toBe(201);
+    const uploaded = (await uploadRes.json()) as UploadBookResponse;
+
+    const finalJob = await waitForJobTerminalViaSse(url, uploaded.job!.id);
+    expect(finalJob.status).toBe('succeeded');
+    expect(cloudCalls).toBe(0);
+    expect(localCalls).toBe(1);
+    expect(finalJob.ocrEngine).toBe('local_ppocr');
+    expect(finalJob.ocrFallbackFrom).toBe('paddleocr');
+
+    const ocrPages = (await (
+      await fetch(`${url}${buildBookPagesRoute(uploaded.book.id, 'ocr')}`)
+    ).json()) as BookPagesResponse;
+    expect(ocrPages.pages[0]?.canonicalText).toBe('Private local OCR');
+  });
+
+  it('reports failed stage="ocr" and supports transient overrideOcrEngine on POST /v1/jobs/:jobId/retry without modifying global primaryEngine', async () => {
+    let primaryCalls = 0;
+    let mineruCalls = 0;
+    const primary: OcrEngine = {
+      kind: 'paddleocr',
+      isConfigured: () => true,
+      async recognizePage() {
+        primaryCalls += 1;
+        throw new OcrEngineError({
+          category: 'upstream',
+          code: 'UPSTREAM_ERROR',
+          isTimeout: true,
+          retryable: true,
+          message: 'PaddleOCR timeout',
+        });
+      },
+      async testConnection() {
+        return {
+          ok: true,
+          engine: 'paddleocr',
+          model: 'PP-OCRv6',
+          latencyMs: 1,
+          message: 'ok',
+        };
+      },
+    };
+    const mineru: OcrEngine = {
+      kind: 'mineru',
+      isConfigured: () => true,
+      async recognizePage(input) {
+        mineruCalls += 1;
+        const text = 'MinerU override success';
+        return {
+          canonicalText: text,
+          paragraphs: [
+            {
+              index: 0,
+              startOffset: 0,
+              endOffset: text.length,
+              text,
+              yTop: 0.1,
+              yBottom: 0.15,
+              fontSize: 12,
+              lineCount: 1,
+            },
+          ],
+          wordBoxes: [],
+          pageWidth: input.imageWidth,
+          pageHeight: input.imageHeight,
+          model: 'vlm',
+        };
+      },
+      async testConnection() {
+        return {
+          ok: true,
+          engine: 'mineru',
+          model: 'vlm',
+          latencyMs: 1,
+          message: 'ok',
+        };
+      },
+    };
+
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: makeTempDir('qiandu-ocr-override-data-'),
+      webDistDir: makeTempDir('qiandu-ocr-override-web-'),
+      authMode: 'none',
+      clock: createManualClock('2026-12-29T05:30:00.000Z'),
+      ocrEngines: { paddleocr: primary, mineru },
+    });
+    runningServers.push(server);
+    const { url } = await server.start();
+
+    await fetch(`${url}${OCR_API_ROUTES.settings}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        enabled: true,
+        primaryEngine: 'paddleocr',
+        fallbackEngine: null,
+        dpi: 150,
+        paddleocr: {
+          baseUrl: 'https://paddleocr.aistudio-app.com',
+          apiKey: 'secret-paddle-0003',
+        },
+        mineru: {
+          baseUrl: 'https://mineru.net',
+          apiKey: 'secret-mineru-0003',
+        },
+      }),
+    });
+
+    const scannedPdf = buildValidPdfFixture({
+      pages: [
+        {
+          width: 144,
+          height: 216,
+          lines: [],
+          scannedImage: { width: 16, height: 16 },
+        },
+      ],
+    });
+    const uploadRes = await fetch(`${url}${LIBRARY_API_ROUTES.booksUpload}`, {
+      method: 'POST',
+      body: makeUploadForm(scannedPdf, 'retry-override.pdf', {
+        allowOutboundContent: true,
+      }),
+    });
+    const uploaded = (await uploadRes.json()) as UploadBookResponse;
+    const jobId = uploaded.job!.id;
+
+    const failedJob = await waitForJobTerminalViaSse(url, jobId);
+    expect(failedJob.status).toBe('failed');
+    expect(failedJob.stage).toBe('ocr');
+    expect(primaryCalls).toBe(1);
+
+    // Invalid override engine fails with 400.
+    const badRetry = await fetch(`${url}${buildJobRetryRoute(jobId)}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ overrideOcrEngine: 'bogus_engine' }),
+    });
+    expect(badRetry.status).toBe(400);
+
+    // Retry with transient overrideOcrEngine = 'mineru'.
+    const retryRes = await fetch(`${url}${buildJobRetryRoute(jobId)}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ overrideOcrEngine: 'mineru' }),
+    });
+    expect(retryRes.status).toBe(200);
+    const retriedBody = (await retryRes.json()) as JobResponse;
+    expect(retriedBody.job.ocrEngine).toBe('mineru');
+
+    const succeededJob = await waitForJobTerminalViaSse(url, jobId);
+    expect(succeededJob.status).toBe('succeeded');
+    expect(mineruCalls).toBe(1);
+    expect(primaryCalls).toBe(1);
+
+    // Global persisted primaryEngine MUST still be 'paddleocr'.
+    const settingsRes = await fetch(`${url}${OCR_API_ROUTES.settings}`);
+    const settingsJson = (await settingsRes.json()) as {
+      settings: { primaryEngine: string };
+    };
+    expect(settingsJson.settings.primaryEngine).toBe('paddleocr');
   });
 });

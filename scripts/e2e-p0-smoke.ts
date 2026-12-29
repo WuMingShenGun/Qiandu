@@ -1453,16 +1453,23 @@ async function run(): Promise<void> {
     // =========================================================================
     // SCENARIO 5: Scanned PDF Upload + PaddleOCR Word-Box OCR Layer
     // =========================================================================
+    // First verify AI Assistant tab shows only compact OCR summary card (not full form).
     await browser.evaluate(`window.location.hash = '#/settings/models';`);
     await browser.waitFor(
+      'ModelSettingsPanel shows compact OCR summary card linking to #/settings/ocr',
+      `document.body.innerText.includes('前往 OCR 设置') && !document.body.innerText.includes('OCR 扫描识别配置')`,
+    );
+
+    await browser.evaluate(`window.location.hash = '#/settings/ocr';`);
+    await browser.waitFor(
       'OcrSettingsPanel rendered',
-      `document.body.innerText.includes('PaddleOCR 扫描识别配置')`,
+      `document.body.innerText.includes('OCR 扫描识别配置')`,
     );
 
     // Configure OCR in OcrSettingsPanel pointing to loopback PaddleOCR stub
     await browser.evaluate(`(() => {
       ${DOM_HELPERS_JS}
-      const ocrHeader = Array.from(document.querySelectorAll('h2')).find((h) => (h.textContent || '').includes('PaddleOCR 扫描识别配置'));
+      const ocrHeader = Array.from(document.querySelectorAll('h2')).find((h) => (h.textContent || '').includes('OCR 扫描识别配置'));
       const ocrRoot = ocrHeader?.closest('div.space-y-5');
       if (!ocrRoot) throw new Error('OcrSettingsPanel root not found');
       if (!ocrRoot.querySelector('a[href="https://aistudio.baidu.com/paddleocr"]')) throw new Error('Missing OCR key link');
@@ -1482,7 +1489,7 @@ async function run(): Promise<void> {
     // Also verify OCR connectivity test button succeeds
     await browser.evaluate(`(() => {
       ${DOM_HELPERS_JS}
-      const ocrHeader = Array.from(document.querySelectorAll('h2')).find((h) => (h.textContent || '').includes('PaddleOCR 扫描识别配置'));
+      const ocrHeader = Array.from(document.querySelectorAll('h2')).find((h) => (h.textContent || '').includes('OCR 扫描识别配置'));
       const ocrRoot = ocrHeader?.closest('div.space-y-5');
       clickButtonByText('连通性测试', ocrRoot);
     })()`);

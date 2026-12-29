@@ -411,10 +411,13 @@ it('shows routing defaults before supplier management alongside other AI service
     '添加 ACP 接入点',
     '向量语义检索',
     '联网搜索',
-    '正在加载 OCR 配置',
+    '扫描页 OCR 设置',
+    '前往 OCR 设置',
   ]) {
     expect(html).toContain(label);
   }
+  expect(html).not.toContain('正在加载 OCR 配置');
+  expect(html).not.toContain('OCR 扫描识别配置');
   expect(html).not.toMatch(/开始连接|高级设置|D9/);
 });
 

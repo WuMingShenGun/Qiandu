@@ -86,6 +86,8 @@ describe('web ocrClient', () => {
           settings: {
             enabled: true,
             engine: 'paddleocr',
+            primaryEngine: 'paddleocr',
+            fallbackEngine: null,
             model: 'PP-OCRv6',
             baseUrl: 'https://paddleocr.aistudio-app.com',
             hasApiKey: true,
@@ -93,6 +95,33 @@ describe('web ocrClient', () => {
             dpi: 200,
             pollIntervalMs: 1000,
             timeoutMs: 120000,
+            paddleocr: {
+              model: 'PP-OCRv6',
+              baseUrl: 'https://paddleocr.aistudio-app.com',
+              hasApiKey: true,
+              apiKeyMasked: '****9999',
+              pollIntervalMs: 1000,
+              timeoutMs: 120000,
+            },
+            mineru: {
+              baseUrl: 'https://mineru.net',
+              hasApiKey: false,
+              apiKeyMasked: null,
+              modelVersion: 'vlm',
+              batchSize: 10,
+              pollIntervalMs: 1000,
+              timeoutMs: 120000,
+            },
+            localPpocr: {
+              tier: 'small',
+              modelDir: '',
+              mirrorUrl: 'https://www.modelscope.cn/models',
+            },
+            vision: {
+              modelId: null,
+              dpi: 150,
+              concurrency: 2,
+            },
             updatedAt: clock.toIsoString(),
           },
         };

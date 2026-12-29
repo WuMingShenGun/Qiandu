@@ -312,13 +312,13 @@ const replacements: Replacement[] = [
   [
     'POST /v1/jobs/:jobId/retry',
     '403 FORBIDDEN',
-    '400 VALIDATION_ERROR',
+    '422 QUALITY_GATE_FAILED',
     'retry error statuses',
   ],
   [
     'POST /v1/jobs/:jobId/retry',
     '503 MODEL_UNAVAILABLE',
-    '400 VALIDATION_ERROR',
+    '422 QUALITY_GATE_FAILED',
     'retry error statuses',
   ],
   [

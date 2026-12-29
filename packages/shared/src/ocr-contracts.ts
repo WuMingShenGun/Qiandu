@@ -1,15 +1,42 @@
 import type { ErrorCategory } from './contracts.ts';
 import type { ParseJobSummary } from './library-contracts.ts';
 
-export const OCR_ENGINES = ['paddleocr'] as const;
+export const OCR_ENGINES = [
+  'local_ppocr',
+  'paddleocr',
+  'mineru',
+  'vision',
+] as const;
 export type OcrEngineKind = (typeof OCR_ENGINES)[number];
+
+export const OCR_ENGINE_LABELS: Readonly<Record<OcrEngineKind, string>> = {
+  local_ppocr: '本地 PP-OCRv6',
+  paddleocr: 'PaddleOCR',
+  mineru: 'MinerU 4.5',
+  vision: '视觉模型 OCR',
+};
 
 export const OCR_MODELS = ['PP-OCRv6', 'PaddleOCR-VL-1.8'] as const;
 export type OcrModel = (typeof OCR_MODELS)[number];
 
+export const LOCAL_PPOCR_TIERS = ['small', 'medium'] as const;
+export type LocalPpocrTier = (typeof LOCAL_PPOCR_TIERS)[number];
+
 export const DEFAULT_OCR_ENGINE: OcrEngineKind = 'paddleocr';
 export const DEFAULT_OCR_MODEL: OcrModel = 'PP-OCRv6';
 export const DEFAULT_PADDLEOCR_BASE_URL = 'https://paddleocr.aistudio-app.com';
+export const DEFAULT_MINERU_BASE_URL = 'https://mineru.net';
+export const DEFAULT_MINERU_MODEL_VERSION = 'vlm';
+export const DEFAULT_MINERU_BATCH_SIZE = 10;
+export const MIN_MINERU_BATCH_SIZE = 1;
+export const MAX_MINERU_BATCH_SIZE = 50;
+export const DEFAULT_LOCAL_PPOCR_TIER: LocalPpocrTier = 'small';
+export const DEFAULT_LOCAL_PPOCR_MIRROR_URL =
+  'https://www.modelscope.cn/models';
+export const DEFAULT_VISION_OCR_DPI = 150;
+export const DEFAULT_VISION_OCR_CONCURRENCY = 2;
+export const MIN_VISION_OCR_CONCURRENCY = 1;
+export const MAX_VISION_OCR_CONCURRENCY = 5;
 export const DEFAULT_OCR_DPI = 200;
 export const MIN_OCR_DPI = 72;
 export const MAX_OCR_DPI = 600;
@@ -19,6 +46,9 @@ export const MAX_OCR_POLL_INTERVAL_MS = 60_000;
 export const DEFAULT_OCR_TIMEOUT_MS = 120_000;
 export const MIN_OCR_TIMEOUT_MS = 100;
 export const MAX_OCR_TIMEOUT_MS = 600_000;
+
+export const MINERU_API_KEY_URL = 'https://mineru.net/apiManage/token';
+export const PADDLEOCR_API_KEY_URL = 'https://aistudio.baidu.com/paddleocr';
 
 export const OCR_API_ROUTES = {
   settings: '/v1/ocr/settings',
@@ -50,6 +80,8 @@ export interface OcrWordBox {
 export interface OcrSettingsView {
   readonly enabled: boolean;
   readonly engine: OcrEngineKind;
+  readonly primaryEngine: OcrEngineKind;
+  readonly fallbackEngine: OcrEngineKind | null;
   readonly model: OcrModel;
   readonly baseUrl: string;
   readonly hasApiKey: boolean;
@@ -57,6 +89,33 @@ export interface OcrSettingsView {
   readonly dpi: number;
   readonly pollIntervalMs: number;
   readonly timeoutMs: number;
+  readonly paddleocr: {
+    readonly model: OcrModel;
+    readonly baseUrl: string;
+    readonly hasApiKey: boolean;
+    readonly apiKeyMasked: string | null;
+    readonly pollIntervalMs: number;
+    readonly timeoutMs: number;
+  };
+  readonly mineru: {
+    readonly baseUrl: string;
+    readonly hasApiKey: boolean;
+    readonly apiKeyMasked: string | null;
+    readonly modelVersion: string;
+    readonly batchSize: number;
+    readonly pollIntervalMs: number;
+    readonly timeoutMs: number;
+  };
+  readonly localPpocr: {
+    readonly tier: LocalPpocrTier;
+    readonly modelDir: string;
+    readonly mirrorUrl: string;
+  };
+  readonly vision: {
+    readonly modelId: string | null;
+    readonly dpi: number;
+    readonly concurrency: number;
+  };
   readonly updatedAt: string;
 }
 
@@ -67,6 +126,8 @@ export interface OcrSettingsResponse {
 export interface UpdateOcrSettingsRequest {
   readonly enabled?: boolean;
   readonly engine?: OcrEngineKind;
+  readonly primaryEngine?: OcrEngineKind;
+  readonly fallbackEngine?: OcrEngineKind | null;
   readonly model?: OcrModel;
   readonly baseUrl?: string;
   /**
@@ -77,11 +138,41 @@ export interface UpdateOcrSettingsRequest {
   readonly dpi?: number;
   readonly pollIntervalMs?: number;
   readonly timeoutMs?: number;
+  readonly paddleocr?: {
+    readonly model?: OcrModel;
+    readonly baseUrl?: string;
+    readonly apiKey?: string | null;
+    readonly pollIntervalMs?: number;
+    readonly timeoutMs?: number;
+  };
+  readonly mineru?: {
+    readonly baseUrl?: string;
+    readonly apiKey?: string | null;
+    readonly modelVersion?: string;
+    readonly batchSize?: number;
+    readonly pollIntervalMs?: number;
+    readonly timeoutMs?: number;
+  };
+  readonly localPpocr?: {
+    readonly tier?: LocalPpocrTier;
+    readonly modelDir?: string;
+    readonly mirrorUrl?: string;
+  };
+  readonly vision?: {
+    readonly modelId?: string | null;
+    readonly dpi?: number;
+    readonly concurrency?: number;
+  };
 }
 
 export interface TestOcrConnectionRequest {
   readonly engine?: OcrEngineKind;
   readonly model?: OcrModel;
+  readonly modelVersion?: string;
+  readonly tier?: LocalPpocrTier;
+  readonly modelDir?: string;
+  readonly modelId?: string | null;
+  readonly concurrency?: number;
   readonly baseUrl?: string;
   readonly apiKey?: string;
   readonly pollIntervalMs?: number;
@@ -91,7 +182,7 @@ export interface TestOcrConnectionRequest {
 export interface TestOcrConnectionResponse {
   readonly ok: boolean;
   readonly engine: OcrEngineKind;
-  readonly model: OcrModel;
+  readonly model: string;
   readonly latencyMs: number;
   readonly message: string;
   readonly errorCategory?: ErrorCategory;

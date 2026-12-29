@@ -7,6 +7,7 @@ import {
   MAX_PAGE_BLOCKS_WINDOW_SPAN,
   MAX_PAGE_OFFSET,
   MIN_PAGE_OFFSET,
+  OCR_ENGINES,
   PAGE_BLOCKS_LAYER_MODES,
   PREFERRED_RENDER_MODES,
   PREP_STRATEGIES,
@@ -24,7 +25,9 @@ import {
   type ReadingMode,
   type RecomputeBookCropMarginsResponse,
   type MergeChaptersRequest,
+  type OcrEngineKind,
   type ReflectiveSubGenre,
+  type RetryJobRequest,
   type TextLayerType,
   type UpdateBookMetadataRequest,
 } from '@qiandu/shared';
@@ -1254,7 +1257,36 @@ export function createLibraryRouter(deps: LibraryRouterDeps) {
             sendMethodNotAllowed(res, method, pathname, headOnly);
             return true;
           }
-          const retried = queue.retryJob(jobId);
+          const hasBody =
+            (typeof req.headers['content-type'] === 'string' &&
+              req.headers['content-type'].trim().length > 0) ||
+            (typeof req.headers['content-length'] === 'string' &&
+              Number(req.headers['content-length']) > 0) ||
+            (typeof req.headers['transfer-encoding'] === 'string' &&
+              req.headers['transfer-encoding'].trim().length > 0);
+          let overrideOcrEngine: OcrEngineKind | undefined;
+          if (hasBody) {
+            const body = (await readJsonBody(req)) as RetryJobRequest;
+            if (body.overrideOcrEngine !== undefined) {
+              if (
+                typeof body.overrideOcrEngine !== 'string' ||
+                !(OCR_ENGINES as readonly string[]).includes(
+                  body.overrideOcrEngine,
+                )
+              ) {
+                throw new LibraryServiceError({
+                  statusCode: 400,
+                  code: 'VALIDATION_ERROR',
+                  message: `Invalid overrideOcrEngine "${String(body.overrideOcrEngine)}". Expected one of: ${OCR_ENGINES.join(', ')}.`,
+                });
+              }
+              overrideOcrEngine = body.overrideOcrEngine;
+            }
+          }
+          const retried = queue.retryJob(
+            jobId,
+            overrideOcrEngine ? { overrideOcrEngine } : undefined,
+          );
           respond.sendJson(res, 200, retried);
           return true;
         }
