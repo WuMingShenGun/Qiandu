@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
-import { stripVTControlCharacters } from 'node:util';
+import { isDeepStrictEqual, stripVTControlCharacters } from 'node:util';
 import {
   buildArtifacts,
   digest,
@@ -140,6 +140,19 @@ function capture(command: string, ...params: string[]) {
   return execute(command, params, true);
 }
 
+function tryCapture(command: string, ...params: string[]): string | undefined {
+  const result = spawnSync(command, params, {
+    cwd: root,
+    env,
+    encoding: 'utf8',
+    stdio: 'pipe',
+    maxBuffer: 16 * 1024 * 1024,
+    shell: needsPnpmShell(command),
+  });
+  if (result.error || result.status !== 0) return undefined;
+  return result.stdout;
+}
+
 let activeChild: ChildProcess | null = null;
 
 function killChildGroup(child: ChildProcess, signal: NodeJS.Signals) {
@@ -230,7 +243,12 @@ async function vitest(...filters: string[]): Promise<string> {
 
 const DOC_ONLY_PATH =
   /^(?:docs\/(?:agents|adr)\/.+\.md|(?:CODING_STANDARDS|GLOSSARY|README)\.md)$/;
+const API_CONTRACT_DOC_PATH = /^docs\/(?:p0-api-contract|api-endpoints)\.md$/;
 const SERVER_PROMPT_PATH = /^apps\/server\/prompts\/.+\.md$/;
+const SHARED_SRC_PATH = /^packages\/shared\/src\/.+\.ts$/;
+const WEB_VITE_CONFIG_PATH = 'apps/web/vite.config.ts';
+const PACKAGE_JSON_PATH = /^(?:(?:apps|packages)\/[^/]+\/)?package\.json$/;
+const PACKAGE_JSON_VERSION_LINE = /^[+-]\s*"version"\s*:\s*"[^"]+"\s*,?\s*$/;
 const WIN_PACKAGING_PATH =
   /^(?:scripts\/(?:package-win|verify-win-zip|fetch-win-poppler)\.ts|scripts\/lib\/(?:win-package|win-poppler|verify-win-zip|zip-archive)\.ts|\.github\/workflows\/release-windows\.yml)$/;
 const VERSION_SYNC_SCRIPT_PATH =
@@ -248,6 +266,10 @@ const SERVER_PROMPT_TESTS = [
   'apps/server/src/http/section-classification.test.ts',
 ] as const;
 
+const API_CONTRACT_DOC_TESTS = [
+  'apps/server/test/p0-contract-parity.test.ts',
+] as const;
+
 const WIN_PACKAGING_TESTS = [
   'scripts/package-win.test.ts',
   'scripts/verify-win-zip.test.ts',
@@ -258,7 +280,87 @@ const VERSION_SYNC_TESTS = [
   'scripts/architecture-gate.test.ts',
 ] as const;
 
-function isNarrowPath(path: string): boolean {
+const WEB_VERSION_TESTS = [
+  'apps/web/test/settings-app-version.test.ts',
+] as const;
+
+function stripTopLevelVersion(record: Record<string, unknown>) {
+  const rest: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (key !== 'version') rest[key] = value;
+  }
+  return rest;
+}
+
+function isVersionOnlyPackageJson(path: string): boolean {
+  if (!PACKAGE_JSON_PATH.test(path) || !existsSync(resolve(root, path))) {
+    return false;
+  }
+  const diffArgs =
+    mode === 'commit'
+      ? [
+          'diff',
+          '--cached',
+          '--unified=0',
+          '--no-renames',
+          '--no-color',
+          '--',
+          path,
+        ]
+      : [
+          'diff',
+          'HEAD',
+          '--unified=0',
+          '--no-renames',
+          '--no-color',
+          '--',
+          path,
+        ];
+  const diffOutput = tryCapture('git', ...diffArgs);
+  if (!diffOutput) return false;
+  const changedLines = diffOutput
+    .split(/\r?\n/)
+    .filter(
+      (line) =>
+        (line.startsWith('+') && !line.startsWith('+++')) ||
+        (line.startsWith('-') && !line.startsWith('---')),
+    );
+  const removed = changedLines.filter((line) => line.startsWith('-'));
+  const added = changedLines.filter((line) => line.startsWith('+'));
+  if (removed.length !== 1 || added.length !== 1) return false;
+  if (!changedLines.every((line) => PACKAGE_JSON_VERSION_LINE.test(line))) {
+    return false;
+  }
+  const beforeRaw = tryCapture('git', 'show', `HEAD:${path}`);
+  const afterRaw =
+    mode === 'commit'
+      ? tryCapture('git', 'show', `:${path}`)
+      : readFileSync(resolve(root, path), 'utf8');
+  if (beforeRaw === undefined || afterRaw === undefined) return false;
+  try {
+    const beforeParsed: unknown = JSON.parse(beforeRaw);
+    const afterParsed: unknown = JSON.parse(afterRaw);
+    if (!isRecord(beforeParsed) || !isRecord(afterParsed)) return false;
+    if (
+      typeof beforeParsed.version !== 'string' ||
+      typeof afterParsed.version !== 'string' ||
+      beforeParsed.version === afterParsed.version
+    ) {
+      return false;
+    }
+    return isDeepStrictEqual(
+      stripTopLevelVersion(beforeParsed),
+      stripTopLevelVersion(afterParsed),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isNarrowPath(
+  path: string,
+  versionOnlyPackageJsons: ReadonlySet<string>,
+): boolean {
   // Prompt renames delete old *.vN.md while adding *.v(N+1).md; keep them narrow.
   if (SERVER_PROMPT_PATH.test(path)) {
     return true;
@@ -274,7 +376,133 @@ function isNarrowPath(path: string): boolean {
   ) {
     return true;
   }
-  return WIN_PACKAGING_PATH.test(path) || VERSION_SYNC_SCRIPT_PATH.test(path);
+  return (
+    API_CONTRACT_DOC_PATH.test(path) ||
+    SHARED_SRC_PATH.test(path) ||
+    path === WEB_VITE_CONFIG_PATH ||
+    versionOnlyPackageJsons.has(path) ||
+    WIN_PACKAGING_PATH.test(path) ||
+    VERSION_SYNC_SCRIPT_PATH.test(path)
+  );
+}
+
+function readSharedReceipt(
+  file: string,
+): (PassedReceipt & { readonly worktree: string }) | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (
+      isRecord(parsed) &&
+      typeof parsed.key === 'string' &&
+      typeof parsed.artifacts === 'string' &&
+      typeof parsed.worktree === 'string' &&
+      isVerifySummary(parsed.summary)
+    ) {
+      return {
+        key: parsed.key,
+        artifacts: parsed.artifacts,
+        worktree: parsed.worktree,
+        summary: parsed.summary,
+      };
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function tryReuseCompletedForQuickChecks(): string | undefined {
+  if (process.env.CI) return undefined;
+  if (
+    mode === 'commit' &&
+    capture('git', 'diff', '--no-renames', '--name-only', '-z', '--').length > 0
+  ) {
+    return undefined;
+  }
+  const sharedDir = sharedCacheDir();
+  let sharedNames: string[] = [];
+  if (sharedDir && existsSync(sharedDir)) {
+    try {
+      sharedNames = readdirSync(sharedDir);
+    } catch {
+      sharedNames = [];
+    }
+  }
+  const candidates = (['full', 'core'] as const).filter((tier) => {
+    const localFile = resolve(locks, `passed-${tier}.json`);
+    return (
+      existsSync(localFile) ||
+      sharedNames.some((name) => name.startsWith(`passed-${tier}-`))
+    );
+  });
+  if (!candidates.length) return undefined;
+
+  let currentArtifacts: string;
+  try {
+    currentArtifacts = verifyArtifacts(true);
+  } catch {
+    return undefined;
+  }
+  const source = verificationInputs();
+  const pnpmVersion = capture('pnpm', '--version');
+
+  for (const tier of candidates) {
+    const selected = tier === 'full' ? suites : [];
+    const toolVersions: string[] = [];
+    if (tier === 'full') {
+      let chromiumBin: string;
+      try {
+        chromiumBin = detectChromiumBinary();
+      } catch {
+        continue;
+      }
+      const chromeVersion = tryCapture(chromiumBin, '--version');
+      const pdftoppmVersion = tryCapture('pdftoppm', '-v');
+      if (chromeVersion === undefined || pdftoppmVersion === undefined) {
+        continue;
+      }
+      toolVersions.push(chromiumBin, chromeVersion, pdftoppmVersion);
+    } else if (env.QIANDU_CHROMIUM_BIN) {
+      const chromeVersion = tryCapture(env.QIANDU_CHROMIUM_BIN, '--version');
+      if (chromeVersion === undefined) continue;
+      toolVersions.push(env.QIANDU_CHROMIUM_BIN, chromeVersion);
+    }
+    const toolsForKey = [...toolVersions, pnpmVersion];
+    const localFile = resolve(locks, `passed-${tier}.json`);
+    if (existsSync(localFile)) {
+      const localKey = cacheKey(tier, source, toolsForKey, selected, false);
+      const localReceipt = readPassedReceipt(localFile);
+      if (
+        localReceipt &&
+        localReceipt.key === localKey &&
+        localReceipt.artifacts === currentArtifacts &&
+        localReceipt.summary.mode === tier &&
+        verificationInputs() === source
+      ) {
+        return tier;
+      }
+    }
+    if (sharedDir) {
+      const sharedKey = cacheKey(tier, source, toolsForKey, selected, true);
+      const sharedFile = resolve(
+        sharedDir,
+        `passed-${tier}-${sharedKey.slice(0, 16)}.json`,
+      );
+      if (existsSync(sharedFile)) {
+        const sharedReceipt = readSharedReceipt(sharedFile);
+        if (
+          sharedReceipt &&
+          sharedReceipt.key === sharedKey &&
+          sharedReceipt.artifacts === currentArtifacts &&
+          sharedReceipt.summary.mode === tier &&
+          verificationInputs() === source
+        ) {
+          return tier;
+        }
+      }
+    }
+  }
+  return undefined;
 }
 
 async function quickChecks() {
@@ -297,6 +525,13 @@ async function quickChecks() {
     console.info('[verify] No changed files for fast verification');
     return;
   }
+  const reusedTier = tryReuseCompletedForQuickChecks();
+  if (reusedTier) {
+    console.info(
+      `[verify] Reusing completed ${reusedTier} verification for ${mode}`,
+    );
+    return;
+  }
   const existingPaths = paths.filter((path) => existsSync(resolve(root, path)));
   const codePaths = paths.filter(
     (path) => !(DOC_ONLY_PATH.test(path) && existsSync(resolve(root, path))),
@@ -308,12 +543,19 @@ async function quickChecks() {
     console.info('[verify] Doc-only changes; skipping code checks');
     return;
   }
+  const versionOnlyPackageJsons = new Set(
+    codePaths.filter((path) => isVersionOnlyPackageJson(path)),
+  );
   // Vitest only follows module dependencies. Broad inputs, deletions, and
   // fixtures read from disk require a full test run unless mapped below.
-  const narrow = codePaths.every((path) => isNarrowPath(path));
+  const narrow = codePaths.every((path) =>
+    isNarrowPath(path, versionOnlyPackageJsons),
+  );
   const needsAppDist = codePaths.some(
     (path) =>
       path.startsWith('apps/desktop/') ||
+      path === WEB_VITE_CONFIG_PATH ||
+      versionOnlyPackageJsons.has(path) ||
       WIN_PACKAGING_PATH.test(path) ||
       /^scripts\/(?:package-win|lib\/win-)/.test(path),
   );
@@ -344,7 +586,7 @@ async function quickChecks() {
     }
   }
   if (narrow) {
-    runRelatedTests(codePaths);
+    runRelatedTests(codePaths, versionOnlyPackageJsons);
   } else {
     await vitest();
   }
@@ -363,14 +605,30 @@ function addExistingTests(target: Set<string>, candidates: readonly string[]) {
   }
 }
 
-function runRelatedTests(paths: string[]) {
+function runRelatedTests(
+  paths: string[],
+  versionOnlyPackageJsons: ReadonlySet<string>,
+) {
   const related = new Set<string>();
   let touchedPrompt = false;
+  let touchedApiContractDoc = false;
+  let touchedSharedSrc = false;
+  let touchedWebViteConfig = false;
+  let touchedVersionOnlyPackage = false;
   let touchedWinPackaging = false;
   let touchedVersionSync = false;
   for (const path of paths) {
     if (SERVER_PROMPT_PATH.test(path)) {
       touchedPrompt = true;
+    } else if (API_CONTRACT_DOC_PATH.test(path)) {
+      touchedApiContractDoc = true;
+    } else if (SHARED_SRC_PATH.test(path)) {
+      touchedSharedSrc = true;
+      related.add(path);
+    } else if (path === WEB_VITE_CONFIG_PATH) {
+      touchedWebViteConfig = true;
+    } else if (versionOnlyPackageJsons.has(path)) {
+      touchedVersionOnlyPackage = true;
     } else if (WIN_PACKAGING_PATH.test(path)) {
       touchedWinPackaging = true;
     } else if (VERSION_SYNC_SCRIPT_PATH.test(path)) {
@@ -381,6 +639,17 @@ function runRelatedTests(paths: string[]) {
   }
   if (touchedPrompt) {
     addExistingTests(related, SERVER_PROMPT_TESTS);
+  }
+  if (touchedApiContractDoc || touchedSharedSrc) {
+    addExistingTests(related, API_CONTRACT_DOC_TESTS);
+  }
+  if (touchedWebViteConfig) {
+    addExistingTests(related, WEB_VERSION_TESTS);
+  }
+  if (touchedVersionOnlyPackage) {
+    addExistingTests(related, VERSION_SYNC_TESTS);
+    addExistingTests(related, WIN_PACKAGING_TESTS);
+    addExistingTests(related, WEB_VERSION_TESTS);
   }
   if (touchedWinPackaging) {
     addExistingTests(related, WIN_PACKAGING_TESTS);

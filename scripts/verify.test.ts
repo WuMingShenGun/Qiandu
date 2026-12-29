@@ -867,12 +867,24 @@ it('skips heavy code checks for doc-only edits and keeps narrow tests for mixed 
   expect(mixed.steps.at(-1)).toContain('./apps/server/src/example.ts');
   expect(mixed.steps.at(-1)).not.toContain('docs/agents/README.md');
 
-  // Contract docs (outside doc-only allowlist) still run full Vitest.
+  // Contract docs map narrowly to p0-contract-parity instead of full Vitest.
   writeFileSync(join(root, 'docs/p0-api-contract.md'), '# Contract\n');
   git('add', 'docs/p0-api-contract.md');
   const contractDoc = run(['commit']);
   expect(contractDoc.status, contractDoc.stderr).toBe(0);
-  expect(contractDoc.steps.at(-1)).toContain('vitest run');
+  expect(contractDoc.steps.at(-1)).toContain('pnpm exec vitest related');
+  expect(contractDoc.steps.at(-1)).toContain(
+    './apps/server/test/p0-contract-parity.test.ts',
+  );
+
+  writeFileSync(join(root, 'docs/api-endpoints.md'), '# Endpoints\n');
+  git('add', 'docs/api-endpoints.md');
+  const endpointsDoc = run(['commit']);
+  expect(endpointsDoc.status, endpointsDoc.stderr).toBe(0);
+  expect(endpointsDoc.steps.at(-1)).toContain('pnpm exec vitest related');
+  expect(endpointsDoc.steps.at(-1)).toContain(
+    './apps/server/test/p0-contract-parity.test.ts',
+  );
 });
 
 it('cleans up its build lease and temporary directory when terminated by SIGTERM', async () => {
@@ -1154,7 +1166,7 @@ fi`,
   );
   writeFileSync(join(root, 'scripts/changed.test.ts'), '// untracked\n');
 
-  const locked = run(['fast']);
+  const locked = run(['fast'], { QIANDU_VERIFY_NO_HOST_LOCK: undefined });
   expect(locked.status, locked.stderr).toBe(0);
   expect(readFileSync(lockObserved, 'utf8').trim()).toBe('present');
   expect(existsSync(lockPath)).toBe(false);
@@ -1184,4 +1196,231 @@ it('emits GitHub Actions error annotations when E2E smoke fails in CI', () => {
   expect(failed.status).not.toBe(0);
   expect(failed.stderr).toContain('::error title=verify (review)::');
   expect(failed.stderr).toContain('boom 100%25%0Asecond line');
+});
+
+it('reuses local and cross-worktree core/full receipts in fast and commit modes when clean', () => {
+  const gateSteps = (steps: string[]) =>
+    steps.filter(
+      (step) => !step.endsWith('--version') && step !== 'pdftoppm -v',
+    );
+  const { root, run, git, environment } = harness(false);
+  writeFileSync(join(root, 'scripts/changed.test.ts'), '// bad staged\n');
+  git('add', 'scripts/changed.test.ts');
+  writeFileSync(join(root, 'scripts/changed.test.ts'), '// fixed unstaged\n');
+
+  const core = run(['core']);
+  expect(core.status, core.stderr).toBe(0);
+
+  // fast mode matches the working tree receipt directly.
+  const fastReused = run(['fast']);
+  expect(fastReused.status, fastReused.stderr).toBe(0);
+  expect(fastReused.stdout).toContain(
+    'Reusing completed core verification for fast',
+  );
+  expect(gateSteps(fastReused.steps)).toEqual([]);
+
+  // commit mode refuses reuse while unstaged tracked edits exist.
+  const commitBlocked = run(['commit']);
+  expect(commitBlocked.status, commitBlocked.stderr).toBe(0);
+  expect(commitBlocked.stdout).not.toContain('Reusing completed');
+  expect(commitBlocked.steps).toContain('pnpm lint');
+
+  // Once staged matches working tree, commit reuses the completed receipt.
+  git('add', 'scripts/changed.test.ts');
+  const commitReused = run(['commit']);
+  expect(commitReused.status, commitReused.stderr).toBe(0);
+  expect(commitReused.stdout).toContain(
+    'Reusing completed core verification for commit',
+  );
+  expect(gateSteps(commitReused.steps)).toEqual([]);
+
+  // Cross-worktree shared full receipt reuse works even when env differs.
+  git(
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    '-c',
+    'core.hooksPath=/dev/null',
+    'commit',
+    '--quiet',
+    '-m',
+    'staged change',
+  );
+  const { sibling, runInSibling } = addSibling(
+    root,
+    git,
+    environment,
+    'sibling-fast-reuse',
+  );
+  const sharedChange = '// shared receipt change\n';
+  writeFileSync(join(sibling, 'scripts/changed.test.ts'), sharedChange);
+  writeFileSync(join(root, 'scripts/changed.test.ts'), sharedChange);
+  git('add', 'scripts/changed.test.ts');
+
+  const siblingWorker = runInSibling(['worker'], {
+    ORCA_TERMINAL_HANDLE: 'term_sibling',
+  });
+  expect(siblingWorker.status, siblingWorker.stderr).toBe(0);
+  expect(run(['build']).status).toBe(0);
+
+  const parentFast = run(['fast'], { ORCA_TERMINAL_HANDLE: 'term_parent' });
+  expect(parentFast.status, parentFast.stderr).toBe(0);
+  expect(parentFast.stdout).toContain(
+    'Reusing completed full verification for fast',
+  );
+  expect(gateSteps(parentFast.steps)).toEqual([]);
+
+  const parentCommit = run(['commit'], {
+    ORCA_TERMINAL_HANDLE: 'term_parent',
+    HUSKY: '1',
+  });
+  expect(parentCommit.status, parentCommit.stderr).toBe(0);
+  expect(parentCommit.stdout).toContain(
+    'Reusing completed full verification for commit',
+  );
+  expect(gateSteps(parentCommit.steps)).toEqual([]);
+});
+
+it('maps shared source and vite.config.ts edits narrowly with appropriate builds', () => {
+  const { root, run, git } = harness();
+  mkdirSync(join(root, 'apps/web'), { recursive: true });
+  writeFileSync(
+    join(root, 'apps/web/test/settings-app-version.test.ts'),
+    '// version test\n',
+  );
+  writeFileSync(join(root, 'packages/shared/src/contracts.ts'), '// shared\n');
+  git('add', 'packages/shared/src/contracts.ts');
+
+  const shared = run(['commit']);
+  expect(shared.status, shared.stderr).toBe(0);
+  expect(shared.steps).toContain('pnpm --filter @qiandu/shared build');
+  expect(shared.steps.at(-1)).toContain('pnpm exec vitest related');
+  expect(shared.steps.at(-1)).toContain('./packages/shared/src/contracts.ts');
+  expect(shared.steps.at(-1)).toContain(
+    './apps/server/test/p0-contract-parity.test.ts',
+  );
+
+  // Reset shared change and test apps/web/vite.config.ts narrow mapping + app dist build.
+  git('reset', '--hard', 'HEAD');
+  writeFileSync(join(root, 'apps/web/vite.config.ts'), '// vite config\n');
+  git('add', 'apps/web/vite.config.ts');
+
+  const vite = run(['commit']);
+  expect(vite.status, vite.stderr).toBe(0);
+  expect(vite.steps).toContain('pnpm --filter @qiandu/server build');
+  expect(vite.steps).toContain('pnpm --filter @qiandu/web build');
+  expect(vite.steps.at(-1)).toContain('pnpm exec vitest related');
+  expect(vite.steps.at(-1)).toContain(
+    './apps/web/test/settings-app-version.test.ts',
+  );
+});
+
+it('keeps version-only package.json edits narrow and non-version package.json edits broad', () => {
+  const { root, run, git } = harness();
+  mkdirSync(join(root, 'apps/web/test'), { recursive: true });
+  writeFileSync(
+    join(root, 'package.json'),
+    JSON.stringify(
+      {
+        name: 'qiandu',
+        version: '0.1.0',
+        type: 'module',
+        scripts: { test: 'vitest' },
+      },
+      null,
+      2,
+    ) + '\n',
+  );
+  writeFileSync(
+    join(root, 'apps/web/package.json'),
+    JSON.stringify({ name: '@qiandu/web', version: '0.1.0' }, null, 2) + '\n',
+  );
+  for (const testFile of [
+    'scripts/bump-version.test.ts',
+    'scripts/architecture-gate.test.ts',
+    'scripts/package-win.test.ts',
+    'scripts/verify-win-zip.test.ts',
+    'apps/web/test/settings-app-version.test.ts',
+  ]) {
+    writeFileSync(join(root, testFile), '// test\n');
+  }
+  git('add', '.');
+  git(
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    '-c',
+    'core.hooksPath=/dev/null',
+    'commit',
+    '--quiet',
+    '-m',
+    'add manifests and version tests',
+  );
+
+  // Version-only edit in commit mode stays narrow and builds app dist.
+  writeFileSync(
+    join(root, 'package.json'),
+    JSON.stringify(
+      {
+        name: 'qiandu',
+        version: '0.2.0',
+        type: 'module',
+        scripts: { test: 'vitest' },
+      },
+      null,
+      2,
+    ) + '\n',
+  );
+  git('add', 'package.json');
+  const versionCommit = run(['commit']);
+  expect(versionCommit.status, versionCommit.stderr).toBe(0);
+  expect(versionCommit.steps).toContain('pnpm --filter @qiandu/server build');
+  expect(versionCommit.steps).toContain('pnpm --filter @qiandu/web build');
+  const commitRelated = versionCommit.steps.at(-1) ?? '';
+  expect(commitRelated).toContain('pnpm exec vitest related');
+  for (const testFile of [
+    './scripts/bump-version.test.ts',
+    './scripts/architecture-gate.test.ts',
+    './scripts/package-win.test.ts',
+    './scripts/verify-win-zip.test.ts',
+    './apps/web/test/settings-app-version.test.ts',
+  ]) {
+    expect(commitRelated).toContain(testFile);
+  }
+
+  // Version-only edit in fast mode (unstaged) on workspace package.json also stays narrow.
+  writeFileSync(
+    join(root, 'apps/web/package.json'),
+    JSON.stringify({ name: '@qiandu/web', version: '0.2.0' }, null, 2) + '\n',
+  );
+  const versionFast = run(['fast']);
+  expect(versionFast.status, versionFast.stderr).toBe(0);
+  expect(versionFast.steps.at(-1)).toContain('pnpm exec vitest related');
+  expect(versionFast.steps.at(-1)).toContain(
+    './apps/web/test/settings-app-version.test.ts',
+  );
+
+  // Non-version edit (e.g., scripts or dependencies) stays broad and runs full Vitest.
+  git('reset', '--hard', 'HEAD');
+  writeFileSync(
+    join(root, 'package.json'),
+    JSON.stringify(
+      {
+        name: 'qiandu',
+        version: '0.1.0',
+        type: 'module',
+        scripts: { test: 'vitest run' },
+      },
+      null,
+      2,
+    ) + '\n',
+  );
+  git('add', 'package.json');
+  const broad = run(['commit']);
+  expect(broad.status, broad.stderr).toBe(0);
+  expect(broad.steps.at(-1)).toBe(
+    'pnpm exec vitest run --no-cache --no-fsModuleCache --maxWorkers=1',
+  );
 });
