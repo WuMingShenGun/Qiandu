@@ -34,7 +34,9 @@ type GateRule =
   | 'version-sync'
   | 'no-ps51-utf8-bom'
   | 'no-forbidden-reader-terms'
-  | 'no-uncommented-e2e-sleep';
+  | 'no-uncommented-e2e-sleep'
+  | 'no-new-inline-jsx-test-fixtures'
+  | 'no-hardcoded-app-version-in-tests';
 
 interface GateViolation {
   readonly rule: GateRule;
@@ -148,6 +150,34 @@ const LEGACY_FETCH_DOUBLE_TEST_ALLOWLIST = new Set([
   'apps/web/test/reader-layout-avoidance-fixture.tsx',
   'apps/web/test/review-page.test.ts',
 ]);
+
+// Frozen legacy allowlist of web browser test files with inline JSX/module fixture strings.
+// New tests must place fixtures in typed .tsx modules checked by apps/web/tsconfig.test.json.
+// Entries may be removed cleanly as legacy files are migrated.
+const LEGACY_INLINE_JSX_FIXTURE_ALLOWLIST = new Set([
+  'apps/web/test/acp-account-pool.test.ts',
+  'apps/web/test/cognitive-settings.test.ts',
+  'apps/web/test/dialogue-sidebar.test.ts',
+  'apps/web/test/model-defaults-loading.test.ts',
+  'apps/web/test/model-selector-focus.test.ts',
+  'apps/web/test/reader-notes-recovery.test.ts',
+  'apps/web/test/retrieval-panels.test.ts',
+  'apps/web/test/sidebar-font-size.test.ts',
+]);
+
+const APP_TEST_FILE_PATTERN =
+  /^apps\/[^/]+\/(?:test\/.*\.(?:ts|tsx)|src\/.*\.test\.(?:ts|tsx))$/;
+const VIRTUAL_FIXTURE_ID_PATTERN =
+  /^(?:\/?fixture\.(?:tsx|jsx|ts|js)|\/__[A-Za-z0-9_-]*harness\.(?:tsx|jsx|ts|js))$/;
+const INLINE_MODULE_SCRIPT_PATTERN =
+  /<script\b(?![^>]*\bsrc\s*=)[^>]*\btype=["']module["'][^>]*>[\s\S]*\S[\s\S]*<\/script>/i;
+const INLINE_MODULE_SCRIPT_OPEN_PATTERN =
+  /<script\b(?![^>]*\bsrc\s*=)[^>]*\btype=["']module["'][^>]*>/i;
+const INLINE_REACT_FIXTURE_IMPORT_PATTERN =
+  /\bfrom\s+['"](?:\/src\/|react(?:-dom\/client)?['"])/;
+const INLINE_JSX_COMPONENT_RETURN_PATTERN =
+  /\bexport\s+(?:default\s+)?function\b[\s\S]*?\breturn\s*\(?\s*<[A-Za-z]/;
+const INLINE_JSX_TAG_PATTERN = /<[A-Za-z][A-Za-z0-9]*[\s/>]/;
 
 // Minimal config/entry boundary allowed to read process.env.QIANDU_* directly in apps/server/src.
 const QIANDU_ENV_BOUNDARY_ALLOWLIST = new Set([
@@ -453,6 +483,50 @@ interface SourceAstChecks {
   readonly checkUnfilteredChildEnv: boolean;
   readonly checkNewFetchDoubles: boolean;
   readonly checkScatteredQianduEnv: boolean;
+  readonly checkNewInlineJsxFixtures: boolean;
+  readonly hardcodedAppVersion: string | null;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function readRootPackageVersion(rootDir: string): string | null {
+  const pkgPath = join(rootDir, 'package.json');
+  if (!existsSync(pkgPath)) {
+    return null;
+  }
+  const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
+    readonly version?: unknown;
+  };
+  return typeof parsed.version === 'string' && parsed.version.trim().length > 0
+    ? parsed.version.trim()
+    : null;
+}
+
+function getPropertyNameText(name: ts.PropertyName): string | null {
+  if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) {
+    return name.text;
+  }
+  return null;
+}
+
+function hasInlineReactFixtureCode(text: string): boolean {
+  if (INLINE_JSX_COMPONENT_RETURN_PATTERN.test(text)) {
+    return true;
+  }
+  return (
+    /\bcreateRoot\s*\(/.test(text) &&
+    (INLINE_REACT_FIXTURE_IMPORT_PATTERN.test(text) ||
+      INLINE_JSX_TAG_PATTERN.test(text))
+  );
+}
+
+function templateStaticText(node: ts.TemplateExpression): string {
+  return (
+    node.head.text +
+    node.templateSpans.map((span) => span.literal.text).join('')
+  );
 }
 
 function countPhysicalLines(content: string): number {
@@ -589,6 +663,12 @@ function inspectSourceAst(
   const childProcessLocals = checks.checkUnfilteredChildEnv
     ? collectChildProcessSpawnLocals(sourceFile)
     : new Set<string>();
+  const vAppVersionPattern =
+    checks.hardcodedAppVersion !== null
+      ? new RegExp(
+          `(?:^|[^0-9A-Za-z.])v${escapeRegExp(checks.hardcodedAppVersion)}(?:$|[^0-9A-Za-z.-])`,
+        )
+      : null;
 
   function reportIfForbiddenImport(specifier: string, node: ts.Node): void {
     const reason = isForbiddenWebImport(specifier);
@@ -841,6 +921,88 @@ function inspectSourceAst(
           file: relPath,
           line: getLineNumber(sourceFile, node),
           message: `Direct read "process.env['${node.argumentExpression.text}']" is forbidden outside the config/entry boundary; normalize via apps/server/src/config.ts.`,
+        });
+      }
+    }
+
+    if (checks.checkNewInlineJsxFixtures) {
+      if (
+        (ts.isMethodDeclaration(node) || ts.isPropertyAssignment(node)) &&
+        getPropertyNameText(node.name) === 'resolveId'
+      ) {
+        const inspectResolveId = (inner: ts.Node): boolean => {
+          if (
+            ts.isStringLiteralLike(inner) &&
+            VIRTUAL_FIXTURE_ID_PATTERN.test(inner.text)
+          ) {
+            violations.push({
+              rule: 'no-new-inline-jsx-test-fixtures',
+              file: relPath,
+              line: getLineNumber(sourceFile, inner),
+              message: `Inline virtual fixture loader "${inner.text}" is forbidden in new web tests; put fixtures in typed .tsx modules under apps/web/test/ checked by apps/web/tsconfig.test.json.`,
+            });
+            return true;
+          }
+          return ts.forEachChild(inner, inspectResolveId) ?? false;
+        };
+        inspectResolveId(node);
+      } else if (ts.isNoSubstitutionTemplateLiteral(node)) {
+        if (
+          INLINE_MODULE_SCRIPT_PATTERN.test(node.text) ||
+          hasInlineReactFixtureCode(node.text)
+        ) {
+          violations.push({
+            rule: 'no-new-inline-jsx-test-fixtures',
+            file: relPath,
+            line: getLineNumber(sourceFile, node),
+            message:
+              'Inline JSX or <script type="module"> fixture string is forbidden in new web tests; put fixtures in typed .tsx modules under apps/web/test/ checked by apps/web/tsconfig.test.json.',
+          });
+        }
+      } else if (ts.isTemplateExpression(node)) {
+        const staticText = templateStaticText(node);
+        const hasInlineModuleScript =
+          INLINE_MODULE_SCRIPT_OPEN_PATTERN.test(node.head.text) &&
+          staticText.includes('</script>');
+        if (hasInlineModuleScript || hasInlineReactFixtureCode(staticText)) {
+          violations.push({
+            rule: 'no-new-inline-jsx-test-fixtures',
+            file: relPath,
+            line: getLineNumber(sourceFile, node),
+            message:
+              'Inline JSX or <script type="module"> fixture string is forbidden in new web tests; put fixtures in typed .tsx modules under apps/web/test/ checked by apps/web/tsconfig.test.json.',
+          });
+        }
+      }
+    }
+
+    if (checks.hardcodedAppVersion !== null && vAppVersionPattern !== null) {
+      if (
+        ts.isStringLiteral(node) ||
+        ts.isNoSubstitutionTemplateLiteral(node)
+      ) {
+        if (
+          node.text === checks.hardcodedAppVersion ||
+          vAppVersionPattern.test(node.text)
+        ) {
+          violations.push({
+            rule: 'no-hardcoded-app-version-in-tests',
+            file: relPath,
+            line: getLineNumber(sourceFile, node),
+            message: `Hardcoded app version "${checks.hardcodedAppVersion}" in test literal; read version dynamically from package.json instead.`,
+          });
+        }
+      } else if (
+        (ts.isTemplateHead(node) ||
+          ts.isTemplateMiddle(node) ||
+          ts.isTemplateTail(node)) &&
+        vAppVersionPattern.test(node.text)
+      ) {
+        violations.push({
+          rule: 'no-hardcoded-app-version-in-tests',
+          file: relPath,
+          line: getLineNumber(sourceFile, node),
+          message: `Hardcoded app version "v${checks.hardcodedAppVersion}" in test template literal; read version dynamically from package.json instead.`,
         });
       }
     }
@@ -1650,6 +1812,7 @@ export function runArchitectureGate(
   checkVersionSync(rootDir, violations);
   checkUnusedExports(rootDir, violations);
 
+  const rootAppVersion = readRootPackageVersion(rootDir);
   const files = walkRepoFiles(rootDir);
 
   for (const absPath of files) {
@@ -1804,6 +1967,15 @@ export function runArchitectureGate(
       !isDeclFile &&
       relPath.startsWith('apps/server/src/') &&
       !QIANDU_ENV_BOUNDARY_ALLOWLIST.has(relPath);
+    const checkNewInlineJsxFixtures =
+      !isDeclFile &&
+      relPath.startsWith('apps/web/test/') &&
+      relPath.endsWith('.test.ts') &&
+      !LEGACY_INLINE_JSX_FIXTURE_ALLOWLIST.has(relPath);
+    const hardcodedAppVersion =
+      !isDeclFile && APP_TEST_FILE_PATTERN.test(relPath)
+        ? rootAppVersion
+        : null;
 
     if (
       checkImports ||
@@ -1812,7 +1984,9 @@ export function runArchitectureGate(
       checkRatioAnchors ||
       checkUnfilteredChildEnv ||
       checkNewFetchDoubles ||
-      checkScatteredQianduEnv
+      checkScatteredQianduEnv ||
+      checkNewInlineJsxFixtures ||
+      hardcodedAppVersion !== null
     ) {
       inspectSourceAst(
         relPath,
@@ -1825,6 +1999,8 @@ export function runArchitectureGate(
           checkUnfilteredChildEnv,
           checkNewFetchDoubles,
           checkScatteredQianduEnv,
+          checkNewInlineJsxFixtures,
+          hardcodedAppVersion,
         },
         violations,
       );

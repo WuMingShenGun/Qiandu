@@ -14,92 +14,6 @@ function hasBrowser() {
   }
 }
 
-const fixture = `
-import { createRoot } from 'react-dom/client';
-import { DialogueButton, DialogueDrawerProvider } from '/src/components/dialogue/DialogueDrawerProvider.tsx';
-import { BookshelfView } from '/src/components/bookshelf/BookshelfView.tsx';
-import { ImportSetupSteps } from '/src/components/import-wizard/ImportSetupSteps.tsx';
-import { ReaderNotesTabContent } from '/src/components/reader/ReaderNotesTabContent.tsx';
-import { ChapterEndActions } from '/src/components/reader/ChapterEndActions.tsx';
-import { ReaderSelectionToolbar } from '/src/components/reader/ReaderSelectionToolbar.tsx';
-import { CompanionTabPanel } from '/src/components/reader/CompanionTabPanel.tsx';
-import { BookPrepProgressSection } from '/src/components/book-detail/BookPrepProgressSection.tsx';
-import { ReflectiveStructureSection } from '/src/components/book-detail/ReflectiveStructureSection.tsx';
-import { prepClient } from '/src/lib/prep-client.ts';
-import { libraryClient } from '/src/lib/library-client.ts';
-import { chatClient } from '/src/lib/chat-client.ts';
-import { capabilitiesClient } from '/src/lib/capabilities-client.ts';
-import { modelsClient } from '/src/lib/models-client.ts';
-
-libraryClient.listBooks = libraryClient.listTrash = async () => ({ books: [] });
-chatClient.listThreads = async () => ({ threads: [] });
-modelsClient.listModels = async () => ({ models: [] });
-modelsClient.getTierRoutingDefaults = async () => ({ slots: [] });
-const unavailable = { available: false, reason: 'provider_not_configured' };
-capabilitiesClient.getCapabilities = async () => ({
-  aiEnabled: true,
-  models: [],
-  features: {
-    prep: unavailable,
-    freeChat: { ...unavailable, sub: { noteSearch: unavailable, webSearch: unavailable, semanticSearch: unavailable } },
-  },
-});
-const root = createRoot(document.querySelector('main'));
-window.openImport = () => root.render(<ImportSetupSteps step="select_mode" readingMode="reflective" />);
-const chapter = { id: 'chapter', title: '第一章' };
-prepClient.getBookPrep = async () => ({
-  prepStatus: 'not_started', qaLanguage: 'zh', latestPrepJob: null,
-  chapters: [{chapterId: chapter.id, structureState: 'missing', chapterPrepState: {status: 'not_started'}}],
-});
-prepClient.getBookLearningRecords = async () => ({summary: {totalSessions: 0, totalEvents: 0, evaluatedCount: 0, orphanedCount: 0}});
-const details = (reason = 'provider_not_configured') => ({
-  book: {id: 'book', importStatus: 'readable', allowOutboundContent: true},
-  capabilities: {aiEnabled: true, features: {prep: { available: false, reason }}},
-});
-window.openDetails = (reason) => {
-  const props = details(reason);
-  root.render(
-    <>
-      <BookPrepProgressSection {...props} chapters={[]} />
-      <ReflectiveStructureSection {...props} />
-    </>
-  );
-};
-const reflective = {bookId: 'book', capability: unavailable, onOpenReflectiveDialogue: () => {}};
-window.openReader = (reason, review = false) => root.render(
-  <DialogueDrawerProvider offline={false}>
-    <ReaderSelectionToolbar bookId="book" capability={{ available: false, reason }}
-      selection={{copyText: '这是选中的一段原文', anchors: [{physicalPage: 1}], toolbarPosition: {left: 10, top: 10}}}
-      isOffline={false} isRebinding={false} />
-    <aside>
-      <CompanionTabPanel learning={{chapter}}
-        controller={{reason, items: [], postView: review ? {chapterId: chapter.id, stage: 'post_reading'} : undefined}}
-        post={{gated: true, aiDisabled: true, state: review ? {
-          mode: 'full', currentStep: 'apply', freeRecall: {}, explain: {}, apply: {}, statuses: {},
-        } : null}} />
-    </aside>
-  </DialogueDrawerProvider>
-);
-window.openNotes = () => root.render(
-  <>
-    <aside>
-      <ReaderNotesTabContent {...reflective} readingMode="reflective" chapters={[chapter]}
-        notes={[]} cachedNotes={[]} bookTitle="读书" currentPhysicalPage={1} currentPrintedPage="1"
-        totalPages={1} allowOutboundContent isOffline={false} onCreateChapterThought={() => {}} />
-    </aside>
-    <footer>
-      <ChapterEndActions {...reflective} endingChapter={chapter} onOpenChapterThought={() => {}} />
-    </footer>
-  </>
-);
-root.render(
-  <DialogueDrawerProvider offline={false}>
-    <DialogueButton offline={false} />
-    <BookshelfView searchQuery="" isOffline={false} onClearSearch={() => {}} />
-  </DialogueDrawerProvider>
-);
-`;
-
 describe.skipIf(!hasBrowser())('AI setup guidance', () => {
   let browser: CdpBrowser;
   let server: Awaited<ReturnType<typeof createServer>>;
@@ -129,16 +43,13 @@ describe.skipIf(!hasBrowser())('AI setup guidance', () => {
           configureServer(instance) {
             instance.middlewares.use('/panel-test', (_request, response) => {
               response.setHeader('content-type', 'text/html; charset=utf-8');
-              response.end(
-                '<main></main><script type="module" src="/fixture.tsx"></script>',
-              );
+              void instance
+                .transformIndexHtml(
+                  '/panel-test',
+                  '<!doctype html><html lang="zh-CN"><body><main></main><script type="module" src="/test/ai-unavailable-fixture.tsx"></script></body></html>',
+                )
+                .then((html) => response.end(html));
             });
-          },
-          resolveId(id) {
-            if (id === '/fixture.tsx') return resolve(root, 'fixture.tsx');
-          },
-          load(id) {
-            if (id === resolve(root, 'fixture.tsx')) return fixture;
           },
         },
       ],

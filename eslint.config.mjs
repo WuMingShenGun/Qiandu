@@ -30,6 +30,15 @@ export default tseslint.config(
     rules: {
       ...reactHooks.configs.recommended.rules,
       'no-restricted-imports': restrictedWebImportRule,
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            'CallExpression[callee.type="Identifier"][callee.name=/^set(?!Timeout$|Interval$|Immediate$)[A-Z]/] > :matches(ArrowFunctionExpression, FunctionExpression).arguments CallExpression[callee.type="Identifier"][callee.name=/^set(?!Timeout$|Interval$|Immediate$)[A-Z]/]',
+          message:
+            'Do not call another React setState inside a state updater callback; updaters must be pure.',
+        },
+      ],
     },
   },
   {
