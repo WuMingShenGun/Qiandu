@@ -9,7 +9,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   acquireHostVerifyLock,
   DEFAULT_HOST_LOCK_TIMEOUT_MS,
@@ -166,6 +166,65 @@ describe('acquireHostVerifyLock', () => {
     ]);
     expect(existsSync(lockPath)).toBe(false);
     expect(existsSync(`${lockPath}.reclaim`)).toBe(false);
+  });
+
+  it('does not reclaim a live lock on transient EBUSY/EPERM/EACCES read errors', async () => {
+    const { root, lockPath } = createTempGitRepo();
+    const livePayload = {
+      pid: process.pid,
+      token: randomUUID(),
+      mode: 'full',
+      root: '/sibling-worktree',
+      acquiredAt: new Date().toISOString(),
+    };
+    writeFileSync(lockPath, JSON.stringify(livePayload));
+
+    const realFs = await import('node:fs');
+    const codes = ['EBUSY', 'EPERM', 'EACCES'] as const;
+    let remainingFaults = codes.length;
+
+    vi.resetModules();
+    vi.doMock('node:fs', () => ({
+      ...realFs,
+      readFileSync: (...args: Parameters<typeof realFs.readFileSync>) => {
+        if (args[0] === lockPath && remainingFaults > 0) {
+          const code = codes[codes.length - remainingFaults]!;
+          remainingFaults -= 1;
+          const error = Object.assign(new Error(`simulated ${code}`), { code });
+          throw error;
+        }
+        return realFs.readFileSync(...args);
+      },
+    }));
+
+    const logs: string[] = [];
+    try {
+      const { acquireHostVerifyLock: acquireWithBusyFs } =
+        await import('./lib/verify-helpers.ts');
+      const releaseTimer = setTimeout(() => {
+        rmSync(lockPath, { force: true });
+      }, 180);
+      try {
+        const handle = await acquireWithBusyFs({
+          root,
+          mode: 'core',
+          pollMs: 15,
+          timeoutMs: 5_000,
+          log: (msg) => logs.push(msg),
+        });
+        handle.release();
+      } finally {
+        clearTimeout(releaseTimer);
+      }
+      expect(remainingFaults).toBe(0);
+      expect(logs.some((msg) => msg.includes('corrupt/unreadable'))).toBe(
+        false,
+      );
+      expect(logs.some((msg) => msg.includes('Reclaiming stale'))).toBe(false);
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
   });
 
   it('reclaims a corrupt lock after waiting briefly once', async () => {

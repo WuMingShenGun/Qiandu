@@ -17,7 +17,7 @@
 - When a route or service introduces a new `/v1/*` endpoint or error code, update `docs/p0-api-contract.md` and `@qiandu/shared` contracts in lockstep.
 - When multiple endpoints share an error code or structured `reason`, preserve operation-specific server messages or use operation-neutral fallback copy so one flow's wording never overwrites another's.
 - For migrations and permanent deletion, evaluate the evidence for ownership of historical rows across callers. Check which records must survive for replay, what the purge actually removes, and whether the documented retention guarantee matches that boundary.
-- When deleting, replacing, or merging entities referenced across tables (such as `book_chapters`), audit every `ON DELETE SET NULL` foreign key and JSON column in `migrations.ts` (such as `pause_point_json`, `chapter_states_json`, `allowed_chapter_ids_json`, `book_syntheses.part_chapter_id`, `graph_corrections.secondary_id`), and share one inspection helper between read preconditions and write guards.
+- When deleting, replacing, or merging entities referenced across tables (such as `book_chapters`), audit every `ON DELETE SET NULL` foreign key and JSON ID column in `migrations.ts`, and share one inspection helper between read preconditions and write guards.
 - When a table stores cached or derived columns alongside lifecycle state (for example cached quota snapshots beside auth status or home), every state-resetting mutation (`logout`, `rebind`, `delete`) must explicitly clear or resync those dependent columns.
 
 ## 3. Secrets, Subprocesses & Runtime Isolation

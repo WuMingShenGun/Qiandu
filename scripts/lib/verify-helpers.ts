@@ -31,6 +31,7 @@ interface HostLockPayload {
 
 type LockReadState =
   | { readonly kind: 'missing' }
+  | { readonly kind: 'busy' }
   | { readonly kind: 'corrupt' }
   | { readonly kind: 'ok'; readonly payload: HostLockPayload };
 
@@ -90,8 +91,12 @@ function readLockState(lockPath: string): LockReadState {
   try {
     raw = readFileSync(lockPath, 'utf8');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') {
       return { kind: 'missing' };
+    }
+    if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
+      return { kind: 'busy' };
     }
     return { kind: 'corrupt' };
   }
@@ -210,6 +215,9 @@ function createReleaseHandle(
         return;
       }
       const state = readLockState(lockPath);
+      if (state.kind === 'busy') {
+        return;
+      }
       if (
         state.kind !== 'ok' ||
         state.payload.pid !== process.pid ||
@@ -321,6 +329,26 @@ export async function acquireHostVerifyLock(
     const state = readLockState(lockPath);
     if (state.kind === 'missing') {
       sawCorruptOnce = false;
+      continue;
+    }
+
+    if (state.kind === 'busy') {
+      sawCorruptOnce = false;
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        throw new Error(
+          `Timed out after ${timeoutMs}ms waiting for cross-worktree lock ${lockPath} (temporarily busy/inaccessible).`,
+        );
+      }
+      const ok = await sleepAbortable(
+        Math.min(pollMs, 50, remainingMs),
+        signal,
+      );
+      if (!ok) {
+        throw new Error(
+          'Verification aborted while waiting for cross-worktree lock.',
+        );
+      }
       continue;
     }
 

@@ -107,6 +107,13 @@ function needsPnpmShell(command: string) {
   return process.platform === 'win32' && command === 'pnpm';
 }
 
+function capturedCommandOutput(
+  command: string,
+  result: { stdout: string; stderr: string },
+): string {
+  return result.stdout + (command === 'pdftoppm' ? result.stderr : '');
+}
+
 function execute(command: string, params: string[], capture: boolean) {
   console.info('[verify]', command, ...params);
   const result = spawnSync(command, params, {
@@ -127,9 +134,7 @@ function execute(command: string, params: string[], capture: boolean) {
         (result.stderr ? '\n' + result.stderr : ''),
     );
   }
-  return capture
-    ? result.stdout + (command === 'pdftoppm' ? result.stderr : '')
-    : '';
+  return capture ? capturedCommandOutput(command, result) : '';
 }
 
 function run(command: string, ...params: string[]) {
@@ -150,7 +155,7 @@ function tryCapture(command: string, ...params: string[]): string | undefined {
     shell: needsPnpmShell(command),
   });
   if (result.error || result.status !== 0) return undefined;
-  return result.stdout;
+  return capturedCommandOutput(command, result);
 }
 
 let activeChild: ChildProcess | null = null;

@@ -960,9 +960,12 @@ function inspectSourceAst(
         }
       } else if (ts.isTemplateExpression(node)) {
         const staticText = templateStaticText(node);
+        const openMatch = INLINE_MODULE_SCRIPT_OPEN_PATTERN.exec(staticText);
         const hasInlineModuleScript =
-          INLINE_MODULE_SCRIPT_OPEN_PATTERN.test(node.head.text) &&
-          staticText.includes('</script>');
+          openMatch !== null &&
+          /<\/script>/i.test(
+            staticText.slice(openMatch.index + openMatch[0].length),
+          );
         if (hasInlineModuleScript || hasInlineReactFixtureCode(staticText)) {
           violations.push({
             rule: 'no-new-inline-jsx-test-fixtures',

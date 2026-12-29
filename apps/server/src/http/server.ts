@@ -1793,7 +1793,6 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
       isStopping = false;
       const requestListener = (req: IncomingMessage, res: ServerResponse) => {
         const socket = req.socket;
-        let releaseSocket: (() => void) | null = null;
         if (socket) {
           idleHttpSockets.delete(socket);
           if (!trackedHttpSockets.has(socket)) {
@@ -1811,13 +1810,13 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
             res.shouldKeepAlive = false;
           }
           let released = false;
-          releaseSocket = () => {
+          const releaseSocket = () => {
             if (released) {
               return;
             }
             released = true;
-            res.off('finish', releaseSocket!);
-            res.off('close', releaseSocket!);
+            res.off('finish', releaseSocket);
+            res.off('close', releaseSocket);
             const remaining = (activeSocketRequests.get(socket) ?? 1) - 1;
             if (remaining <= 0) {
               activeSocketRequests.delete(socket);

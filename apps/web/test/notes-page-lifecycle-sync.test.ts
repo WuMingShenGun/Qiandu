@@ -263,13 +263,18 @@ for (const [width, height] of VIEWPORTS) {
             }
 
             if (scenario.startsWith('online restricted')) {
+              const restricted = scenario.startsWith(
+                'online restricted storage',
+              );
               const denyWrites = `Storage.prototype.setItem=()=>{throw new DOMException('full','QuotaExceededError')};`;
               if (scenario.includes('no broadcast')) {
                 await browser.onNewDocument(
                   'window.BroadcastChannel=undefined',
                 );
               }
-              await browser.onNewDocument(denyStorage);
+              if (restricted) {
+                await browser.onNewDocument(denyStorage);
+              }
               if (scenario === 'online restricted quota') {
                 await browser.onNewDocument(denyWrites);
               }
@@ -278,7 +283,7 @@ for (const [width, height] of VIEWPORTS) {
                 'editable note',
                 `document.querySelector('${editor}')`,
               );
-              expect(await browser.evaluate(unreadable)).toBe(true);
+              expect(await browser.evaluate(unreadable)).toBe(restricted);
               expect(await browser.evaluate('typeof BroadcastChannel')).toBe(
                 scenario.includes('no broadcast') ? 'undefined' : 'function',
               );

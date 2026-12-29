@@ -66,7 +66,7 @@ function harness(ci = true) {
       `#!/bin/sh
 test -d "$TMPDIR" && test "$TMPDIR" = "$TMP" && test "$TMP" = "$TEMP" || exit 2
 echo "${name} $*" >> steps
-if test "$1" = "$FAIL_STEP"; then exit 3; fi
+${name === 'pdftoppm' ? 'echo "pdftoppm version 24.02.0" >&2\n' : ''}if test "$1" = "$FAIL_STEP"; then exit 3; fi
 if test "$1" = 'exec' && test "$2" = 'prettier'; then
   test "$3" = '--check' || exit 4
   test "$4" = '.' -o "$4" = '--' -o "$4" = '--ignore-unknown' || exit 4

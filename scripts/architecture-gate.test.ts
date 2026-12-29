@@ -1003,7 +1003,10 @@ describe('static architecture and OSS hygiene gate', () => {
     writeFixtureFile(
       root,
       'apps/web/test/typed-fixture.test.ts',
-      'export const html = `<script type="module" src="/test/typed-fixture.tsx"></script>`;\n',
+      [
+        'export const html = `<script type="module" src="/test/typed-fixture.tsx"></script>`;',
+        'export const fooHtml = `<script type="module" src="/test/foo-fixture.tsx"></script>`;',
+      ].join('\n') + '\n',
     );
     expect(
       runArchitectureGate(root).violations.filter(
@@ -1016,8 +1019,11 @@ describe('static architecture and OSS hygiene gate', () => {
       'apps/web/test/bad-inline-fixture.test.ts',
       [
         "const fixture = `import { createRoot } from 'react-dom/client'; createRoot(document.body).render(<div />);`;",
+        "const id = 'root';",
+        "const code = 'console.log(1);';",
         'export const inlineHtml = `<script type="module">console.log(1);</script>`;',
         'export const interpolatedHtml = `<main></main><script type="module">${fixture}</script>`;',
+        'export const interpolatedPrefixHtml = `<main id="${id}"></main><script type="module">${code}</script>`;',
         'export const plugin = {',
         "  resolveId(id: string) { if (id === '/fixture.tsx') return '/fixture.tsx'; },",
         '};',
@@ -1028,7 +1034,7 @@ describe('static architecture and OSS hygiene gate', () => {
     const violations = result.violations.filter(
       (v) => v.rule === 'no-new-inline-jsx-test-fixtures',
     );
-    expect(violations).toHaveLength(4);
+    expect(violations).toHaveLength(5);
     expect(new Set(violations.map((v) => v.file))).toEqual(
       new Set(['apps/web/test/bad-inline-fixture.test.ts']),
     );
