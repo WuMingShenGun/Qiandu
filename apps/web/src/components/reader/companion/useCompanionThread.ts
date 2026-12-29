@@ -8,6 +8,7 @@ import type {
   CompanionThreadSummary,
   CompanionTrackMode,
   CompanionTurnAction,
+  PointAdjustmentAction,
 } from '@qiandu/shared';
 import { ApiClientError } from '../../../lib/auth-client.ts';
 import { localizedErrorText } from '../../../lib/error-messages.ts';
@@ -69,6 +70,7 @@ export function useCompanionThread({
   const [detailLoading, setDetailLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [mutating, setMutating] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [refreshError, setRefreshError] = useState('');
@@ -81,6 +83,8 @@ export function useCompanionThread({
   const mountedRef = useRef(true);
   const detailSeqRef = useRef(0);
   const mutatingRef = useRef(false);
+  const confirmingRef = useRef(false);
+  const pendingConfirmEventRef = useRef<string | null>(null);
   const turnControllerRef = useRef<AbortController | null>(null);
   const pendingRequestIdRef = useRef<string | null>(null);
   const activeThreadRef = useRef<string | null>(null);
@@ -88,6 +92,11 @@ export function useCompanionThread({
   useEffect(() => {
     activeThreadRef.current = activeThreadId;
   }, [activeThreadId]);
+
+  useEffect(() => {
+    pendingConfirmEventRef.current =
+      detail?.pendingConfirmDraft?.eventId ?? null;
+  }, [detail?.pendingConfirmDraft?.eventId]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -208,7 +217,14 @@ export function useCompanionThread({
           setActiveThreadId(response.detail.thread.id);
           setLoadError('');
         }
-        await refreshThreads().catch(() => undefined);
+        try {
+          await refreshThreads();
+        } catch (failure) {
+          if (mountedRef.current)
+            setRefreshError(
+              `已新建伴读对话，但刷新对话列表失败：${describeError(failure)}`,
+            );
+        }
         return response.detail;
       } catch (failure) {
         if (mountedRef.current) setError(describeError(failure));
@@ -433,6 +449,7 @@ export function useCompanionThread({
                   cursor: event.cursor,
                   activeBeatSpan: event.activeBeatSpan,
                   needsLessonUpgrade: event.needsLessonUpgrade,
+                  pendingConfirmDraft: event.pendingConfirmDraft,
                   messages: [...current.messages, ...appended],
                 };
               });
@@ -493,6 +510,58 @@ export function useCompanionThread({
     [bookId, busy, client, currentPhysicalPage],
   );
 
+  const confirmPending = useCallback(
+    async (options: {
+      readonly adjustments?: Readonly<Record<string, PointAdjustmentAction>>;
+      readonly downgradeAll?: boolean;
+    }): Promise<boolean> => {
+      const threadId = activeThreadRef.current;
+      const eventId = pendingConfirmEventRef.current;
+      if (
+        !threadId ||
+        !eventId ||
+        busy ||
+        mutatingRef.current ||
+        confirmingRef.current
+      )
+        return false;
+      confirmingRef.current = true;
+      setConfirming(true);
+      setError('');
+      setNotice('');
+      try {
+        const response = await client.confirm(bookId, threadId, {
+          eventId,
+          requestId: newRequestId(),
+          ...(options.adjustments
+            ? { adjustments: { ...options.adjustments } }
+            : {}),
+          ...(options.downgradeAll !== undefined
+            ? { downgradeAll: options.downgradeAll }
+            : {}),
+        });
+        if (!mountedRef.current) return false;
+        setDetail((current) =>
+          current && current.thread.id === threadId ? response.detail : current,
+        );
+        setThreads((current) => {
+          const others = current.filter(
+            (thread) => thread.id !== response.detail.thread.id,
+          );
+          return [response.detail.thread, ...others];
+        });
+        return true;
+      } catch (failure) {
+        if (mountedRef.current) setError(describeError(failure));
+        return false;
+      } finally {
+        confirmingRef.current = false;
+        if (mountedRef.current) setConfirming(false);
+      }
+    },
+    [bookId, busy, client],
+  );
+
   const cancel = useCallback(() => {
     const threadId = activeThreadRef.current;
     const requestId = pendingRequestIdRef.current;
@@ -520,6 +589,7 @@ export function useCompanionThread({
     detailLoading,
     busy,
     mutating,
+    confirming,
     error,
     notice,
     refreshError,
@@ -537,6 +607,7 @@ export function useCompanionThread({
     updateThreadSettings,
     switchChapter,
     sendTurn,
+    confirmPending,
     cancel,
   };
 }

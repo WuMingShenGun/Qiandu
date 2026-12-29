@@ -219,6 +219,46 @@ describe.skipIf(!hasBrowser())('useCompanionThread async guards', () => {
     browser.assertZeroErrors('stale switchChapter guard');
   }, 60000);
 
+  it('surfaces a createThread list refresh failure with retry recovery instead of swallowing it', async () => {
+    await mountWithThreads();
+
+    await invoke('createThread', 'ch1');
+    await wait(`window.__companionHook.pendingCount('createThread') === 1`);
+    await resolveNext('createThread', threadResponse('C', '新建对话'));
+    await wait(
+      `window.__companionHook.pendingCount('listThreads') === 1 && window.__companionHook.state().activeThreadId === 'C'`,
+    );
+
+    await rejectNext('listThreads', 'Failed to fetch');
+    await wait(
+      `window.__companionHook.state().refreshError !== '' && window.__companionHook.state().mutating === false`,
+    );
+    const afterFailure = await state();
+    expect(afterFailure.activeThreadId).toBe('C');
+    expect(afterFailure.detailThreadId).toBe('C');
+    expect(afterFailure.refreshError).toContain('已新建伴读对话');
+    expect(afterFailure.refreshError).toContain('刷新对话列表失败');
+    expect(afterFailure.refreshError).not.toMatch(/Failed to fetch|TypeError/);
+    expect(afterFailure.error).toBe('');
+
+    await invoke('retryThreadList');
+    await wait(`window.__companionHook.pendingCount('listThreads') === 1`);
+    await resolveNext('listThreads', {
+      threads: [
+        threadSummary('C', '新建对话'),
+        threadSummary('A', '第一条'),
+        threadSummary('B', '第二条'),
+      ],
+    });
+    await wait(
+      `window.__companionHook.state().refreshError === '' && JSON.stringify(window.__companionHook.state().threadIds) === JSON.stringify(['C', 'A', 'B'])`,
+    );
+    const recovered = await state();
+    expect(recovered.activeThreadId).toBe('C');
+    expect(recovered.error).toBe('');
+    browser.assertZeroErrors('create thread refresh recovery');
+  }, 60000);
+
   it('removes the deleted thread immediately when the follow-up list refresh fails and retries only the list', async () => {
     await mountWithThreads();
 

@@ -115,13 +115,13 @@ describe('prompt registry directory resolution', () => {
     );
   });
 
-  it('registers every bundled prompt file including all four companion templates', () => {
+  it('registers every bundled prompt file including companion dialogue and Stage 2 companion lesson templates', () => {
     const bundledFiles = readdirSync(bundledPromptsDir).sort();
     const registeredFiles = PROMPT_REGISTRY.map(
       (entry) => entry.filename,
     ).sort();
     expect(bundledFiles).toEqual(registeredFiles);
-    expect(PROMPT_REGISTRY).toHaveLength(40);
+    expect(PROMPT_REGISTRY).toHaveLength(42);
     for (const id of [
       'companion-coach',
       'companion-grade',
@@ -134,6 +134,19 @@ describe('prompt registry directory resolution', () => {
         promptId: id,
         promptVersion: 'v1',
         taskType: 'chat',
+      });
+    }
+    for (const id of [
+      'prep-companion-lesson',
+      'prep-qc-companion-lesson',
+    ] as const) {
+      expect(
+        PROMPT_REGISTRY.find((entry) => entry.promptId === id),
+      ).toMatchObject({
+        promptId: id,
+        promptVersion: 'v1',
+        filename: `${id}.v1.md`,
+        taskType: 'prep',
       });
     }
   });

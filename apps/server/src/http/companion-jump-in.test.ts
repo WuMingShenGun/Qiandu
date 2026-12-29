@@ -10,6 +10,7 @@ import {
   buildCompanionThreadsRoute,
   buildCompanionTurnRoute,
   createManualClock,
+  type CompanionConfirmResponse,
   type CompanionThreadResponse,
   type CompanionStreamEvent,
 } from '@qiandu/shared';
@@ -82,6 +83,31 @@ function milestoneJson(input: Record<string, unknown>) {
     masteredTakeaways: ['先更新数据库再删除缓存'],
     openConfusions: ['延迟双删的边界还没吃透'],
     ifThenTriggers: ['如果遇到缓存不一致就先检查写库顺序'],
+  });
+}
+
+function gradeJson(input: Record<string, unknown>) {
+  if (input.scenario === 'chapter_closing_if_then') {
+    return JSON.stringify({
+      feedback: '记下了你的行动触发器。',
+      copyDetected: false,
+      pointJudgments: [],
+      extractedIfThen: null,
+    });
+  }
+  const objects =
+    (input.coverageObjects as Array<{ objectId: string }> | undefined) ?? [];
+  return JSON.stringify({
+    feedback: `评判：${String(input.answerText ?? '').slice(0, 24)}`,
+    copyDetected: false,
+    pointJudgments: objects.map((object) => ({
+      objectId: object.objectId,
+      verdict: 'hit',
+      evidence: '用自己的话说明了核心要点。',
+      gap: '',
+      evidenceAnchors: [],
+    })),
+    extractedIfThen: null,
   });
 }
 
@@ -335,7 +361,9 @@ beforeEach(async () => {
     hits.push({ prompt, input, rawBody: body });
     const content = prompt.startsWith('# Companion milestone v1')
       ? milestoneJson(input)
-      : coachText(input);
+      : prompt.includes('# Companion grade v1')
+        ? gradeJson(input)
+        : coachText(input);
     if (res.destroyed || res.writableEnded) return;
     res.writeHead(200, {
       'content-type': 'text/event-stream; charset=utf-8',
@@ -498,6 +526,13 @@ async function turn(threadId: string, body: Record<string, unknown>) {
   const done = result.frames.find((frame) => frame.type === 'done');
   expect(done, result.raw).toBeDefined();
   return done!.data.type === 'done' ? done!.data : (undefined as never);
+}
+
+async function confirmEvent(threadId: string, eventId: string) {
+  return api<CompanionConfirmResponse>(
+    `${buildCompanionThreadRoute('book', threadId)}/confirm`,
+    { body: { eventId, requestId: randomUUID() } },
+  );
 }
 
 async function createThread(body: Record<string, unknown> = {}) {
@@ -912,12 +947,27 @@ describe('companion arbitrary-page jump-in, 1-hop prerequisites and milestone co
       text: '第二拍直觉',
     });
     await turn(threadId, { requestId: 'seq-5', action: 'read_done' });
-    const ch1Challenge = await turn(threadId, {
+    const ch1RescueOffer = await turn(threadId, {
       requestId: 'seq-6',
-      action: 'message',
-      text: '先写库再删缓存',
+      action: 'skip',
     });
-    expect(ch1Challenge.cursor.phase).toBe('chapter_done');
+    expect(ch1RescueOffer.cursor.phase).toBe('chapter_closing');
+    expect(
+      ch1RescueOffer.messages.at(-1)?.structuredPayload?.challenge,
+    ).toMatchObject({ kind: 'rescue' });
+    const ch1Closing = await turn(threadId, {
+      requestId: 'seq-6-rescue',
+      action: 'skip',
+    });
+    expect(ch1Closing.messages.at(-1)?.structuredPayload?.closingStage).toBe(
+      'if_then',
+    );
+    const ch1Finished = await turn(threadId, {
+      requestId: 'seq-6-finish',
+      action: 'message',
+      text: '如果遇到缓存不一致，我就先检查写库顺序',
+    });
+    expect(ch1Finished.cursor.phase).toBe('chapter_done');
     const afterCh1 = milestoneDigests(threadId);
     expect(afterCh1).toHaveLength(1);
     expect(afterCh1[0]).toMatchObject({
@@ -957,19 +1007,21 @@ describe('companion arbitrary-page jump-in, 1-hop prerequisites and milestone co
       text: '进阶论点甲直觉',
     });
     await turn(threadId, { requestId: 'seq-10', action: 'read_done' });
-    const enteringC2b = await streamTurn(threadId, {
+    const enteringC2a = await turn(threadId, {
       requestId: 'seq-11',
       action: 'message',
       text: '进阶论点甲复述',
     });
-    const enteringDone = enteringC2b.frames.find(
-      (frame) => frame.type === 'done',
+    expect(enteringC2a.cursor).toMatchObject({
+      chapterId: 'ch2',
+      clusterId: 'c2a',
+      phase: 'cluster_confirm',
+    });
+    const c2aConfirmed = await confirmEvent(
+      threadId,
+      enteringC2a.pendingConfirmDraft!.eventId,
     );
-    const c2bResult =
-      enteringDone?.data.type === 'done'
-        ? enteringDone.data
-        : (undefined as never);
-    expect(c2bResult.cursor).toMatchObject({
+    expect(c2aConfirmed.detail.cursor).toMatchObject({
       chapterId: 'ch2',
       clusterId: 'c2b',
       clusterIndex: 2,
@@ -979,9 +1031,9 @@ describe('companion arbitrary-page jump-in, 1-hop prerequisites and milestone co
       beatIndex: 1,
       beatTotal: 2,
     });
-    const c2bPrediction = c2bResult.messages.find(
-      (message) => message.kind === 'prediction',
-    )!;
+    const c2bPrediction = [...c2aConfirmed.detail.messages]
+      .reverse()
+      .find((message) => message.kind === 'prediction')!;
     expect(c2bPrediction.structuredPayload?.prerequisites).toMatchObject([
       { id: 'o1', state: 'unlearned', marker: '[B1]' },
       { id: 'c1', state: 'weak_or_fading', marker: null },
@@ -989,14 +1041,6 @@ describe('companion arbitrary-page jump-in, 1-hop prerequisites and milestone co
       { id: 'o3', state: 'weak_or_fading', marker: null },
     ]);
     expect(c2bPrediction.structuredPayload?.jumpCards).toHaveLength(1);
-    expect(
-      enteringC2b.frames.some(
-        (frame) =>
-          frame.type === 'jump_cards' &&
-          frame.data.type === 'jump_cards' &&
-          frame.data.jumpCards.length === 1,
-      ),
-    ).toBe(true);
     const c2bHit = [...hits]
       .reverse()
       .find(
@@ -1027,10 +1071,20 @@ describe('companion arbitrary-page jump-in, 1-hop prerequisites and milestone co
       text: '进阶论点乙第二拍直觉',
     });
     await turn(threadId, { requestId: 'seq-15', action: 'read_done' });
-    const ch2Done = await turn(threadId, {
+    const ch2Challenge = await turn(threadId, {
       requestId: 'seq-16',
       action: 'message',
       text: '进阶论点乙复述',
+    });
+    expect(ch2Challenge.cursor.phase).toBe('cluster_confirm');
+    const ch2Confirmed = await confirmEvent(
+      threadId,
+      ch2Challenge.pendingConfirmDraft!.eventId,
+    );
+    expect(ch2Confirmed.detail.cursor.phase).toBe('chapter_closing');
+    const ch2Done = await turn(threadId, {
+      requestId: 'seq-16-finish',
+      action: 'skip',
     });
     expect(ch2Done.cursor.phase).toBe('chapter_done');
     const afterCh2 = milestoneDigests(threadId);

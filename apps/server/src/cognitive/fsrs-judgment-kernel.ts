@@ -381,7 +381,7 @@ export function finalizeJudgmentInTx(
       `UPDATE learning_events SET session_id=coalesce(?,session_id),point_judgments_json=?,explicit_exclusions_json=?,
         model_suggested_rating=?,final_rating=?,rating_source=?,scheduler_before_json=?,scheduler_after_json=?,state_write=?,
         pending_draft_json=NULL,confirmed_at=?,local_day=?,tz_offset=?,request_id=?,payload_hash=?,
-        supersedes=coalesce(?,supersedes) WHERE id=? AND confirmed_at IS NULL`,
+        supersedes=coalesce(?,supersedes) WHERE id=? AND book_id=? AND confirmed_at IS NULL`,
     )
     .run(
       input.sessionId ?? null,
@@ -400,6 +400,7 @@ export function finalizeJudgmentInTx(
       hash,
       schedule.supersedes ?? null,
       eventId,
+      schedule.bookId,
     );
   if (updated.changes !== 1) sessionError(409, 'No matching pending verdict.');
   return { eventId, idempotentReplay: false, confirmedAt: nowIso, results };

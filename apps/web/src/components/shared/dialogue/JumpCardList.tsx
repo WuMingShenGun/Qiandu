@@ -32,7 +32,7 @@ export function JumpCardList({
     <div className="grid gap-1.5 text-xs">
       {jumpCards.map((card) => (
         <a
-          key={card.marker}
+          key={card.id}
           href={card.targetHashUrl}
           className="rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-3 hover:border-[var(--qiandu-accent)]"
           onClick={(event) => {
