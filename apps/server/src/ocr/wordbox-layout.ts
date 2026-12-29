@@ -1,6 +1,6 @@
 import type { OcrModel, OcrWordBox, PdfParagraph } from '@qiandu/shared';
 
-interface PixelBox {
+export interface PixelBox {
   readonly x: number;
   readonly y: number;
   readonly width: number;
@@ -26,7 +26,7 @@ interface RawParagraphGroup {
   readonly lines: readonly RawLineItem[];
 }
 
-interface ParsedOcrLayout {
+export interface ParsedOcrLayout {
   readonly canonicalText: string;
   readonly paragraphs: readonly PdfParagraph[];
   readonly wordBoxes: readonly OcrWordBox[];
@@ -34,7 +34,7 @@ interface ParsedOcrLayout {
   readonly pageHeight: number;
 }
 
-function clamp01(value: number): number {
+export function clamp01(value: number): number {
   if (!Number.isFinite(value)) {
     return 0;
   }
@@ -542,7 +542,7 @@ function extractLinesFromPrunedResult(
   return lines;
 }
 
-function stripSimpleMarkdownSyntax(raw: string): string {
+export function stripSimpleMarkdownSyntax(raw: string): string {
   return raw
     .replace(/^\s{0,3}#{1,6}\s+/gm, '')
     .replace(/\*\*([^*]+)\*\*/g, '$1')

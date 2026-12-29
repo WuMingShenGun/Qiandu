@@ -1175,7 +1175,10 @@ export function createOcrConfigService(options: OcrConfigServiceOptions) {
       return {
         ok: false,
         engine: runtimeConfig.engine,
-        model: runtimeConfig.model,
+        model:
+          runtimeConfig.engine === 'mineru'
+            ? runtimeConfig.modelVersion || DEFAULT_MINERU_MODEL_VERSION
+            : runtimeConfig.model,
         latencyMs,
         errorCategory:
           error instanceof OcrEngineError ? error.category : 'network',

@@ -88,6 +88,15 @@ export interface OcrRecognizePageResult {
   readonly jobId?: string;
 }
 
+export interface OcrRecognizeBatchInput {
+  readonly pages: readonly OcrRecognizePageInput[];
+  readonly config: OcrRuntimeConfig;
+}
+
+export type OcrRecognizeBatchItemResult =
+  | { readonly ok: true; readonly result: OcrRecognizePageResult }
+  | { readonly ok: false; readonly error: OcrEngineError };
+
 export interface OcrTestConnectionResult {
   readonly ok: boolean;
   readonly engine: OcrEngineKind;
@@ -99,12 +108,17 @@ export interface OcrTestConnectionResult {
 
 export interface OcrEngine {
   readonly kind: OcrEngineKind;
-  /** Optional readiness hook used by local_ppocr / vision adapters. */
+  /** Optional readiness hook used by local_ppocr / vision / mineru adapters. */
   isConfigured?(config: OcrRuntimeConfig): boolean;
   recognizePage(
     input: OcrRecognizePageInput,
     signal?: AbortSignal,
   ): Promise<OcrRecognizePageResult>;
+  /** Optional batch recognition hook (e.g., MinerU 4.5 presigned multi-page batches). */
+  recognizeBatch?(
+    input: OcrRecognizeBatchInput,
+    signal?: AbortSignal,
+  ): Promise<readonly OcrRecognizeBatchItemResult[]>;
   testConnection(
     config: OcrRuntimeConfig,
     signal?: AbortSignal,

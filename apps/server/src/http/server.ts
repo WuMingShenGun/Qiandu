@@ -149,6 +149,7 @@ import {
   type OcrConfigService,
 } from '../ocr/ocr-config-service.ts';
 import type { OcrEngine, OcrEngineRegistry } from '../ocr/ocr-engine.ts';
+import { createMinerUAdapter } from '../ocr/mineru-adapter.ts';
 import { createPaddleOcrAdapter } from '../ocr/paddleocr-adapter.ts';
 import { createSecretCipher, type SecretCipher } from '../secrets/crypto.ts';
 import {
@@ -1336,6 +1337,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
 
         const ocrEngines: OcrEngineRegistry = {
           paddleocr: createPaddleOcrAdapter(),
+          mineru: createMinerUAdapter(),
           ...(options.ocrEngine
             ? { [options.ocrEngine.kind]: options.ocrEngine }
             : {}),

@@ -2,15 +2,11 @@ import { ChevronDown, ChevronUp, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import {
   DEFAULT_LOCAL_PPOCR_MIRROR_URL,
-  DEFAULT_MINERU_BASE_URL,
   DEFAULT_PADDLEOCR_BASE_URL,
-  MAX_MINERU_BATCH_SIZE,
   MAX_OCR_DPI,
   MAX_OCR_POLL_INTERVAL_MS,
   MAX_OCR_TIMEOUT_MS,
   MAX_VISION_OCR_CONCURRENCY,
-  MINERU_API_KEY_URL,
-  MIN_MINERU_BATCH_SIZE,
   MIN_OCR_DPI,
   MIN_OCR_POLL_INTERVAL_MS,
   MIN_OCR_TIMEOUT_MS,
@@ -21,6 +17,7 @@ import {
   type OcrModel,
   type OcrSettingsView,
 } from '@qiandu/shared';
+import { MinerUConfigFields } from './MinerUConfigFields.tsx';
 
 const PADDLE_MODEL_OPTIONS: ReadonlyArray<{
   readonly value: OcrModel;
@@ -236,141 +233,19 @@ export function OcrEngineConfigSection({
   }
 
   if (engine === 'mineru') {
-    const minTimeoutSec = Math.max(1, Math.ceil(MIN_OCR_TIMEOUT_MS / 1000));
-    const maxTimeoutSec = Math.floor(MAX_OCR_TIMEOUT_MS / 1000);
     return (
-      <div className="space-y-3 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-3">
-        <label className="block space-y-1">
-          <span className="text-xs text-[var(--qiandu-muted)]">
-            MinerU 服务地址（baseUrl，默认官方 v4 云端 API）
-          </span>
-          <input
-            type="url"
-            value={draft.mineruBaseUrl}
-            onChange={(e) => onChange('mineruBaseUrl', e.target.value)}
-            placeholder={DEFAULT_MINERU_BASE_URL}
-            className={INPUT_CLASS}
-          />
-        </label>
-
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs text-[var(--qiandu-muted)]">
-              API Token（独立加密保存，不与 PaddleOCR 共用或互覆）
-            </span>
-            <a
-              href={MINERU_API_KEY_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-xs text-[var(--qiandu-accent)] hover:underline"
-            >
-              获取 API Key ↗
-            </a>
-            {saved?.mineru.hasApiKey && (
-              <div className="flex items-center gap-2">
-                <span className="rounded bg-[var(--qiandu-wash)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--qiandu-accent)]">
-                  已配置 {saved.mineru.apiKeyMasked ?? '****'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onClearCloudKey('mineru')}
-                  disabled={busy}
-                  className="inline-flex items-center gap-1 text-[11px] text-[var(--qiandu-danger-text)] hover:underline disabled:opacity-50"
-                >
-                  <Trash2 className="h-3 w-3" aria-hidden="true" />
-                  清除密钥
-                </button>
-              </div>
-            )}
-          </div>
-          <input
-            type="password"
-            value={draft.mineruApiKey}
-            onChange={(e) => onChange('mineruApiKey', e.target.value)}
-            placeholder={
-              saved?.mineru.hasApiKey
-                ? '留空保留当前加密 Token，输入新 Token 将覆盖'
-                : '输入 MinerU API Token'
-            }
-            autoComplete="off"
-            className={INPUT_CLASS}
-          />
-        </div>
-
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="block space-y-1">
-            <span className="text-xs text-[var(--qiandu-muted)]">
-              model_version（默认 vlm，支持 pipeline 或自定义）
-            </span>
-            <input
-              type="text"
-              value={draft.mineruModelVersion}
-              onChange={(e) => onChange('mineruModelVersion', e.target.value)}
-              placeholder="vlm"
-              className={INPUT_CLASS}
-            />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs text-[var(--qiandu-muted)]">
-              单批提交页数（{MIN_MINERU_BATCH_SIZE}–{MAX_MINERU_BATCH_SIZE}）
-            </span>
-            <input
-              type="number"
-              min={MIN_MINERU_BATCH_SIZE}
-              max={MAX_MINERU_BATCH_SIZE}
-              value={draft.mineruBatchSize}
-              onChange={(e) => onChange('mineruBatchSize', e.target.value)}
-              className={INPUT_CLASS}
-            />
-          </label>
-        </div>
-
-        <div className="border-t border-[var(--qiandu-border)] pt-2">
-          <button
-            type="button"
-            onClick={() => setAdvancedOpen((prev) => !prev)}
-            className="inline-flex items-center gap-1 text-xs font-medium text-[var(--qiandu-muted)] hover:text-[var(--qiandu-ink)]"
-          >
-            {advancedOpen ? (
-              <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            高级设置（超时与轮询间隔）
-          </button>
-          {advancedOpen && (
-            <div className="mt-2 grid gap-3 sm:grid-cols-2">
-              <label className="block space-y-1">
-                <span className="text-xs text-[var(--qiandu-muted)]">
-                  单批超时时间（秒，{minTimeoutSec}–{maxTimeoutSec}）
-                </span>
-                <input
-                  type="number"
-                  min={minTimeoutSec}
-                  max={maxTimeoutSec}
-                  value={draft.mineruTimeoutSec}
-                  onChange={(e) => onChange('mineruTimeoutSec', e.target.value)}
-                  className={INPUT_CLASS}
-                />
-              </label>
-              <label className="block space-y-1">
-                <span className="text-xs text-[var(--qiandu-muted)]">
-                  轮询间隔（毫秒，{MIN_OCR_POLL_INTERVAL_MS}–
-                  {MAX_OCR_POLL_INTERVAL_MS}）
-                </span>
-                <input
-                  type="number"
-                  min={MIN_OCR_POLL_INTERVAL_MS}
-                  max={MAX_OCR_POLL_INTERVAL_MS}
-                  value={draft.mineruPollMs}
-                  onChange={(e) => onChange('mineruPollMs', e.target.value)}
-                  className={INPUT_CLASS}
-                />
-              </label>
-            </div>
-          )}
-        </div>
-      </div>
+      <MinerUConfigFields
+        saved={saved}
+        baseUrl={draft.mineruBaseUrl}
+        apiKey={draft.mineruApiKey}
+        modelVersion={draft.mineruModelVersion}
+        batchSize={draft.mineruBatchSize}
+        timeoutSec={draft.mineruTimeoutSec}
+        pollMs={draft.mineruPollMs}
+        busy={busy}
+        onChange={(field, value) => onChange(field, value)}
+        onClearKey={() => onClearCloudKey('mineru')}
+      />
     );
   }
 
