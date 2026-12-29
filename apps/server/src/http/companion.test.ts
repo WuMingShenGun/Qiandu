@@ -7,10 +7,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   buildCompanionCancelRoute,
+  buildCompanionConfirmRoute,
   buildCompanionThreadRoute,
   buildCompanionThreadsRoute,
   buildCompanionTurnRoute,
   createManualClock,
+  type CompanionConfirmResponse,
   type CompanionThreadResponse,
   type CompanionThreadsResponse,
   type CompanionStreamEvent,
@@ -60,6 +62,36 @@ function anchor(page: number, start = 0, end = pageText(page).length) {
     contextBefore: '',
     contextAfter: '',
   };
+}
+
+function stubReply(prompt: string, input: Record<string, unknown>) {
+  if (prompt.includes('# Companion grade v1')) {
+    if (input.scenario === 'chapter_closing_if_then') {
+      return JSON.stringify({
+        feedback: '记下了你的行动触发器。',
+        copyDetected: false,
+        pointJudgments: [],
+        extractedIfThen: null,
+      });
+    }
+    const objects =
+      (input.coverageObjects as Array<{ objectId: string }> | undefined) ?? [];
+    return JSON.stringify({
+      feedback: `评判：${String(input.answerText ?? '').slice(0, 24)}`,
+      copyDetected: false,
+      pointJudgments: objects.map((object) => ({
+        objectId: object.objectId,
+        verdict: 'hit',
+        evidence: '说清了核心要点。',
+        gap: '',
+        evidenceAnchors: [],
+      })),
+      extractedIfThen: null,
+    });
+  }
+  if (String(input.hintLevel ?? 'none') !== 'none')
+    return `提示(${String(input.hintLevel)})。`;
+  return phaseText(input);
 }
 
 function phaseText(input: Record<string, unknown>) {
@@ -305,7 +337,7 @@ function seedBook(db: DatabaseSync) {
   );
   db.prepare(
     `INSERT INTO review_items (id,book_id,knowledge_object_id,fsrs_state_json,due_at,last_verdict,last_rating,state_version,created_at,updated_at)
-     VALUES ('ri-archive','book','o1','{"reps":1}','2027-01-01T00:00:00Z','hit','good',1,?,?)`,
+     VALUES ('ri-archive','book','o1','{"stability":1,"difficulty":5,"elapsedDays":0,"scheduledDays":1,"reps":1,"lapses":0,"state":0,"lastReview":null,"due":"2027-01-01T00:00:00.000Z"}','2027-01-01T00:00:00Z','hit','good',1,?,?)`,
   ).run(NOW, NOW);
 }
 
@@ -349,7 +381,7 @@ beforeEach(async () => {
     hits.push({ prompt, input, rawBody: body });
     const currentHold = hold;
     if (currentHold) currentHold.started.resolve(input);
-    const content = phaseText(input);
+    const content = stubReply(prompt, input);
     if (currentHold) await currentHold.release.promise;
     if (res.destroyed || res.writableEnded) return;
     res.writeHead(200, {
@@ -577,6 +609,17 @@ async function getThread(threadId: string) {
     buildCompanionThreadRoute('book', threadId),
   );
   return response.detail;
+}
+
+async function confirmTurn(
+  threadId: string,
+  eventId: string,
+  body: Record<string, unknown> = {},
+): Promise<CompanionConfirmResponse> {
+  return api<CompanionConfirmResponse>(
+    buildCompanionConfirmRoute('book', threadId),
+    { body: { eventId, requestId: randomUUID(), ...body } },
+  );
 }
 
 const count = (sql: string, ...params: Array<string | number>) =>
@@ -1047,6 +1090,34 @@ describe('companion dialogue flow HTTP + SSE', () => {
       text: '先写库再删缓存，避免并发读回填旧值',
     });
     expect(challengeAnswer.cursor).toMatchObject({
+      phase: 'cluster_confirm',
+      clusterId: 'c_early',
+      clusterIndex: 1,
+      clusterTotal: 2,
+    });
+    expect(challengeAnswer.messages.map((message) => message.kind)).toEqual([
+      'coach_turn',
+      'coach_turn',
+      'confirm_card',
+    ]);
+    const firstDraft = challengeAnswer.pendingConfirmDraft!;
+    expect(firstDraft.challenge).toMatchObject({
+      kind: 'cluster',
+      clusterId: 'c_early',
+    });
+    expect(firstDraft.points.map((point) => point.objectId)).toEqual([
+      'o1',
+      'o2',
+      'o3',
+    ]);
+    expect(
+      challengeAnswer.messages.find((m) => m.kind === 'confirm_card')!
+        .learningEventId,
+    ).toBe(firstDraft.eventId);
+    const confirmedFirst = await confirmTurn(threadId, firstDraft.eventId);
+    expect(confirmedFirst.confirmation.idempotentReplay).toBe(false);
+    expect(confirmedFirst.detail.pendingConfirmDraft).toBeNull();
+    expect(confirmedFirst.detail.cursor).toMatchObject({
       phase: 'beat_predict',
       clusterId: 'c_late',
       clusterIndex: 2,
@@ -1056,11 +1127,6 @@ describe('companion dialogue flow HTTP + SSE', () => {
       beatTotal: 2,
       physicalPage: 6,
     });
-    expect(challengeAnswer.messages.map((message) => message.kind)).toEqual([
-      'coach_turn',
-      'coach_turn',
-      'prediction',
-    ]);
 
     const flow: Array<{
       readonly body: Record<string, unknown>;
@@ -1102,13 +1168,28 @@ describe('companion dialogue flow HTTP + SSE', () => {
       action: 'message',
       text: '延迟双删再兜底',
     });
-    expect(lastChallenge.cursor.phase).toBe('chapter_done');
+    expect(lastChallenge.cursor.phase).toBe('cluster_confirm');
     expect(lastChallenge.messages.map((message) => message.kind)).toEqual([
       'coach_turn',
       'coach_turn',
-      'closing',
+      'confirm_card',
     ]);
-    const closing = lastChallenge.messages[2]!;
+    const lastDraft = lastChallenge.pendingConfirmDraft!;
+    expect(lastDraft.points.map((point) => point.objectId)).toEqual([
+      'o4',
+      'o5',
+    ]);
+    const confirmedLast = await confirmTurn(threadId, lastDraft.eventId);
+    expect(confirmedLast.detail.cursor.phase).toBe('chapter_closing');
+    expect(
+      confirmedLast.detail.messages.some(
+        (m) => m.structuredPayload?.challenge?.kind === 'rescue',
+      ),
+    ).toBe(false);
+    const closing = confirmedLast.detail.messages
+      .filter((message) => message.kind === 'closing')
+      .at(-1)!;
+    expect(closing.structuredPayload?.closingStage).toBe('if_then');
     expect(closing.structuredPayload?.chapterContinuation).toEqual({
       nextChapterId: 'ch2',
       nextChapterTitle: '第二章 记忆提取',
@@ -1219,15 +1300,32 @@ describe('companion dialogue flow HTTP + SSE', () => {
       text: '主动回忆时要合上书自己重建',
     });
     expect(answerFirst.cursor).toMatchObject({
-      phase: 'cluster_challenge',
+      phase: 'cluster_confirm',
       clusterId: null,
     });
     expect(answerFirst.messages.map((m) => m.kind)).toEqual([
       'coach_turn',
       'coach_turn',
-      'challenge',
+      'confirm_card',
     ]);
-    expect(answerFirst.messages[2]!.structuredPayload?.challenge).toEqual({
+    const firstOrphanDraft = answerFirst.pendingConfirmDraft!;
+    expect(firstOrphanDraft.challenge).toMatchObject({
+      kind: 'orphan',
+      objectId: 'iso_high',
+    });
+    const confirmedFirstOrphan = await confirmTurn(
+      threadId,
+      firstOrphanDraft.eventId,
+    );
+    expect(confirmedFirstOrphan.detail.cursor).toMatchObject({
+      phase: 'cluster_challenge',
+      clusterId: null,
+    });
+    expect(
+      confirmedFirstOrphan.detail.messages
+        .filter((m) => m.kind === 'challenge')
+        .at(-1)!.structuredPayload?.challenge,
+    ).toEqual({
       kind: 'orphan',
       clusterId: null,
       objectId: 'iso_mid',
@@ -1239,8 +1337,22 @@ describe('companion dialogue flow HTTP + SSE', () => {
       action: 'message',
       text: '隔一天再自测一次',
     });
-    expect(answerSecond.cursor.phase).toBe('chapter_done');
-    const closing = answerSecond.messages.find((m) => m.kind === 'closing')!;
+    expect(answerSecond.cursor.phase).toBe('cluster_confirm');
+    const secondOrphanDraft = answerSecond.pendingConfirmDraft!;
+    const confirmedSecondOrphan = await confirmTurn(
+      threadId,
+      secondOrphanDraft.eventId,
+    );
+    expect(confirmedSecondOrphan.detail.cursor.phase).toBe('chapter_closing');
+    expect(
+      confirmedSecondOrphan.detail.messages.some(
+        (m) => m.structuredPayload?.challenge?.kind === 'rescue',
+      ),
+    ).toBe(false);
+    const closing = confirmedSecondOrphan.detail.messages.find(
+      (m) => m.kind === 'closing',
+    )!;
+    expect(closing.structuredPayload?.closingStage).toBe('if_then');
     expect(closing.structuredPayload?.chapterContinuation).toEqual({
       nextChapterId: null,
       nextChapterTitle: null,

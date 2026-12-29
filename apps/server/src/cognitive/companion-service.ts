@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type {
+  CompanionConfirmRequest,
+  CompanionConfirmResponse,
   CompanionCreateThreadRequest,
   CompanionDeleteThreadResponse,
   CompanionStreamEvent,
@@ -10,6 +12,8 @@ import type {
 } from '@qiandu/shared';
 import { withImmediateTransaction } from '../db/database.ts';
 import { createCognitiveAiGate } from './cognitive-ai-gate.ts';
+import { createPendingConfirmDraftLoader } from './companion-assessment.ts';
+import { createCompanionConfirmer } from './companion-confirm.ts';
 import { buildOpeningView } from './companion-opening.ts';
 import {
   buildThreadResponse,
@@ -39,6 +43,7 @@ import {
   type TurnResult,
 } from './companion-store.ts';
 import {
+  markConfirmCardsSupersededInTx,
   assertIntensity,
   assertOptionalChapterId,
   assertTitle,
@@ -55,6 +60,8 @@ import { sessionError } from './reading-progress-service.ts';
 export function createCompanionService(runtime: PrepRuntime) {
   const { db, clock } = runtime;
   const gate = createCognitiveAiGate(db);
+  const pendingDraftLoader = createPendingConfirmDraftLoader(runtime);
+  const confirmer = createCompanionConfirmer(runtime);
   const active = new Map<
     string,
     {
@@ -94,7 +101,9 @@ export function createCompanionService(runtime: PrepRuntime) {
     bookId: string,
     threadId: string,
   ): CompanionThreadResponse {
-    return { detail: detailFor(db, bookId, threadId) };
+    return {
+      detail: detailFor(db, bookId, threadId, undefined, pendingDraftLoader),
+    };
   }
 
   function createThread(
@@ -135,6 +144,7 @@ export function createCompanionService(runtime: PrepRuntime) {
       tempTrackOverride: null,
       intensity,
       activeHintLevel: 'none',
+      pendingConfirmEventId: null,
     };
     const cursor = computeCursor(state, loaded);
     const threadId = randomUUID();
@@ -157,7 +167,7 @@ export function createCompanionService(runtime: PrepRuntime) {
         createdAt: now,
       });
       insertMessageRow(db, threadId, 1, openingDraft, now);
-      return detailFor(db, bookId, threadId, loadPlan);
+      return detailFor(db, bookId, threadId, loadPlan, pendingDraftLoader);
     });
     return { detail };
   }
@@ -217,7 +227,19 @@ export function createCompanionService(runtime: PrepRuntime) {
           tempTrackOverride: null,
           intensity: intensity ?? current.intensity,
           activeHintLevel: 'none',
+          pendingConfirmEventId: null,
         };
+        if (current.pending_confirm_event_id) {
+          db.prepare(
+            `UPDATE learning_events SET pending_draft_json=NULL
+             WHERE id=? AND book_id=? AND event_type='checkpoint' AND confirmed_at IS NULL`,
+          ).run(current.pending_confirm_event_id, bookId);
+          markConfirmCardsSupersededInTx(
+            db,
+            threadId,
+            current.pending_confirm_event_id,
+          );
+        }
         const cursor = computeCursor(state, loaded);
         const content = `（已把这条对话切到《${chapter.title}》。）\n\n${opening.content}`;
         const nextSeq = maxMessageSeq(db, threadId) + 1;
@@ -240,7 +262,9 @@ export function createCompanionService(runtime: PrepRuntime) {
         saveThreadCursor(db, threadId, bookId, state, now);
       }
     });
-    return { detail: detailFor(db, bookId, threadId, loadPlan) };
+    return {
+      detail: detailFor(db, bookId, threadId, loadPlan, pendingDraftLoader),
+    };
   }
 
   function deleteThread(
@@ -289,6 +313,7 @@ export function createCompanionService(runtime: PrepRuntime) {
       threadId,
       rows.map(toMessage),
       loadPlan,
+      pendingDraftLoader,
     );
   }
 
@@ -365,6 +390,14 @@ export function createCompanionService(runtime: PrepRuntime) {
     return promise;
   }
 
+  async function confirm(
+    bookId: string,
+    threadId: string,
+    input: CompanionConfirmRequest,
+  ): Promise<CompanionConfirmResponse> {
+    return confirmer.confirm(bookId, threadId, input);
+  }
+
   return {
     listThreads,
     createThread,
@@ -372,6 +405,7 @@ export function createCompanionService(runtime: PrepRuntime) {
     updateThread,
     deleteThread,
     turn,
+    confirm,
     cancelThread,
     shutdown() {
       for (const item of active.values())
