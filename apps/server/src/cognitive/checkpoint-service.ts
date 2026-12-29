@@ -1,7 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
-  applyCheckpointAdjustment,
   assertAnswerMode,
+  isRetrievalAnswerMode,
   normalizeAnswerMode,
   type BacktrackCheckpointThreadRequest,
   type BacktrackCheckpointThreadResponse,
@@ -18,11 +18,8 @@ import {
   type CreateCheckpointThreadResponse,
   type DeleteCheckpointThreadResponse,
   type FollowupCheckpointRequest,
-  type FsrsCardState,
   type LearningEventRecord,
   type PendingCheckpointVerdict,
-  type PointAdjustmentAction,
-  type PointJudgment,
   type PreviewCheckpointAdjustRequest,
   type PreviewCheckpointAdjustResponse,
   type QuoteAnchor,
@@ -38,72 +35,17 @@ import {
   createCheckpointStore,
   type PreparedCheckpoint,
 } from './checkpoint-store.ts';
-import { createCognitiveSettingsService } from './cognitive-settings.ts';
-import { createFsrsWriteService } from './fsrs-write-service.ts';
+import {
+  confirmJudgment,
+  confirmedChain,
+  createJudgmentService,
+  decisions,
+} from './fsrs-judgment-kernel.ts';
 import { createLearningSessionService } from './learning-session-service.ts';
 import type { PrepRuntime } from './prep-pipeline.ts';
 import { sessionError } from './reading-progress-service.ts';
 
 const levels = ['direction', 'keywords', 'half_answer', 'full_answer'] as const;
-
-function configuredOffset(timeZone: string, now: number) {
-  const zone = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    timeZoneName: 'longOffset',
-  })
-    .formatToParts(now)
-    .find((part) => part.type === 'timeZoneName')!.value;
-  if (zone === 'GMT') return 0;
-  const [hours, minutes] = zone.slice(4).split(':').map(Number);
-  return (zone[3] === '-' ? -1 : 1) * (hours! * 60 + minutes!);
-}
-
-export function decisions(
-  verdict: PendingCheckpointVerdict,
-  input: Pick<PreviewCheckpointAdjustRequest, 'adjustments' | 'downgradeAll'>,
-) {
-  const { adjustments = {}, downgradeAll } = input;
-  for (const id of Object.keys(adjustments)) {
-    if (!verdict.pointJudgments.some((point) => point.objectId === id))
-      sessionError(400, 'Unknown adjustment object.');
-  }
-  return verdict.pointJudgments.map((point) => {
-    const adjustmentAction: PointAdjustmentAction = Object.hasOwn(
-      adjustments,
-      point.objectId,
-    )
-      ? adjustments[point.objectId]!
-      : downgradeAll
-        ? 'downgrade_one'
-        : 'accept';
-    return { ...point, adjustmentAction };
-  });
-}
-
-export function fingerprint(
-  bookId: string,
-  questionId: string,
-  input: ConfirmCheckpointRequest,
-) {
-  return createHash('sha256')
-    .update(
-      JSON.stringify([
-        bookId,
-        questionId,
-        input.eventId,
-        input.sessionId,
-        input.localDay,
-        input.tzOffset,
-        input.downgradeAll,
-        !!input.updateConfirmed,
-        input.adjustments &&
-          Object.entries(input.adjustments).sort(([left], [right]) =>
-            left < right ? -1 : left === right ? 0 : 1,
-          ),
-      ]),
-    )
-    .digest('hex');
-}
 
 interface EventOptions {
   sessionId?: string;
@@ -201,28 +143,10 @@ function threadPendingVerdict(event: EventRow | undefined) {
   return event &&
     !event.confirmed_at &&
     !event.superseded_by &&
-    normalizeAnswerMode(event.answer_mode) === 'free_text' &&
+    isRetrievalAnswerMode(event.answer_mode) &&
     event.pending_draft_json
     ? (JSON.parse(event.pending_draft_json) as PendingCheckpointVerdict)
     : null;
-}
-
-export function createJudgmentService(runtime: PrepRuntime) {
-  const { db, clock } = runtime;
-  const scheduler = createFsrsWriteService(db);
-  const settings = createCognitiveSettingsService(db, clock);
-
-  function timing(input: EventOptions) {
-    const nowIso = clock.toIsoString();
-    const { timezone, targetRetention } = settings.getCognitiveSettings();
-    const now = Date.parse(nowIso);
-    const tzOffset = input.tzOffset ?? configuredOffset(timezone, now);
-    const localDay =
-      input.localDay ??
-      new Date(now + tzOffset * 60000).toISOString().slice(0, 10);
-    return { nowIso, targetRetention, localDay, tzOffset };
-  }
-  return { timing, scheduler };
 }
 
 export function createCheckpointService(runtime: PrepRuntime) {
@@ -434,51 +358,6 @@ export function createCheckpointService(runtime: PrepRuntime) {
       ? eventRow(thread.book_id, thread.active_event_id)
       : undefined;
     return !!threadPendingVerdict(active);
-  }
-
-  function confirmedChain(
-    bookId: string,
-    chapterId: string,
-    questionId: string,
-  ) {
-    // SQL 仅筛选 event_type='checkpoint'；stance_choice(读前) 与 mental_self_check(复习) 不会出现在此，故不改 SQL。
-    const existing = db
-      .prepare(
-        `SELECT * FROM learning_events
-         WHERE book_id=? AND chapter_id=? AND question_id=? AND event_type='checkpoint'
-           AND confirmed_at IS NOT NULL AND answer_mode='free_text'
-         ORDER BY confirmed_at DESC, created_at DESC, rowid DESC LIMIT 1`,
-      )
-      .get(bookId, chapterId, questionId) as EventRow | undefined;
-    if (!existing) return undefined;
-    const chain: EventRow[] = [];
-    const seen = new Set<string>();
-    let cursor: EventRow | undefined = existing;
-    while (cursor && !seen.has(cursor.id)) {
-      seen.add(cursor.id);
-      chain.push(cursor);
-      if (!cursor.supersedes) break;
-      cursor = db
-        .prepare(
-          `SELECT * FROM learning_events
-           WHERE id=? AND book_id=? AND chapter_id=? AND question_id=?
-             AND event_type='checkpoint' AND confirmed_at IS NOT NULL`,
-        )
-        .get(cursor.supersedes, bookId, chapterId, questionId) as
-        EventRow | undefined;
-    }
-    const root = chain.at(-1)!;
-    let baselines: Record<string, FsrsCardState> = {};
-    if (root.scheduler_before_json) {
-      try {
-        const parsed = JSON.parse(root.scheduler_before_json) as unknown;
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
-          baselines = parsed as Record<string, FsrsCardState>;
-      } catch {
-        baselines = {};
-      }
-    }
-    return { existing, chain, root, baselines };
   }
 
   function draft(
@@ -831,11 +710,11 @@ export function createCheckpointService(runtime: PrepRuntime) {
                  AND t.id<>?
              )`,
         ).run(eventId, thread!.active_event_id, bookId, bookId, thread!.id);
-      const baselines = confirmedChain(
+      const baselines = confirmedChain(db, {
         bookId,
-        item.chapterId,
+        chapterId: item.chapterId,
         questionId,
-      )?.baselines;
+      })?.baselines;
       const { results, previewDueByObjectId } = scheduler.previewAdjustments({
         bookId,
         ...timing(input),
@@ -1124,7 +1003,7 @@ export function createCheckpointService(runtime: PrepRuntime) {
       !event ||
       event.confirmed_at ||
       event.superseded_by ||
-      normalizeAnswerMode(event.answer_mode) !== 'free_text' ||
+      !isRetrievalAnswerMode(event.answer_mode) ||
       !event.pending_draft_json ||
       (!!hasThreads && !activeThreadEvent) ||
       view.stale ||
@@ -1200,11 +1079,11 @@ export function createCheckpointService(runtime: PrepRuntime) {
   ): PreviewCheckpointAdjustResponse {
     const item = store.get(bookId, questionId);
     const { schedule } = pending(bookId, item, input);
-    const baselines = confirmedChain(
+    const baselines = confirmedChain(db, {
       bookId,
-      item.chapterId,
+      chapterId: item.chapterId,
       questionId,
-    )?.baselines;
+    })?.baselines;
     const { results, previewDueByObjectId } = scheduler.previewAdjustments({
       ...schedule,
       ...(baselines ? { baselines } : {}),
@@ -1219,21 +1098,29 @@ export function createCheckpointService(runtime: PrepRuntime) {
   ): ConfirmCheckpointResponse {
     return withImmediateTransaction(db, () => {
       const item = store.get(bookId, questionId);
-      const hash = fingerprint(bookId, questionId, input);
-      const replay = db
-        .prepare(
-          'SELECT id,payload_hash FROM learning_events WHERE request_id=?',
-        )
-        .get(input.requestId) as
-        { id: string; payload_hash: string | null } | undefined;
-      if (replay) {
-        const summary = item.view.confirmedSummary;
-        if (
-          !summary ||
-          summary.eventId !== replay.id ||
-          hash !== replay.payload_hash
-        )
-          sessionError(409, 'Request ID already used.');
+      const outcome = confirmJudgment({
+        db,
+        bookId,
+        scope: {
+          bookId,
+          chapterId: item.chapterId,
+          questionId,
+        },
+        scopeKey: questionId,
+        input,
+        timing: timing(input),
+        coverageObjectIds: item.snapshot.coverageObjectIds,
+        resolveVerdict: () => pending(bookId, item, input).verdict,
+        beforeFinalize: () => {
+          if (input.sessionId)
+            sessions.writeSessionInTx(
+              input.sessionId,
+              { chapterId: item.chapterId, stage: 'reading' },
+              bookId,
+            );
+        },
+      });
+      if (outcome.idempotentReplay) {
         const replayThread = db
           .prepare(
             `SELECT id FROM checkpoint_threads
@@ -1243,73 +1130,12 @@ export function createCheckpointService(runtime: PrepRuntime) {
           .get(bookId, item.chapterId, questionId) as
           { id: string } | undefined;
         return {
-          eventId: summary.eventId,
-          confirmedAt: summary.confirmedAt,
-          results: summary.results,
+          eventId: outcome.eventId,
+          confirmedAt: outcome.confirmedAt,
+          results: outcome.results,
           idempotentReplay: true,
           confirmedThreadId: replayThread?.id ?? null,
         };
-      }
-      const { verdict, schedule } = pending(bookId, item, input);
-      const chainInfo = confirmedChain(bookId, item.chapterId, questionId);
-      const existing = chainInfo?.existing;
-      if (existing && input.updateConfirmed !== true)
-        sessionError(
-          409,
-          'Checkpoint already has a confirmed judgment; resubmit with updateConfirmed: true to update.',
-        );
-      let effectiveSchedule = schedule as typeof schedule & {
-        baselines?: Record<string, FsrsCardState>;
-        supersedes?: string;
-      };
-      if (chainInfo) {
-        const { chain, root } = chainInfo;
-        const chainIds = chain.map((entry) => entry.id);
-        const placeholders = chainIds.map(() => '?').join(',');
-        const newerReview = db
-          .prepare(
-            `SELECT 1 FROM review_logs rl
-             JOIN review_items ri ON ri.id=rl.review_item_id
-             WHERE rl.book_id=? AND ri.book_id=? AND rl.reviewed_at >= ?
-               AND ri.knowledge_object_id IN (SELECT value FROM json_each(?))
-               AND (rl.learning_event_id IS NULL OR rl.learning_event_id NOT IN (${placeholders}))
-             LIMIT 1`,
-          )
-          .get(
-            bookId,
-            bookId,
-            root.confirmed_at ?? existing!.confirmed_at!,
-            JSON.stringify(item.snapshot.coverageObjectIds),
-            ...chainIds,
-          );
-        if (newerReview)
-          sessionError(
-            409,
-            '确认后已有新的复习记录，无法用本次判定覆盖当前复习进度。',
-          );
-        effectiveSchedule = {
-          ...schedule,
-          baselines: chainInfo.baselines,
-          supersedes: existing!.id,
-        };
-      }
-      if (input.sessionId)
-        sessions.writeSessionInTx(
-          input.sessionId,
-          { chapterId: item.chapterId, stage: 'reading' },
-          bookId,
-        );
-      const response = finalizeInTx(
-        runtime,
-        verdict,
-        effectiveSchedule,
-        input,
-        hash,
-      );
-      if (existing) {
-        db.prepare(
-          'UPDATE learning_events SET superseded_by=? WHERE id=? AND book_id=?',
-        ).run(response.eventId, existing.id, bookId);
       }
       const targetThread = owningThread(
         bookId,
@@ -1327,7 +1153,7 @@ export function createCheckpointService(runtime: PrepRuntime) {
         ).run(
           targetThread.id,
           targetThread.id,
-          response.confirmedAt,
+          outcome.confirmedAt,
           bookId,
           item.chapterId,
           questionId,
@@ -1337,11 +1163,17 @@ export function createCheckpointService(runtime: PrepRuntime) {
         ).run(input.eventId, targetThread.id, bookId);
       }
       store.markInTx(bookId, item.chapterId, questionId, 'answered');
-      if (!existing)
+      if (!outcome.supersededEventId)
         db.prepare(
           'UPDATE questions SET used_count=used_count+1 WHERE id=? AND book_id=?',
         ).run(questionId, bookId);
-      return { ...response, confirmedThreadId: targetThread?.id ?? null };
+      return {
+        eventId: outcome.eventId,
+        confirmedAt: outcome.confirmedAt,
+        results: outcome.results,
+        idempotentReplay: false,
+        confirmedThreadId: targetThread?.id ?? null,
+      };
     });
   }
   return {
@@ -1356,88 +1188,4 @@ export function createCheckpointService(runtime: PrepRuntime) {
     backtrackThread,
     followup,
   };
-}
-
-export function finalizeInTx(
-  { db }: PrepRuntime,
-  verdict: PendingCheckpointVerdict,
-  schedule: {
-    bookId: string;
-    eventId: string;
-    nowIso: string;
-    localDay: string;
-    tzOffset: number;
-    targetRetention: number;
-    points: ReturnType<typeof decisions>;
-    baselines?: Record<string, FsrsCardState>;
-    supersedes?: string;
-  },
-  input: ConfirmCheckpointRequest,
-  hash: string,
-  extraExclusions?: readonly { objectId: string; reason: string }[],
-): ConfirmCheckpointResponse {
-  const scheduler = createFsrsWriteService(db);
-  const { eventId, nowIso, localDay, tzOffset, targetRetention } = schedule;
-  const { results, schedulerBefore, schedulerAfter } =
-    scheduler.writeInTx(schedule);
-  const judgments = schedule.points.map(
-    ({ adjustmentAction, ...point }, index) => {
-      const {
-        masteryScore: _score,
-        masteryColor: _color,
-        ...result
-      } = results[index]!;
-      const judgment: PointJudgment = {
-        objectId: point.objectId,
-        explanation: point.feedback,
-        verdict: point.verdict,
-        modelSuggestedRating: point.suggestedRating,
-        adjustment: result.stateWrite ? adjustmentAction : 'disable',
-        finalRating: result.finalRating,
-        ratingSource: result.ratingSource,
-      };
-      return { ...point, ...judgment, result, targetRetention };
-    },
-  );
-  const exclusions = [
-    ...results
-      .filter((point) => !point.stateWrite)
-      .map(({ objectId }) => ({ objectId, reason: 'disabled' })),
-    ...(extraExclusions ?? []),
-  ];
-  const writes = results.some((point) => point.stateWrite);
-  const lowered = judgments.some(
-    ({ finalRating, suggestedRating }) =>
-      finalRating !== null && finalRating !== suggestedRating,
-  );
-  const finalRating = writes
-    ? applyCheckpointAdjustment(
-        verdict.wholeSuggestedRating,
-        lowered ? 'downgrade_one' : 'accept',
-      ).finalRating
-    : null;
-  db.prepare(
-    `UPDATE learning_events SET session_id=coalesce(?,session_id),point_judgments_json=?,explicit_exclusions_json=?,
-        model_suggested_rating=?,final_rating=?,rating_source=?,scheduler_before_json=?,scheduler_after_json=?,state_write=?,
-        pending_draft_json=NULL,confirmed_at=?,local_day=?,tz_offset=?,request_id=?,payload_hash=?,
-        supersedes=coalesce(?,supersedes) WHERE id=? AND confirmed_at IS NULL`,
-  ).run(
-    input.sessionId ?? null,
-    JSON.stringify(judgments),
-    JSON.stringify(exclusions),
-    verdict.wholeSuggestedRating,
-    finalRating,
-    writes ? (lowered ? 'user_downgraded' : 'user_confirmed') : null,
-    JSON.stringify(schedulerBefore),
-    JSON.stringify(schedulerAfter),
-    Number(writes),
-    nowIso,
-    localDay,
-    tzOffset,
-    input.requestId,
-    hash,
-    schedule.supersedes ?? null,
-    eventId,
-  );
-  return { eventId, idempotentReplay: false, confirmedAt: nowIso, results };
 }

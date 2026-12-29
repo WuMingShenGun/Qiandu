@@ -40,7 +40,7 @@ import {
 import { ModelServiceError } from '../models/errors.ts';
 import type { NoteService } from '../notes/note-service.ts';
 import { extractCanonicalTerms } from './canonical-terms.ts';
-import { createJudgmentService } from './checkpoint-service.ts';
+import { createJudgmentService } from './fsrs-judgment-kernel.ts';
 import { createCognitiveAiGate } from './cognitive-ai-gate.ts';
 import { createAnchorResolver } from './prep-anchor-resolver.ts';
 import type { PrepRuntime } from './prep-pipeline.ts';

@@ -2259,7 +2259,7 @@ describe('versioned sqlite database', () => {
       ).count;
       expect(countAfter).toBe(countBefore);
 
-      // All 7 canonical values are accepted; distinct set has at most 7 values
+      // All 8 canonical values are accepted; distinct set has at most 8 values
       ANSWER_MODES.forEach((mode, idx) => {
         writeValidated(`le-mode-${idx}`, mode);
       });
@@ -2270,7 +2270,7 @@ describe('versioned sqlite database', () => {
           )
           .all() as Array<{ answer_mode: string }>
       ).map((row) => row.answer_mode);
-      expect(distinctModes.length).toBeLessThanOrEqual(7);
+      expect(distinctModes.length).toBeLessThanOrEqual(8);
       expect(distinctModes).toEqual([...ANSWER_MODES].sort());
 
       // Legacy raw 'typed' row is allowed at DB layer (no CHECK) and normalizes on read

@@ -1,6 +1,5 @@
-import { visionRequiredMessage } from '../../lib/error-messages.ts';
+import { reasonText } from '../../lib/error-messages.ts';
 import type {
-  CapabilityReasonCode,
   CheckpointItemView,
   CheckpointJudgment,
   PendingCheckpointVerdict,
@@ -101,19 +100,7 @@ export const consequences = {
   skip: '放弃本次作答，这次不计入掌握度',
 };
 
-export const reasonText: Record<
-  CapabilityReasonCode | 'vision_required',
-  string
-> = {
-  vision_required: visionRequiredMessage,
-  ai_off: '全局 AI 已关闭',
-  book_not_authorized: '本书未授权原文外发',
-  provider_not_configured: '尚未配置模型接入点',
-  acp_auth_required: 'ACP 接入点需要登录',
-  model_unavailable: '当前模型不可用',
-  feature_disabled: '回顾功能未启用',
-  auth_missing: '请先登录',
-};
+export { reasonText } from '../../lib/error-messages.ts';
 
 export function checkpointError(error: unknown) {
   if (error instanceof ApiClientError)

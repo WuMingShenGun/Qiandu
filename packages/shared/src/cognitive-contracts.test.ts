@@ -2,14 +2,16 @@ import { describe, expect, it } from 'vitest';
 import {
   ANSWER_MODES,
   assertAnswerMode,
+  isRetrievalAnswerMode,
   normalizeAnswerMode,
   type AnswerMode,
 } from './cognitive-contracts.ts';
 
 describe('answer_mode contract helpers', () => {
-  it('exposes the exact 7 canonical answer modes without typed', () => {
+  it('exposes the exact 8 canonical answer modes without typed', () => {
     const expected: readonly AnswerMode[] = [
       'free_text',
+      'coach_guided',
       'skipped',
       'rescued',
       'draft',
@@ -19,6 +21,22 @@ describe('answer_mode contract helpers', () => {
     ];
     expect(ANSWER_MODES).toEqual(expected);
     expect(ANSWER_MODES).not.toContain('typed');
+  });
+
+  it('classifies free_text, coach_guided and legacy typed as retrieval answers only', () => {
+    expect(isRetrievalAnswerMode('free_text')).toBe(true);
+    expect(isRetrievalAnswerMode('coach_guided')).toBe(true);
+    expect(isRetrievalAnswerMode('typed')).toBe(true);
+    for (const mode of [
+      'skipped',
+      'rescued',
+      'draft',
+      'goal',
+      'stance_choice',
+      'mental_self_check',
+      'bogus',
+    ])
+      expect(isRetrievalAnswerMode(mode)).toBe(false);
   });
 
   it('normalizes canonical values as-is and maps typed and unknown values to free_text', () => {

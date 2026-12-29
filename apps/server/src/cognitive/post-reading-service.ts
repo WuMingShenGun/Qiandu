@@ -15,9 +15,9 @@ import { serializeTakeawayJson } from './book-takeaways-service.ts';
 import {
   createJudgmentService,
   decisions,
-  finalizeInTx,
+  finalizeJudgmentInTx,
   fingerprint,
-} from './checkpoint-service.ts';
+} from './fsrs-judgment-kernel.ts';
 import { confirmedEventSummary } from './checkpoint-store.ts';
 import { createLearningSessionService } from './learning-session-service.ts';
 import { postReadingModel } from './post-reading-model.ts';
@@ -315,7 +315,7 @@ export function createPostReadingService(
               reason: 'covered_in_reading',
             }))
           : undefined;
-      const result = finalizeInTx(
+      const result = finalizeJudgmentInTx(
         runtime,
         verdict,
         schedule,

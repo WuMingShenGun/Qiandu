@@ -11,7 +11,7 @@ import type {
 } from '@qiandu/shared';
 import type { CapabilitiesService } from '../capabilities/capabilities-service.ts';
 import { withImmediateTransaction } from '../db/database.ts';
-import { createJudgmentService } from './checkpoint-service.ts';
+import { createJudgmentService } from './fsrs-judgment-kernel.ts';
 import type { PrepRuntime } from './prep-pipeline.ts';
 import { sessionError } from './reading-progress-service.ts';
 

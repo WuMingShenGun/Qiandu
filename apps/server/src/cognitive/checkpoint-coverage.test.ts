@@ -227,6 +227,29 @@ describe('readChapterReadCoverage', () => {
     });
   });
 
+  it('counts confirmed coach_guided active retrieval events in coverage', () => {
+    seedChapter([
+      { id: 'o1', chapterSeq: 1 },
+      { id: 'o2', chapterSeq: 2 },
+    ]);
+    insertCheckpointEvent({
+      id: 'coach-guided',
+      answerMode: 'coach_guided',
+      judgments: [
+        { objectId: 'o1', verdict: 'hit' },
+        { objectId: 'o2', verdict: 'partial' },
+      ],
+    });
+    expect(readChapterReadCoverage(db, 'book', 'chapter')).toEqual({
+      activeObjectIds: ['o1', 'o2'],
+      hitObjectIds: ['o1'],
+      partialObjectIds: ['o2'],
+      missedObjectIds: [],
+      unjudgedObjectIds: [],
+      checkpointCoverage: 0.5,
+    });
+  });
+
   it('returns 0 coverage for an empty chapter or non-content chapter', () => {
     seedChapter([]);
     expect(readChapterReadCoverage(db, 'book', 'chapter')).toEqual({

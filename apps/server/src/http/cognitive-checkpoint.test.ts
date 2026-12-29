@@ -2923,3 +2923,73 @@ it('isolates multi-round deepening-question replies over followup SSE from pendi
       .used_count,
   ).toBe(1);
 });
+
+it('accepts coach_guided events for preview, confirmation and explicit supersedes-chain updates', async () => {
+  const first = await submit('group');
+  db.prepare(
+    "UPDATE learning_events SET answer_mode='coach_guided' WHERE id=?",
+  ).run(first.eventId);
+  expect((await list())[0]!.threads[0]!.pendingVerdict?.eventId).toBe(
+    first.eventId,
+  );
+  const previewed = await request<PreviewCheckpointAdjustResponse>(preview, {
+    eventId: first.eventId,
+    adjustments: { two: 'downgrade_one' },
+  });
+  expect(previewed.results.map((result) => result.finalRating)).toEqual([
+    'good',
+    'hard',
+    'good',
+  ]);
+  const confirmed = await request<ConfirmCheckpointResponse>(confirm, {
+    eventId: first.eventId,
+    requestId: 'coach-guided-confirm',
+    adjustments: { two: 'downgrade_one' },
+  });
+  expect(confirmed.results.map((result) => result.finalRating)).toEqual([
+    'good',
+    'hard',
+    'good',
+  ]);
+  expect(
+    db
+      .prepare(
+        'SELECT answer_mode,state_write,confirmed_at FROM learning_events WHERE id=?',
+      )
+      .get(first.eventId),
+  ).toEqual({
+    answer_mode: 'coach_guided',
+    state_write: 1,
+    confirmed_at: clock.toIsoString(),
+  });
+  expect(count('review_items')).toBe(3);
+  expect(count('review_logs')).toBe(3);
+
+  const second = await submit('group');
+  db.prepare(
+    "UPDATE learning_events SET answer_mode='coach_guided' WHERE id=?",
+  ).run(second.eventId);
+  await request(
+    confirm,
+    { eventId: second.eventId, requestId: 'coach-guided-no-flag' },
+    409,
+  );
+  const updated = await request<ConfirmCheckpointResponse>(confirm, {
+    eventId: second.eventId,
+    requestId: 'coach-guided-update',
+    updateConfirmed: true,
+  });
+  expect(updated.eventId).toBe(second.eventId);
+  expect(
+    db
+      .prepare('SELECT superseded_by FROM learning_events WHERE id=?')
+      .get(first.eventId),
+  ).toEqual({ superseded_by: second.eventId });
+  expect(
+    db
+      .prepare('SELECT supersedes,answer_mode FROM learning_events WHERE id=?')
+      .get(second.eventId),
+  ).toEqual({ supersedes: first.eventId, answer_mode: 'coach_guided' });
+  expect(count('review_items')).toBe(3);
+  expect(count('review_logs')).toBe(6);
+});

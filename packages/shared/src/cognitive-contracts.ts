@@ -90,6 +90,7 @@ type L2EdgeType =
   'support' | 'causal' | 'example' | 'contrast' | 'dependency' | 'parallel';
 export const ANSWER_MODES = [
   'free_text',
+  'coach_guided',
   'skipped',
   'rescued',
   'draft',
@@ -100,6 +101,11 @@ export const ANSWER_MODES = [
 export type AnswerMode = (typeof ANSWER_MODES)[number];
 
 const ANSWER_MODE_SET: ReadonlySet<string> = new Set(ANSWER_MODES);
+const RETRIEVAL_ANSWER_MODES: ReadonlySet<string> = new Set([
+  'free_text',
+  'coach_guided',
+  'typed',
+]);
 
 /** 历史值 `'typed'` 与未知值统一归一为 `'free_text'`，供读取比较使用。 */
 export function normalizeAnswerMode(value: string): AnswerMode {
@@ -107,13 +113,21 @@ export function normalizeAnswerMode(value: string): AnswerMode {
   return ANSWER_MODE_SET.has(value) ? (value as AnswerMode) : 'free_text';
 }
 
-/** 写入前校验：允许七值集（`'typed'` 归一为 `'free_text'`），未知值抛错拒绝落库。 */
+/** 写入前校验：允许八值集（`'typed'` 归一为 `'free_text'`），未知值抛错拒绝落库。 */
 export function assertAnswerMode(value: string): AnswerMode {
   if (value === 'typed') return 'free_text';
   if (!ANSWER_MODE_SET.has(value)) {
     throw new Error(`Invalid learning_events.answer_mode: ${value}`);
   }
   return value as AnswerMode;
+}
+
+/**
+ * 是否属于主动提取作答（自由输入或 AI 脚手架讲书后的真实提取）。
+ * 用于覆盖率统计、待确认判定与 `supersedes` 链回溯；`skipped`/`rescued`/`draft` 不算。
+ */
+export function isRetrievalAnswerMode(value: string): boolean {
+  return RETRIEVAL_ANSWER_MODES.has(value);
 }
 
 export type CheckpointStatus =
