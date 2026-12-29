@@ -1,0 +1,1339 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  buildCompanionBacktrackRoute,
+  buildCompanionConfirmRoute,
+  buildCompanionOverviewRoute,
+  buildCompanionThreadRoute,
+  buildCompanionThreadsRoute,
+  buildCompanionTurnRoute,
+  createManualClock,
+  type CompanionBacktrackResponse,
+  type CompanionConfirmResponse,
+  type CompanionOverviewResponse,
+  type CompanionStreamEvent,
+  type CompanionThreadResponse,
+} from '@qiandu/shared';
+import { createQianduServer, type QianduServer } from './server.ts';
+
+const clock = createManualClock('2026-12-29T12:00:00.000Z');
+const NOW = '2026-12-29T00:00:00.000Z';
+const headers = { 'content-type': 'application/json' };
+const turnHeaders = {
+  'content-type': 'application/json',
+  accept: 'text/event-stream',
+};
+
+let root: string;
+let server: QianduServer;
+let stub: Server;
+let url: string;
+let db: DatabaseSync;
+let hits: Array<{
+  readonly prompt: string;
+  readonly input: Record<string, unknown>;
+  readonly rawBody: Record<string, unknown>;
+}>;
+let toolCallNext: boolean;
+
+function pageText(page: number) {
+  return page === 2 || page === 3
+    ? `第${page}页原文：旁路缓存的一致性依赖先更新数据库再删除缓存，延迟双删可以兜底防止旧值回填。`
+    : `第${page}页原文：这一段只记录阅读进度与普通说明文字，不涉及其他主题。`;
+}
+
+function anchor(page: number) {
+  const quote = pageText(page);
+  return {
+    kind: 'quote' as const,
+    physicalPage: page,
+    printedPage: String(page),
+    layerType: 'native' as const,
+    startOffset: 0,
+    endOffset: quote.length,
+    quote,
+    contextBefore: '',
+    contextAfter: '',
+  };
+}
+
+function stubReply(prompt: string, input: Record<string, unknown>) {
+  if (prompt.includes('# Companion grade v1')) {
+    if (input.scenario === 'chapter_closing_if_then') {
+      return JSON.stringify({
+        feedback: '记下了你的行动触发器。',
+        copyDetected: false,
+        pointJudgments: [],
+        extractedIfThen: {
+          title: '缓存排查',
+          body: '如果遇到缓存脏读，我就先检查写库顺序。',
+        },
+      });
+    }
+    const objects =
+      (input.coverageObjects as Array<{ objectId: string }> | undefined) ?? [];
+    return JSON.stringify({
+      feedback: '说清了核心机制。',
+      copyDetected: false,
+      pointJudgments: objects.map((object) => ({
+        objectId: object.objectId,
+        verdict: 'hit',
+        evidence: '说清了核心机制。',
+        gap: '',
+        evidenceAnchors: [],
+      })),
+      extractedIfThen: null,
+    });
+  }
+  if (prompt.includes('# Companion interjection v1')) {
+    const evidenceText = String(input.evidenceText ?? '');
+    if (input.readerNote && evidenceText.includes('[N1]'))
+      return '这条批注问的是延迟双删的用意 [N1]。答完这句，我们回到刚才暂停的主线继续。';
+    if (evidenceText.includes('[B1]'))
+      return '延迟双删是在删除缓存后再延迟删一次兜底 [B1]。答完这句，我们回到刚才暂停的主线继续。';
+    return '本轮材料没有直接涉及这一点。答完这句，我们回到刚才暂停的主线继续。';
+  }
+  const hintLevel = String(input.hintLevel ?? 'none');
+  if (hintLevel !== 'none') return `提示(${hintLevel})。`;
+  const cluster = input.cluster as { claim?: string } | null;
+  const beat = input.beat as { beatIndex?: number; beatTotal?: number } | null;
+  const challenge = input.challengeTarget as { label?: string } | null;
+  switch (input.cursorPhase) {
+    case 'beat_predict':
+      return `预测：${cluster?.claim ?? ''} 第 ${beat?.beatIndex ?? 1}/${beat?.beatTotal ?? 1} 段。`;
+    case 'beat_debrief':
+      return `对撞：${cluster?.claim ?? ''} 第 ${beat?.beatIndex ?? 1}/${beat?.beatTotal ?? 1} 段。`;
+    case 'cluster_challenge':
+      return `过招：请讲清 ${challenge?.label ?? cluster?.claim ?? ''}`;
+    case 'chapter_closing':
+      return '收束：本章完成。';
+    default:
+      return `回复：${String(input.cursorPhase)}`;
+  }
+}
+
+async function readUpstreamBody(req: IncomingMessage) {
+  const chunks: Buffer[] = [];
+  try {
+    for await (const chunk of req)
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  } catch {
+    return '';
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function seedBook(
+  database: NonNullable<ReturnType<QianduServer['getDatabase']>>['db'],
+) {
+  database
+    .prepare(
+      `INSERT INTO books (id,file_hash,title,original_filename,file_size_bytes,original_pdf_path,reading_mode,sub_genre,allow_outbound_content,page_count,import_status,created_at,updated_at,source_language,qa_language,cognitive_archetype,reading_goal,active_l2_denominator)
+       VALUES ('book','hash','伴读协作书','book.pdf',1,'books/book.pdf','cognitive','undecided',1,12,'readable',?,?,'zh','zh','system_tech','把主动回忆用到日常学习',10)`,
+    )
+    .run(NOW, NOW);
+  database
+    .prepare(
+      `INSERT INTO book_chapters (id,book_id,chapter_index,title,level,start_physical_page,end_physical_page,start_printed_page,end_printed_page,source,confidence,created_at,section_kind,prep_enabled,prep_start_physical_page,prep_end_physical_page)
+       VALUES ('ch1','book',1,'第一章 旁路缓存',1,2,7,'2','7','outline',1,?,'content',1,2,7),
+         ('ch2','book',2,'第二章 记忆提取',1,8,11,'8','11','outline',1,?,'content',1,8,11)`,
+    )
+    .run(NOW, NOW);
+  const insertPage = database.prepare(
+    `INSERT INTO book_pages (book_id,physical_page,layer_type,printed_page,canonical_text,paragraphs_json,has_native_text,char_count,width,height,extracted_at)
+     VALUES ('book',?,'native',?,?,'[]',1,?,600,800,?)`,
+  );
+  for (let page = 1; page <= 12; page++)
+    insertPage.run(
+      page,
+      String(page),
+      pageText(page),
+      pageText(page).length,
+      NOW,
+    );
+  database
+    .prepare(
+      `INSERT INTO chapter_prep_states (chapter_id,book_id,status,prep_mode,pre_reading_map_json,total_clusters,usable_clusters,total_objects,prepared_at,updated_at)
+       VALUES ('ch1','book','ready','full',NULL,2,2,5,?,?),
+         ('ch2','book','ready','full',NULL,0,0,2,?,?)`,
+    )
+    .run(NOW, NOW, NOW, NOW);
+  database
+    .prepare(
+      `INSERT INTO reading_units (id,book_id,chapter_id,unit_index,start_anchor_json,end_anchor_json,start_physical_page,end_physical_page,char_count,created_at)
+       VALUES ('u1','book','ch1',0,?,?,2,2,10,?),
+         ('u2','book','ch1',1,?,?,3,3,10,?),
+         ('u3','book','ch1',2,?,?,6,6,10,?),
+         ('v1','book','ch2',0,?,?,8,8,10,?),
+         ('v2','book','ch2',1,?,?,9,9,10,?)`,
+    )
+    .run(
+      JSON.stringify(anchor(2)),
+      JSON.stringify(anchor(2)),
+      NOW,
+      JSON.stringify(anchor(3)),
+      JSON.stringify(anchor(3)),
+      NOW,
+      JSON.stringify(anchor(6)),
+      JSON.stringify(anchor(6)),
+      NOW,
+      JSON.stringify(anchor(8)),
+      JSON.stringify(anchor(8)),
+      NOW,
+      JSON.stringify(anchor(9)),
+      JSON.stringify(anchor(9)),
+      NOW,
+    );
+  database
+    .prepare(
+      `INSERT INTO argument_clusters (id,book_id,chapter_id,cluster_seq,claim,anchors_json,unit_ids_json,child_object_ids_json,child_snapshots_json,importance,stale,is_orphaned,created_at,updated_at)
+       VALUES ('c_late','book','ch1',0,'先删缓存存在并发旧值回填',?,?,?, '[]',4,0,0,?,?),
+         ('c_early','book','ch1',5,'旁路缓存先更新数据库再删缓存',?,?,?, '[]',5,0,0,?,?)`,
+    )
+    .run(
+      JSON.stringify([anchor(6)]),
+      JSON.stringify(['u3']),
+      JSON.stringify(['o3', 'o4']),
+      NOW,
+      NOW,
+      JSON.stringify([anchor(2)]),
+      JSON.stringify(['u1', 'u2']),
+      JSON.stringify(['o1', 'o2']),
+      NOW,
+      NOW,
+    );
+  const insertObject = database.prepare(
+    `INSERT INTO knowledge_objects (id,book_id,chapter_id,chapter_seq,object_type,statement,anchors_json,status,importance,is_orphaned,state_version,created_at,updated_at)
+     VALUES (?, 'book', ?, ?, 'claim', ?, ?, ?, ?, 0, 1, ?, ?)`,
+  );
+  insertObject.run(
+    'o1',
+    'ch1',
+    0,
+    '先更新数据库',
+    JSON.stringify([anchor(2)]),
+    'candidate',
+    5,
+    NOW,
+    NOW,
+  );
+  insertObject.run(
+    'o2',
+    'ch1',
+    1,
+    '再删除缓存',
+    JSON.stringify([anchor(3)]),
+    'candidate',
+    4,
+    NOW,
+    NOW,
+  );
+  insertObject.run(
+    'o3',
+    'ch1',
+    2,
+    '延迟双删兜底',
+    JSON.stringify([anchor(6)]),
+    'scheduled',
+    4,
+    NOW,
+    NOW,
+  );
+  insertObject.run(
+    'o4',
+    'ch1',
+    3,
+    '删除失败重试',
+    JSON.stringify([anchor(6)]),
+    'candidate',
+    3,
+    NOW,
+    NOW,
+  );
+  insertObject.run(
+    'o_iso',
+    'ch1',
+    4,
+    '并发读回填旧值',
+    JSON.stringify([anchor(5)]),
+    'scheduled',
+    3,
+    NOW,
+    NOW,
+  );
+  const insertReview = database.prepare(
+    `INSERT INTO review_items (id,book_id,knowledge_object_id,fsrs_state_json,due_at,last_verdict,last_rating,state_version,created_at,updated_at)
+     VALUES (?, 'book', ?, ?, ?, ?, ?, 1, ?, ?)`,
+  );
+  insertReview.run(
+    'ri-o3',
+    'o3',
+    JSON.stringify({
+      stability: 10,
+      difficulty: 5,
+      elapsedDays: 0,
+      scheduledDays: 10,
+      reps: 1,
+      lapses: 0,
+      state: 2,
+      lastReview: '2026-12-29T12:00:00.000Z',
+      due: '2027-01-08T00:00:00.000Z',
+    }),
+    '2027-01-08T00:00:00.000Z',
+    'hit',
+    'good',
+    NOW,
+    NOW,
+  );
+  insertReview.run(
+    'ri-iso',
+    'o_iso',
+    JSON.stringify({
+      stability: 2,
+      difficulty: 6,
+      elapsedDays: 0,
+      scheduledDays: 2,
+      reps: 1,
+      lapses: 0,
+      state: 2,
+      lastReview: '2026-12-29T12:00:00.000Z',
+      due: '2027-01-05T00:00:00.000Z',
+    }),
+    '2027-01-05T00:00:00.000Z',
+    'partial',
+    'hard',
+    NOW,
+    NOW,
+  );
+  const insertNote = database.prepare(
+    `INSERT INTO notes (id,book_id,type,body,category,anchor_kind,physical_page,printed_page,layer_type,start_offset,end_offset,quote,context_before,context_after,chapter_id,anchor_status,deleted_at,created_at,updated_at)
+     VALUES (?, 'book', 'margin', ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, 'anchored', ?, ?, ?)`,
+  );
+  insertNote.run(
+    'n_d2',
+    '我反对“先删缓存”的说法',
+    'disagree',
+    'quote',
+    2,
+    '2',
+    'native',
+    10,
+    14,
+    '旁路缓存',
+    'ch1',
+    null,
+    NOW,
+    NOW,
+  );
+  insertNote.run(
+    'n_q2',
+    '延迟双删是不是要删两次？',
+    'question',
+    'quote',
+    3,
+    '3',
+    'native',
+    4,
+    8,
+    '延迟双删',
+    'ch1',
+    null,
+    NOW,
+    NOW,
+  );
+  insertNote.run(
+    'n_chapter',
+    '整章疑问：缓存一致性到底靠什么保证？',
+    'question',
+    'chapter',
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    'ch1',
+    null,
+    NOW,
+    NOW,
+  );
+  insertNote.run(
+    'n_thought',
+    '只是随手想法',
+    'thought',
+    'quote',
+    2,
+    '2',
+    'native',
+    0,
+    4,
+    '第2页原',
+    'ch1',
+    null,
+    NOW,
+    NOW,
+  );
+  insertNote.run(
+    'n_deleted',
+    '已删除的疑问',
+    'question',
+    'quote',
+    2,
+    '2',
+    'native',
+    0,
+    4,
+    '第2页原',
+    'ch1',
+    NOW,
+    NOW,
+    NOW,
+  );
+  insertNote.run(
+    'n_ch2',
+    '第二章的疑问',
+    'question',
+    'quote',
+    8,
+    '8',
+    'native',
+    0,
+    4,
+    '第8页原',
+    'ch2',
+    null,
+    NOW,
+    NOW,
+  );
+  database
+    .prepare(
+      `INSERT INTO notes (id,book_id,type,body,category,anchor_kind,physical_page,printed_page,layer_type,start_offset,end_offset,quote,context_before,context_after,chapter_id,anchor_status,deleted_at,created_at,updated_at)
+       VALUES ('n_insight','book','insight','体悟卡不是页边批注','question','quote',2,'2','native',0,4,'第2页原','','', 'ch1','anchored',NULL,?,?)`,
+    )
+    .run(NOW, NOW);
+}
+
+beforeEach(async () => {
+  clock.set('2026-12-29T12:00:00.000Z');
+  root = mkdtempSync(join(tmpdir(), 'qiandu-companion-collab-'));
+  server = createQianduServer({
+    clock,
+    host: '127.0.0.1',
+    port: 0,
+    authMode: 'none',
+    dataDir: root,
+    webDistDir: root,
+    gateway: { maxRetries: 0 },
+  });
+  url = (await server.start()).url;
+  db = server.getDatabase()!.db;
+  seedBook(db);
+  hits = [];
+  toolCallNext = false;
+  stub = createServer(async (req, res) => {
+    const raw = await readUpstreamBody(req);
+    if (!raw) {
+      if (!res.writableEnded) res.end();
+      return;
+    }
+    let body: Record<string, unknown>;
+    try {
+      body = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      res.writeHead(400).end();
+      return;
+    }
+    const messages = body.messages as Array<{ content?: string }>;
+    const prompt = String(messages?.[0]?.content ?? '');
+    const input = JSON.parse(
+      prompt.split('INPUT JSON\n')[1]!.split('\n')[0]!,
+    ) as Record<string, unknown>;
+    hits.push({ prompt, input, rawBody: body });
+    const content = stubReply(prompt, input);
+    if (res.destroyed || res.writableEnded) return;
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-store',
+    });
+    if (toolCallNext) {
+      toolCallNext = false;
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'call_1',
+                    type: 'function',
+                    function: { name: 'do_book_action', arguments: '{}' },
+                  },
+                ],
+              },
+            },
+          ],
+        })}\n\n`,
+      );
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: {}, finish_reason: 'tool_calls' }],
+        })}\n\n`,
+      );
+      res.end('data: [DONE]\n\n');
+      return;
+    }
+    res.write(
+      `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: '思考中' } }] })}\n\n`,
+    );
+    for (let index = 0; index < content.length; index += 24)
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { content: content.slice(index, index + 24) } }],
+        })}\n\n`,
+      );
+    res.write(
+      `data: ${JSON.stringify({
+        choices: [{ delta: {}, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 20, completion_tokens: 10 },
+      })}\n\n`,
+    );
+    res.end('data: [DONE]\n\n');
+  });
+  await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
+  const address = stub.address();
+  if (!address || typeof address === 'string') throw new Error('No port');
+  const configured = await fetch(`${url}/v1/providers`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      id: 'loop',
+      displayName: 'Local',
+      defaultProtocol: 'openai-chat',
+      baseUrl: `http://127.0.0.1:${address.port}/v1`,
+      apiKey: randomUUID(),
+    }),
+  });
+  expect(configured.status).toBe(201);
+  const model = await fetch(`${url}/v1/models`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      providerId: 'loop',
+      modelId: 'reader',
+      tier: 'standard',
+      reasoningLevels: ['medium', 'high'],
+      contextWindow: 64000,
+      maxOutput: 8192,
+      enabled: true,
+    }),
+  });
+  expect(model.status).toBe(201);
+});
+
+afterEach(async () => {
+  await server.stop();
+  stub?.closeAllConnections();
+  await new Promise<void>((resolve) => stub.close(() => resolve()));
+  rmSync(root, { recursive: true, force: true });
+});
+
+async function api<Result = unknown>(
+  path: string,
+  options: {
+    readonly method?: string;
+    readonly body?: unknown;
+    readonly expected?: number;
+  } = {},
+): Promise<Result> {
+  const method =
+    options.method ?? (options.body === undefined ? 'GET' : 'POST');
+  const response = await fetch(url + path, {
+    method,
+    headers,
+    ...(options.body === undefined
+      ? {}
+      : { body: JSON.stringify(options.body) }),
+  });
+  const text = await response.text();
+  const parsed = text ? (JSON.parse(text) as Record<string, unknown>) : null;
+  const expected = options.expected ?? 200;
+  if (response.status !== expected)
+    throw new Error(
+      `Expected HTTP ${expected} for ${method} ${path}, got ${response.status}: ${text}`,
+    );
+  if (expected >= 400)
+    expect(parsed).toMatchObject({
+      error: {
+        code:
+          (
+            {
+              400: 'VALIDATION_ERROR',
+              403: 'FORBIDDEN',
+              404: 'NOT_FOUND',
+              409: 'SUBMISSION_CONFLICT',
+              422: 'VALIDATION_ERROR',
+              503: 'MODEL_UNAVAILABLE',
+            } as Record<number, string>
+          )[expected] ?? expect.any(String),
+      },
+    });
+  return parsed as Result;
+}
+
+interface SseFrame {
+  readonly type: string;
+  readonly data: CompanionStreamEvent;
+}
+
+function parseSse(raw: string): SseFrame[] {
+  return raw
+    .split('\n\n')
+    .filter((frame) => frame.includes('data: '))
+    .map((frame) => ({
+      type: /^event:\s*(.+)$/m.exec(frame)?.[1]?.trim() ?? '',
+      data: JSON.parse(
+        frame.slice(frame.indexOf('data: ') + 6).trim(),
+      ) as CompanionStreamEvent,
+    }));
+}
+
+async function streamTurn(threadId: string, body: Record<string, unknown>) {
+  const response = await fetch(
+    url + buildCompanionTurnRoute('book', threadId),
+    {
+      method: 'POST',
+      headers: turnHeaders,
+      body: JSON.stringify({ requestId: randomUUID(), ...body }),
+    },
+  );
+  const contentType = response.headers.get('content-type') ?? '';
+  const raw = await response.text();
+  return {
+    status: response.status,
+    contentType,
+    raw,
+    frames: contentType.includes('text/event-stream') ? parseSse(raw) : [],
+    json: contentType.includes('application/json')
+      ? (JSON.parse(raw) as Record<string, unknown>)
+      : null,
+  };
+}
+
+async function turn(
+  threadId: string,
+  body: Record<string, unknown>,
+  expected = 200,
+) {
+  const result = await streamTurn(threadId, body);
+  if (expected >= 400 && result.status !== 200) {
+    expect(result.status, result.raw).toBe(expected);
+    expect(result.contentType).toContain('application/json');
+    expect(result.json).toMatchObject({
+      error: {
+        code:
+          (
+            {
+              400: 'VALIDATION_ERROR',
+              403: 'FORBIDDEN',
+              404: 'NOT_FOUND',
+              409: 'SUBMISSION_CONFLICT',
+              422: 'QUALITY_GATE_FAILED',
+              503: 'MODEL_UNAVAILABLE',
+            } as Record<number, string>
+          )[expected] ?? expect.any(String),
+      },
+    });
+    return undefined as never;
+  }
+  expect(result.status, result.raw).toBe(200);
+  expect(result.contentType).toContain('text/event-stream');
+  const done = result.frames.find((frame) => frame.type === 'done');
+  expect(done, result.raw).toBeDefined();
+  expect(done!.data.type).toBe('done');
+  return {
+    done: done!.data as Extract<CompanionStreamEvent, { type: 'done' }>,
+    frames: result.frames,
+  };
+}
+
+async function createThread(body: Record<string, unknown> = {}) {
+  const created = await api<CompanionThreadResponse>(
+    buildCompanionThreadsRoute('book'),
+    { body, expected: 201 },
+  );
+  return created.detail;
+}
+
+async function getThread(threadId: string) {
+  const response = await api<CompanionThreadResponse>(
+    buildCompanionThreadRoute('book', threadId),
+  );
+  return response.detail;
+}
+
+async function confirm(
+  threadId: string,
+  body: Record<string, unknown>,
+  expected = 200,
+) {
+  return api<CompanionConfirmResponse>(
+    buildCompanionConfirmRoute('book', threadId),
+    { body, expected },
+  );
+}
+
+const count = (sql: string, ...params: Array<string | number>) =>
+  Number((db.prepare(sql).get(...params) as { n: number }).n);
+
+function threadRow(threadId: string) {
+  return db
+    .prepare('SELECT * FROM companion_threads WHERE id=?')
+    .get(threadId) as Record<string, unknown>;
+}
+
+function messageRows(threadId: string) {
+  return db
+    .prepare(
+      'SELECT * FROM companion_messages WHERE thread_id=? ORDER BY seq ASC',
+    )
+    .all(threadId) as Array<{
+    id: string;
+    seq: number;
+    role: string;
+    kind: string;
+    content: string;
+    structured_payload_json: string | null;
+    cursor_snapshot_json: string | null;
+    request_id: string | null;
+  }>;
+}
+
+function stateCounts() {
+  return {
+    learningEvents: count('SELECT count(*) AS n FROM learning_events'),
+    reviewItems: count('SELECT count(*) AS n FROM review_items'),
+    reviewLogs: count('SELECT count(*) AS n FROM review_logs'),
+  };
+}
+
+async function reachClusterChallenge(threadId: string) {
+  await turn(threadId, { action: 'select_stance', stanceKey: 'A' });
+  await turn(threadId, {
+    action: 'message',
+    text: '我猜并发读会把旧值回填回来',
+  });
+  await turn(threadId, { action: 'read_done' });
+  const second = await turn(threadId, {
+    action: 'message',
+    text: '第二拍直觉',
+  });
+  expect(second.done.cursor.phase).toBe('beat_reading');
+  const finished = await turn(threadId, { action: 'read_done' });
+  expect(finished.done.cursor.phase).toBe('cluster_challenge');
+  return finished.done;
+}
+
+describe('companion interjections, backtracking, and chapter overview', () => {
+  it('answers stateless interjections with verified jump cards and zero cursor or review side effects', async () => {
+    const detail = await createThread();
+    const threadId = detail.thread.id;
+    await turn(threadId, { action: 'select_stance', stanceKey: 'A' });
+    const beforeRow = threadRow(threadId);
+    const beforeCounts = stateCounts();
+    const beforeMessages = messageRows(threadId).length;
+    expect(beforeRow.cursor_phase).toBe('beat_predict');
+
+    const selection = {
+      content: pageText(2),
+      physicalPage: 2,
+      anchor: anchor(2),
+    };
+    const first = await turn(threadId, {
+      requestId: 'interject-1',
+      action: 'interjection',
+      text: '这段原文里的延迟双删是什么意思？',
+      selectionQuote: selection,
+    });
+    expect(first.done.cursor.phase).toBe('beat_predict');
+    expect(first.done.messages.map((message) => message.kind)).toEqual([
+      'interjection_q',
+      'interjection_a',
+    ]);
+    const [question, answer] = first.done.messages;
+    expect(question!.role).toBe('user');
+    expect(question!.content).toBe('这段原文里的延迟双删是什么意思？');
+    expect(question!.structuredPayload?.action).toBe('interjection');
+    expect(question!.structuredPayload?.selectionQuote?.content).toBe(
+      pageText(2),
+    );
+    expect(answer!.content).toContain('[B1]');
+    const cards = answer!.structuredPayload?.jumpCards ?? [];
+    expect(cards.length).toBeGreaterThan(0);
+    expect(cards[0]).toMatchObject({
+      marker: '[B1]',
+      kind: 'book_chunk',
+      bookId: 'book',
+      physicalPage: 2,
+      excerpt: pageText(2).slice(0, 160),
+    });
+    const jumpEvent = first.frames.find((frame) => frame.type === 'jump_cards');
+    expect(jumpEvent?.data.type).toBe('jump_cards');
+    if (jumpEvent?.data.type === 'jump_cards')
+      expect(jumpEvent.data.jumpCards).toEqual(cards);
+    expect(first.frames.some((frame) => frame.type === 'text_delta')).toBe(
+      true,
+    );
+    // Both messages keep the unchanged paused cursor snapshot.
+    for (const message of first.done.messages) {
+      expect(message.cursorSnapshot?.phase).toBe('beat_predict');
+      expect(message.cursorSnapshot?.activeHintLevel).toBe('none');
+      expect(message.cursorSnapshot?.clusterId).toBe('c_early');
+    }
+    // Upstream prompt got local retrieval evidence, selection quote, mainline,
+    // and pure chat with zero tools.
+    const hit = hits.at(-1)!;
+    expect(hit.prompt).toContain('# Companion interjection v1');
+    expect(hit.input.qaLanguage).toBe('zh');
+    expect(String(hit.input.mainlineSummary)).toContain('直觉预测');
+    expect(String(hit.input.evidenceText)).toContain('[B1]');
+    expect(String(hit.input.evidenceText)).toContain('延迟双删');
+    expect(hit.input.selectionQuote).toMatchObject({
+      content: pageText(2),
+      physicalPage: 2,
+    });
+    expect(hit.rawBody.tools).toBeUndefined();
+
+    // Zero side effects on thread, cursor, hints, retries, learning events or FSRS.
+    expect(threadRow(threadId)).toEqual(beforeRow);
+    expect(stateCounts()).toEqual(beforeCounts);
+    expect(messageRows(threadId)).toHaveLength(beforeMessages + 2);
+    expect(threadRow(threadId).active_hint_level).toBe('none');
+
+    // Replay returns the same messages with no new model call; changed payload conflicts.
+    const hitsBeforeReplay = hits.length;
+    const replay = await turn(threadId, {
+      requestId: 'interject-1',
+      action: 'interjection',
+      text: '这段原文里的延迟双删是什么意思？',
+      selectionQuote: selection,
+    });
+    expect(replay.done.messages.map((message) => message.id)).toEqual(
+      first.done.messages.map((message) => message.id),
+    );
+    expect(hits).toHaveLength(hitsBeforeReplay);
+    await turn(
+      threadId,
+      {
+        requestId: 'interject-1',
+        action: 'interjection',
+        text: '换个问题',
+        selectionQuote: selection,
+      },
+      409,
+    );
+
+    // Mainline continues untouched: predict guess advances to reading beat.
+    const reading = await turn(threadId, {
+      action: 'message',
+      text: '我猜并发读会把旧值回填回来',
+    });
+    expect(reading.done.cursor.phase).toBe('beat_reading');
+
+    // Auto-detected free-text interjection during beat_reading leaves reading beat intact.
+    const auto = await turn(threadId, {
+      action: 'message',
+      text: '顺便问一下，原文里的旁路缓存是什么意思？',
+    });
+    expect(auto.done.cursor).toMatchObject({
+      phase: 'beat_reading',
+      unitId: 'u1',
+    });
+    expect(auto.done.messages.map((message) => message.kind)).toEqual([
+      'interjection_q',
+      'interjection_a',
+    ]);
+    expect(hits.at(-1)!.prompt).toContain('# Companion interjection v1');
+    expect(
+      messageRows(threadId).filter((row) => row.kind === 'debrief'),
+    ).toHaveLength(0);
+    expect(stateCounts()).toEqual(beforeCounts);
+
+    // Explicit interjection during cluster_challenge preserves the challenge cursor.
+    await turn(threadId, { action: 'read_done' });
+    const secondReading = await turn(threadId, {
+      action: 'message',
+      text: '第二拍直觉',
+    });
+    expect(secondReading.done.cursor.phase).toBe('beat_reading');
+    const atChallenge = await turn(threadId, { action: 'read_done' });
+    expect(atChallenge.done.cursor.phase).toBe('cluster_challenge');
+    const rowAtChallenge = threadRow(threadId);
+    const challengeInterjection = await turn(threadId, {
+      action: 'interjection',
+      text: '顺便问一下，延迟双删这个术语怎么理解？',
+    });
+    expect(challengeInterjection.done.cursor.phase).toBe('cluster_challenge');
+    expect(challengeInterjection.done.messages.map((m) => m.kind)).toEqual([
+      'interjection_q',
+      'interjection_a',
+    ]);
+    expect(threadRow(threadId)).toEqual(rowAtChallenge);
+    expect(stateCounts()).toEqual(beforeCounts);
+
+    // Note pull-in includes the reader note as verified [N1] evidence.
+    const noteInterjection = await turn(threadId, {
+      action: 'interjection',
+      text: '聊聊这条批注：延迟双删是不是要删两次？',
+      noteId: 'n_q2',
+    });
+    const noteHit = hits.at(-1)!;
+    expect(noteHit.input.readerNote).toMatchObject({
+      category: 'question',
+      body: '延迟双删是不是要删两次？',
+    });
+    expect(String(noteHit.input.evidenceText)).toContain('[N1]');
+    const noteCards =
+      noteInterjection.done.messages[1]!.structuredPayload?.jumpCards ?? [];
+    expect(noteCards[0]).toMatchObject({
+      marker: '[N1]',
+      kind: 'note',
+      noteId: 'n_q2',
+      bookId: 'book',
+    });
+    expect(threadRow(threadId)).toEqual(rowAtChallenge);
+    expect(stateCounts()).toEqual(beforeCounts);
+
+    // Missing note is 404; empty interjection is 400.
+    await turn(
+      threadId,
+      { action: 'interjection', text: '问个问题', noteId: 'missing' },
+      404,
+    );
+    await turn(threadId, { action: 'interjection', text: '   ' }, 400);
+
+    // Privacy gate blocks outbound content before any interjection call or write.
+    const hitsBeforeGate = hits.length;
+    const messagesBeforeGate = messageRows(threadId).length;
+    db.prepare(
+      "UPDATE books SET allow_outbound_content=0 WHERE id='book'",
+    ).run();
+    await turn(
+      threadId,
+      { action: 'interjection', text: '原文这句话是什么意思？' },
+      403,
+    );
+    expect(hits).toHaveLength(hitsBeforeGate);
+    expect(messageRows(threadId)).toHaveLength(messagesBeforeGate);
+    db.prepare(
+      "UPDATE books SET allow_outbound_content=1 WHERE id='book'",
+    ).run();
+
+    // tool_call = 0 rejects upstream tool calls without persisting partial state.
+    toolCallNext = true;
+    const toolResult = await streamTurn(threadId, {
+      action: 'interjection',
+      text: '工具调用测试是什么意思？',
+    });
+    if (toolResult.status === 200)
+      expect(toolResult.frames.at(-1)?.type).toBe('error');
+    else expect([422, 503]).toContain(toolResult.status);
+    expect(toolResult.raw).not.toContain('"DELETED"');
+    expect(hits.at(-1)!.rawBody.tools).toBeUndefined();
+    expect(messageRows(threadId)).toHaveLength(messagesBeforeGate);
+    expect(threadRow(threadId)).toEqual(rowAtChallenge);
+  }, 60000);
+
+  it('forks non-destructively from a user message and gates confirmed re-answers through baseline recomputation and conflict checks', async () => {
+    const detail = await createThread();
+    const sourceThreadId = detail.thread.id;
+    await reachClusterChallenge(sourceThreadId);
+    const firstAnswerText = '先写库再删缓存，避免并发读回填旧值';
+    const graded = await turn(sourceThreadId, {
+      action: 'message',
+      text: firstAnswerText,
+    });
+    const firstDraft = graded.done.pendingConfirmDraft!;
+    expect(firstDraft.hasPriorConfirmed).toBe(false);
+    expect(firstDraft.updateBlockedReason).toBeNull();
+    expect(firstDraft.points.map((point) => point.objectId)).toEqual([
+      'o1',
+      'o2',
+    ]);
+    const confirmed = await confirm(sourceThreadId, {
+      eventId: firstDraft.eventId,
+      requestId: 'confirm-original',
+    });
+    expect(confirmed.confirmation.idempotentReplay).toBe(false);
+    expect(confirmed.detail.cursor.phase).toBe('beat_predict');
+    const rootEventId = firstDraft.eventId;
+    const rootConfirmedAt = confirmed.confirmation.confirmedAt;
+    const answerMessage = messageRows(sourceThreadId).find(
+      (row) =>
+        row.role === 'user' &&
+        row.kind === 'coach_turn' &&
+        row.content === firstAnswerText,
+    )!;
+    expect(answerMessage).toBeDefined();
+    const firstReps = db
+      .prepare(
+        `SELECT ri.knowledge_object_id AS objectId,
+           json_extract(ri.fsrs_state_json, '$.reps') AS reps
+         FROM review_items ri WHERE ri.book_id='book'
+         ORDER BY ri.knowledge_object_id`,
+      )
+      .all() as Array<{ objectId: string; reps: number }>;
+    expect(firstReps).toEqual([
+      { objectId: 'o1', reps: 1 },
+      { objectId: 'o2', reps: 1 },
+      { objectId: 'o3', reps: 1 },
+      { objectId: 'o_iso', reps: 1 },
+    ]);
+    expect(count('SELECT count(*) AS n FROM review_logs')).toBe(2);
+
+    // Validation and source immutability.
+    const assistantOpening = messageRows(sourceThreadId).find(
+      (row) => row.role === 'assistant',
+    )!;
+    await api(buildCompanionBacktrackRoute('book', sourceThreadId), {
+      body: { beforeMessageId: assistantOpening.id },
+      expected: 400,
+    });
+    await api(buildCompanionBacktrackRoute('book', sourceThreadId), {
+      body: { beforeMessageId: 'missing-message' },
+      expected: 404,
+    });
+    await api(buildCompanionBacktrackRoute('book', 'missing-thread'), {
+      body: { beforeMessageId: answerMessage.id },
+      expected: 404,
+    });
+    await api(buildCompanionBacktrackRoute('book', sourceThreadId), {
+      body: { beforeMessageId: answerMessage.id, unknown: true },
+      expected: 400,
+    });
+    const sourceMessagesBefore = messageRows(sourceThreadId);
+    const sourceRowBefore = threadRow(sourceThreadId);
+    const sourceDetailBefore = await getThread(sourceThreadId);
+
+    const forkedResponse = await api<CompanionBacktrackResponse>(
+      buildCompanionBacktrackRoute('book', sourceThreadId),
+      { body: { beforeMessageId: answerMessage.id }, expected: 201 },
+    );
+    const fork = forkedResponse.detail;
+    expect(fork.thread.id).not.toBe(sourceThreadId);
+    expect(fork.thread.title).toBe('第一章 旁路缓存（分叉）');
+    expect(fork.thread.parentThreadId).toBe(sourceThreadId);
+    expect(fork.thread.forkedBeforeMessageId).toBe(answerMessage.id);
+    expect(fork.cursor).toMatchObject({
+      phase: 'cluster_challenge',
+      clusterId: 'c_early',
+      unitId: 'u2',
+      activeHintLevel: 'none',
+    });
+    expect(fork.pendingConfirmDraft).toBeNull();
+    const expectedCopied = sourceMessagesBefore.filter(
+      (row) => row.seq < answerMessage.seq,
+    );
+    expect(fork.messages.map((message) => message.seq)).toEqual(
+      expectedCopied.map((row) => row.seq),
+    );
+    expect(fork.messages.every((message) => message.requestId === null)).toBe(
+      true,
+    );
+    expect(fork.messages.map((message) => message.content)).toEqual(
+      expectedCopied.map((row) => row.content),
+    );
+    expect(
+      fork.messages.some((message) => message.content === firstAnswerText),
+    ).toBe(false);
+    // Source thread messages, cursor and pending state are untouched.
+    expect(messageRows(sourceThreadId)).toEqual(sourceMessagesBefore);
+    expect(threadRow(sourceThreadId)).toEqual(sourceRowBefore);
+    expect(await getThread(sourceThreadId)).toEqual(sourceDetailBefore);
+    expect(
+      count(
+        'SELECT count(*) AS n FROM companion_messages WHERE thread_id=? AND request_id IS NOT NULL',
+        fork.thread.id,
+      ),
+    ).toBe(0);
+    expect(
+      (
+        db
+          .prepare(
+            'SELECT count(*) AS n FROM companion_messages WHERE thread_id=?',
+          )
+          .get(sourceThreadId) as { n: number }
+      ).n,
+    ).toBe(sourceMessagesBefore.length);
+
+    // Re-answer the same confirmed argument in the fork: draft flags prior confirmation.
+    const regraded = await turn(fork.thread.id, {
+      action: 'message',
+      text: '先更新数据库再删缓存，失败就重试',
+    });
+    const secondDraft = regraded.done.pendingConfirmDraft!;
+    expect(secondDraft.eventId).not.toBe(rootEventId);
+    expect(secondDraft.hasPriorConfirmed).toBe(true);
+    expect(secondDraft.updateBlockedReason).toBeNull();
+    expect(secondDraft.challenge).toMatchObject({
+      kind: 'cluster',
+      clusterId: 'c_early',
+    });
+    await confirm(
+      fork.thread.id,
+      { eventId: secondDraft.eventId, requestId: 'confirm-fork-no-flag' },
+      409,
+    );
+    const stillUnconfirmed = db
+      .prepare(
+        'SELECT confirmed_at FROM learning_events WHERE id=? AND book_id=?',
+      )
+      .get(secondDraft.eventId, 'book') as { confirmed_at: string | null };
+    expect(stillUnconfirmed.confirmed_at).toBeNull();
+
+    // Explicit updateConfirmed recomputes from the root baseline without stacking reps.
+    const updated = await confirm(fork.thread.id, {
+      eventId: secondDraft.eventId,
+      requestId: 'confirm-fork-update',
+      updateConfirmed: true,
+    });
+    expect(updated.confirmation.idempotentReplay).toBe(false);
+    const chainRows = db
+      .prepare(
+        `SELECT id, confirmed_at, supersedes, superseded_by
+         FROM learning_events WHERE book_id='book'
+           AND id IN (?, ?) ORDER BY rowid`,
+      )
+      .all(rootEventId, secondDraft.eventId) as Array<{
+      id: string;
+      confirmed_at: string | null;
+      supersedes: string | null;
+      superseded_by: string | null;
+    }>;
+    expect(chainRows).toEqual([
+      {
+        id: rootEventId,
+        confirmed_at: rootConfirmedAt,
+        supersedes: null,
+        superseded_by: secondDraft.eventId,
+      },
+      {
+        id: secondDraft.eventId,
+        confirmed_at: expect.any(String),
+        supersedes: rootEventId,
+        superseded_by: null,
+      },
+    ]);
+    const afterReps = db
+      .prepare(
+        `SELECT ri.knowledge_object_id AS objectId,
+           json_extract(ri.fsrs_state_json, '$.reps') AS reps
+         FROM review_items ri WHERE ri.book_id='book'
+         ORDER BY ri.knowledge_object_id`,
+      )
+      .all() as Array<{ objectId: string; reps: number }>;
+    expect(afterReps).toEqual([
+      { objectId: 'o1', reps: 1 },
+      { objectId: 'o2', reps: 1 },
+      { objectId: 'o3', reps: 1 },
+      { objectId: 'o_iso', reps: 1 },
+    ]);
+    expect(count('SELECT count(*) AS n FROM review_logs')).toBe(4);
+
+    // An out-of-chain newer review log blocks another explicit update with 409.
+    const secondFork = await api<CompanionBacktrackResponse>(
+      buildCompanionBacktrackRoute('book', sourceThreadId),
+      { body: { beforeMessageId: answerMessage.id }, expected: 201 },
+    );
+    const thirdRegraded = await turn(secondFork.detail.thread.id, {
+      action: 'message',
+      text: '我再用自己的话讲一遍：先写库再删缓存。',
+    });
+    const thirdDraft = thirdRegraded.done.pendingConfirmDraft!;
+    expect(thirdDraft.hasPriorConfirmed).toBe(true);
+    expect(thirdDraft.updateBlockedReason).toBeNull();
+    const item = db
+      .prepare(
+        "SELECT id FROM review_items WHERE book_id='book' AND knowledge_object_id='o1'",
+      )
+      .get() as { id: string };
+    db.prepare(
+      `INSERT INTO review_logs (id,book_id,review_item_id,learning_event_id,rating,rating_source,scheduler_before_json,scheduler_after_json,local_day,reviewed_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      randomUUID(),
+      'book',
+      item.id,
+      null,
+      'good',
+      'user_self_rated',
+      '{}',
+      '{}',
+      '2026-12-30',
+      '2026-12-30T00:00:00.000Z',
+    );
+    const blockedDetail = await getThread(secondFork.detail.thread.id);
+    expect(blockedDetail.pendingConfirmDraft?.hasPriorConfirmed).toBe(true);
+    expect(blockedDetail.pendingConfirmDraft?.updateBlockedReason).toContain(
+      '确认后已有新的复习记录',
+    );
+    const reviewBefore = db
+      .prepare('SELECT * FROM review_items ORDER BY knowledge_object_id')
+      .all();
+    await confirm(
+      secondFork.detail.thread.id,
+      {
+        eventId: thirdDraft.eventId,
+        requestId: 'confirm-blocked',
+        updateConfirmed: true,
+      },
+      409,
+    );
+    expect(
+      db
+        .prepare('SELECT * FROM review_items ORDER BY knowledge_object_id')
+        .all(),
+    ).toEqual(reviewBefore);
+    expect(
+      db
+        .prepare(
+          'SELECT confirmed_at FROM learning_events WHERE id=? AND book_id=?',
+        )
+        .get(thirdDraft.eventId, 'book'),
+    ).toEqual({ confirmed_at: null });
+    expect(count('SELECT count(*) AS n FROM review_logs')).toBe(5);
+  }, 60000);
+
+  it('aggregates ordered cluster progress, live mastery, question annotations and synthesis state read-only', async () => {
+    const overviewPath = buildCompanionOverviewRoute('book', 'ch1');
+    const countsBefore = {
+      ...stateCounts(),
+      notes: count('SELECT count(*) AS n FROM notes'),
+    };
+    const notesBefore = db
+      .prepare('SELECT id, updated_at, body FROM notes ORDER BY id')
+      .all();
+    const hitsBefore = hits.length;
+    const overview = await api<CompanionOverviewResponse>(overviewPath);
+    expect(overview).toMatchObject({
+      bookId: 'book',
+      chapterId: 'ch1',
+      chapterTitle: '第一章 旁路缓存',
+    });
+    expect(overview.clusters.map((cluster) => cluster.clusterId)).toEqual([
+      'c_early',
+      'c_late',
+    ]);
+    expect(overview.clusters.map((cluster) => cluster.orderIndex)).toEqual([
+      1, 2,
+    ]);
+    const early = overview.clusters[0]!;
+    expect(early).toMatchObject({
+      claim: '旁路缓存先更新数据库再删缓存',
+      status: 'not_started',
+      coveredPointCount: 2,
+      evaluatedPointCount: 0,
+    });
+    expect(early.points.map((point) => point.objectId)).toEqual(['o1', 'o2']);
+    expect(early.points[0]).toMatchObject({
+      status: 'candidate',
+      masteryScore: null,
+      masteryColor: 'gray',
+      dueAt: null,
+      lastVerdict: null,
+    });
+    const late = overview.clusters[1]!;
+    expect(late).toMatchObject({
+      claim: '先删缓存存在并发旧值回填',
+      status: 'in_progress',
+      coveredPointCount: 2,
+      evaluatedPointCount: 1,
+    });
+    const scheduled = late.points.find((point) => point.objectId === 'o3')!;
+    expect(scheduled).toMatchObject({
+      status: 'scheduled',
+      dueAt: '2027-01-08T00:00:00.000Z',
+      lastVerdict: 'hit',
+    });
+    expect(scheduled.masteryScore).not.toBeNull();
+    expect(scheduled.masteryScore!).toBeGreaterThan(0);
+    expect(['gray', 'green', 'yellow', 'red']).toContain(
+      scheduled.masteryColor,
+    );
+    expect(late.points.find((point) => point.objectId === 'o4')).toMatchObject({
+      status: 'candidate',
+      dueAt: null,
+      lastVerdict: null,
+      masteryScore: null,
+    });
+    expect(overview.isolatedObjects).toHaveLength(1);
+    expect(overview.isolatedObjects[0]).toMatchObject({
+      objectId: 'o_iso',
+      status: 'scheduled',
+      dueAt: '2027-01-05T00:00:00.000Z',
+      lastVerdict: 'partial',
+    });
+    expect(overview.isolatedObjects[0]!.masteryScore).not.toBeNull();
+    expect(overview.questionNotes.map((note) => note.noteId)).toEqual([
+      'n_d2',
+      'n_q2',
+      'n_chapter',
+    ]);
+    expect(overview.questionNotes.map((note) => note.category)).toEqual([
+      'disagree',
+      'question',
+      'question',
+    ]);
+    expect(overview.questionNotes[0]).toMatchObject({
+      body: '我反对“先删缓存”的说法',
+      quote: '旁路缓存',
+      physicalPage: 2,
+      printedPage: '2',
+      anchorKind: 'quote',
+    });
+    expect(overview.questionNotes[1]).toMatchObject({
+      noteId: 'n_q2',
+      physicalPage: 3,
+      quote: '延迟双删',
+    });
+    expect(overview.questionNotes[2]).toMatchObject({
+      noteId: 'n_chapter',
+      anchorKind: 'chapter',
+      physicalPage: null,
+    });
+    expect(overview.synthesis.bookScope).toMatchObject({
+      scopeKind: 'book',
+      totalChapterCount: 2,
+      preparedChapterCount: 2,
+      completedChapterCount: 0,
+      unlocked: false,
+      canStartManually: false,
+    });
+    expect(
+      overview.synthesis.scopes.some((scope) => scope.scopeKind === 'book'),
+    ).toBe(true);
+
+    // Strictly read-only: no AI call, no learning/review writes, untouched notes.
+    expect(hits).toHaveLength(hitsBefore);
+    expect({
+      ...stateCounts(),
+      notes: count('SELECT count(*) AS n FROM notes'),
+    }).toEqual(countsBefore);
+    expect(
+      db.prepare('SELECT id, updated_at, body FROM notes ORDER BY id').all(),
+    ).toEqual(notesBefore);
+
+    await api(buildCompanionOverviewRoute('book', 'missing'), {
+      expected: 404,
+    });
+    await api(buildCompanionOverviewRoute('missing', 'ch1'), {
+      expected: 404,
+    });
+    await api(buildCompanionOverviewRoute('book', 'ch2'), { expected: 200 });
+  });
+});

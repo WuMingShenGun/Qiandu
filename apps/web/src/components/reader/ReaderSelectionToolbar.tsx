@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ExtractedReaderSelection } from './reader-selection.ts';
-import type { FeatureCapability } from '@qiandu/shared';
+import type { FeatureCapability, QuoteAnchor } from '@qiandu/shared';
 import {
   AiUnavailableInlineCard,
   needsModelSetup,
@@ -29,6 +29,11 @@ interface ReaderSelectionToolbarProps {
   readonly onAnnotate: (offlineBody?: string) => void;
   readonly onExtend?: () => void;
   readonly onCopy: () => void;
+  readonly onAskCompanion?: (payload: {
+    readonly content: string;
+    readonly physicalPage: number;
+    readonly anchor?: QuoteAnchor;
+  }) => void;
   readonly onConfirmRebind: () => void;
   readonly onCancelRebind: () => void;
 }
@@ -47,6 +52,7 @@ export function ReaderSelectionToolbar({
   onHighlight,
   onAnnotate,
   onCopy,
+  onAskCompanion,
   onExtend,
   onConfirmRebind,
   onCancelRebind,
@@ -84,6 +90,16 @@ export function ReaderSelectionToolbar({
       bookId,
       content,
       physicalPage: first.physicalPage,
+    });
+    window.getSelection()?.removeAllRanges();
+  };
+
+  const askCompanion = () => {
+    if (!first || reason || !onAskCompanion) return;
+    onAskCompanion({
+      content,
+      physicalPage: first.physicalPage,
+      anchor: { kind: 'quote', ...first },
     });
     window.getSelection()?.removeAllRanges();
   };
@@ -153,6 +169,7 @@ export function ReaderSelectionToolbar({
         onHighlight={onHighlight}
         onAnnotate={handleAnnotateClick}
         onQuery={query}
+        onAskCompanion={onAskCompanion ? askCompanion : undefined}
         onCopy={onCopy}
         onExtend={onExtend}
       />
@@ -171,7 +188,7 @@ export function ReaderSelectionToolbar({
       }}
       style={{
         top: `${selection.toolbarPosition.top}px`,
-        left: `clamp(12px, ${selection.toolbarPosition.left}px, 100vw - ${reason ? 415 : 300}px)`,
+        left: `clamp(12px, ${selection.toolbarPosition.left}px, 100vw - ${(reason ? 415 : 300) + (onAskCompanion ? 72 : 0)}px)`,
         maxWidth: 'calc(100vw - 24px)',
       }}
       className="fixed z-50 flex flex-wrap items-center gap-1 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)]/95 px-1.5 py-1 font-sans text-xs text-[var(--qiandu-ink)] shadow-[var(--qiandu-shadow)] backdrop-blur-md"
@@ -298,6 +315,19 @@ export function ReaderSelectionToolbar({
             <Copy className="h-3.5 w-3.5" aria-hidden="true" />
             <span>复制</span>
           </button>
+
+          {onAskCompanion && (
+            <button
+              type="button"
+              disabled={busy || !!reason}
+              data-toolbar-action="ask_companion"
+              title="把选中原文带入当前伴读对话"
+              onClick={askCompanion}
+              className="rounded-lg px-2 py-1.5 text-[var(--qiandu-accent)] hover:bg-[var(--qiandu-wash)] disabled:opacity-40"
+            >
+              问伴读
+            </button>
+          )}
         </>
       )}
       {!isRebinding &&

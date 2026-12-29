@@ -4,6 +4,7 @@ import { CompanionTabPanel } from './CompanionTabPanel.tsx';
 import { ReaderMainViewportPane } from './ReaderMainViewportPane.tsx';
 import { ReaderSidebar } from './ReaderSidebar.tsx';
 import { ReaderCanvas } from './ReaderStatusViews.tsx';
+import { CompanionInterjectionBridge } from './companion/companion-interjection-bridge.tsx';
 import { SharedDialoguePanel } from '../dialogue/SharedDialoguePanel.tsx';
 import {
   useReaderWorkbenchController,
@@ -43,116 +44,120 @@ export function ReaderWorkbench(props: ReaderWorkbenchControllerProps) {
   } = controller;
   const readingMode = bookMeta?.readingMode ?? 'cognitive';
   return (
-    <ReaderCanvas
-      bookId={bookId}
-      showNotice={
-        !loading &&
-        !offlineMode &&
-        !!bookMeta &&
-        controller.readerDocument.missingText
-      }
-    >
-      <div className="flex min-h-0 min-w-0 flex-1 items-stretch overflow-x-clip">
-        <ReaderMainViewportPane controller={controller} />
-        <ReaderSidebar
-          capability={capabilities?.features.prep}
-          bookId={bookId}
-          activeTab={effectiveTab}
-          onChangeTab={panels.setActiveTab}
-          hasTodo={!cluster.reason && checkpoints.hasTodo}
-          cognitiveSection={
-            <div className="contents" ref={panelRef}>
-              {companionMode === 'legacy' && <ChapterSyncBanner {...banner} />}
-              <CompanionTabPanel
-                controller={checkpoints}
-                post={post}
-                learning={learning}
-                readingMode={readingMode}
-                isOffline={offlineMode}
-                isLastContentChapter={
-                  !!session.chapter &&
-                  session.chapter.id === lastContentChapterId
-                }
-                onClose={panels.closeSidebarDirect}
-                onJump={(anchor, firstLine) => {
-                  inspection.begin();
-                  if (!firstLine) panels.closeSidebarDirect();
-                  navigation.jumpToAnchor(anchor, firstLine);
-                }}
-                companionMode={companionMode}
-                onCompanionModeChange={setCompanionMode}
-                chapters={chapters}
-                viewportChapterId={session.chapter?.id ?? null}
-                currentPhysicalPage={currentPage}
-                onJumpToPage={viewport.jumpToPhysicalPage}
-                onJumpToAnchor={(anchor, firstLine) => {
-                  inspection.begin();
-                  navigation.jumpToAnchor(anchor, firstLine);
+    <CompanionInterjectionBridge mode={companionMode}>
+      <ReaderCanvas
+        bookId={bookId}
+        showNotice={
+          !loading &&
+          !offlineMode &&
+          !!bookMeta &&
+          controller.readerDocument.missingText
+        }
+      >
+        <div className="flex min-h-0 min-w-0 flex-1 items-stretch overflow-x-clip">
+          <ReaderMainViewportPane controller={controller} />
+          <ReaderSidebar
+            capability={capabilities?.features.prep}
+            bookId={bookId}
+            activeTab={effectiveTab}
+            onChangeTab={panels.setActiveTab}
+            hasTodo={!cluster.reason && checkpoints.hasTodo}
+            cognitiveSection={
+              <div className="contents" ref={panelRef}>
+                {companionMode === 'legacy' && (
+                  <ChapterSyncBanner {...banner} />
+                )}
+                <CompanionTabPanel
+                  controller={checkpoints}
+                  post={post}
+                  learning={learning}
+                  readingMode={readingMode}
+                  isOffline={offlineMode}
+                  isLastContentChapter={
+                    !!session.chapter &&
+                    session.chapter.id === lastContentChapterId
+                  }
+                  onClose={panels.closeSidebarDirect}
+                  onJump={(anchor, firstLine) => {
+                    inspection.begin();
+                    if (!firstLine) panels.closeSidebarDirect();
+                    navigation.jumpToAnchor(anchor, firstLine);
+                  }}
+                  companionMode={companionMode}
+                  onCompanionModeChange={setCompanionMode}
+                  chapters={chapters}
+                  viewportChapterId={session.chapter?.id ?? null}
+                  currentPhysicalPage={currentPage}
+                  onJumpToPage={viewport.jumpToPhysicalPage}
+                  onJumpToAnchor={(anchor, firstLine) => {
+                    inspection.begin();
+                    navigation.jumpToAnchor(anchor, firstLine);
+                  }}
+                />
+              </div>
+            }
+            dialogueSection={(onModalOpenChange) => (
+              <SharedDialoguePanel
+                bookId={bookId}
+                page={currentPage}
+                onModalOpenChange={onModalOpenChange}
+                onSaved={(id) => {
+                  if (id === bookId) void refreshNotes().catch(() => undefined);
                 }}
               />
-            </div>
-          }
-          dialogueSection={(onModalOpenChange) => (
-            <SharedDialoguePanel
-              bookId={bookId}
-              page={currentPage}
-              onModalOpenChange={onModalOpenChange}
-              onSaved={(id) => {
-                if (id === bookId) void refreshNotes().catch(() => undefined);
-              }}
-            />
-          )}
-          open={panels.sidebarOpen}
-          onClose={panels.closeSidebarDirect}
-          disableEscapeClose={
-            annotations.pendingDeleteNote !== null ||
-            annotations.rebindingNoteId !== null
-          }
-          bookTitle={bookMeta?.title ?? ''}
-          readingMode={readingMode}
-          allowOutboundContent={bookMeta?.allowOutboundContent ?? false}
-          chapters={chapters}
-          currentChapter={session.chapter}
-          currentPhysicalPage={currentPage}
-          currentPrintedPage={controller.getPrintedPageLabel(currentPage)}
-          printedPages={navigation.printedPages}
-          totalPages={controller.totalPages}
-          isOffline={offlineMode}
-          notes={notes}
-          needsReanchorIds={
-            annotations.failedTargetId
-              ? new Set([
-                  ...annotations.clientNeedsReanchorIds,
-                  annotations.failedTargetId,
-                ])
-              : annotations.clientNeedsReanchorIds
-          }
-          cachedNotes={controller.readerDocument.cachedNotes}
-          activeNoteId={annotations.activeNoteId}
-          focusEditorNoteId={annotations.focusEditorNoteId}
-          rebindingNoteId={annotations.rebindingNoteId}
-          onClearFocusEditor={annotations.clearFocusEditorRequest}
-          onUpdateNote={annotations.handleUpdateNote}
-          onCreateChapterThought={annotations.handleCreateChapterThought}
-          onOpenReflectiveDialogue={onOpenReflectiveDialogue}
-          onStartRebind={annotations.startRebind}
-          onRequestDeleteNote={annotations.requestDeleteNote}
-          onJumpToPage={viewport.jumpToPhysicalPage}
-          onJumpToSource={
-            controller.reflow
-              ? (note) => {
-                  if (note.anchor.kind === 'quote')
-                    viewport.jumpToPhysicalPage(
-                      note.anchor.physicalPage,
-                      true,
-                      0,
-                      note.anchor,
-                    );
-                }
-              : undefined
-          }
-        />
-      </div>
-    </ReaderCanvas>
+            )}
+            open={panels.sidebarOpen}
+            onClose={panels.closeSidebarDirect}
+            disableEscapeClose={
+              annotations.pendingDeleteNote !== null ||
+              annotations.rebindingNoteId !== null
+            }
+            bookTitle={bookMeta?.title ?? ''}
+            readingMode={readingMode}
+            allowOutboundContent={bookMeta?.allowOutboundContent ?? false}
+            chapters={chapters}
+            currentChapter={session.chapter}
+            currentPhysicalPage={currentPage}
+            currentPrintedPage={controller.getPrintedPageLabel(currentPage)}
+            printedPages={navigation.printedPages}
+            totalPages={controller.totalPages}
+            isOffline={offlineMode}
+            notes={notes}
+            needsReanchorIds={
+              annotations.failedTargetId
+                ? new Set([
+                    ...annotations.clientNeedsReanchorIds,
+                    annotations.failedTargetId,
+                  ])
+                : annotations.clientNeedsReanchorIds
+            }
+            cachedNotes={controller.readerDocument.cachedNotes}
+            activeNoteId={annotations.activeNoteId}
+            focusEditorNoteId={annotations.focusEditorNoteId}
+            rebindingNoteId={annotations.rebindingNoteId}
+            onClearFocusEditor={annotations.clearFocusEditorRequest}
+            onUpdateNote={annotations.handleUpdateNote}
+            onCreateChapterThought={annotations.handleCreateChapterThought}
+            onOpenReflectiveDialogue={onOpenReflectiveDialogue}
+            onStartRebind={annotations.startRebind}
+            onRequestDeleteNote={annotations.requestDeleteNote}
+            onJumpToPage={viewport.jumpToPhysicalPage}
+            onJumpToSource={
+              controller.reflow
+                ? (note) => {
+                    if (note.anchor.kind === 'quote')
+                      viewport.jumpToPhysicalPage(
+                        note.anchor.physicalPage,
+                        true,
+                        0,
+                        note.anchor,
+                      );
+                  }
+                : undefined
+            }
+          />
+        </div>
+      </ReaderCanvas>
+    </CompanionInterjectionBridge>
   );
 }

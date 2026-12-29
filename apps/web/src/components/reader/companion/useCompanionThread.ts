@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   CompanionCursor,
   CompanionIntensity,
+  CompanionSelectionQuote,
   CompanionStanceKey,
   CompanionThreadDetail,
   CompanionThreadSummary,
@@ -18,6 +19,13 @@ type CompanionThreadClient = typeof companionClient;
 
 export function describeError(error: unknown): string {
   if (error instanceof ApiClientError) {
+    if (
+      error.status === 409 &&
+      error.code === 'SUBMISSION_CONFLICT' &&
+      /[\u4e00-\u9fff]/.test(error.rawMessage) &&
+      !/[A-Za-z]{3,}/.test(error.rawMessage)
+    )
+      return error.rawMessage.trim();
     return localizedErrorText({
       reason: error.reason,
       code: error.code,
@@ -51,6 +59,15 @@ interface CompanionTurnInput {
   readonly action: CompanionTurnAction;
   readonly text?: string;
   readonly stanceKey?: CompanionStanceKey;
+  readonly selectionQuote?: CompanionSelectionQuote;
+  readonly noteId?: string;
+}
+
+interface CompanionInterjectionPayload {
+  readonly text?: string;
+  readonly selectionQuote?: CompanionSelectionQuote;
+  readonly noteId?: string;
+  readonly chapterId?: string;
 }
 
 export function useCompanionThread({
@@ -381,9 +398,13 @@ export function useCompanionThread({
   );
 
   const sendTurn = useCallback(
-    async (input: CompanionTurnInput): Promise<boolean> => {
-      const threadId = activeThreadRef.current;
+    async (
+      input: CompanionTurnInput,
+      options?: { readonly threadId?: string },
+    ): Promise<boolean> => {
+      const threadId = options?.threadId ?? activeThreadRef.current;
       if (!threadId || busy) return false;
+      if (options?.threadId) activeThreadRef.current = options.threadId;
       const requestId = newRequestId();
       const controller = new AbortController();
       turnControllerRef.current = controller;
@@ -412,6 +433,10 @@ export function useCompanionThread({
             ...(input.stanceKey !== undefined
               ? { stanceKey: input.stanceKey }
               : {}),
+            ...(input.selectionQuote !== undefined
+              ? { selectionQuote: input.selectionQuote }
+              : {}),
+            ...(input.noteId !== undefined ? { noteId: input.noteId } : {}),
             currentPhysicalPage,
           },
           (event) => {
@@ -502,6 +527,7 @@ export function useCompanionThread({
     async (options: {
       readonly adjustments?: Readonly<Record<string, PointAdjustmentAction>>;
       readonly downgradeAll?: boolean;
+      readonly updateConfirmed?: boolean;
     }): Promise<boolean> => {
       const threadId = activeThreadRef.current;
       const eventId = pendingConfirmEventRef.current;
@@ -527,6 +553,9 @@ export function useCompanionThread({
           ...(options.downgradeAll !== undefined
             ? { downgradeAll: options.downgradeAll }
             : {}),
+          ...(options.updateConfirmed !== undefined
+            ? { updateConfirmed: options.updateConfirmed }
+            : {}),
         });
         if (!mountedRef.current) return false;
         setDetail((current) =>
@@ -548,6 +577,71 @@ export function useCompanionThread({
       }
     },
     [bookId, busy, client],
+  );
+
+  const backtrack = useCallback(
+    async (beforeMessageId: string): Promise<boolean> => {
+      const threadId = activeThreadRef.current;
+      if (!threadId || busy || mutatingRef.current || confirmingRef.current)
+        return false;
+      mutatingRef.current = true;
+      setMutating(true);
+      setError('');
+      setNotice('');
+      const seq = ++detailSeqRef.current;
+      try {
+        const response = await client.backtrack(bookId, threadId, {
+          beforeMessageId,
+        });
+        if (!mountedRef.current) return false;
+        if (seq === detailSeqRef.current) {
+          setDetail(response.detail);
+          setActiveThreadId(response.detail.thread.id);
+          activeThreadRef.current = response.detail.thread.id;
+          setLoadError('');
+        }
+        setThreads((current) => [
+          response.detail.thread,
+          ...current.filter(
+            (thread) => thread.id !== response.detail.thread.id,
+          ),
+        ]);
+        setNotice('已从此处分叉新对话，原对话保持不变。');
+        return true;
+      } catch (failure) {
+        if (mountedRef.current) setError(describeError(failure));
+        return false;
+      } finally {
+        mutatingRef.current = false;
+        if (mountedRef.current) setMutating(false);
+      }
+    },
+    [bookId, busy, client],
+  );
+
+  const askInterjection = useCallback(
+    async (payload: CompanionInterjectionPayload): Promise<boolean> => {
+      if (busy || mutatingRef.current || confirmingRef.current) return false;
+      let threadId = activeThreadRef.current;
+      if (!threadId) {
+        const created = await createThread(payload.chapterId);
+        if (!created) return false;
+        threadId = created.thread.id;
+        activeThreadRef.current = threadId;
+      }
+      return sendTurn(
+        {
+          action: 'interjection',
+          ...(payload.text !== undefined ? { text: payload.text } : {}),
+          ...(payload.selectionQuote
+            ? { selectionQuote: payload.selectionQuote }
+            : {}),
+          ...(payload.noteId ? { noteId: payload.noteId } : {}),
+        },
+        { threadId },
+      );
+    },
+    [busy, createThread, sendTurn],
   );
 
   const cancel = useCallback(() => {
@@ -594,6 +688,8 @@ export function useCompanionThread({
     updateThreadSettings,
     switchChapter,
     sendTurn,
+    askInterjection,
+    backtrack,
     confirmPending,
     cancel,
   };

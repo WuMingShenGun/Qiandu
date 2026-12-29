@@ -10,9 +10,11 @@ import {
   type CompanionCancelResponse,
   type CompanionConfirmRequest,
   type CompanionCreateThreadRequest,
+  type CompanionSelectionQuote,
   type CompanionStreamEvent,
   type CompanionTurnRequest,
   type CompanionUpdateThreadRequest,
+  type QuoteAnchor,
 } from '@qiandu/shared';
 import type { CompanionService } from '../cognitive/companion-service.ts';
 import { sessionError } from '../cognitive/reading-progress-service.ts';
@@ -129,6 +131,62 @@ function parseUpdate(
   };
 }
 
+function parseSelectionQuote(value: unknown): CompanionSelectionQuote {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    invalid('selectionQuote 无效。');
+  const raw = value as Record<string, unknown>;
+  if (
+    typeof raw.content !== 'string' ||
+    !raw.content.trim() ||
+    raw.content.length > 4000
+  )
+    invalid('selectionQuote.content 无效。');
+  if (
+    typeof raw.physicalPage !== 'number' ||
+    !Number.isSafeInteger(raw.physicalPage) ||
+    raw.physicalPage < 1
+  )
+    invalid('selectionQuote.physicalPage 无效。');
+  let anchor: QuoteAnchor | undefined;
+  if (raw.anchor !== undefined && raw.anchor !== null) {
+    if (typeof raw.anchor !== 'object' || Array.isArray(raw.anchor))
+      invalid('selectionQuote.anchor 无效。');
+    const a = raw.anchor as Record<string, unknown>;
+    if (
+      a.kind !== 'quote' ||
+      typeof a.physicalPage !== 'number' ||
+      !Number.isSafeInteger(a.physicalPage) ||
+      a.physicalPage < 1 ||
+      typeof a.printedPage !== 'string' ||
+      (a.layerType !== 'native' && a.layerType !== 'ocr') ||
+      typeof a.startOffset !== 'number' ||
+      !Number.isSafeInteger(a.startOffset) ||
+      a.startOffset < 0 ||
+      typeof a.endOffset !== 'number' ||
+      !Number.isSafeInteger(a.endOffset) ||
+      a.endOffset < a.startOffset ||
+      typeof a.quote !== 'string'
+    )
+      invalid('selectionQuote.anchor 无效。');
+    anchor = {
+      kind: 'quote',
+      physicalPage: a.physicalPage,
+      printedPage: a.printedPage,
+      layerType: a.layerType,
+      startOffset: a.startOffset,
+      endOffset: a.endOffset,
+      quote: a.quote,
+      contextBefore: typeof a.contextBefore === 'string' ? a.contextBefore : '',
+      contextAfter: typeof a.contextAfter === 'string' ? a.contextAfter : '',
+    };
+  }
+  return {
+    content: raw.content.trim(),
+    physicalPage: raw.physicalPage,
+    ...(anchor ? { anchor } : {}),
+  };
+}
+
 function parseTurn(body: Record<string, unknown>): CompanionTurnRequest {
   only(body, [
     'requestId',
@@ -139,6 +197,8 @@ function parseTurn(body: Record<string, unknown>): CompanionTurnRequest {
     'modelId',
     'reasoningLevel',
     'chapterId',
+    'selectionQuote',
+    'noteId',
   ]);
   const requestId = body.requestId;
   if (
@@ -184,6 +244,11 @@ function parseTurn(body: Record<string, unknown>): CompanionTurnRequest {
   )
     invalid('思考档位无效。');
   const chapterId = optionalId(body, 'chapterId');
+  const selectionQuote =
+    body.selectionQuote === undefined
+      ? undefined
+      : parseSelectionQuote(body.selectionQuote);
+  const noteId = optionalId(body, 'noteId');
   return {
     requestId: requestId.trim(),
     ...(action !== undefined
@@ -204,6 +269,8 @@ function parseTurn(body: Record<string, unknown>): CompanionTurnRequest {
         }
       : {}),
     ...(chapterId !== undefined ? { chapterId } : {}),
+    ...(selectionQuote !== undefined ? { selectionQuote } : {}),
+    ...(noteId !== undefined ? { noteId } : {}),
   };
 }
 
@@ -374,6 +441,35 @@ export async function handleCompanionRequest(
       return true;
     }
     methodNotAllowed();
+  }
+
+  const backtrack = matchRoute(pathname, COMPANION_API_ROUTES.backtrack);
+  if (backtrack) {
+    if (method !== 'POST') methodNotAllowed();
+    const [bookId, threadId] = backtrack;
+    noQuery(search);
+    const body = await readBody(req, true);
+    only(body, ['beforeMessageId']);
+    if (!validId(body.beforeMessageId)) invalid('beforeMessageId 无效。');
+    respond.sendJson(
+      res,
+      201,
+      service.backtrack(bookId!, threadId!, {
+        beforeMessageId: body.beforeMessageId as string,
+      }),
+    );
+    return true;
+  }
+
+  const overview = matchRoute(pathname, COMPANION_API_ROUTES.overview);
+  if (overview) {
+    if (method !== 'GET' && method !== 'HEAD') methodNotAllowed();
+    const [bookId, chapterId] = overview;
+    noQuery(search);
+    respond.sendJson(res, 200, service.getOverview(bookId!, chapterId!), {
+      headOnly: method === 'HEAD',
+    });
+    return true;
   }
 
   const turn = matchRoute(pathname, COMPANION_API_ROUTES.turn);

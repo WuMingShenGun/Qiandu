@@ -271,10 +271,13 @@ export function confirmedChain(
   return { existing, chain, root, baselines };
 }
 
+const NEWER_REVIEW_CONFLICT_MESSAGE =
+  '确认后已有新的复习记录，无法用本次判定覆盖当前复习进度。';
+
 /**
  * 并发冲突守卫：根事件确认之后，若覆盖对象存在链外的新复习记录，则拒绝覆盖。
  */
-function assertNoNewerReview(
+function hasNewerReviewAfterConfirmedRoot(
   db: DatabaseSync,
   input: {
     readonly bookId: string;
@@ -282,8 +285,8 @@ function assertNoNewerReview(
     readonly rootConfirmedAt: string;
     readonly chainIds: readonly string[];
   },
-) {
-  if (!input.chainIds.length) return;
+): boolean {
+  if (!input.chainIds.length) return false;
   const placeholders = input.chainIds.map(() => '?').join(',');
   const newerReview = db
     .prepare(
@@ -301,11 +304,44 @@ function assertNoNewerReview(
       JSON.stringify(input.coverageObjectIds),
       ...input.chainIds,
     );
-  if (newerReview)
-    sessionError(
-      409,
-      '确认后已有新的复习记录，无法用本次判定覆盖当前复习进度。',
-    );
+  return !!newerReview;
+}
+
+function assertNoNewerReview(
+  db: DatabaseSync,
+  input: {
+    readonly bookId: string;
+    readonly coverageObjectIds: readonly string[];
+    readonly rootConfirmedAt: string;
+    readonly chainIds: readonly string[];
+  },
+) {
+  if (hasNewerReviewAfterConfirmedRoot(db, input))
+    sessionError(409, NEWER_REVIEW_CONFLICT_MESSAGE);
+}
+
+/** 重答预览使用：返回该范围是否已有确认判定，以及是否因链外新复习被阻塞。 */
+export function priorConfirmedState(
+  db: DatabaseSync,
+  scope: JudgmentChainScope,
+  coverageObjectIds: readonly string[],
+): {
+  readonly hasPriorConfirmed: boolean;
+  readonly updateBlockedReason: string | null;
+} {
+  const chain = confirmedChain(db, scope);
+  if (!chain) return { hasPriorConfirmed: false, updateBlockedReason: null };
+  const blocked = hasNewerReviewAfterConfirmedRoot(db, {
+    bookId: scope.bookId,
+    coverageObjectIds,
+    rootConfirmedAt:
+      chain.root.confirmed_at ?? chain.existing.confirmed_at ?? '',
+    chainIds: chain.chain.map((entry) => entry.id),
+  });
+  return {
+    hasPriorConfirmed: true,
+    updateBlockedReason: blocked ? NEWER_REVIEW_CONFLICT_MESSAGE : null,
+  };
 }
 
 function confirmedResults(event: JudgmentEventRow): CheckpointPointResult[] {

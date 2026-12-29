@@ -42,6 +42,28 @@ describe('companion error copy', () => {
     expect(unknown).not.toMatch(/Internal|English/);
   });
 
+  it('surfaces Chinese conflict explanations without leaking English server messages', () => {
+    const newerReview = new ApiClientError({
+      status: 409,
+      code: 'SUBMISSION_CONFLICT',
+      message: '确认后已有新的复习记录，无法用本次判定覆盖当前复习进度。',
+    });
+    expect(describeError(newerReview)).toBe(
+      '确认后已有新的复习记录，无法用本次判定覆盖当前复习进度。',
+    );
+    const englishConflict = new ApiClientError({
+      status: 409,
+      code: 'SUBMISSION_CONFLICT',
+      message:
+        'Checkpoint already has a confirmed judgment; resubmit with updateConfirmed: true to update.',
+    });
+    const localized = describeError(englishConflict);
+    expect(localized).toMatch(/[一-鿿]/);
+    expect(localized).not.toMatch(
+      /Checkpoint|updateConfirmed|confirmed judgment/,
+    );
+  });
+
   it('localizes stream errors without appending raw message or enum names', () => {
     const aiOff = describeStreamError({
       code: 'MODEL_UNAVAILABLE',

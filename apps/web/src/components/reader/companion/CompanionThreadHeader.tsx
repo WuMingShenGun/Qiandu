@@ -27,6 +27,8 @@ interface CompanionThreadHeaderProps {
   readonly onRequestDelete: () => void;
   readonly onTrackModeChange: (mode: 'read_guided' | 'coach_explain') => void;
   readonly onIntensityChange: (intensity: 'standard' | 'light') => void;
+  readonly overviewOpen: boolean;
+  readonly onToggleOverview: () => void;
 }
 
 export function CompanionThreadHeader({
@@ -40,6 +42,8 @@ export function CompanionThreadHeader({
   onRequestDelete,
   onTrackModeChange,
   onIntensityChange,
+  overviewOpen,
+  onToggleOverview,
 }: CompanionThreadHeaderProps) {
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
@@ -196,6 +200,15 @@ export function CompanionThreadHeader({
           }
         >
           轻度模式
+        </button>
+        <button
+          type="button"
+          data-companion-overview-toggle="true"
+          aria-expanded={overviewOpen}
+          className={pill}
+          onClick={onToggleOverview}
+        >
+          本章总览与沉淀
         </button>
       </div>
     </div>
