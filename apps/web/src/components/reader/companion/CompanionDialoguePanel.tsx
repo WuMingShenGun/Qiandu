@@ -3,12 +3,14 @@ import type {
   BookChapterSummary,
   CompanionStanceKey,
   CompanionTurnAction,
+  JumpCard,
   QuoteAnchor,
 } from '@qiandu/shared';
 import { ConfirmDeleteThreadDialog } from '../../shared/dialogue/ConfirmDeleteThreadDialog.tsx';
 import { DialogueInputBar } from '../../shared/dialogue/DialogueInputBar.tsx';
 import { DialogueScrollList } from '../../shared/dialogue/DialogueScrollList.tsx';
 import { DialogueUserBubble } from '../../shared/dialogue/DialogueBubblePrimitives.tsx';
+import { jumpToCardTarget } from '../../shared/dialogue/JumpCardList.tsx';
 import { CompanionMessageCards } from './CompanionMessageCards.tsx';
 import { CompanionSyncBanners } from './CompanionSyncBanners.tsx';
 import { CompanionThreadHeader } from './CompanionThreadHeader.tsx';
@@ -77,6 +79,17 @@ export function CompanionDialoguePanel({
     }
   }
 
+  function jumpToCurrentPage() {
+    if (thread.busy || thread.mutating) return;
+    void thread.sendTurn({ action: 'jump_to_page' });
+  }
+
+  function jumpToCard(card: JumpCard) {
+    if (card.physicalPage !== null && onJumpToPage)
+      onJumpToPage(card.physicalPage);
+    else jumpToCardTarget(card);
+  }
+
   if (thread.loading && !thread.activeThread) {
     return (
       <section data-companion-dialogue="true">
@@ -95,11 +108,13 @@ export function CompanionDialoguePanel({
             threads={thread.threads}
             activeThread={thread.activeThread}
             cursor={thread.cursor}
+            currentPhysicalPage={currentPhysicalPage}
             busy={interacting}
             onSelectThread={(id) => void thread.selectThread(id)}
             onCreateThread={() =>
               void thread.createThread(viewportChapterId ?? undefined)
             }
+            onJumpToCurrentPage={jumpToCurrentPage}
             onRenameThread={(title) => void thread.renameThread(title)}
             onRequestDelete={() => {
               setDeleteError('');
@@ -124,6 +139,7 @@ export function CompanionDialoguePanel({
             onNewThreadHere={() => {
               if (viewportChapter) void thread.createThread(viewportChapter.id);
             }}
+            onJumpToCurrentPage={jumpToCurrentPage}
             onJumpToPausedPage={onJumpToPage}
           />
         </>
@@ -176,6 +192,15 @@ export function CompanionDialoguePanel({
           >
             新建伴读对话
           </button>
+          <button
+            type="button"
+            data-companion-create-at-page="true"
+            disabled={thread.mutating}
+            className="rounded-lg border border-[var(--qiandu-accent)] px-3 py-2 text-xs text-[var(--qiandu-accent)] disabled:opacity-40"
+            onClick={() => void thread.createThreadAtPage(currentPhysicalPage)}
+          >
+            从当前页开始伴读（第 {currentPhysicalPage} 页）
+          </button>
         </div>
       )}
       {thread.activeThread && (
@@ -214,6 +239,8 @@ export function CompanionDialoguePanel({
                     void thread.createThread(chapterId)
                   }
                   onJumpToAnchor={(anchor) => onJumpToAnchor(anchor, false)}
+                  onJumpToPage={onJumpToPage}
+                  onJumpCard={jumpToCard}
                 />
               )}
               pending={

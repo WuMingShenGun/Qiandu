@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  CompanionCreateThreadRequest,
   CompanionCursor,
   CompanionIntensity,
   CompanionStanceKey,
@@ -190,8 +191,8 @@ export function useCompanionThread({
     [activeThreadId, busy, loadDetail],
   );
 
-  const createThread = useCallback(
-    async (chapterId?: string, title?: string) => {
+  const createThreadRequest = useCallback(
+    async (payload: CompanionCreateThreadRequest) => {
       if (busy || mutatingRef.current) return null;
       mutatingRef.current = true;
       setMutating(true);
@@ -200,10 +201,7 @@ export function useCompanionThread({
       setRefreshError('');
       const seq = ++detailSeqRef.current;
       try {
-        const response = await client.createThread(bookId, {
-          ...(chapterId ? { chapterId } : {}),
-          ...(title ? { title } : {}),
-        });
+        const response = await client.createThread(bookId, payload);
         if (!mountedRef.current) return null;
         if (seq === detailSeqRef.current) {
           setDetail(response.detail);
@@ -221,6 +219,20 @@ export function useCompanionThread({
       }
     },
     [bookId, busy, client, refreshThreads],
+  );
+
+  const createThread = useCallback(
+    async (chapterId?: string, title?: string) =>
+      createThreadRequest({
+        ...(chapterId ? { chapterId } : {}),
+        ...(title ? { title } : {}),
+      }),
+    [createThreadRequest],
+  );
+
+  const createThreadAtPage = useCallback(
+    async (physicalPage: number) => createThreadRequest({ physicalPage }),
+    [createThreadRequest],
   );
 
   const renameThread = useCallback(
@@ -519,6 +531,7 @@ export function useCompanionThread({
     retryThreadList,
     selectThread,
     createThread,
+    createThreadAtPage,
     renameThread,
     deleteThread,
     updateThreadSettings,
