@@ -130,7 +130,7 @@ describe.skipIf(!hasBrowser())(
       expect(payload.paddleocr?.timeoutMs).toBe(240_000);
       expect(payload.paddleocr?.pollIntervalMs).toBe(2500);
 
-      // MinerU tab exposes official Token link.
+      // MinerU tab exposes official Token link, preset + custom model_version, batchSize, and isolated key management.
       await browser.evaluate(`(() => {
         const tab = Array.from(document.querySelectorAll('button')).find((b) =>
           (b.textContent || '').trim() === 'MinerU 4.5',
@@ -140,6 +140,91 @@ describe.skipIf(!hasBrowser())(
       await browser.waitFor(
         'MinerU token link visible',
         `Boolean(document.querySelector('a[href="https://mineru.net/apiManage/token"]'))`,
+      );
+      const mineruLinkText = await browser.evaluate(
+        `document.querySelector('a[href="https://mineru.net/apiManage/token"]')?.textContent?.trim()`,
+      );
+      expect(mineruLinkText).toBe('获取 API Key ↗');
+
+      // Switch preset to pipeline, then enter custom model_version, batchSize, timeout, poll, and API Token.
+      await browser.evaluate(`(() => {
+        const setInput = (el, val) => {
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+          setter.call(el, val);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+        const setSelect = (el, val) => {
+          const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+          setter.call(el, val);
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+        const labels = Array.from(document.querySelectorAll('label'));
+        const presetSelect = labels.find((l) => (l.textContent || '').includes('模型版本预设'))?.querySelector('select');
+        setSelect(presetSelect, 'pipeline');
+        const versionInput = labels.find((l) => (l.textContent || '').includes('model_version 值'))?.querySelector('input');
+        setInput(versionInput, 'mineru-4.5-pro');
+        const batchInput = labels.find((l) => (l.textContent || '').includes('单批提交页数'))?.querySelector('input');
+        setInput(batchInput, '12');
+        const tokenInput = document.querySelector('input[type="password"]');
+        setInput(tokenInput, 'mineru-ui-token-2222');
+        const advBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+          (b.textContent || '').includes('高级设置'),
+        );
+        advBtn?.click();
+      })()`);
+      await browser.waitFor(
+        'MinerU advanced timeout field visible',
+        `document.body.innerText.includes('单批超时时间')`,
+      );
+      await browser.evaluate(`(() => {
+        const setInput = (el, val) => {
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+          setter.call(el, val);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+        const labels = Array.from(document.querySelectorAll('label'));
+        const timeoutInput = labels.find((l) => (l.textContent || '').includes('单批超时时间'))?.querySelector('input');
+        const pollInput = labels.find((l) => (l.textContent || '').includes('轮询间隔'))?.querySelector('input');
+        setInput(timeoutInput, '180');
+        setInput(pollInput, '1500');
+        const saveBtn = Array.from(document.querySelectorAll('button[type="submit"]'))[0];
+        saveBtn?.click();
+      })()`);
+      await browser.waitFor(
+        'MinerU masked badge visible after save',
+        `document.body.innerText.includes('已配置 ****2222')`,
+      );
+      const mineruPayload = (await browser.evaluate(
+        `window.__lastSavePayload`,
+      )) as {
+        mineru?: {
+          modelVersion?: string;
+          batchSize?: number;
+          timeoutMs?: number;
+          pollIntervalMs?: number;
+          apiKey?: string;
+        };
+      };
+      expect(mineruPayload.mineru).toMatchObject({
+        modelVersion: 'mineru-4.5-pro',
+        batchSize: 12,
+        timeoutMs: 180_000,
+        pollIntervalMs: 1500,
+        apiKey: 'mineru-ui-token-2222',
+      });
+
+      // Switch back to PaddleOCR tab and confirm its key remained isolated & intact.
+      await browser.evaluate(`(() => {
+        const tab = Array.from(document.querySelectorAll('button')).find((b) =>
+          (b.textContent || '').trim() === 'PaddleOCR',
+        );
+        tab?.click();
+      })()`);
+      await browser.waitFor(
+        'PaddleOCR key still intact',
+        `document.body.innerText.includes('已配置 ****1111')`,
       );
 
       // Timeout failure shows Chinese troubleshooting hint.

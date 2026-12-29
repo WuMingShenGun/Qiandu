@@ -116,9 +116,26 @@ export function createOcrTaskScheduler(params: {
     }
   }
 
+  async function runBatch<T>(input: {
+    readonly signal: AbortSignal;
+    readonly recognizeWithEngine: (engine: OcrEngineKind) => Promise<T>;
+    readonly onFallbackActivated?: (event: {
+      readonly from: OcrEngineKind;
+      readonly to: OcrEngineKind;
+      readonly circuitBroken: boolean;
+    }) => void;
+  }): Promise<{
+    readonly result: T;
+    readonly engineUsed: OcrEngineKind;
+    readonly fallbackFrom: OcrEngineKind | null;
+  }> {
+    return runPage(input);
+  }
+
   return {
     getState,
     runPage,
+    runBatch,
   };
 }
 

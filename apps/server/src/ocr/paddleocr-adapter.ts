@@ -326,35 +326,39 @@ export function validateOcrBaseUrl(rawUrl: string): string {
   return `${parsed.origin}${normalizedPath}`;
 }
 
-export function validateResultJsonUrl(rawUrl: string, baseUrl: string): URL {
+export function validateResultJsonUrl(
+  rawUrl: string,
+  baseUrl: string,
+  label = 'PaddleOCR',
+): URL {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl.trim());
   } catch {
     throw new OcrEngineError({
       category: 'upstream',
-      message: 'PaddleOCR returned a malformed resultUrl.',
+      message: `${label} returned a malformed resultUrl.`,
       retryable: false,
     });
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new OcrEngineError({
       category: 'upstream',
-      message: 'PaddleOCR resultUrl must use http:// or https://.',
+      message: `${label} resultUrl must use http:// or https://.`,
       retryable: false,
     });
   }
   if (parsed.username.length > 0 || parsed.password.length > 0) {
     throw new OcrEngineError({
       category: 'upstream',
-      message: 'PaddleOCR resultUrl must not contain embedded credentials.',
+      message: `${label} resultUrl must not contain embedded credentials.`,
       retryable: false,
     });
   }
   if (isBlockedMetadataHost(parsed.hostname)) {
     throw new OcrEngineError({
       category: 'upstream',
-      message: 'PaddleOCR resultUrl targets a blocked address.',
+      message: `${label} resultUrl targets a blocked address.`,
       retryable: false,
     });
   }
@@ -376,8 +380,7 @@ export function validateResultJsonUrl(rawUrl: string, baseUrl: string): URL {
   ) {
     throw new OcrEngineError({
       category: 'upstream',
-      message:
-        'PaddleOCR resultUrl cannot target a loopback or private address from a public OCR endpoint.',
+      message: `${label} resultUrl cannot target a loopback or private address from a public OCR endpoint.`,
       retryable: false,
     });
   }
