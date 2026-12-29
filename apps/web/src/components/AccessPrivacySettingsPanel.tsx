@@ -21,6 +21,8 @@ import { OfflineCacheControlSection } from './OfflineCacheControlSection.tsx';
 import { CognitiveSettingsSection } from './CognitiveSettingsSection.tsx';
 import { PrivacyReadingSettingsSection } from './PrivacyReadingSettingsSection.tsx';
 import { DevicePairingTrigger } from './settings/DevicePairingModal.tsx';
+import { DesktopLanToggle } from './settings/DesktopLanToggle.tsx';
+import { useHostLanStatus } from './settings/useHostLanStatus.ts';
 
 interface AccessPrivacySettingsPanelProps {
   readonly authStatus: AuthStatusResponse;
@@ -50,6 +52,11 @@ export function AccessPrivacySettingsPanel({
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [revokeOtherSessions, setRevokeOtherSessions] = useState(true);
   const [reloadTick, setReloadTick] = useState(0);
+  const handleHostLanSettled = useCallback(() => {
+    onAuthChanged();
+    setReloadTick((tick) => tick + 1);
+  }, [onAuthChanged]);
+  const hostLan = useHostLanStatus({ onStateSettled: handleHostLanSettled });
 
   const refreshData = useCallback(() => {
     setLoading(true);
@@ -314,6 +321,7 @@ export function AccessPrivacySettingsPanel({
       </section>
 
       {/* Local Read-Only Offline Cache Control */}
+      <DesktopLanToggle variant="card" hostLan={hostLan} />
       <CognitiveSettingsSection />
       <PrivacyReadingSettingsSection />
       <OfflineCacheControlSection

@@ -97,3 +97,24 @@ Wave 4 (D86) introduces two narrow capabilities that supersede the earlier "omit
 - `packages/shared` remains strictly pure TypeScript contracts and types with zero Node or Electron dependencies.
 - `apps/server` retains zero Electron dependencies and zero `isElectron` checks; it remains pure Node and runs identically standalone.
 - Every static architecture check in `scripts/check-architecture.ts` remains 100% in force and unrelaxed across `apps/web`, `packages/shared`, and `apps/server`.
+
+## Amendment 5 (2026-12-29): Host-Supervised LAN Listening Toggle and Loopback Silent Pairing
+
+Trial Feedback Round 8 allows the Windows portable desktop shell (`apps/desktop`) to let readers toggle LAN listening (`0.0.0.0` + `authMode=password` vs loopback `127.0.0.1` + `authMode=none`) directly from the Web UI without manually editing environment variables, while keeping the desktop window seamlessly authenticated on double-click and restart.
+
+### Narrow Authenticated HTTP↔IPC Relay & Loopback Silent Pairing Boundary
+
+- `apps/desktop/src/` persists `lanAccessEnabled` (default `false`) alongside `keepRunningInTray` inside `<dataDir>/desktop-settings.json` via a shared read-merge-write helper; plaintext passwords are never persisted in `desktop-settings.json`.
+- Following the exact Amendment 3 `host-update` pattern, `apps/server` is permitted to expose **exactly two** authenticated HTTP endpoints behind the fail-closed auth gate:
+  - `GET /v1/system/host-lan` (read-only snapshot of host LAN toggle state pushed over parent→child IPC `channel: 'qiandu:host-lan'`, with `requiresPasswordSetup` computed from `owner_credential`; always returns `supported: false` when running standalone without IPC).
+  - `POST /v1/system/host-lan/action` (relays strictly validated user actions `enable` / `disable` / `dismiss_error` with optional initial `password` on first-time `enable` back to the supervising parent process over IPC `channel: 'qiandu:host-lan-action'`; returns `200 { accepted: false }` when no IPC host is attached).
+- When the embedded server starts in `0.0.0.0 + password` mode under parent-process IPC, it may mint a short-lived, in-memory SHA-256-hashed, single-use loopback-only pairing token over parent↔child IPC (`qiandu:loopback-pair-token` / `qiandu:request-loopback-pair-token`). Consumption via `POST /v1/auth/pair-consume` strictly enforces `req.socket.remoteAddress` loopback origin (rejecting non-loopback requests with `403 FORBIDDEN`), sets the standard `HttpOnly` session cookie, and scrubs `#pair=...` from the URL.
+- When closing LAN access, the backend hot-restarts back to `127.0.0.1 + none` while preserving the `owner_credential` password hash for subsequent re-enabling.
+- Unpaired LAN browsers remain strictly gated by single-owner password auth, and paired phone/tablet QR sessions continue using standard 90-day persisted pairing tokens.
+
+### Unchanged Boundaries (100% Unrelaxed)
+
+- `apps/web` remains strictly pure Web: zero Node built-in, Electron, or native database imports, and zero `isElectron` branches or `window.electron` references; the desktop LAN toggle renders nothing when `supported === false`.
+- `packages/shared` remains strictly pure TypeScript contracts and types with zero Node or Electron dependencies.
+- `apps/server` retains zero Electron dependencies and zero `isElectron` checks; it remains pure Node and runs identically standalone.
+- Every static architecture check in `scripts/check-architecture.ts` remains 100% in force and unrelaxed across `apps/web`, `packages/shared`, and `apps/server`.

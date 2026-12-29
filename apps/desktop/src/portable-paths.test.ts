@@ -260,4 +260,33 @@ describe('portable desktop paths', () => {
     });
     expect('QIANDU_PDFTOPPM_PATH' in envWithoutPoppler).toBe(false);
   });
+
+  it('binds 0.0.0.0 with password auth when lanEnabled is true and restores loopback none when false', () => {
+    const portableRoot = makeTempDir('qiandu-desktop-lan-env-');
+    const paths = resolvePortablePaths({
+      isPackaged: false,
+      execPath: process.execPath,
+      devRepoRoot: portableRoot,
+      portableRootOverride: portableRoot,
+    });
+
+    const lanEnv = buildBackendEnv({
+      paths,
+      port: 3721,
+      lanEnabled: true,
+      parentEnv: { QIANDU_AUTH_MODE: 'none' },
+    });
+    expect(lanEnv.QIANDU_HOST).toBe('0.0.0.0');
+    expect(lanEnv.QIANDU_AUTH_MODE).toBe('password');
+    expect(lanEnv.QIANDU_PORT).toBe('3721');
+
+    const localEnv = buildBackendEnv({
+      paths,
+      port: 3721,
+      lanEnabled: false,
+      parentEnv: {},
+    });
+    expect(localEnv.QIANDU_HOST).toBe('127.0.0.1');
+    expect(localEnv.QIANDU_AUTH_MODE).toBe('none');
+  });
 });
