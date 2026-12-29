@@ -255,7 +255,15 @@ export {
   OCR_MODELS,
   PADDLEOCR_API_KEY_URL,
   buildBookOcrRoute,
+  buildLocalModelTierRoute,
+  type CancelLocalModelDownloadRequest,
+  type DownloadLocalModelRequest,
+  type LocalModelDownloadResponse,
+  type LocalModelsStatusResponse,
+  type LocalPpocrDownloadStatus,
+  type LocalPpocrModelSource,
   type LocalPpocrTier,
+  type LocalPpocrTierStatus,
   type OcrEngineKind,
   type OcrModel,
   type OcrSettingsResponse,
@@ -267,6 +275,16 @@ export {
   type TriggerBookOcrResponse,
   type UpdateOcrSettingsRequest,
 } from './ocr-contracts.ts';
+
+export {
+  LOCAL_PPOCR_BUNDLED_DIR_NAME,
+  LOCAL_PPOCR_DERIVED_MODELS_SUBDIR,
+  LOCAL_PPOCR_ENV_VARS,
+  LOCAL_PPOCR_MODELS,
+  LOCAL_PPOCR_SIDECAR_BINARY_BASENAME,
+  type LocalPpocrModelFileSpec,
+  type LocalPpocrTierManifest,
+} from './local-ppocr-manifest.ts';
 
 export {
   canonicalizeAnchorText,

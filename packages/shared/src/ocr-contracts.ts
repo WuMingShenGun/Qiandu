@@ -53,10 +53,17 @@ export const PADDLEOCR_API_KEY_URL = 'https://aistudio.baidu.com/paddleocr';
 export const OCR_API_ROUTES = {
   settings: '/v1/ocr/settings',
   test: '/v1/ocr/test',
+  localModels: '/v1/ocr/local-models',
+  localModelsDownload: '/v1/ocr/local-models/download',
+  localModelsCancel: '/v1/ocr/local-models/cancel',
 } as const;
 
 export function buildBookOcrRoute(bookId: string): string {
   return `/v1/books/${encodeURIComponent(bookId)}/ocr`;
+}
+
+export function buildLocalModelTierRoute(tier: LocalPpocrTier): string {
+  return `/v1/ocr/local-models/${encodeURIComponent(tier)}`;
 }
 
 export interface OcrWordBox {
@@ -196,4 +203,56 @@ export interface TriggerBookOcrResponse {
   readonly bookId: string;
   readonly targetPages: readonly number[];
   readonly job: ParseJobSummary;
+}
+
+export type LocalPpocrModelSource =
+  'custom' | 'derived' | 'bundled' | 'missing';
+
+type LocalPpocrDownloadState =
+  'idle' | 'downloading' | 'verifying' | 'completed' | 'canceled' | 'error';
+
+export interface LocalPpocrDownloadStatus {
+  readonly state: LocalPpocrDownloadState;
+  readonly downloadedBytes: number;
+  readonly totalBytes: number;
+  readonly percent: number;
+  readonly currentFile: string | null;
+  readonly error: string | null;
+  readonly updatedAt: string | null;
+}
+
+export interface LocalPpocrTierStatus {
+  readonly tier: LocalPpocrTier;
+  readonly displayName: string;
+  readonly ready: boolean;
+  readonly source: LocalPpocrModelSource;
+  readonly activeDir: string | null;
+  readonly derivedPresent: boolean;
+  readonly bundledPresent: boolean;
+  readonly totalBytes: number;
+  readonly installedBytes: number;
+  readonly download: LocalPpocrDownloadStatus;
+}
+
+export interface LocalModelsStatusResponse {
+  readonly runtimeReady: boolean;
+  readonly runtimePath: string | null;
+  readonly runtimeVersion: string | null;
+  readonly defaultMirrorUrl: string;
+  readonly tiers: readonly LocalPpocrTierStatus[];
+}
+
+export interface DownloadLocalModelRequest {
+  readonly tier: LocalPpocrTier;
+  readonly mirrorUrl?: string;
+}
+
+export interface LocalModelDownloadResponse {
+  readonly tier: LocalPpocrTier;
+  readonly download: LocalPpocrDownloadStatus;
+  readonly status: LocalModelsStatusResponse;
+}
+
+export interface CancelLocalModelDownloadRequest {
+  readonly tier?: LocalPpocrTier;
 }

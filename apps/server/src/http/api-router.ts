@@ -61,6 +61,7 @@ import { readJsonBody } from './json-body.ts';
 import { isLoopbackHost } from './host-safety.ts';
 import { createLibraryRouter } from './library-router.ts';
 import { createNotesRouter } from './notes-router.ts';
+import type { LocalPpocrModelManager } from '../ocr/local-ppocr-model-manager.ts';
 import { createOcrRouter } from './ocr-router.ts';
 import { createOfflineRouter } from './offline-router.ts';
 import type { OfflineSyncService } from '../offline/offline-sync-service.ts';
@@ -106,6 +107,7 @@ interface ApiRouterDeps {
   readonly getLearningRuntime?: () => PrepRuntime | null;
   readonly getSseHub?: () => SseHub | null;
   readonly getOcrConfigService?: () => OcrConfigService | null;
+  readonly getLocalPpocrModelManager?: () => LocalPpocrModelManager | null;
   readonly getNoteService?: () => NoteService | null;
   readonly getOfflineSyncService?: () => OfflineSyncService | null;
   readonly getExportContext?: () => ExportContext | null;
@@ -209,6 +211,7 @@ export function createApiRouter(deps: ApiRouterDeps) {
   const { respond } = deps;
   const handleOcrRequest = createOcrRouter({
     getOcrConfigService: () => deps.getOcrConfigService?.() ?? null,
+    getLocalPpocrModelManager: () => deps.getLocalPpocrModelManager?.() ?? null,
     getParseJobQueue: () => deps.getParseJobQueue?.() ?? null,
     respond,
   });

@@ -23,6 +23,8 @@ import {
   createSystemClock,
   type ApiErrorBody,
   type Clock,
+  type LocalPpocrTier,
+  type LocalPpocrTierManifest,
   type PurgeExpiredBooksResponse,
 } from '@qiandu/shared';
 import { executeAcpModelCall } from '../acp/acp-adapter.ts';
@@ -143,6 +145,11 @@ import {
   createProtocolProbeService,
   type ProtocolProbeService,
 } from '../models/probe-service.ts';
+import { createLocalPpocrAdapter } from '../ocr/local-ppocr-adapter.ts';
+import {
+  createLocalPpocrModelManager,
+  type LocalPpocrModelManager,
+} from '../ocr/local-ppocr-model-manager.ts';
 import {
   OcrServiceError,
   createOcrConfigService,
@@ -201,6 +208,8 @@ export type QianduServerOptions = Pick<
   | 'promptsDir'
   | 'pdfjsAssetsDir'
   | 'pdftoppmPath'
+  | 'localOcrBinPath'
+  | 'localOcrModelDir'
 > & {
   readonly appVersion?: string;
   readonly appRoot?: string;
@@ -229,6 +238,9 @@ export type QianduServerOptions = Pick<
   readonly noteAiDebounceMs?: number;
   readonly ocrEngine?: OcrEngine;
   readonly ocrEngines?: OcrEngineRegistry;
+  readonly localPpocrManifest?: Readonly<
+    Record<LocalPpocrTier, LocalPpocrTierManifest>
+  >;
   readonly purgeSweepIntervalMs?: number;
   readonly acpUsageRefreshIntervalMs?: number;
   readonly gateway?: {
@@ -593,6 +605,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
   let gatewayService: ModelGatewayService | null = null;
   let usageAnalyticsService: UsageAnalyticsService | null = null;
   let ocrConfigService: OcrConfigService | null = null;
+  let localPpocrModelManager: LocalPpocrModelManager | null = null;
   let noteService: NoteService | null = null;
   let noteBackground: NoteBackgroundAiService | null = null;
   let offlineSyncService: OfflineSyncService | null = null;
@@ -887,6 +900,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     getChatService: () => chatService,
     getSseHub: () => sseHub,
     getOcrConfigService: () => ocrConfigService,
+    getLocalPpocrModelManager: () => localPpocrModelManager,
     getNoteService: () => noteService,
     getOfflineSyncService: () => offlineSyncService,
     getExportContext: () =>
@@ -1036,14 +1050,19 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     const acpAuthToStop = acpAuthService;
     const acpProcToStop = acpProcessManager;
     const queueToStop = parseJobQueue;
+    const localOcrToStop = localPpocrModelManager;
 
     sseHub = null;
     acpAuthService = null;
     acpProcessManager = null;
     parseJobQueue = null;
+    localPpocrModelManager = null;
 
     if (hubToClose !== null) {
       hubToClose.closeAll();
+    }
+    if (localOcrToStop !== null) {
+      await localOcrToStop.shutdown().catch(() => undefined);
     }
     if (acpAuthToStop !== null) {
       await acpAuthToStop.shutdown().catch(() => undefined);
@@ -1065,6 +1084,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     retrieval = null;
     parseJobQueue = null;
     ocrConfigService = null;
+    localPpocrModelManager = null;
     sseHub = null;
     catalogService = null;
     capabilityCatalogService = null;
@@ -1335,9 +1355,24 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
           redactor,
         });
 
+        localPpocrModelManager = createLocalPpocrModelManager({
+          dataDir,
+          appRoot,
+          localOcrBinPath: options.localOcrBinPath,
+          localOcrModelDir: options.localOcrModelDir,
+          clock,
+          redactor,
+          ...(options.localPpocrManifest
+            ? { manifest: options.localPpocrManifest }
+            : {}),
+        });
         const ocrEngines: OcrEngineRegistry = {
           paddleocr: createPaddleOcrAdapter(),
           mineru: createMinerUAdapter(),
+          local_ppocr: createLocalPpocrAdapter({
+            modelManager: localPpocrModelManager,
+            tempDir: dataDir.resolveRelative('derived', 'ocr-tmp').absolutePath,
+          }),
           ...(options.ocrEngine
             ? { [options.ocrEngine.kind]: options.ocrEngine }
             : {}),
@@ -1353,6 +1388,9 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
           ocrEngines,
         });
         ocrConfigService.registerSavedSecrets();
+        ocrConfigService.applyFreshInstallDefault(
+          localPpocrModelManager.isBundledSmallReady(),
+        );
 
         bookService = createBookService({
           db: database.db,
@@ -1973,6 +2011,8 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     await noteBackground?.stop();
     await prepOrchestrator?.shutdown();
     prepOrchestrator = null;
+    await localPpocrModelManager?.shutdown();
+    localPpocrModelManager = null;
     const httpServerToClose = httpServer;
     const httpsServerToClose = httpsServer;
     const muxServerToClose = muxServer;

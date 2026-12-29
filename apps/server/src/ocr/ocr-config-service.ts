@@ -1187,8 +1187,64 @@ export function createOcrConfigService(options: OcrConfigServiceOptions) {
     }
   }
 
+  /**
+   * Fresh-install auto-default: ONLY when `ocr_settings` has no row yet (fresh DB,
+   * never upgraded from an existing user config with saved cloud keys), and bundled
+   * `PP-OCRv6 Small` + sidecar runtime are detected ready, default primaryEngine
+   * to `'local_ppocr'` (`small`). Existing user rows are NEVER modified.
+   */
+  function applyFreshInstallDefault(isBundledSmallReady: boolean): boolean {
+    if (!isBundledSmallReady || !hasSettingsTable()) {
+      return false;
+    }
+    const existing = readRawRow();
+    if (existing !== null) {
+      return false;
+    }
+    const updatedAt = clock.toIsoString();
+    const result = db
+      .prepare(
+        `INSERT OR IGNORE INTO ocr_settings (
+           id, enabled, engine, fallback_engine,
+           model, base_url, api_key_encrypted, api_key_masked,
+           dpi, poll_interval_ms, timeout_ms,
+           mineru_base_url, mineru_api_key_encrypted, mineru_api_key_masked,
+           mineru_model_version, mineru_batch_size, mineru_poll_interval_ms, mineru_timeout_ms,
+           local_ppocr_tier, local_ppocr_model_dir, local_ppocr_mirror_url,
+           vision_model_id, vision_dpi, vision_concurrency, updated_at
+         )
+         VALUES (
+           1, 1, 'local_ppocr', NULL,
+           ?, ?, NULL, NULL,
+           ?, ?, ?,
+           ?, NULL, NULL,
+           ?, ?, ?, ?,
+           'small', '', ?,
+           NULL, ?, ?, ?
+         )`,
+      )
+      .run(
+        DEFAULT_OCR_MODEL,
+        DEFAULT_PADDLEOCR_BASE_URL,
+        DEFAULT_OCR_DPI,
+        DEFAULT_OCR_POLL_INTERVAL_MS,
+        DEFAULT_OCR_TIMEOUT_MS,
+        DEFAULT_MINERU_BASE_URL,
+        DEFAULT_MINERU_MODEL_VERSION,
+        DEFAULT_MINERU_BATCH_SIZE,
+        DEFAULT_OCR_POLL_INTERVAL_MS,
+        DEFAULT_OCR_TIMEOUT_MS,
+        DEFAULT_LOCAL_PPOCR_MIRROR_URL,
+        DEFAULT_VISION_OCR_DPI,
+        DEFAULT_VISION_OCR_CONCURRENCY,
+        updatedAt,
+      );
+    return Number(result.changes) > 0;
+  }
+
   return {
     registerSavedSecrets,
+    applyFreshInstallDefault,
     getSettingsView,
     getRuntimeState,
     getEngineStatus,
