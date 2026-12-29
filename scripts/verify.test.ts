@@ -48,7 +48,7 @@ function harness(ci = true) {
     'apps/server/test/server.test.ts',
     'apps/server/test/p0-contract-parity.test.ts',
     'apps/web/test/web.test.ts',
-    'apps/web/test/notes-page-lifecycle.test.ts',
+    'apps/web/test/notes-page-lifecycle-sync.test.ts',
     'apps/web/test/notes-page-e2e.test.ts',
     'tsconfig.base.json',
     'pnpm-lock.yaml',
@@ -291,19 +291,21 @@ it('keeps pre-commit related tests lightweight and only includes heavy browser s
   const related = hook.steps.at(-1) ?? '';
   expect(related).toContain('pnpm exec vitest related');
   expect(related).toContain('./apps/server/test/p0-contract-parity.test.ts');
-  expect(related).not.toContain('apps/web/test/notes-page-lifecycle.test.ts');
+  expect(related).not.toContain(
+    'apps/web/test/notes-page-lifecycle-sync.test.ts',
+  );
   expect(related).not.toContain('apps/web/test/notes-page-e2e.test.ts');
   expect(related).not.toContain('apps/web/test/web.test.ts');
 
   writeFileSync(
-    join(root, 'apps/web/test/notes-page-lifecycle.test.ts'),
+    join(root, 'apps/web/test/notes-page-lifecycle-sync.test.ts'),
     '// staged',
   );
-  git('add', 'apps/web/test/notes-page-lifecycle.test.ts');
+  git('add', 'apps/web/test/notes-page-lifecycle-sync.test.ts');
   const direct = run(['commit']);
   expect(direct.status, direct.stderr).toBe(0);
   expect(direct.steps.at(-1)).toContain(
-    './apps/web/test/notes-page-lifecycle.test.ts',
+    './apps/web/test/notes-page-lifecycle-sync.test.ts',
   );
 });
 

@@ -146,7 +146,6 @@ const LEGACY_FETCH_DOUBLE_TEST_ALLOWLIST = new Set([
   'apps/web/test/checkpoint-streaming-fixture.tsx',
   'apps/web/test/cognitive-settings.test.ts',
   'apps/web/test/notes-page-e2e.test.ts',
-  'apps/web/test/notes-page-lifecycle.test.ts',
   'apps/web/test/reader-layout-avoidance-fixture.tsx',
   'apps/web/test/review-page.test.ts',
 ]);

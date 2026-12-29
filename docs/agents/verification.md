@@ -38,7 +38,7 @@ Choose rows that match the change. In `apps/server/test/controlled-io.ts`, `hold
 | ---------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | Release an old response after a newer edit     | Manual category survives in `apps/server/src/http/note-background-ai.test.ts`                   |
 | Revoke permission while work is pending        | Cancellation and unchanged results in `apps/server/src/http/retrieval.test.ts`                  |
-| Navigate away or unmount with a pending update | Late responses in `apps/web/test/notes-page-lifecycle.test.ts`                                  |
+| Navigate away or unmount with a pending update | Late responses in `apps/web/test/notes-page-lifecycle-*.test.ts`                                |
 | A different window commits or clears data      | Snapshot ordering in `apps/web/src/lib/offline-cache.test.ts` and logout in the lifecycle suite |
 | Fail a local write, restore and restart        | Persisted index and outbound counts in `apps/server/src/http/retrieval.test.ts`                 |
 | Retry an ID during or after a request          | Payload identity, message pairing and usage in `apps/server/src/http/chat.test.ts`              |
