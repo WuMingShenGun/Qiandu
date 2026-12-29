@@ -677,6 +677,39 @@ POST /v1/books/:bookId/checkpoints/:questionId/followup
   Errors   400 VALIDATION_ERROR, 403 FORBIDDEN, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 422 VALIDATION_ERROR, 503 MODEL_UNAVAILABLE
 ~~~
 
+## [companion-router.ts](../apps/server/src/http/companion-router.ts)
+
+~~~text
+GET /v1/books/:bookId/companion/threads
+  Request  none
+  Success  200 CompanionThreadsResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
+POST /v1/books/:bookId/companion/threads
+  Request  CompanionCreateThreadRequest
+  Success  201 CompanionThreadResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND, 422 VALIDATION_ERROR
+GET /v1/books/:bookId/companion/threads/:threadId
+  Request  none
+  Success  200 CompanionThreadResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
+PATCH /v1/books/:bookId/companion/threads/:threadId
+  Request  CompanionUpdateThreadRequest
+  Success  200 CompanionThreadResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 422 VALIDATION_ERROR
+DELETE /v1/books/:bookId/companion/threads/:threadId
+  Request  none
+  Success  200 CompanionDeleteThreadResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
+POST /v1/books/:bookId/companion/threads/:threadId/turn
+  Request  CompanionTurnRequest
+  Success  200 sse:CompanionStreamEvent
+  Errors   400 VALIDATION_ERROR, 403 FORBIDDEN, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 422 VALIDATION_ERROR, 422 QUALITY_GATE_FAILED, 503 MODEL_UNAVAILABLE
+POST /v1/books/:bookId/companion/threads/:threadId/cancel
+  Request  CompanionCancelRequest
+  Success  200 CompanionCancelResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
+~~~
+
 ## [cognitive-post-router.ts](../apps/server/src/http/cognitive-post-router.ts)
 
 ~~~text

@@ -26,6 +26,7 @@ import {
   GRAPH_API_ROUTES,
   SYNTHESIS_API_ROUTES,
   CHAT_API_ROUTES,
+  COMPANION_API_ROUTES,
   buildSelectionQueryRoute,
   buildForkFreeChatRoute,
   DEFAULT_CAPABILITY_LIMITS,
@@ -185,6 +186,7 @@ const SHARED_ROUTE_OBJECTS: Readonly<
   RETRIEVAL_API_ROUTES,
   REFLECTIVE_PREP_API_ROUTES,
   CHAT_API_ROUTES,
+  COMPANION_API_ROUTES,
   REVIEW_API_ROUTES,
   QUIZ_API_ROUTES,
 };
@@ -1770,6 +1772,7 @@ describe('P0 + P1 + P2 + P3 API & Error Contract 1-to-1 parity', () => {
       buildWebSearchTestRoute(':providerId'),
       ...Object.values(REFLECTIVE_PREP_API_ROUTES),
       ...Object.values(CHAT_API_ROUTES),
+      ...Object.values(COMPANION_API_ROUTES),
       buildSelectionQueryRoute(':bookId'),
       buildForkFreeChatRoute(':threadId'),
       buildBookStructureRoute(':bookId'),

@@ -831,6 +831,50 @@ group('cognitive-checkpoint-router.ts', [
     '400 403 404 409 422 503',
   ],
 ]);
+group('companion-router.ts', [
+  [
+    'GET /v1/books/:bookId/companion/threads',
+    'none',
+    '200 CompanionThreadsResponse',
+    '400 404',
+  ],
+  [
+    'POST /v1/books/:bookId/companion/threads',
+    'CompanionCreateThreadRequest',
+    '201 CompanionThreadResponse',
+    '400 404 422',
+  ],
+  [
+    'GET /v1/books/:bookId/companion/threads/:threadId',
+    'none',
+    '200 CompanionThreadResponse',
+    '400 404',
+  ],
+  [
+    'PATCH /v1/books/:bookId/companion/threads/:threadId',
+    'CompanionUpdateThreadRequest',
+    '200 CompanionThreadResponse',
+    '400 404 409 422',
+  ],
+  [
+    'DELETE /v1/books/:bookId/companion/threads/:threadId',
+    'none',
+    '200 CompanionDeleteThreadResponse',
+    '400 404',
+  ],
+  [
+    'POST /v1/books/:bookId/companion/threads/:threadId/turn',
+    'CompanionTurnRequest',
+    '200 sse:CompanionStreamEvent',
+    '400 403 404 409 422 422:QUALITY_GATE_FAILED 503',
+  ],
+  [
+    'POST /v1/books/:bookId/companion/threads/:threadId/cancel',
+    'CompanionCancelRequest',
+    '200 CompanionCancelResponse',
+    '400 404',
+  ],
+]);
 group('cognitive-post-router.ts', [
   [
     'GET /v1/books/:bookId/chapters/:chapterId/post-reading',

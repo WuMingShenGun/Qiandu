@@ -17,7 +17,7 @@ export interface DatabaseMigration {
   up(db: DatabaseSync, appliedAt?: string): void;
 }
 
-export const LATEST_SCHEMA_VERSION = 23;
+export const LATEST_SCHEMA_VERSION = 24;
 
 export const DEFAULT_MIGRATIONS: readonly DatabaseMigration[] = [
   {
@@ -2487,6 +2487,58 @@ export const DEFAULT_MIGRATIONS: readonly DatabaseMigration[] = [
       if (failed) {
         throw migrationError;
       }
+    },
+  },
+  {
+    version: 24,
+    name: 'companion_dialogue_threads_and_messages',
+    up(db) {
+      db.exec(`
+        CREATE TABLE companion_threads (
+          id TEXT PRIMARY KEY,
+          book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+          title TEXT NOT NULL,
+          parent_thread_id TEXT REFERENCES companion_threads(id) ON DELETE SET NULL,
+          forked_before_message_id TEXT,
+          cursor_chapter_id TEXT REFERENCES book_chapters(id) ON DELETE SET NULL,
+          cursor_cluster_id TEXT REFERENCES argument_clusters(id) ON DELETE SET NULL,
+          cursor_unit_id TEXT REFERENCES reading_units(id) ON DELETE SET NULL,
+          cursor_phase TEXT NOT NULL CHECK (cursor_phase IN ('chapter_opening','jump_in_intro','beat_predict','beat_reading','beat_debrief','cluster_challenge','cluster_confirm','chapter_closing','chapter_done')),
+          track_mode TEXT NOT NULL DEFAULT 'read_guided' CHECK (track_mode IN ('read_guided','coach_explain')),
+          temp_track_override TEXT CHECK (temp_track_override IS NULL OR temp_track_override IN ('coach_explain')),
+          intensity TEXT NOT NULL DEFAULT 'standard' CHECK (intensity IN ('standard','light')),
+          active_hint_level TEXT NOT NULL DEFAULT 'none' CHECK (active_hint_level IN ('none','direction','keywords','half_answer','full_answer')),
+          milestone_digests_json TEXT NOT NULL DEFAULT '[]',
+          pending_confirm_event_id TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        ) STRICT;
+
+        CREATE TABLE companion_messages (
+          id TEXT PRIMARY KEY,
+          thread_id TEXT NOT NULL REFERENCES companion_threads(id) ON DELETE CASCADE,
+          seq INTEGER NOT NULL,
+          role TEXT NOT NULL CHECK (role IN ('user','assistant')),
+          kind TEXT NOT NULL CHECK (kind IN ('opening','jump_in','reading_task','prediction','debrief','challenge','hint','interjection_q','interjection_a','confirm_card','closing','transition','coach_turn')),
+          content TEXT NOT NULL,
+          thought TEXT,
+          structured_payload_json TEXT,
+          cursor_snapshot_json TEXT,
+          learning_event_id TEXT,
+          request_id TEXT UNIQUE,
+          model_meta_json TEXT,
+          created_at TEXT NOT NULL
+        ) STRICT;
+
+        CREATE INDEX idx_companion_threads_book
+          ON companion_threads (book_id, updated_at);
+
+        CREATE UNIQUE INDEX idx_companion_messages_thread_seq
+          ON companion_messages (thread_id, seq);
+
+        CREATE INDEX idx_knowledge_edges_target
+          ON knowledge_edges (book_id, layer, target_id);
+      `);
     },
   },
 ];

@@ -7,7 +7,9 @@ import {
   ListChecks,
   SkipForward,
 } from 'lucide-react';
+import { useState } from 'react';
 import type {
+  BookChapterSummary,
   CheckpointItemView,
   QuoteAnchor,
   ReadingMode,
@@ -28,6 +30,7 @@ import {
 } from './checkpoint-ui-state.ts';
 import type { ChapterCheckpoints } from './useChapterCheckpoints.ts';
 import type { useCompanionLearning } from './useCognitiveSession.ts';
+import { CompanionDialoguePanel } from './companion/CompanionDialoguePanel.tsx';
 
 const pill =
   'inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--qiandu-border)] px-2.5 py-1.5 text-xs text-[var(--qiandu-muted)] aria-pressed:border-[var(--qiandu-accent)] aria-pressed:bg-[var(--qiandu-tint)] aria-pressed:text-[var(--qiandu-accent)]';
@@ -75,6 +78,14 @@ export function CompanionTabPanel({
   readingMode,
   isOffline,
   isLastContentChapter,
+  companionMode,
+  onCompanionModeChange,
+  bookTitle,
+  chapters,
+  viewportChapterId,
+  currentPhysicalPage,
+  onJumpToPage,
+  onJumpToAnchor,
 }: {
   learning: ReturnType<typeof useCompanionLearning>;
   controller: ChapterCheckpoints;
@@ -84,7 +95,20 @@ export function CompanionTabPanel({
   readingMode?: ReadingMode;
   isOffline?: boolean;
   isLastContentChapter?: boolean;
+  companionMode?: 'legacy' | 'dialogue';
+  onCompanionModeChange?: (mode: 'legacy' | 'dialogue') => void;
+  bookTitle?: string;
+  chapters?: readonly BookChapterSummary[];
+  viewportChapterId?: string | null;
+  currentPhysicalPage?: number;
+  onJumpToPage?: (physicalPage: number) => void;
+  onJumpToAnchor?: (anchor: QuoteAnchor, firstLine?: boolean) => void;
 }) {
+  const [internalMode, setInternalMode] = useState<'legacy' | 'dialogue'>(
+    'legacy',
+  );
+  const mode = companionMode ?? internalMode;
+  const setMode = onCompanionModeChange ?? setInternalMode;
   const { loading, failure, reason } = controller;
   if (!learning.chapter) return <p>当前页面不在章节范围内。</p>;
   const chapterId = learning.chapter.id;
@@ -115,19 +139,57 @@ export function CompanionTabPanel({
     )
   );
   return (
-    <Stages
-      key={`${controller.bookId}:${chapterId}`}
-      quiet={quiet}
-      chapterId={chapterId}
-      learning={learning}
-      controller={controller}
-      post={post}
-      onJump={onJump}
-      onClose={onClose}
-      readingMode={readingMode}
-      isOffline={isOffline}
-      isLastContentChapter={isLastContentChapter}
-    />
+    <div data-companion-mode={mode} className="contents">
+      <div
+        data-companion-mode-bar="true"
+        className="flex items-center justify-end gap-1.5 pb-1 text-xs"
+      >
+        <span className="mr-auto text-[var(--qiandu-muted)]">伴读视图</span>
+        <button
+          type="button"
+          data-companion-mode-switch="legacy"
+          aria-pressed={mode === 'legacy'}
+          className={pill}
+          onClick={() => setMode('legacy')}
+        >
+          经典表单
+        </button>
+        <button
+          type="button"
+          data-companion-mode-switch="dialogue"
+          aria-pressed={mode === 'dialogue'}
+          className={pill}
+          onClick={() => setMode('dialogue')}
+        >
+          对话流
+        </button>
+      </div>
+      {mode === 'dialogue' ? (
+        <CompanionDialoguePanel
+          bookId={controller.bookId}
+          bookTitle={bookTitle ?? learning.chapter.title}
+          chapters={chapters ?? []}
+          viewportChapterId={viewportChapterId ?? chapterId}
+          currentPhysicalPage={currentPhysicalPage ?? 1}
+          onJumpToAnchor={onJumpToAnchor ?? onJump}
+          onJumpToPage={onJumpToPage ?? (() => undefined)}
+        />
+      ) : (
+        <Stages
+          key={`${controller.bookId}:${chapterId}`}
+          quiet={quiet}
+          chapterId={chapterId}
+          learning={learning}
+          controller={controller}
+          post={post}
+          onJump={onJump}
+          onClose={onClose}
+          readingMode={readingMode}
+          isOffline={isOffline}
+          isLastContentChapter={isLastContentChapter}
+        />
+      )}
+    </div>
   );
 }
 
