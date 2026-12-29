@@ -14,10 +14,11 @@ Tracked collaboration guidance for every worktree. Machine-specific notes live i
 
 ## Model orchestration
 
-| Task                                              | Antigravity (AGY)                                             | Claude Code / Orca                            |
-| ------------------------------------------------- | ------------------------------------------------------------- | --------------------------------------------- |
-| Exploration                                       | `gemini helium`                                               | `claude-haiku-5.5`                            |
-| Non-prompt execution & review                     | Subagent `Gemini Helium (High)` (default; Orca only if asked) | Orca `deepseek v4.1 flash` (`max` effort)     |
-| Prompt modification (e.g. `apps/server/prompts/`) | Subagent `Gemini Neon (High)`                                 | Claude Code `claude-opus-5.5` (`high` effort) |
+| Task                                              | Antigravity (AGY)                                                       | Claude Code / Orca                                     |
+| ------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------ |
+| Exploration                                       | Subagent `Gemini Helium (High)`                                         | `claude-haiku-5.5`                                     |
+| Prompt modification (e.g. `apps/server/prompts/`) | Subagent `Gemini Neon (High)`                                           | Claude Code `claude-opus-5.5` (`high` effort)          |
+| UI implementation                                 | Orca Codex (`auto/gpt-6.3-astra`, `high` effort)                        | Orca Codex (`auto/gpt-6.3-astra`, `high` effort)       |
+| Other execution & review                          | Orca Claude Code (`deepseek v4.1 flash`, `max` effort, via `pnpm flow`) | Orca Claude Code (`deepseek v4.1 flash`, `max` effort) |
 
-Implementation models (`deepseek v4.1 flash`, `gemini helium`) do not edit prompt templates.
+Route prompt template edits exclusively to `Gemini Neon (High)` (AGY) or `claude-opus-5.5` (Claude Code / Orca); other implementation models (`deepseek v4.1 flash`, `auto/gpt-6.3-astra`, `gemini helium`) do not edit prompt templates.
