@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
+import type { ActiveReadingBeat } from './active-beat.ts';
 import type {
   BookChapterSummary,
   CompanionStanceKey,
@@ -20,6 +21,7 @@ interface CompanionDialoguePanelProps {
   readonly viewportChapterId: string | null;
   readonly currentPhysicalPage: number;
   readonly onJumpToAnchor: (anchor: QuoteAnchor, firstLine?: boolean) => void;
+  readonly onActiveBeatChange?: (beat: ActiveReadingBeat | null) => void;
   readonly onJumpToPage?: (physicalPage: number) => void;
 }
 
@@ -30,6 +32,7 @@ export function CompanionDialoguePanel({
   currentPhysicalPage,
   onJumpToAnchor,
   onJumpToPage,
+  onActiveBeatChange,
 }: CompanionDialoguePanelProps) {
   const thread = useCompanionThread({ bookId, currentPhysicalPage });
   const [draft, setDraft] = useState('');
@@ -37,6 +40,34 @@ export function CompanionDialoguePanel({
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const interacting = thread.busy || thread.mutating;
+  const { activeThreadId, activeBeatSpan, cursor, sendTurn, detail } = thread;
+  // Prediction and debrief can carry the same source span as a reading task.
+  const reading =
+    cursor?.phase === 'beat_reading' && detail?.thread.id === activeThreadId;
+  useLayoutEffect(() => {
+    if (!onActiveBeatChange) return;
+    onActiveBeatChange(
+      reading && activeThreadId && activeBeatSpan
+        ? {
+            threadId: activeThreadId,
+            chapterId: cursor.chapterId,
+            span: activeBeatSpan,
+            onMarkActiveBeatReadDone: interacting
+              ? undefined
+              : () => void sendTurn({ action: 'read_done' }),
+          }
+        : null,
+    );
+    return () => onActiveBeatChange(null);
+  }, [
+    reading,
+    cursor,
+    activeThreadId,
+    activeBeatSpan,
+    interacting,
+    sendTurn,
+    onActiveBeatChange,
+  ]);
   const viewportChapter =
     chapters.find((chapter) => chapter.id === viewportChapterId) ?? null;
   const lastMessageId = thread.messages.at(-1)?.id ?? null;
@@ -190,7 +221,7 @@ export function CompanionDialoguePanel({
           )}
           <div
             data-dialogue-scroll="true"
-            className="max-h-[52vh] min-h-40 overflow-y-auto overscroll-contain"
+            className="max-h-[52vh] min-h-40 overflow-y-auto overscroll-contain max-md:max-h-[18dvh] max-md:min-h-24"
           >
             <DialogueScrollList
               items={thread.messages}
@@ -213,7 +244,7 @@ export function CompanionDialoguePanel({
                   onStartNewThread={(chapterId) =>
                     void thread.createThread(chapterId)
                   }
-                  onJumpToAnchor={(anchor) => onJumpToAnchor(anchor, false)}
+                  onJumpToAnchor={(anchor) => onJumpToAnchor(anchor, true)}
                 />
               )}
               pending={

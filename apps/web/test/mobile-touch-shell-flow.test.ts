@@ -244,7 +244,7 @@ it.skipIf(!hasBrowser())(
       await run(
         `const input=one('aside textarea[aria-label=对话输入]');input.focus();Object.defineProperty(visualViewport,'height',{value:500,configurable:true});visualViewport.dispatchEvent(new Event('resize'));`,
       );
-      await wait('one("aside").getBoundingClientRect().height===280');
+      await wait('one("aside").getBoundingClientRect().height===380');
       expect(
         await run(
           'return parseFloat(getComputedStyle(one("aside textarea[aria-label=对话输入]")).fontSize)',
@@ -263,7 +263,7 @@ it.skipIf(!hasBrowser())(
       const samples = await run<number[][]>(
         'window.monitor.disconnect(); return window.samples',
       );
-      expect(new Set(samples.map((item) => item[0]))).toEqual(new Set([280]));
+      expect(new Set(samples.map((item) => item[0]))).toEqual(new Set([380]));
       expect(samples.some(([, size]) => size! > 400 && size! < 1500)).toBe(
         true,
       );

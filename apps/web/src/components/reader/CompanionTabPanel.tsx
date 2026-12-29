@@ -30,6 +30,7 @@ import {
 } from './checkpoint-ui-state.ts';
 import type { ChapterCheckpoints } from './useChapterCheckpoints.ts';
 import type { useCompanionLearning } from './useCognitiveSession.ts';
+import type { ActiveReadingBeat } from './companion/active-beat.ts';
 import { CompanionDialoguePanel } from './companion/CompanionDialoguePanel.tsx';
 import { companionPillClass as pill } from './companion/companion-pill.ts';
 const statusIcons = {
@@ -78,6 +79,7 @@ export function CompanionTabPanel({
   isLastContentChapter,
   companionMode,
   onCompanionModeChange,
+  onActiveBeatChange,
   chapters,
   viewportChapterId,
   currentPhysicalPage,
@@ -93,6 +95,7 @@ export function CompanionTabPanel({
   isOffline?: boolean;
   isLastContentChapter?: boolean;
   companionMode?: 'legacy' | 'dialogue';
+  onActiveBeatChange?: (beat: ActiveReadingBeat | null) => void;
   onCompanionModeChange?: (mode: 'legacy' | 'dialogue') => void;
   chapters?: readonly BookChapterSummary[];
   viewportChapterId?: string | null;
@@ -171,6 +174,7 @@ export function CompanionTabPanel({
           currentPhysicalPage={currentPhysicalPage ?? 1}
           onJumpToAnchor={onJumpToAnchor ?? onJump}
           onJumpToPage={onJumpToPage}
+          onActiveBeatChange={onActiveBeatChange}
         />
       ) : (
         <Stages
