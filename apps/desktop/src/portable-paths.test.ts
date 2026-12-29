@@ -289,4 +289,69 @@ describe('portable desktop paths', () => {
     expect(localEnv.QIANDU_HOST).toBe('127.0.0.1');
     expect(localEnv.QIANDU_AUTH_MODE).toBe('none');
   });
+
+  it('detects bundled local-ocr sidecar and complete Small weights and injects backend env while preserving overrides', () => {
+    const installRoot = makeTempDir('qiandu-desktop-local-ocr-');
+    const exePath = join(installRoot, 'Qiandu.exe');
+    writeFileSync(exePath, 'stub');
+    const resourcesRoot = join(installRoot, 'resources');
+    const localOcrRoot = join(resourcesRoot, 'local-ocr');
+    const smallDir = join(localOcrRoot, 'models', 'small');
+    mkdirSync(smallDir, { recursive: true });
+    const binPath = join(localOcrRoot, 'qiandu-local-ocr.exe');
+    writeFileSync(binPath, 'MZ-sidecar-stub');
+    writeFileSync(join(smallDir, 'pp-ocrv6_small_det.onnx'), 'det');
+    writeFileSync(join(smallDir, 'pp-ocrv6_small_rec.onnx'), 'rec');
+    writeFileSync(join(smallDir, 'ppocrv6_dict.txt'), 'dict');
+
+    const paths = resolvePortablePaths({
+      isPackaged: true,
+      execPath: exePath,
+      resourcesPath: resourcesRoot,
+      platform: 'win32',
+    });
+    expect(paths.localOcrBinPath).toBe(binPath);
+    expect(paths.localOcrModelDir).toBe(join(localOcrRoot, 'models'));
+
+    const env = buildBackendEnv({
+      paths,
+      port: 3721,
+      parentEnv: { PATH: '/usr/bin' },
+    });
+    expect(env.QIANDU_LOCAL_OCR_BIN).toBe(binPath);
+    expect(env.QIANDU_LOCAL_OCR_MODEL_DIR).toBe(join(localOcrRoot, 'models'));
+
+    // Explicit parent overrides take precedence over bundled detection
+    const customOverrideRoot = makeTempDir('qiandu-desktop-ocr-override-');
+    const customBinPath = join(customOverrideRoot, 'custom-ocr.exe');
+    const customModelDir = join(customOverrideRoot, 'custom-models');
+    const overriddenEnv = buildBackendEnv({
+      paths,
+      port: 3721,
+      parentEnv: {
+        QIANDU_LOCAL_OCR_BIN: customBinPath,
+        QIANDU_LOCAL_OCR_MODEL_DIR: customModelDir,
+      },
+    });
+    expect(overriddenEnv.QIANDU_LOCAL_OCR_BIN).toBe(customBinPath);
+    expect(overriddenEnv.QIANDU_LOCAL_OCR_MODEL_DIR).toBe(customModelDir);
+
+    // Missing any Small weight file omits localOcrModelDir
+    rmSync(join(smallDir, 'ppocrv6_dict.txt'));
+    const incompletePaths = resolvePortablePaths({
+      isPackaged: true,
+      execPath: exePath,
+      resourcesPath: resourcesRoot,
+      platform: 'win32',
+    });
+    expect(incompletePaths.localOcrBinPath).toBe(binPath);
+    expect(incompletePaths.localOcrModelDir).toBeUndefined();
+    const incompleteEnv = buildBackendEnv({
+      paths: incompletePaths,
+      port: 3721,
+      parentEnv: {},
+    });
+    expect(incompleteEnv.QIANDU_LOCAL_OCR_BIN).toBe(binPath);
+    expect('QIANDU_LOCAL_OCR_MODEL_DIR' in incompleteEnv).toBe(false);
+  });
 });

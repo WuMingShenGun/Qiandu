@@ -1,6 +1,10 @@
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AUTH_MODES, type AuthMode } from '@qiandu/shared';
+import {
+  AUTH_MODES,
+  LOCAL_PPOCR_ENV_VARS,
+  type AuthMode,
+} from '@qiandu/shared';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -12,6 +16,8 @@ export interface ServerConfig {
   readonly promptsDir?: string;
   readonly pdfjsAssetsDir?: string;
   readonly pdftoppmPath?: string;
+  readonly localOcrBinPath?: string;
+  readonly localOcrModelDir?: string;
   readonly authMode: AuthMode;
   readonly logLevel: LogLevel;
   readonly appVersion: string;
@@ -153,6 +159,19 @@ export function loadServerConfig(
     pdftoppmPathRaw !== undefined
       ? resolveConfiguredExecutablePath(pdftoppmPathRaw, appRoot)
       : undefined;
+  const localOcrBinPathRaw = readTrimmedEnv(env, LOCAL_PPOCR_ENV_VARS.bin);
+  const localOcrBinPath =
+    localOcrBinPathRaw !== undefined
+      ? resolveConfiguredExecutablePath(localOcrBinPathRaw, appRoot)
+      : undefined;
+  const localOcrModelDirRaw = readTrimmedEnv(
+    env,
+    LOCAL_PPOCR_ENV_VARS.modelDir,
+  );
+  const localOcrModelDir =
+    localOcrModelDirRaw !== undefined
+      ? resolve(appRoot, localOcrModelDirRaw)
+      : undefined;
   const masterKey = readTrimmedEnv(env, 'QIANDU_MASTER_KEY');
   const ownerUsername = readTrimmedEnv(env, 'QIANDU_OWNER_USERNAME');
   const rawOwnerPassword = env.QIANDU_OWNER_PASSWORD;
@@ -172,6 +191,8 @@ export function loadServerConfig(
     ...(promptsDir !== undefined ? { promptsDir } : {}),
     ...(pdfjsAssetsDir !== undefined ? { pdfjsAssetsDir } : {}),
     ...(pdftoppmPath !== undefined ? { pdftoppmPath } : {}),
+    ...(localOcrBinPath !== undefined ? { localOcrBinPath } : {}),
+    ...(localOcrModelDir !== undefined ? { localOcrModelDir } : {}),
     authMode,
     logLevel,
     appVersion: APP_VERSION,

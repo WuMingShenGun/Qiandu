@@ -1,13 +1,21 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   LIBRARY_API_ROUTES,
+  LOCAL_PPOCR_TIERS,
   OCR_API_ROUTES,
+  type CancelLocalModelDownloadRequest,
+  type DownloadLocalModelRequest,
+  type LocalPpocrTier,
   type OcrSettingsResponse,
   type TestOcrConnectionRequest,
   type TriggerBookOcrRequest,
   type UpdateOcrSettingsRequest,
 } from '@qiandu/shared';
 import type { ParseJobQueue } from '../jobs/parse-job-queue.ts';
+import {
+  LocalPpocrManagerError,
+  type LocalPpocrModelManager,
+} from '../ocr/local-ppocr-model-manager.ts';
 import {
   OcrServiceError,
   type OcrConfigService,
@@ -17,8 +25,55 @@ import { readJsonBody } from './json-body.ts';
 
 interface OcrRouterDeps {
   readonly getOcrConfigService: () => OcrConfigService | null;
+  readonly getLocalPpocrModelManager?: () => LocalPpocrModelManager | null;
   readonly getParseJobQueue: () => ParseJobQueue | null;
   readonly respond: ApiResponseHelpers;
+}
+
+function parseLocalPpocrTierParam(raw: unknown): LocalPpocrTier {
+  if (
+    typeof raw !== 'string' ||
+    !(LOCAL_PPOCR_TIERS as readonly string[]).includes(raw)
+  ) {
+    throw new OcrServiceError({
+      statusCode: 400,
+      code: 'VALIDATION_ERROR',
+      message: `Unsupported local PP-OCRv6 tier "${String(raw)}". Expected ${LOCAL_PPOCR_TIERS.join(' or ')}.`,
+    });
+  }
+  return raw as LocalPpocrTier;
+}
+
+function matchLocalModelTierRoute(pathname: string): string | null {
+  const localModelsPrefix = `${OCR_API_ROUTES.localModels}/`;
+  if (pathname.startsWith(localModelsPrefix)) {
+    const rest = pathname.slice(localModelsPrefix.length);
+    const segments = rest.split('/');
+    if (segments.length === 1) {
+      const rawTier = segments[0] ?? '';
+      if (
+        rawTier.length > 0 &&
+        rawTier !== 'download' &&
+        rawTier !== 'cancel'
+      ) {
+        return rawTier;
+      }
+    }
+  }
+  return null;
+}
+
+function rethrowAsOcrServiceError(error: unknown): never {
+  if (error instanceof LocalPpocrManagerError) {
+    throw new OcrServiceError({
+      statusCode: error.statusCode,
+      code: error.code,
+      message: error.message,
+      category: 'task_failed',
+      retryable: false,
+    });
+  }
+  throw error;
 }
 
 function hasRequestBody(req: IncomingMessage): boolean {
@@ -196,6 +251,170 @@ export function createOcrRouter(deps: OcrRouterDeps) {
         respond.sendJson(res, 200, result);
       } finally {
         req.off('close', onClose);
+      }
+      return true;
+    }
+
+    if (pathname === OCR_API_ROUTES.localModels) {
+      const manager = deps.getLocalPpocrModelManager?.() ?? null;
+      if (manager === null) {
+        respond.sendError(
+          res,
+          503,
+          {
+            error: {
+              code: 'INTERNAL_ERROR',
+              category: 'network',
+              message: 'Local PP-OCRv6 model manager is not initialized.',
+              retryable: true,
+            },
+          },
+          { headOnly },
+        );
+        return true;
+      }
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendMethodNotAllowed(res, method, pathname, headOnly);
+        return true;
+      }
+      const customModelDir =
+        deps.getOcrConfigService()?.getSettingsView().localPpocr.modelDir ?? '';
+      const payload = await manager.getStatus(customModelDir);
+      respond.sendJson(res, 200, payload, { headOnly });
+      return true;
+    }
+
+    if (pathname === OCR_API_ROUTES.localModelsDownload) {
+      const manager = deps.getLocalPpocrModelManager?.() ?? null;
+      if (manager === null) {
+        respond.sendError(
+          res,
+          503,
+          {
+            error: {
+              code: 'INTERNAL_ERROR',
+              category: 'network',
+              message: 'Local PP-OCRv6 model manager is not initialized.',
+              retryable: true,
+            },
+          },
+          { headOnly },
+        );
+        return true;
+      }
+      if (method !== 'POST') {
+        sendMethodNotAllowed(res, method, pathname, headOnly);
+        return true;
+      }
+      const body = (await readJsonBody(
+        req,
+      )) as Partial<DownloadLocalModelRequest>;
+      const tier = parseLocalPpocrTierParam(body.tier);
+      if (body.mirrorUrl !== undefined && typeof body.mirrorUrl !== 'string') {
+        throw new OcrServiceError({
+          statusCode: 400,
+          code: 'VALIDATION_ERROR',
+          message: 'Field "mirrorUrl" must be a string.',
+        });
+      }
+      const settings = deps.getOcrConfigService()?.getSettingsView();
+      const effectiveMirror =
+        body.mirrorUrl !== undefined && body.mirrorUrl.trim().length > 0
+          ? body.mirrorUrl.trim()
+          : settings?.localPpocr.mirrorUrl;
+      try {
+        const payload = await manager.startDownload(
+          tier,
+          effectiveMirror,
+          settings?.localPpocr.modelDir ?? '',
+        );
+        respond.sendJson(res, 202, payload);
+      } catch (error) {
+        rethrowAsOcrServiceError(error);
+      }
+      return true;
+    }
+
+    if (pathname === OCR_API_ROUTES.localModelsCancel) {
+      const manager = deps.getLocalPpocrModelManager?.() ?? null;
+      if (manager === null) {
+        respond.sendError(
+          res,
+          503,
+          {
+            error: {
+              code: 'INTERNAL_ERROR',
+              category: 'network',
+              message: 'Local PP-OCRv6 model manager is not initialized.',
+              retryable: true,
+            },
+          },
+          { headOnly },
+        );
+        return true;
+      }
+      if (method !== 'POST') {
+        sendMethodNotAllowed(res, method, pathname, headOnly);
+        return true;
+      }
+      const body = (await readOptionalJsonBody(
+        req,
+      )) as CancelLocalModelDownloadRequest;
+      const tier =
+        body.tier !== undefined
+          ? parseLocalPpocrTierParam(body.tier)
+          : undefined;
+      const customModelDir =
+        deps.getOcrConfigService()?.getSettingsView().localPpocr.modelDir ?? '';
+      const payload = await manager.cancelDownload(tier, customModelDir);
+      respond.sendJson(res, 200, payload);
+      return true;
+    }
+
+    const rawLocalTier = matchLocalModelTierRoute(pathname);
+    if (rawLocalTier !== null) {
+      const manager = deps.getLocalPpocrModelManager?.() ?? null;
+      if (manager === null) {
+        respond.sendError(
+          res,
+          503,
+          {
+            error: {
+              code: 'INTERNAL_ERROR',
+              category: 'network',
+              message: 'Local PP-OCRv6 model manager is not initialized.',
+              retryable: true,
+            },
+          },
+          { headOnly },
+        );
+        return true;
+      }
+      if (method !== 'DELETE') {
+        sendMethodNotAllowed(res, method, pathname, headOnly);
+        return true;
+      }
+      let decodedTier: string;
+      try {
+        decodedTier = decodeURIComponent(rawLocalTier);
+      } catch {
+        throw new OcrServiceError({
+          statusCode: 400,
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid local model tier encoding.',
+        });
+      }
+      const localTier = parseLocalPpocrTierParam(decodedTier);
+      const customModelDir =
+        deps.getOcrConfigService()?.getSettingsView().localPpocr.modelDir ?? '';
+      try {
+        const payload = await manager.deleteDerivedTier(
+          localTier,
+          customModelDir,
+        );
+        respond.sendJson(res, 200, payload);
+      } catch (error) {
+        rethrowAsOcrServiceError(error);
       }
       return true;
     }

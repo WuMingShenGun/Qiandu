@@ -20,7 +20,21 @@ import {
   resolve,
   sep,
 } from 'node:path';
+import {
+  LOCAL_PPOCR_BUNDLED_DIR_NAME,
+  LOCAL_PPOCR_SIDECAR_BINARY_BASENAME,
+} from '../../packages/shared/src/local-ppocr-manifest.ts';
 import { computeFileSha256 } from './file-hash.ts';
+import {
+  buildLocalOcrSidecarFromSource,
+  buildLocalOcrThirdPartyNotices,
+  ensurePinnedLocalOcrSmallWeights,
+  isMediumWeightFilename,
+  mergeThirdPartyNotices,
+  stageLocalOcrSidecarFromArchive,
+  stageLocalOcrSidecarFromDirectory,
+  stageLocalOcrWeightsFromDirectory,
+} from './win-local-ocr.ts';
 import {
   ensurePinnedPopplerArchive,
   stagePopplerFromArchive,
@@ -29,10 +43,12 @@ import {
 } from './win-poppler.ts';
 
 type PopplerSource = 'directory' | 'archive' | 'pinned';
+type LocalOcrSource = 'directory' | 'archive' | 'source-build';
 
 interface StagedWindowsResources {
   readonly stageDir: string;
   readonly popplerSource: PopplerSource;
+  readonly localOcrSource: LocalOcrSource;
 }
 
 interface StageWindowsResourcesOptions {
@@ -40,6 +56,12 @@ interface StageWindowsResourcesOptions {
   readonly stageDir: string;
   readonly popplerDir?: string;
   readonly popplerArchivePath?: string;
+  readonly localOcrDir?: string;
+  readonly localOcrSidecarArchivePath?: string;
+  readonly localOcrSidecarSha256?: string;
+  readonly localOcrWeightsDir?: string;
+  readonly localOcrCacheDir?: string;
+  readonly localOcrSha256Overrides?: Readonly<Record<string, string>>;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly cacheDir?: string;
   readonly fetchImpl?: typeof fetch;
@@ -372,16 +394,141 @@ export async function stageWindowsResources(
     stagePopplerFromArchive(archivePath, stagePopplerDir);
     popplerSource = 'pinned';
   }
-  cpSync(
+  const stageLocalOcrDir = join(stageDir, LOCAL_PPOCR_BUNDLED_DIR_NAME);
+  const explicitLocalOcrDir =
+    options.localOcrDir?.trim() || env.QIANDU_LOCAL_OCR_DIR?.trim();
+  const explicitLocalOcrArchive =
+    options.localOcrSidecarArchivePath?.trim() ||
+    env.QIANDU_LOCAL_OCR_SIDECAR_ARCHIVE?.trim();
+  const explicitLocalOcrArchiveSha =
+    options.localOcrSidecarSha256?.trim() ||
+    env.QIANDU_LOCAL_OCR_SIDECAR_SHA256?.trim();
+  const explicitLocalOcrWeightsDir =
+    options.localOcrWeightsDir?.trim() ||
+    env.QIANDU_LOCAL_OCR_WEIGHTS_DIR?.trim();
+  const cachedLocalOcrDir = resolve(
+    options.localOcrCacheDir?.trim() ||
+      env.QIANDU_LOCAL_OCR_CACHE_DIR?.trim() ||
+      join(repoRoot, 'node_modules', '.cache', 'qiandu-local-ocr'),
+  );
+  const cachedSidecarDir = join(cachedLocalOcrDir, 'sidecar');
+  const cachedSidecarExe = join(
+    cachedSidecarDir,
+    `${LOCAL_PPOCR_SIDECAR_BINARY_BASENAME}.exe`,
+  );
+
+  let localOcrSource: LocalOcrSource;
+  let localOcrSidecarSha256: string;
+  if (explicitLocalOcrDir !== undefined) {
+    const sidecarSummary = stageLocalOcrSidecarFromDirectory(
+      resolve(explicitLocalOcrDir),
+      stageLocalOcrDir,
+    );
+    localOcrSidecarSha256 = sidecarSummary.sidecarSha256;
+    localOcrSource = 'directory';
+  } else if (explicitLocalOcrArchive !== undefined) {
+    const sidecarSummary = stageLocalOcrSidecarFromArchive(
+      resolve(explicitLocalOcrArchive),
+      stageLocalOcrDir,
+      explicitLocalOcrArchiveSha,
+    );
+    localOcrSidecarSha256 = sidecarSummary.sidecarSha256;
+    localOcrSource = 'archive';
+  } else if (existsSync(cachedSidecarExe)) {
+    const sidecarSummary = stageLocalOcrSidecarFromDirectory(
+      cachedSidecarDir,
+      stageLocalOcrDir,
+    );
+    localOcrSidecarSha256 = sidecarSummary.sidecarSha256;
+    localOcrSource = 'directory';
+  } else if (process.platform === 'win32') {
+    const sidecarSummary = buildLocalOcrSidecarFromSource({
+      repoRoot,
+      outDir: stageLocalOcrDir,
+      env,
+      ...(options.log !== undefined ? { log: options.log } : {}),
+    });
+    localOcrSidecarSha256 = sidecarSummary.sidecarSha256;
+    localOcrSource = 'source-build';
+  } else {
+    throw new Error(
+      `Missing Windows local PP-OCRv6 sidecar binary (${LOCAL_PPOCR_SIDECAR_BINARY_BASENAME}.exe). Run pnpm fetch:win-local-ocr on Windows, or set QIANDU_LOCAL_OCR_DIR / QIANDU_LOCAL_OCR_SIDECAR_ARCHIVE.`,
+    );
+  }
+
+  const stageLocalOcrModelsDir = join(stageLocalOcrDir, 'models');
+  const stageLocalOcrSmallDir = join(stageLocalOcrModelsDir, 'small');
+  const bundledMediumDir =
+    explicitLocalOcrDir !== undefined
+      ? join(resolve(explicitLocalOcrDir), 'models', 'medium')
+      : undefined;
+  if (bundledMediumDir !== undefined && existsSync(bundledMediumDir)) {
+    throw new Error(
+      `Refusing to bundle PP-OCRv6 Medium weights from ${bundledMediumDir}; Windows portable zip only bundles Small weights.`,
+    );
+  }
+  if (explicitLocalOcrDir !== undefined) {
+    for (const entry of readdirSync(resolve(explicitLocalOcrDir), {
+      withFileTypes: true,
+    })) {
+      if (isMediumWeightFilename(entry.name)) {
+        throw new Error(
+          `Refusing to bundle PP-OCRv6 Medium weight "${entry.name}" from ${resolve(explicitLocalOcrDir)}.`,
+        );
+      }
+    }
+  }
+
+  let weightsSourceDir: string;
+  if (explicitLocalOcrWeightsDir !== undefined) {
+    weightsSourceDir = resolve(explicitLocalOcrWeightsDir);
+  } else if (
+    explicitLocalOcrDir !== undefined &&
+    existsSync(join(resolve(explicitLocalOcrDir), 'models', 'small'))
+  ) {
+    weightsSourceDir = join(resolve(explicitLocalOcrDir), 'models', 'small');
+  } else {
+    weightsSourceDir = await ensurePinnedLocalOcrSmallWeights({
+      repoRoot,
+      cacheDir: cachedLocalOcrDir,
+      env,
+      ...(options.fetchImpl !== undefined
+        ? { fetchImpl: options.fetchImpl }
+        : {}),
+      ...(options.log !== undefined ? { log: options.log } : {}),
+      ...(options.localOcrSha256Overrides !== undefined
+        ? { expectedSha256Overrides: options.localOcrSha256Overrides }
+        : {}),
+    });
+  }
+  stageLocalOcrWeightsFromDirectory(weightsSourceDir, stageLocalOcrSmallDir, {
+    ...(options.localOcrSha256Overrides !== undefined
+      ? { expectedSha256Overrides: options.localOcrSha256Overrides }
+      : {}),
+  });
+
+  const localOcrNotices = buildLocalOcrThirdPartyNotices({
+    sidecarSource: localOcrSource,
+    sidecarSha256: localOcrSidecarSha256,
+  });
+  writeFileSync(
+    join(stageLocalOcrDir, 'THIRD-PARTY-NOTICES.md'),
+    localOcrNotices,
+  );
+  const popplerNotices = readFileSync(
     join(stagePopplerDir, 'THIRD-PARTY-NOTICES.md'),
+    'utf8',
+  );
+  writeFileSync(
     join(stageDir, 'THIRD-PARTY-NOTICES.md'),
+    mergeThirdPartyNotices({ popplerNotices, localOcrNotices }),
   );
 
   assertNoSymlinks(stageDir);
   options.log?.(
-    `staged Windows resources at ${stageDir} (${String(promptNames.length)} prompts, runtime packages: ${copiedPackages.join(', ')}, Poppler source: ${popplerSource})`,
+    `staged Windows resources at ${stageDir} (${String(promptNames.length)} prompts, runtime packages: ${copiedPackages.join(', ')}, Poppler source: ${popplerSource}, local PP-OCRv6 source: ${localOcrSource})`,
   );
-  return { stageDir, popplerSource };
+  return { stageDir, popplerSource, localOcrSource };
 }
 
 export const UPDATE_MANIFEST_FILENAME = 'latest-win-x64.json';
