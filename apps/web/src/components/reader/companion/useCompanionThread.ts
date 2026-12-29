@@ -1,0 +1,529 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type {
+  CompanionCursor,
+  CompanionIntensity,
+  CompanionStanceKey,
+  CompanionThreadDetail,
+  CompanionThreadSummary,
+  CompanionTrackMode,
+  CompanionTurnAction,
+} from '@qiandu/shared';
+import { ApiClientError } from '../../../lib/auth-client.ts';
+import { localizedErrorText } from '../../../lib/error-messages.ts';
+import { isGenuineNetworkError } from '../../../lib/network-error.ts';
+import { companionClient } from '../../../lib/companion-client.ts';
+
+type CompanionThreadClient = typeof companionClient;
+
+export function describeError(error: unknown): string {
+  if (error instanceof ApiClientError) {
+    return localizedErrorText({
+      reason: error.reason,
+      code: error.code,
+      status: error.status,
+      fallback: '未能完成请求，请重试。',
+    });
+  }
+  if (isGenuineNetworkError(error)) return '网络连接中断，请重试。';
+  return '未能完成请求，请重试。';
+}
+
+export function describeStreamError(error: {
+  readonly code?: string;
+  readonly reason?: string;
+  readonly message?: string;
+}): string {
+  return localizedErrorText({
+    reason: error.reason,
+    code: error.code,
+    fallback: '伴读回合未能完成，请重试。',
+  });
+}
+
+function newRequestId(): string {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto)
+    return crypto.randomUUID();
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+interface CompanionTurnInput {
+  readonly action: CompanionTurnAction;
+  readonly text?: string;
+  readonly stanceKey?: CompanionStanceKey;
+}
+
+export function useCompanionThread({
+  bookId,
+  currentPhysicalPage,
+  client = companionClient,
+}: {
+  readonly bookId: string;
+  readonly currentPhysicalPage: number;
+  readonly client?: CompanionThreadClient;
+}) {
+  const [threads, setThreads] = useState<readonly CompanionThreadSummary[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<CompanionThreadDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [mutating, setMutating] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [refreshError, setRefreshError] = useState('');
+  const [streamingText, setStreamingText] = useState('');
+  const [streamingThought, setStreamingThought] = useState('');
+  const [pendingUserText, setPendingUserText] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+
+  const mountedRef = useRef(true);
+  const detailSeqRef = useRef(0);
+  const mutatingRef = useRef(false);
+  const turnControllerRef = useRef<AbortController | null>(null);
+  const pendingRequestIdRef = useRef<string | null>(null);
+  const activeThreadRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    activeThreadRef.current = activeThreadId;
+  }, [activeThreadId]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      turnControllerRef.current?.abort();
+      const threadId = activeThreadRef.current;
+      const requestId = pendingRequestIdRef.current;
+      if (threadId && requestId)
+        void client.cancel(bookId, threadId, requestId).catch(() => undefined);
+    };
+  }, [bookId, client]);
+
+  const refreshThreads = useCallback(
+    async (signal?: AbortSignal) => {
+      const response = await client.listThreads(bookId, signal);
+      if (!mountedRef.current) return response.threads;
+      setThreads(response.threads);
+      setRefreshError('');
+      return response.threads;
+    },
+    [bookId, client],
+  );
+
+  const loadDetail = useCallback(
+    async (threadId: string, options?: { readonly quiet?: boolean }) => {
+      const seq = ++detailSeqRef.current;
+      if (!options?.quiet) setDetailLoading(true);
+      try {
+        const response = await client.getThread(bookId, threadId);
+        if (!mountedRef.current || seq !== detailSeqRef.current) return;
+        setDetail(response.detail);
+        setActiveThreadId(threadId);
+        setLoadError('');
+      } catch (failure) {
+        if (!mountedRef.current || seq !== detailSeqRef.current) return;
+        setLoadError(describeError(failure));
+      } finally {
+        if (mountedRef.current && seq === detailSeqRef.current)
+          setDetailLoading(false);
+      }
+    },
+    [bookId, client],
+  );
+
+  const reload = useCallback(() => {
+    setLoading(true);
+    setRefreshError('');
+    setAttempt((value) => value + 1);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    async function run() {
+      try {
+        const response = await client.listThreads(bookId, controller.signal);
+        if (!active) return;
+        setThreads(response.threads);
+        setRefreshError('');
+        const first = response.threads[0];
+        if (first) {
+          const detailResponse = await client.getThread(
+            bookId,
+            first.id,
+            controller.signal,
+          );
+          if (!active) return;
+          detailSeqRef.current += 1;
+          setDetail(detailResponse.detail);
+          setActiveThreadId(first.id);
+        } else {
+          detailSeqRef.current += 1;
+          setDetail(null);
+          setActiveThreadId(null);
+        }
+        setLoadError('');
+        setLoading(false);
+      } catch (failure) {
+        if (!active) return;
+        setLoadError(describeError(failure));
+        setLoading(false);
+      }
+    }
+    void run();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [bookId, attempt, client]);
+
+  const selectThread = useCallback(
+    async (threadId: string) => {
+      if (busy || threadId === activeThreadId) return;
+      setError('');
+      setNotice('');
+      setRefreshError('');
+      setActiveThreadId(threadId);
+      await loadDetail(threadId);
+    },
+    [activeThreadId, busy, loadDetail],
+  );
+
+  const createThread = useCallback(
+    async (chapterId?: string, title?: string) => {
+      if (busy || mutatingRef.current) return null;
+      mutatingRef.current = true;
+      setMutating(true);
+      setError('');
+      setNotice('');
+      setRefreshError('');
+      const seq = ++detailSeqRef.current;
+      try {
+        const response = await client.createThread(bookId, {
+          ...(chapterId ? { chapterId } : {}),
+          ...(title ? { title } : {}),
+        });
+        if (!mountedRef.current) return null;
+        if (seq === detailSeqRef.current) {
+          setDetail(response.detail);
+          setActiveThreadId(response.detail.thread.id);
+          setLoadError('');
+        }
+        await refreshThreads().catch(() => undefined);
+        return response.detail;
+      } catch (failure) {
+        if (mountedRef.current) setError(describeError(failure));
+        return null;
+      } finally {
+        mutatingRef.current = false;
+        if (mountedRef.current) setMutating(false);
+      }
+    },
+    [bookId, busy, client, refreshThreads],
+  );
+
+  const renameThread = useCallback(
+    async (title: string) => {
+      const threadId = activeThreadRef.current;
+      if (!threadId) return;
+      setError('');
+      try {
+        const response = await client.updateThread(bookId, threadId, {
+          title,
+        });
+        if (!mountedRef.current) return;
+        setDetail((current) =>
+          current && current.thread.id === threadId
+            ? { ...current, thread: response.detail.thread }
+            : current,
+        );
+        setThreads((current) =>
+          current.map((thread) =>
+            thread.id === threadId ? response.detail.thread : thread,
+          ),
+        );
+      } catch (failure) {
+        if (mountedRef.current) setError(describeError(failure));
+      }
+    },
+    [bookId, client],
+  );
+
+  const deleteThread = useCallback(
+    async (threadId: string) => {
+      setError('');
+      setRefreshError('');
+      const wasActive = activeThreadRef.current === threadId;
+      try {
+        await client.deleteThread(bookId, threadId);
+      } catch (failure) {
+        if (mountedRef.current) setError(describeError(failure));
+        throw failure;
+      }
+      if (!mountedRef.current) return;
+      const seq = wasActive ? ++detailSeqRef.current : detailSeqRef.current;
+      setThreads((current) =>
+        current.filter((thread) => thread.id !== threadId),
+      );
+      if (wasActive) {
+        setDetail(null);
+        setActiveThreadId(null);
+        setLoadError('');
+      }
+      try {
+        const remaining = await refreshThreads();
+        if (!mountedRef.current) return;
+        if (wasActive && seq === detailSeqRef.current && remaining[0])
+          await loadDetail(remaining[0].id);
+      } catch (failure) {
+        if (!mountedRef.current) return;
+        setRefreshError(
+          `已删除这条伴读对话，但刷新对话列表失败：${describeError(failure)}`,
+        );
+      }
+    },
+    [bookId, client, loadDetail, refreshThreads],
+  );
+
+  const retryThreadList = useCallback(async () => {
+    setRefreshError('');
+    try {
+      const remaining = await refreshThreads();
+      if (!mountedRef.current) return;
+      if (!activeThreadRef.current && remaining[0])
+        await loadDetail(remaining[0].id);
+    } catch (failure) {
+      if (mountedRef.current)
+        setRefreshError(`刷新对话列表失败：${describeError(failure)}`);
+    }
+  }, [loadDetail, refreshThreads]);
+
+  const updateThreadSettings = useCallback(
+    async (patch: {
+      readonly trackMode?: CompanionTrackMode;
+      readonly intensity?: CompanionIntensity;
+    }) => {
+      const threadId = activeThreadRef.current;
+      if (!threadId || busy || mutatingRef.current) return;
+      setError('');
+      try {
+        const response = await client.updateThread(bookId, threadId, patch);
+        if (!mountedRef.current) return;
+        setDetail((current) =>
+          current && current.thread.id === threadId
+            ? {
+                ...current,
+                thread: response.detail.thread,
+                cursor: response.detail.cursor,
+              }
+            : current,
+        );
+        setThreads((current) =>
+          current.map((thread) =>
+            thread.id === threadId ? response.detail.thread : thread,
+          ),
+        );
+      } catch (failure) {
+        if (mountedRef.current) setError(describeError(failure));
+      }
+    },
+    [bookId, busy, client],
+  );
+
+  const switchChapter = useCallback(
+    async (chapterId: string) => {
+      const threadId = activeThreadRef.current;
+      if (!threadId || busy || mutatingRef.current) return;
+      mutatingRef.current = true;
+      setMutating(true);
+      setError('');
+      setNotice('');
+      const seq = ++detailSeqRef.current;
+      try {
+        const response = await client.updateThread(bookId, threadId, {
+          chapterId,
+        });
+        if (!mountedRef.current) return;
+        if (seq === detailSeqRef.current) {
+          setDetail(response.detail);
+          setLoadError('');
+        }
+        setThreads((current) =>
+          current.map((thread) =>
+            thread.id === threadId ? response.detail.thread : thread,
+          ),
+        );
+      } catch (failure) {
+        if (mountedRef.current) setError(describeError(failure));
+      } finally {
+        mutatingRef.current = false;
+        if (mountedRef.current) setMutating(false);
+      }
+    },
+    [bookId, busy, client],
+  );
+
+  const sendTurn = useCallback(
+    async (input: CompanionTurnInput): Promise<boolean> => {
+      const threadId = activeThreadRef.current;
+      if (!threadId || busy) return false;
+      const requestId = newRequestId();
+      const controller = new AbortController();
+      turnControllerRef.current = controller;
+      pendingRequestIdRef.current = requestId;
+      setBusy(true);
+      setError('');
+      setNotice('');
+      setStreamingText('');
+      setStreamingThought('');
+      setPendingUserText(input.text?.trim() || '');
+      let streamError: {
+        readonly code?: string;
+        readonly reason?: string;
+        readonly message?: string;
+      } | null = null;
+      let canceled = false;
+      let terminal = false;
+      try {
+        await client.turn(
+          bookId,
+          threadId,
+          {
+            requestId,
+            action: input.action,
+            ...(input.text !== undefined ? { text: input.text } : {}),
+            ...(input.stanceKey !== undefined
+              ? { stanceKey: input.stanceKey }
+              : {}),
+            currentPhysicalPage,
+          },
+          (event) => {
+            if (!mountedRef.current) return;
+            if (event.type === 'thought_delta') {
+              setStreamingThought((current) => current + event.text);
+            } else if (event.type === 'text_delta') {
+              setStreamingText((current) => current + event.text);
+            } else if (event.type === 'done') {
+              terminal = true;
+              detailSeqRef.current += 1;
+              setDetail((current) => {
+                if (!current || current.thread.id !== threadId) return current;
+                const existingIds = new Set(
+                  current.messages.map((message) => message.id),
+                );
+                const appended = event.messages.filter(
+                  (message) => !existingIds.has(message.id),
+                );
+                return {
+                  ...current,
+                  thread: event.thread,
+                  cursor: event.cursor,
+                  activeBeatSpan: event.activeBeatSpan,
+                  needsLessonUpgrade: event.needsLessonUpgrade,
+                  messages: [...current.messages, ...appended],
+                };
+              });
+              setThreads((current) => {
+                const others = current.filter(
+                  (thread) => thread.id !== event.thread.id,
+                );
+                return [event.thread, ...others];
+              });
+            } else if (event.type === 'canceled') {
+              canceled = true;
+              terminal = true;
+            } else if (event.type === 'error') {
+              terminal = true;
+              streamError = event.error.error;
+            }
+          },
+          controller.signal,
+        );
+        if (!mountedRef.current) return false;
+        if (streamError) {
+          setError(describeStreamError(streamError));
+          return false;
+        }
+        if (canceled) {
+          setNotice('已停止生成。');
+          return false;
+        }
+        if (!terminal) {
+          setError('连接中断，请重试。');
+          return false;
+        }
+        return true;
+      } catch (failure) {
+        if (!mountedRef.current) return false;
+        if (
+          controller.signal.aborted ||
+          (failure instanceof DOMException && failure.name === 'AbortError')
+        ) {
+          setNotice('已停止生成。');
+          return false;
+        }
+        setError(describeError(failure));
+        return false;
+      } finally {
+        if (turnControllerRef.current === controller)
+          turnControllerRef.current = null;
+        if (pendingRequestIdRef.current === requestId)
+          pendingRequestIdRef.current = null;
+        if (mountedRef.current) {
+          setBusy(false);
+          setStreamingText('');
+          setStreamingThought('');
+          setPendingUserText('');
+        }
+      }
+    },
+    [bookId, busy, client, currentPhysicalPage],
+  );
+
+  const cancel = useCallback(() => {
+    const threadId = activeThreadRef.current;
+    const requestId = pendingRequestIdRef.current;
+    turnControllerRef.current?.abort();
+    if (threadId && requestId)
+      void client.cancel(bookId, threadId, requestId).catch(() => undefined);
+  }, [bookId, client]);
+
+  const activeThread =
+    detail?.thread ??
+    threads.find((thread) => thread.id === activeThreadId) ??
+    null;
+  const cursor: CompanionCursor | null = detail?.cursor ?? null;
+
+  return {
+    threads,
+    activeThreadId,
+    activeThread,
+    detail,
+    messages: detail?.messages ?? [],
+    cursor,
+    activeBeatSpan: detail?.activeBeatSpan ?? null,
+    needsLessonUpgrade: detail?.needsLessonUpgrade ?? false,
+    loading,
+    detailLoading,
+    busy,
+    mutating,
+    error,
+    notice,
+    refreshError,
+    loadError,
+    streamingText,
+    streamingThought,
+    pendingUserText,
+    reload,
+    retryThreadList,
+    selectThread,
+    createThread,
+    renameThread,
+    deleteThread,
+    updateThreadSettings,
+    switchChapter,
+    sendTurn,
+    cancel,
+  };
+}

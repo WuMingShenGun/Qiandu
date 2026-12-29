@@ -399,6 +399,12 @@ const replacements: Replacement[] = [
     'HostUpdateActionRequest',
     'POST /v1/system/host-lan/action request contract',
   ],
+  [
+    'POST /v1/books/:bookId/companion/threads/:threadId/turn',
+    'CompanionStreamEvent',
+    'ChatStreamEvent',
+    'turn success contract',
+  ],
 ];
 
 const swaps = [

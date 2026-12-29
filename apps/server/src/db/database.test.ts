@@ -1291,7 +1291,7 @@ describe('versioned sqlite database', () => {
 
     const handle = openDatabase({ dataDir, clock });
     try {
-      expect(handle.schemaVersion).toBe(23);
+      expect(handle.schemaVersion).toBe(24);
       expect(handle.dbRelativePath).toBe('db/qiandu.sqlite');
       expect(handle.snapshotPaths).toEqual([]);
 
@@ -1417,11 +1417,16 @@ describe('versioned sqlite database', () => {
           name: 'multi_ocr_settings_and_async_jobs_ocr_stage',
           applied_at: '2026-12-14T08:00:00.000Z',
         },
+        {
+          version: 24,
+          name: 'companion_dialogue_threads_and_messages',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
       ]);
 
       const tables = handle.db
         .prepare(
-          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('owner_credential', 'auth_sessions', 'auth_pairing_tokens', 'password_reset_tokens', 'runtime_settings', 'model_providers', 'model_catalog', 'model_usage_logs', 'gateway_idempotency', 'books', 'book_pages', 'book_page_blocks', 'book_media_assets', 'book_chapters', 'async_jobs', 'parse_checkpoints', 'ocr_settings', 'book_page_word_boxes', 'ocr_job_targets', 'acp_provider_accounts', 'acp_provider_configs', 'tier_model_defaults', 'chapter_prep_states', 'reading_units', 'reading_progress', 'learning_sessions', 'learning_events', 'knowledge_objects', 'knowledge_edges', 'argument_clusters', 'questions', 'review_items', 'review_logs', 'note_ai_drafts', 'book_chunks', 'embedding_settings', 'embedding_index_state', 'chunk_embeddings', 'note_embeddings', 'web_search_providers', 'chat_threads', 'chat_messages', 'checkpoint_threads', 'checkpoint_messages', 'review_freeze_logs', 'graph_corrections', 'book_syntheses', 'quiz_sessions', 'quiz_items') ORDER BY name ASC",
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('owner_credential', 'auth_sessions', 'auth_pairing_tokens', 'password_reset_tokens', 'runtime_settings', 'model_providers', 'model_catalog', 'model_usage_logs', 'gateway_idempotency', 'books', 'book_pages', 'book_page_blocks', 'book_media_assets', 'book_chapters', 'async_jobs', 'parse_checkpoints', 'ocr_settings', 'book_page_word_boxes', 'ocr_job_targets', 'acp_provider_accounts', 'acp_provider_configs', 'tier_model_defaults', 'chapter_prep_states', 'reading_units', 'reading_progress', 'learning_sessions', 'learning_events', 'knowledge_objects', 'knowledge_edges', 'argument_clusters', 'questions', 'review_items', 'review_logs', 'note_ai_drafts', 'book_chunks', 'embedding_settings', 'embedding_index_state', 'chunk_embeddings', 'note_embeddings', 'web_search_providers', 'chat_threads', 'chat_messages', 'checkpoint_threads', 'checkpoint_messages', 'companion_threads', 'companion_messages', 'review_freeze_logs', 'graph_corrections', 'book_syntheses', 'quiz_sessions', 'quiz_items') ORDER BY name ASC",
         )
         .all() as Array<{ name: string }>;
 
@@ -1446,6 +1451,8 @@ describe('versioned sqlite database', () => {
         'checkpoint_messages',
         'checkpoint_threads',
         'chunk_embeddings',
+        'companion_messages',
+        'companion_threads',
         'embedding_index_state',
         'embedding_settings',
         'gateway_idempotency',
@@ -2361,11 +2368,11 @@ describe('versioned sqlite database', () => {
 
     const upgraded = openDatabase({ dataDir, clock });
     try {
-      expect(LATEST_SCHEMA_VERSION).toBe(23);
-      expect(upgraded.schemaVersion).toBe(23);
+      expect(LATEST_SCHEMA_VERSION).toBe(24);
+      expect(upgraded.schemaVersion).toBe(24);
       expect(upgraded.snapshotPaths).toHaveLength(1);
       expect(upgraded.db.prepare('PRAGMA user_version').get()).toEqual({
-        user_version: 23,
+        user_version: 24,
       });
       expect(upgraded.db.prepare('PRAGMA foreign_keys').get()).toEqual({
         foreign_keys: 1,
@@ -3235,10 +3242,10 @@ describe('versioned sqlite database', () => {
 
     const upgraded = openDatabase({ dataDir, clock });
     try {
-      expect(LATEST_SCHEMA_VERSION).toBe(23);
-      expect(upgraded.schemaVersion).toBe(23);
+      expect(LATEST_SCHEMA_VERSION).toBe(24);
+      expect(upgraded.schemaVersion).toBe(24);
       expect(upgraded.db.prepare('PRAGMA user_version').get()).toEqual({
-        user_version: 23,
+        user_version: 24,
       });
       expect(upgraded.db.prepare('PRAGMA foreign_keys').get()).toEqual({
         foreign_keys: 1,
@@ -3619,8 +3626,8 @@ describe('versioned sqlite database', () => {
 
     const upgraded = openDatabase({ dataDir, clock });
     try {
-      expect(LATEST_SCHEMA_VERSION).toBe(23);
-      expect(upgraded.schemaVersion).toBe(23);
+      expect(LATEST_SCHEMA_VERSION).toBe(24);
+      expect(upgraded.schemaVersion).toBe(24);
       expect(upgraded.db.prepare('PRAGMA foreign_keys').get()).toEqual({
         foreign_keys: 1,
       });
@@ -3681,6 +3688,353 @@ describe('versioned sqlite database', () => {
           )
           .run(),
       ).toThrow();
+    } finally {
+      upgraded.close();
+    }
+  });
+
+  it('migrates v23 to v24 creating companion_threads/messages with STRICT CHECK constraints, cascades, unique indexes, and preserved read-only checkpoint archive', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-29T06:00:00.000Z');
+    const previous = openDatabase({
+      dataDir,
+      clock,
+      migrations: DEFAULT_MIGRATIONS.slice(0, 23),
+    });
+    try {
+      expect(previous.schemaVersion).toBe(23);
+      previous.db
+        .prepare(
+          `INSERT INTO books (id, file_hash, title, original_filename, file_size_bytes, original_pdf_path, reading_mode, allow_outbound_content, page_count, import_status, created_at, updated_at)
+           VALUES ('b_v24', 'hash_v24', 'Companion Book', 'book.pdf', 100, 'books/b_v24.pdf', 'cognitive', 1, 10, 'readable', 't1', 't1')`,
+        )
+        .run();
+      previous.db
+        .prepare(
+          `INSERT INTO book_chapters (id, book_id, chapter_index, title, level, start_physical_page, end_physical_page, start_printed_page, end_printed_page, source, confidence, section_kind, created_at)
+           VALUES ('ch_v24', 'b_v24', 0, '第一章', 1, 1, 10, '1', '10', 'outline', 1.0, 'content', 't1')`,
+        )
+        .run();
+      const quote = JSON.stringify({
+        kind: 'quote',
+        physicalPage: 1,
+        printedPage: '1',
+        layerType: 'native',
+        startOffset: 0,
+        endOffset: 4,
+        quote: '原文内容',
+        contextBefore: '',
+        contextAfter: '',
+      });
+      previous.db
+        .prepare(
+          `INSERT INTO reading_units (id, book_id, chapter_id, unit_index, start_anchor_json, end_anchor_json, start_physical_page, end_physical_page, created_at)
+           VALUES ('u_v24', 'b_v24', 'ch_v24', 0, ?, ?, 1, 2, 't1')`,
+        )
+        .run(quote, quote);
+      previous.db
+        .prepare(
+          `INSERT INTO argument_clusters (id, book_id, chapter_id, cluster_seq, claim, anchors_json, unit_ids_json, child_object_ids_json, child_snapshots_json, created_at, updated_at)
+           VALUES ('c_v24', 'b_v24', 'ch_v24', 1, '核心论点', ?, '["u_v24"]', '[]', '[]', 't1', 't1')`,
+        )
+        .run(quote);
+      previous.db
+        .prepare(
+          `INSERT INTO checkpoint_threads (id, book_id, chapter_id, question_id, seq, title, is_confirmed, created_at, updated_at)
+           VALUES ('ct_v24', 'b_v24', 'ch_v24', 'q_v24', 1, '旧检查点', 1, 't1', 't1')`,
+        )
+        .run();
+      previous.db
+        .prepare(
+          `INSERT INTO checkpoint_messages (id, thread_id, book_id, role, intent, content, created_at)
+           VALUES ('cm_v24', 'ct_v24', 'b_v24', 'user', 'answer', '旧回答', 't1')`,
+        )
+        .run();
+      previous.db
+        .prepare(
+          `INSERT INTO learning_events (id, book_id, chapter_id, object_ids_json, event_type, trigger_reason, question_snapshot_json, answer_text, started_at, local_day, created_at)
+           VALUES ('le_v24', 'b_v24', 'ch_v24', '[]', 'checkpoint', 'cluster_end', '{}', '保留', 't1', '2026-12-29', 't1')`,
+        )
+        .run();
+    } finally {
+      previous.close();
+    }
+
+    const upgraded = openDatabase({ dataDir, clock });
+    try {
+      expect(LATEST_SCHEMA_VERSION).toBe(24);
+      expect(upgraded.schemaVersion).toBe(24);
+      expect(upgraded.snapshotPaths).toHaveLength(1);
+      expect(upgraded.db.prepare('PRAGMA user_version').get()).toEqual({
+        user_version: 24,
+      });
+      expect(upgraded.db.prepare('PRAGMA foreign_keys').get()).toEqual({
+        foreign_keys: 1,
+      });
+      expect(
+        upgraded.db
+          .prepare(
+            'SELECT version, name FROM schema_migrations WHERE version = 24',
+          )
+          .get(),
+      ).toEqual({
+        version: 24,
+        name: 'companion_dialogue_threads_and_messages',
+      });
+
+      // Read-only checkpoint archive and learning events are preserved byte-for-byte.
+      expect(
+        upgraded.db
+          .prepare('SELECT id, title, is_confirmed FROM checkpoint_threads')
+          .all(),
+      ).toEqual([{ id: 'ct_v24', title: '旧检查点', is_confirmed: 1 }]);
+      expect(
+        upgraded.db
+          .prepare('SELECT id, content FROM checkpoint_messages')
+          .all(),
+      ).toEqual([{ id: 'cm_v24', content: '旧回答' }]);
+      expect(
+        upgraded.db
+          .prepare('SELECT id, answer_text FROM learning_events')
+          .all(),
+      ).toEqual([{ id: 'le_v24', answer_text: '保留' }]);
+
+      // New tables are STRICT and expose the reverse knowledge_edges index.
+      for (const table of ['companion_threads', 'companion_messages']) {
+        const sql = (
+          upgraded.db
+            .prepare('SELECT sql FROM sqlite_master WHERE name = ?')
+            .get(table) as { sql: string }
+        ).sql;
+        expect(sql).toContain('STRICT');
+      }
+      expect(
+        upgraded.db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('idx_companion_threads_book', 'idx_companion_messages_thread_seq', 'idx_knowledge_edges_target') ORDER BY name",
+          )
+          .all(),
+      ).toEqual([
+        { name: 'idx_companion_messages_thread_seq' },
+        { name: 'idx_companion_threads_book' },
+        { name: 'idx_knowledge_edges_target' },
+      ]);
+
+      const insertThread = upgraded.db.prepare(
+        `INSERT INTO companion_threads (id, book_id, title, parent_thread_id, cursor_chapter_id, cursor_cluster_id, cursor_unit_id, cursor_phase, track_mode, intensity, active_hint_level, created_at, updated_at)
+         VALUES (?, 'b_v24', ?, ?, 'ch_v24', 'c_v24', 'u_v24', ?, ?, ?, ?, 't1', 't1')`,
+      );
+      insertThread.run(
+        'thread_a',
+        '伴读一',
+        null,
+        'chapter_opening',
+        'read_guided',
+        'standard',
+        'none',
+      );
+      insertThread.run(
+        'thread_b',
+        '伴读二',
+        'thread_a',
+        'beat_reading',
+        'coach_explain',
+        'light',
+        'keywords',
+      );
+      const insertMessage = upgraded.db.prepare(
+        `INSERT INTO companion_messages (id, thread_id, seq, role, kind, content, request_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 't1')`,
+      );
+      insertMessage.run(
+        'm1',
+        'thread_a',
+        1,
+        'assistant',
+        'opening',
+        '开场',
+        'req-1',
+      );
+      insertMessage.run(
+        'm2',
+        'thread_a',
+        2,
+        'user',
+        'coach_turn',
+        '回复',
+        'req-2',
+      );
+      insertMessage.run(
+        'm3',
+        'thread_a',
+        3,
+        'assistant',
+        'reading_task',
+        '读这段',
+        null,
+      );
+      insertMessage.run(
+        'm4',
+        'thread_a',
+        4,
+        'assistant',
+        'debrief',
+        '揭底',
+        null,
+      );
+
+      // CHECK constraints reject invalid enums/phases/modes.
+      expect(() =>
+        insertThread.run(
+          'bad_phase',
+          '坏阶段',
+          null,
+          'not_a_phase',
+          'read_guided',
+          'standard',
+          'none',
+        ),
+      ).toThrow();
+      expect(() =>
+        insertThread.run(
+          'bad_mode',
+          '坏模式',
+          null,
+          'chapter_opening',
+          'wrong_mode',
+          'standard',
+          'none',
+        ),
+      ).toThrow();
+      expect(() =>
+        insertThread.run(
+          'bad_intensity',
+          '坏强度',
+          null,
+          'chapter_opening',
+          'read_guided',
+          'turbo',
+          'none',
+        ),
+      ).toThrow();
+      expect(() =>
+        insertThread.run(
+          'bad_hint',
+          '坏提示',
+          null,
+          'chapter_opening',
+          'read_guided',
+          'standard',
+          'answer',
+        ),
+      ).toThrow();
+      expect(() =>
+        upgraded.db
+          .prepare(
+            `INSERT INTO companion_threads (id, book_id, title, cursor_phase, temp_track_override, created_at, updated_at)
+             VALUES ('bad_override', 'b_v24', '坏覆写', 'chapter_opening', 'read_guided', 't1', 't1')`,
+          )
+          .run(),
+      ).toThrow();
+      expect(() =>
+        insertMessage.run(
+          'bad_role',
+          'thread_a',
+          9,
+          'system',
+          'opening',
+          'x',
+          null,
+        ),
+      ).toThrow();
+      expect(() =>
+        insertMessage.run('bad_kind', 'thread_a', 9, 'user', 'exam', 'x', null),
+      ).toThrow();
+      // STRICT typing rejects non-integer seq.
+      expect(() =>
+        insertMessage.run(
+          'bad_seq',
+          'thread_a',
+          'ten',
+          'user',
+          'coach_turn',
+          'x',
+          null,
+        ),
+      ).toThrow();
+      // Unique (thread_id, seq) and unique request_id.
+      expect(() =>
+        insertMessage.run(
+          'dup_seq',
+          'thread_a',
+          1,
+          'user',
+          'coach_turn',
+          'x',
+          null,
+        ),
+      ).toThrow();
+      expect(() =>
+        insertMessage.run(
+          'dup_req',
+          'thread_b',
+          1,
+          'user',
+          'coach_turn',
+          'x',
+          'req-1',
+        ),
+      ).toThrow();
+
+      // Deleting a parent thread cascades messages and nulls child parent_thread_id.
+      upgraded.db
+        .prepare("DELETE FROM companion_threads WHERE id = 'thread_a'")
+        .run();
+      expect(
+        upgraded.db
+          .prepare('SELECT count(*) AS n FROM companion_messages')
+          .get(),
+      ).toEqual({ n: 0 });
+      expect(
+        upgraded.db
+          .prepare(
+            "SELECT parent_thread_id FROM companion_threads WHERE id = 'thread_b'",
+          )
+          .get(),
+      ).toEqual({ parent_thread_id: null });
+
+      // Deleting referenced cursor targets sets cursor columns to NULL.
+      upgraded.db.prepare("DELETE FROM reading_units WHERE id = 'u_v24'").run();
+      expect(
+        upgraded.db
+          .prepare(
+            "SELECT cursor_unit_id FROM companion_threads WHERE id = 'thread_b'",
+          )
+          .get(),
+      ).toEqual({ cursor_unit_id: null });
+      upgraded.db
+        .prepare("DELETE FROM argument_clusters WHERE id = 'c_v24'")
+        .run();
+      expect(
+        upgraded.db
+          .prepare(
+            "SELECT cursor_cluster_id FROM companion_threads WHERE id = 'thread_b'",
+          )
+          .get(),
+      ).toEqual({ cursor_cluster_id: null });
+
+      // Deleting the book cascades remaining companion threads; archive table stays distinct.
+      upgraded.db.prepare("DELETE FROM books WHERE id = 'b_v24'").run();
+      expect(
+        upgraded.db
+          .prepare('SELECT count(*) AS n FROM companion_threads')
+          .get(),
+      ).toEqual({ n: 0 });
+      expect(
+        upgraded.db
+          .prepare('SELECT count(*) AS n FROM checkpoint_threads')
+          .get(),
+      ).toEqual({ n: 0 });
     } finally {
       upgraded.close();
     }

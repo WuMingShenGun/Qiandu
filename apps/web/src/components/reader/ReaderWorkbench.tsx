@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { ChapterSyncBanner } from './ChapterSyncBanner.tsx';
 import { CompanionTabPanel } from './CompanionTabPanel.tsx';
 import { ReaderMainViewportPane } from './ReaderMainViewportPane.tsx';
@@ -11,6 +12,9 @@ import {
 
 export function ReaderWorkbench(props: ReaderWorkbenchControllerProps) {
   const controller = useReaderWorkbenchController(props);
+  const [companionMode, setCompanionMode] = useState<'legacy' | 'dialogue'>(
+    'legacy',
+  );
   const {
     bookId,
     bookMeta,
@@ -58,7 +62,7 @@ export function ReaderWorkbench(props: ReaderWorkbenchControllerProps) {
           hasTodo={!cluster.reason && checkpoints.hasTodo}
           cognitiveSection={
             <div className="contents" ref={panelRef}>
-              <ChapterSyncBanner {...banner} />
+              {companionMode === 'legacy' && <ChapterSyncBanner {...banner} />}
               <CompanionTabPanel
                 controller={checkpoints}
                 post={post}
@@ -73,6 +77,16 @@ export function ReaderWorkbench(props: ReaderWorkbenchControllerProps) {
                 onJump={(anchor, firstLine) => {
                   inspection.begin();
                   if (!firstLine) panels.closeSidebarDirect();
+                  navigation.jumpToAnchor(anchor, firstLine);
+                }}
+                companionMode={companionMode}
+                onCompanionModeChange={setCompanionMode}
+                chapters={chapters}
+                viewportChapterId={session.chapter?.id ?? null}
+                currentPhysicalPage={currentPage}
+                onJumpToPage={viewport.jumpToPhysicalPage}
+                onJumpToAnchor={(anchor, firstLine) => {
+                  inspection.begin();
                   navigation.jumpToAnchor(anchor, firstLine);
                 }}
               />

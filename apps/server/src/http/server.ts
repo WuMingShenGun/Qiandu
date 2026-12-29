@@ -64,6 +64,10 @@ import {
 } from '../cognitive/reflective-entry-service.ts';
 import { createChatService, type ChatService } from '../chat/chat-service.ts';
 import {
+  createCompanionService,
+  type CompanionService,
+} from '../cognitive/companion-service.ts';
+import {
   BackupRestoreError,
   createBackupRestoreService,
   type BackupRestoreService,
@@ -600,6 +604,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
   let prepOrchestrator: PrepOrchestrator | null = null;
   let reflectiveEntryService: ReflectiveEntryService | null = null;
   let chatService: ChatService | null = null;
+  let companionService: CompanionService | null = null;
   let catalogService: ModelCatalogService | null = null;
   let capabilityCatalogService: CapabilityCatalogService | null = null;
   let probeService: ProtocolProbeService | null = null;
@@ -899,6 +904,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     getPrepOrchestrator: () => prepOrchestrator,
     getReflectiveEntryService: () => reflectiveEntryService,
     getChatService: () => chatService,
+    getCompanionService: () => companionService,
     getSseHub: () => sseHub,
     getOcrConfigService: () => ocrConfigService,
     getLocalPpocrModelManager: () => localPpocrModelManager,
@@ -1045,6 +1051,8 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     cognitiveArchetypeService = null;
     chatService?.shutdown();
     chatService = null;
+    companionService?.shutdown();
+    companionService = null;
     await prepOrchestrator?.shutdown();
     prepOrchestrator = null;
 
@@ -1493,6 +1501,13 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
           clock,
           gateway: gatewayService,
           notes: noteService,
+          appRoot,
+          promptsDir: options.promptsDir,
+        });
+        companionService = createCompanionService({
+          db: database.db,
+          clock,
+          gateway: gatewayService,
           appRoot,
           promptsDir: options.promptsDir,
         });
@@ -2015,6 +2030,8 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     cognitiveArchetypeService = null;
     chatService?.shutdown();
     chatService = null;
+    companionService?.shutdown();
+    companionService = null;
     await noteService?.regions?.shutdown();
     await noteBackground?.stop();
     await prepOrchestrator?.shutdown();

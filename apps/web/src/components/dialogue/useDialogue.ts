@@ -22,7 +22,7 @@ import {
   usableModels,
   type ModelChoice,
 } from '../shared/model-defaults.ts';
-import { reasonText } from '../../lib/error-messages.ts';
+import { errorReasonMessage, reasonText } from '../../lib/error-messages.ts';
 import type { Destination } from './DialogueDrawerProvider.tsx';
 
 const newId = () =>
@@ -33,7 +33,7 @@ export function describeDialogueError(error: unknown) {
     error.reason &&
     error.reason !== 'feature_disabled'
   )
-    return reasonText[error.reason as keyof typeof reasonText] ?? error.message;
+    return errorReasonMessage(error.reason) ?? error.message;
   if (
     error instanceof ApiClientError &&
     error.status === 400 &&

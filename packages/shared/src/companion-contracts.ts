@@ -1,0 +1,275 @@
+import type { HintLevel } from './cognitive-contracts.ts';
+import type { PreReadingStanceKey } from './cognitive-session-contracts.ts';
+import type { ApiErrorBody } from './contracts.ts';
+import type { ReasoningLevel } from './model-contracts.ts';
+import type { QuoteAnchor } from './note-contracts.ts';
+import type { JumpCard } from './reflective-contracts.ts';
+
+export const COMPANION_API_ROUTES = {
+  threads: '/v1/books/:bookId/companion/threads',
+  thread: '/v1/books/:bookId/companion/threads/:threadId',
+  turn: '/v1/books/:bookId/companion/threads/:threadId/turn',
+  cancel: '/v1/books/:bookId/companion/threads/:threadId/cancel',
+} as const;
+
+export const buildCompanionThreadsRoute = (bookId: string) =>
+  COMPANION_API_ROUTES.threads.replace(':bookId', encodeURIComponent(bookId));
+
+const companionThreadRoute =
+  (action: 'thread' | 'turn' | 'cancel') =>
+  (bookId: string, threadId: string) =>
+    COMPANION_API_ROUTES[action]
+      .replace(':bookId', encodeURIComponent(bookId))
+      .replace(':threadId', encodeURIComponent(threadId));
+
+export const buildCompanionThreadRoute = companionThreadRoute('thread');
+export const buildCompanionTurnRoute = companionThreadRoute('turn');
+export const buildCompanionCancelRoute = companionThreadRoute('cancel');
+
+export type CompanionCursorPhase =
+  | 'chapter_opening'
+  | 'jump_in_intro'
+  | 'beat_predict'
+  | 'beat_reading'
+  | 'beat_debrief'
+  | 'cluster_challenge'
+  | 'cluster_confirm'
+  | 'chapter_closing'
+  | 'chapter_done';
+
+export const COMPANION_TRACK_MODES = ['read_guided', 'coach_explain'] as const;
+export type CompanionTrackMode = (typeof COMPANION_TRACK_MODES)[number];
+
+export const COMPANION_INTENSITIES = ['standard', 'light'] as const;
+export type CompanionIntensity = (typeof COMPANION_INTENSITIES)[number];
+
+export type CompanionMessageKind =
+  | 'opening'
+  | 'jump_in'
+  | 'reading_task'
+  | 'prediction'
+  | 'debrief'
+  | 'challenge'
+  | 'hint'
+  | 'interjection_q'
+  | 'interjection_a'
+  | 'confirm_card'
+  | 'closing'
+  | 'transition'
+  | 'coach_turn';
+
+export const COMPANION_TURN_ACTIONS = [
+  'select_stance',
+  'read_done',
+  'skip',
+  'continue_next_chapter',
+  'start_chapter',
+  'message',
+] as const;
+export type CompanionTurnAction = (typeof COMPANION_TURN_ACTIONS)[number];
+
+export const COMPANION_STANCE_KEYS = ['A', 'B', 'C'] as const;
+export type CompanionStanceKey = PreReadingStanceKey;
+
+export interface CompanionCursor {
+  readonly chapterId: string | null;
+  readonly chapterTitle: string | null;
+  readonly clusterId: string | null;
+  readonly clusterIndex: number | null;
+  readonly clusterTotal: number;
+  readonly unitId: string | null;
+  readonly beatIndex: number | null;
+  readonly beatTotal: number | null;
+  readonly phase: CompanionCursorPhase;
+  readonly trackMode: CompanionTrackMode;
+  readonly tempTrackOverride: 'coach_explain' | null;
+  readonly intensity: CompanionIntensity;
+  readonly activeHintLevel: HintLevel;
+  readonly physicalPage: number | null;
+}
+
+export interface CompanionActiveBeatSpan {
+  readonly startAnchor: QuoteAnchor;
+  readonly endAnchor: QuoteAnchor;
+  readonly startPhysicalPage: number;
+  readonly endPhysicalPage: number;
+  readonly beatIndex: number;
+  readonly beatTotal: number;
+  readonly clusterIndex: number | null;
+  readonly clusterTotal: number;
+  readonly clusterId: string | null;
+  readonly unitId: string | null;
+}
+
+interface CompanionContradictionMap {
+  readonly coreQuestion: string;
+  readonly targetMisconception: string;
+}
+
+interface CompanionArgumentTeaser {
+  readonly clusterId: string;
+  readonly claim: string;
+  readonly physicalPage: number | null;
+}
+
+interface CompanionStanceOption {
+  readonly key: CompanionStanceKey;
+  readonly label: string;
+}
+
+interface CompanionStancePrompt {
+  readonly question: string;
+  readonly options: readonly CompanionStanceOption[];
+  readonly skipLabel: string;
+}
+
+interface CompanionReadingTask {
+  readonly startAnchor: QuoteAnchor;
+  readonly endAnchor: QuoteAnchor;
+  readonly startPhysicalPage: number;
+  readonly endPhysicalPage: number;
+  readonly clusterIndex: number | null;
+  readonly clusterTotal: number;
+  readonly beatIndex: number;
+  readonly beatTotal: number;
+  readonly clusterId: string | null;
+  readonly unitId: string | null;
+}
+
+interface CompanionChapterContinuation {
+  readonly nextChapterId: string | null;
+  readonly nextChapterTitle: string | null;
+  readonly isLastChapter: boolean;
+}
+
+interface CompanionChallengeTarget {
+  readonly kind: 'cluster' | 'orphan';
+  readonly clusterId: string | null;
+  readonly objectId: string | null;
+  readonly label: string;
+}
+
+export interface CompanionMessageStructuredPayload {
+  readonly contradictionMap?: CompanionContradictionMap;
+  readonly argumentTeasers?: readonly CompanionArgumentTeaser[];
+  readonly stancePrompt?: CompanionStancePrompt;
+  readonly readingTask?: CompanionReadingTask;
+  readonly chapterContinuation?: CompanionChapterContinuation;
+  readonly challenge?: CompanionChallengeTarget;
+  readonly jumpCards?: readonly JumpCard[];
+  readonly action?: CompanionTurnAction;
+  readonly stanceKey?: CompanionStanceKey;
+  readonly honestNotice?: string;
+}
+
+export interface CompanionModelMeta {
+  readonly modelUsed: string;
+  readonly providerName: string;
+  readonly reasoningLevel: ReasoningLevel | null;
+}
+
+export interface CompanionMessageRecord {
+  readonly id: string;
+  readonly threadId: string;
+  readonly seq: number;
+  readonly role: 'user' | 'assistant';
+  readonly kind: CompanionMessageKind;
+  readonly content: string;
+  readonly thought: string | null;
+  readonly structuredPayload: CompanionMessageStructuredPayload | null;
+  readonly cursorSnapshot: CompanionCursor | null;
+  readonly learningEventId: string | null;
+  readonly requestId: string | null;
+  readonly modelMeta: CompanionModelMeta | null;
+  readonly createdAt: string;
+}
+
+export interface CompanionThreadSummary {
+  readonly id: string;
+  readonly bookId: string;
+  readonly title: string;
+  readonly parentThreadId: string | null;
+  readonly forkedBeforeMessageId: string | null;
+  readonly cursor: CompanionCursor;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface CompanionThreadDetail {
+  readonly thread: CompanionThreadSummary;
+  readonly messages: readonly CompanionMessageRecord[];
+  readonly cursor: CompanionCursor;
+  readonly activeBeatSpan: CompanionActiveBeatSpan | null;
+  readonly needsLessonUpgrade: boolean;
+}
+
+export interface CompanionThreadResponse {
+  readonly detail: CompanionThreadDetail;
+}
+
+export interface CompanionThreadsResponse {
+  readonly threads: readonly CompanionThreadSummary[];
+}
+
+export interface CompanionCreateThreadRequest {
+  readonly chapterId?: string;
+  readonly title?: string;
+  readonly trackMode?: CompanionTrackMode;
+  readonly intensity?: CompanionIntensity;
+}
+
+export interface CompanionUpdateThreadRequest {
+  readonly title?: string;
+  readonly trackMode?: CompanionTrackMode;
+  readonly intensity?: CompanionIntensity;
+  readonly chapterId?: string;
+}
+
+export interface CompanionDeleteThreadResponse {
+  readonly deletedThreadId: string;
+}
+
+export interface CompanionTurnRequest {
+  readonly requestId: string;
+  readonly action?: CompanionTurnAction;
+  readonly text?: string;
+  readonly stanceKey?: CompanionStanceKey;
+  readonly currentPhysicalPage?: number;
+  readonly modelId?: string;
+  readonly reasoningLevel?: ReasoningLevel;
+  readonly chapterId?: string;
+}
+
+export interface CompanionCancelRequest {
+  readonly requestId?: string;
+}
+
+export interface CompanionCancelResponse {
+  readonly canceled: boolean;
+  readonly requestId: string | null;
+}
+
+export type CompanionStreamEvent =
+  | { readonly type: 'thought_delta'; readonly text: string }
+  | { readonly type: 'text_delta'; readonly text: string }
+  | { readonly type: 'cursor_updated'; readonly cursor: CompanionCursor }
+  | {
+      readonly type: 'jump_cards';
+      readonly jumpCards: readonly JumpCard[];
+    }
+  | {
+      readonly type: 'confirm_card_ready';
+      readonly eventId: string;
+      readonly message: CompanionMessageRecord;
+    }
+  | {
+      readonly type: 'done';
+      readonly threadId: string;
+      readonly thread: CompanionThreadSummary;
+      readonly cursor: CompanionCursor;
+      readonly activeBeatSpan: CompanionActiveBeatSpan | null;
+      readonly needsLessonUpgrade: boolean;
+      readonly messages: readonly CompanionMessageRecord[];
+    }
+  | { readonly type: 'canceled'; readonly reason?: string }
+  | { readonly type: 'error'; readonly error: ApiErrorBody };

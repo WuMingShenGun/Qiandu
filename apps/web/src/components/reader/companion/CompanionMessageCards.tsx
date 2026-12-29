@@ -1,0 +1,247 @@
+import type {
+  CompanionCursor,
+  CompanionMessageRecord,
+  CompanionStanceKey,
+  CompanionTurnAction,
+  QuoteAnchor,
+} from '@qiandu/shared';
+import { JumpCardList } from '../../shared/dialogue/JumpCardList.tsx';
+import {
+  DialogueAssistantBubble,
+  DialogueMessage,
+  DialogueUserBubble,
+} from '../../shared/dialogue/DialogueBubblePrimitives.tsx';
+
+interface CompanionMessageCardsProps {
+  readonly message: CompanionMessageRecord;
+  readonly cursor: CompanionCursor | null;
+  readonly live: boolean;
+  readonly busy: boolean;
+  readonly onAction: (
+    action: CompanionTurnAction,
+    options?: {
+      readonly stanceKey?: CompanionStanceKey;
+      readonly text?: string;
+    },
+  ) => void;
+  readonly onStartNewThread: (chapterId: string) => void;
+  readonly onJumpToAnchor: (anchor: QuoteAnchor) => void;
+}
+
+const actionButton =
+  'rounded-full border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-3 py-1.5 text-xs text-[var(--qiandu-ink)] disabled:opacity-40';
+const primaryButton =
+  'rounded-full bg-[var(--qiandu-accent)] px-3 py-1.5 text-xs text-[var(--qiandu-contrast)] disabled:opacity-40';
+
+export function CompanionMessageCards({
+  message,
+  cursor,
+  live,
+  busy,
+  onAction,
+  onStartNewThread,
+  onJumpToAnchor,
+}: CompanionMessageCardsProps) {
+  if (message.role === 'user') {
+    return (
+      <DialogueMessage>
+        <DialogueUserBubble content={message.content} />
+      </DialogueMessage>
+    );
+  }
+  const payload = message.structuredPayload;
+  const stancePrompt = payload?.stancePrompt;
+  const readingTask = payload?.readingTask;
+  const continuation = payload?.chapterContinuation;
+  const showStance =
+    live && !busy && cursor?.phase === 'chapter_opening' && !!stancePrompt;
+  const showLightStart =
+    live &&
+    !busy &&
+    cursor?.phase === 'chapter_opening' &&
+    !stancePrompt &&
+    message.kind === 'opening';
+  const showReadingBar =
+    live && !busy && cursor?.phase === 'beat_reading' && !!readingTask;
+  const showContinuation =
+    live && !busy && cursor?.phase === 'chapter_done' && !!continuation;
+  return (
+    <DialogueMessage>
+      <div data-companion-message-kind={message.kind}>
+        <DialogueAssistantBubble
+          content={message.content}
+          thought={message.thought}
+          subtleThought
+          className="space-y-2.5"
+        >
+          {payload?.contradictionMap && (
+            <div
+              data-companion-contradiction-map="true"
+              className="space-y-1 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-3 text-xs leading-relaxed"
+            >
+              <p className="text-[var(--qiandu-muted)]">本章矛盾地图</p>
+              <p className="font-medium text-[var(--qiandu-ink)]">
+                {payload.contradictionMap.coreQuestion}
+              </p>
+              {payload.contradictionMap.targetMisconception && (
+                <p className="text-[var(--qiandu-muted)]">
+                  {payload.contradictionMap.targetMisconception}
+                </p>
+              )}
+              {(payload.argumentTeasers?.length ?? 0) > 0 && (
+                <ol className="space-y-1 pt-1">
+                  {payload.argumentTeasers!.map((teaser, index) => (
+                    <li key={teaser.clusterId} className="flex gap-2">
+                      <span className="shrink-0 text-[var(--qiandu-muted)]">
+                        {index + 1}.
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        {teaser.claim}
+                        {teaser.physicalPage !== null && (
+                          <span className="text-[var(--qiandu-muted)]">
+                            {' '}
+                            · 第 {teaser.physicalPage} 页
+                          </span>
+                        )}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
+          )}
+          {payload?.challenge && (
+            <p
+              data-companion-challenge={payload.challenge.kind}
+              className="rounded-lg bg-[var(--qiandu-wash)] px-2.5 py-1.5 text-xs text-[var(--qiandu-muted)]"
+            >
+              过招焦点：{payload.challenge.label}
+            </p>
+          )}
+          {payload?.honestNotice && (
+            <p
+              data-companion-honest-notice="true"
+              className="rounded-lg bg-[var(--qiandu-wash)] px-2.5 py-1.5 text-xs"
+            >
+              {payload.honestNotice}
+            </p>
+          )}
+          {showStance && stancePrompt && (
+            <div
+              data-companion-stance-prompt="true"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {stancePrompt.options.map((option) => (
+                <button
+                  key={option.key}
+                  type="button"
+                  data-companion-stance={option.key}
+                  disabled={busy}
+                  className={actionButton}
+                  onClick={() =>
+                    onAction('select_stance', { stanceKey: option.key })
+                  }
+                >
+                  {option.key}. {option.label}
+                </button>
+              ))}
+              <button
+                type="button"
+                data-companion-stance="skip"
+                disabled={busy}
+                className={actionButton}
+                onClick={() => onAction('skip')}
+              >
+                {stancePrompt.skipLabel} · 跳过
+              </button>
+            </div>
+          )}
+          {showLightStart && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-companion-start-reading="true"
+                disabled={busy}
+                className={primaryButton}
+                onClick={() => onAction('skip')}
+              >
+                开始阅读
+              </button>
+            </div>
+          )}
+          {showReadingBar && readingTask && (
+            <div
+              data-companion-reading-bar="true"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              <button
+                type="button"
+                data-companion-reading-jump="true"
+                className={actionButton}
+                onClick={() => onJumpToAnchor(readingTask.startAnchor)}
+              >
+                跳转起点 P.{readingTask.startPhysicalPage} ↗
+              </button>
+              <button
+                type="button"
+                data-companion-read-done="true"
+                disabled={busy}
+                className={primaryButton}
+                onClick={() => onAction('read_done')}
+              >
+                我读完了
+              </button>
+              <button
+                type="button"
+                data-companion-read-skip="true"
+                disabled={busy}
+                className={actionButton}
+                onClick={() => onAction('skip')}
+              >
+                跳过
+              </button>
+            </div>
+          )}
+          {showContinuation && continuation && (
+            <div
+              data-companion-continuation-bar="true"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {continuation.nextChapterId ? (
+                <>
+                  <button
+                    type="button"
+                    data-companion-continue-next="true"
+                    disabled={busy}
+                    className={primaryButton}
+                    onClick={() => onAction('continue_next_chapter')}
+                  >
+                    在这条对话里继续下一章
+                  </button>
+                  <button
+                    type="button"
+                    data-companion-new-next="true"
+                    disabled={busy}
+                    className={actionButton}
+                    onClick={() =>
+                      onStartNewThread(continuation.nextChapterId!)
+                    }
+                  >
+                    新开一条对话读下一章
+                  </button>
+                </>
+              ) : (
+                <span className="text-xs text-[var(--qiandu-muted)]">
+                  已读到全书最后一章。
+                </span>
+              )}
+            </div>
+          )}
+          {(payload?.jumpCards?.length ?? 0) > 0 && (
+            <JumpCardList jumpCards={payload!.jumpCards!} />
+          )}
+        </DialogueAssistantBubble>
+      </div>
+    </DialogueMessage>
+  );
+}

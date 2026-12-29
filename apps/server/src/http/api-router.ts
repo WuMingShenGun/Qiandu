@@ -69,6 +69,8 @@ import { createExportRouter } from './export-router.ts';
 import type { ExportContext } from '../export/export-service.ts';
 import { handleChatRequest } from './chat-router.ts';
 import type { ChatService } from '../chat/chat-service.ts';
+import { handleCompanionRequest } from './companion-router.ts';
+import type { CompanionService } from '../cognitive/companion-service.ts';
 
 export interface ApiResponseHelpers {
   sendJson(
@@ -124,6 +126,7 @@ interface ApiRouterDeps {
   readonly maxUploadBytes?: number;
   readonly getReflectiveEntryService?: () => ReflectiveEntryService | null;
   readonly getChatService?: () => ChatService | null;
+  readonly getCompanionService?: () => CompanionService | null;
   readonly handleRetrievalRoute?: ApiRouterDeps['handleModelsRoute'];
   readonly handleModelsRoute?: (
     req: IncomingMessage,
@@ -950,6 +953,20 @@ export function createApiRouter(deps: ApiRouterDeps) {
             deps.getPrepOrchestrator?.()?.onChapterEntered(bookId, chapterId);
           },
         },
+      ))
+    )
+      return;
+    const companion = deps.getCompanionService?.();
+    if (
+      companion &&
+      (await handleCompanionRequest(
+        req,
+        res,
+        method,
+        pathname,
+        searchParams,
+        companion,
+        respond,
       ))
     )
       return;

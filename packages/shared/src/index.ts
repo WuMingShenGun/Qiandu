@@ -10,6 +10,7 @@ export * from './cognitive-checkpoint-contracts.ts';
 export * from './cognitive-post-contracts.ts';
 export * from './cognitive-prep-contracts.ts';
 export * from './cognitive-session-contracts.ts';
+export * from './companion-contracts.ts';
 export * from './fsrs-domain.ts';
 export * from './c27-id-engine.ts';
 export * from './structured-json.ts';

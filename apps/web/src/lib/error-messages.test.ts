@@ -1,6 +1,10 @@
 import { API_ERROR_CODES, CAPABILITY_REASON_CODES } from '@qiandu/shared';
 import { describe, expect, it } from 'vitest';
-import { formatApiErrorMessage } from './error-messages.ts';
+import {
+  errorReasonMessage,
+  formatApiErrorMessage,
+  localizedErrorText,
+} from './error-messages.ts';
 
 describe('formatApiErrorMessage', () => {
   it('provides Chinese copy for every shared API and capability code', () => {
@@ -89,6 +93,32 @@ describe('formatApiErrorMessage', () => {
       formatApiErrorMessage({ code: 'SUBMISSION_CONFLICT', status: 409 })
         .userMessage,
     ).toBe('这项操作正在处理中，请稍后再试');
+  });
+
+  it('prefers localized reason copy and never returns raw enum or English details', () => {
+    expect(errorReasonMessage('ai_off')).toBe('全局 AI 已关闭');
+    expect(errorReasonMessage('unknown_reason')).toBeNull();
+    expect(
+      localizedErrorText({
+        reason: 'book_not_authorized',
+        code: 'FORBIDDEN',
+        fallback: '回退文案',
+      }),
+    ).toBe('本书未授权原文外发');
+    expect(
+      localizedErrorText({
+        reason: 'provider_not_configured',
+        code: 'MODEL_UNAVAILABLE',
+      }),
+    ).toBe('尚未配置模型接入点');
+    expect(localizedErrorText({ code: 'NOT_FOUND' })).toBe(
+      '没有找到请求的内容',
+    );
+    expect(localizedErrorText({ status: 503, fallback: '请稍后重试' })).toBe(
+      '服务暂时不可用，请稍后重试',
+    );
+    expect(localizedErrorText({ fallback: '请稍后重试' })).toBe('请稍后重试');
+    expect(localizedErrorText({})).toBe('请求失败，请稍后重试');
   });
 
   it('uses server-provided redetect and merge conflict messages', () => {

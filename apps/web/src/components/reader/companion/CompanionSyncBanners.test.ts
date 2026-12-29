@@ -1,0 +1,60 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import type { CompanionCursor } from '@qiandu/shared';
+import { CompanionSyncBanners } from './CompanionSyncBanners.tsx';
+
+const cursor: CompanionCursor = {
+  chapterId: 'ch2',
+  chapterTitle: '第二章 记忆提取',
+  clusterId: null,
+  clusterIndex: null,
+  clusterTotal: 0,
+  unitId: null,
+  beatIndex: null,
+  beatTotal: null,
+  phase: 'chapter_opening',
+  trackMode: 'read_guided',
+  tempTrackOverride: null,
+  intensity: 'standard',
+  activeHintLevel: 'none',
+  physicalPage: 7,
+};
+
+const baseProps = {
+  viewportChapter: {
+    id: 'ch1',
+    title: '第一章 缓存一致性',
+    chapterIndex: 0,
+  },
+  cursor,
+  currentPhysicalPage: 2,
+  busy: false,
+  onSwitchChapterHere: () => undefined,
+  onNewThreadHere: () => undefined,
+};
+
+describe('CompanionSyncBanners', () => {
+  it('hides the jump action when no jump handler is provided', () => {
+    const html = renderToStaticMarkup(
+      createElement(CompanionSyncBanners, baseProps),
+    );
+    expect(html).toContain('data-companion-paused-banner="true"');
+    expect(html).toContain('此对话停在《第二章 记忆提取》第 7 页');
+    expect(html).not.toContain('跳转过去');
+    expect(html).not.toContain('data-companion-jump-paused');
+  });
+
+  it('renders the jump action only when a real handler is supplied', () => {
+    const html = renderToStaticMarkup(
+      createElement(CompanionSyncBanners, {
+        ...baseProps,
+        onJumpToPausedPage: () => undefined,
+      }),
+    );
+    expect(html).toContain('data-companion-jump-paused="true"');
+    expect(html).toContain('跳转过去 ↗');
+    expect(html).toContain('把当前对话切到这里');
+    expect(html).toContain('新开对话读第 1 章');
+  });
+});
