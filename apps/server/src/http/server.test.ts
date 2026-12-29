@@ -371,6 +371,33 @@ describe('single-port same-origin HTTP server', () => {
     }
   });
 
+  it('closes idle keep-alive sockets immediately without waiting for httpCloseGraceMs', async () => {
+    const dataDirPath = makeTempDir('qiandu-srv-fast-stop-data-');
+    const webRoot = makeTempDir('qiandu-srv-fast-stop-web-');
+    writeFileSync(
+      join(webRoot, 'index.html'),
+      '<!doctype html><title>Qiandu</title>',
+    );
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: dataDirPath,
+      webDistDir: webRoot,
+      authMode: 'none',
+      httpCloseGraceMs: 2000,
+    });
+    runningServers.push(server);
+
+    const address = await server.start();
+    const res = await fetch(`${address.url}${API_ROUTES.health}`);
+    expect(res.status).toBe(200);
+    await res.text();
+
+    const startedAt = Date.now();
+    await server.stop();
+    expect(Date.now() - startedAt).toBeLessThan(500);
+  });
+
   it('starts with an explicit promptsDir override when appRoot has no prompts layout', async () => {
     const appRoot = makeTempDir('qiandu-srv-prompts-root-');
     const webRoot = makeTempDir('qiandu-srv-prompts-web-');

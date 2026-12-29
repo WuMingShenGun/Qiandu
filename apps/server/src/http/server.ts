@@ -323,6 +323,7 @@ function closeMuxServer(
   plainHttpServer: Server | null,
   tlsServer: HttpsServer | null,
   sockets: Set<Socket>,
+  idleHttpSockets: Set<Socket>,
   graceMs: number,
 ): Promise<void> {
   return new Promise<void>((resolveClose, rejectClose) => {
@@ -346,8 +347,19 @@ function closeMuxServer(
     muxServer.close((error) => {
       settle(error);
     });
+    // Sockets are handed to plainHttpServer/tlsServer via emit('connection'),
+    // so Node never initializes server[kConnections] and closeIdleConnections()
+    // on those sub-servers is a no-op. Destroy tracked idle HTTP/TLS sockets
+    // directly while allowing in-flight requests and stalled sockets up to
+    // graceMs to finish cleanly.
     plainHttpServer?.closeIdleConnections?.();
     tlsServer?.closeIdleConnections?.();
+    for (const socket of idleHttpSockets) {
+      if (!socket.destroyed) {
+        socket.destroy();
+      }
+    }
+    idleHttpSockets.clear();
     const closeRemainingConnections = (): void => {
       plainHttpServer?.closeAllConnections?.();
       tlsServer?.closeAllConnections?.();
@@ -545,6 +557,10 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
   let httpsServer: HttpsServer | null = null;
   let muxServer: NetServer | null = null;
   const muxSockets = new Set<Socket>();
+  const idleHttpSockets = new Set<Socket>();
+  const activeSocketRequests = new Map<Socket, number>();
+  const trackedHttpSockets = new WeakSet<Socket>();
+  let isStopping = false;
   let localTlsCa: LocalTlsCa | null = null;
   let dataDir: DataDirLayout | null = null;
   let database: QianduDatabase | null = null;
@@ -1063,6 +1079,9 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     httpsServer = null;
     muxServer = null;
     muxSockets.clear();
+    idleHttpSockets.clear();
+    activeSocketRequests.clear();
+    isStopping = false;
     boundAddress = null;
     localTlsCa?.detachHttpsServer();
     localTlsCa = null;
@@ -1771,7 +1790,51 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         );
       }
 
+      isStopping = false;
       const requestListener = (req: IncomingMessage, res: ServerResponse) => {
+        const socket = req.socket;
+        let releaseSocket: (() => void) | null = null;
+        if (socket) {
+          idleHttpSockets.delete(socket);
+          if (!trackedHttpSockets.has(socket)) {
+            trackedHttpSockets.add(socket);
+            socket.once('close', () => {
+              idleHttpSockets.delete(socket);
+              activeSocketRequests.delete(socket);
+            });
+          }
+          activeSocketRequests.set(
+            socket,
+            (activeSocketRequests.get(socket) ?? 0) + 1,
+          );
+          if (isStopping && !res.headersSent) {
+            res.shouldKeepAlive = false;
+          }
+          let released = false;
+          releaseSocket = () => {
+            if (released) {
+              return;
+            }
+            released = true;
+            res.off('finish', releaseSocket!);
+            res.off('close', releaseSocket!);
+            const remaining = (activeSocketRequests.get(socket) ?? 1) - 1;
+            if (remaining <= 0) {
+              activeSocketRequests.delete(socket);
+              if (!socket.destroyed) {
+                if (isStopping) {
+                  socket.destroySoon();
+                } else {
+                  idleHttpSockets.add(socket);
+                }
+              }
+            } else {
+              activeSocketRequests.set(socket, remaining);
+            }
+          };
+          res.once('finish', releaseSocket);
+          res.once('close', releaseSocket);
+        }
         void handleRequest(req, res).catch((error: unknown) => {
           logger.error(
             `[qiandu] unhandled request error: ${redactor.redactError(error)}`,
@@ -1872,6 +1935,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
   }
 
   async function stop(): Promise<void> {
+    isStopping = true;
     stopPurgeSweepTimer();
     stopAcpUsageRefreshTimer();
     await reflectiveEntryService?.shutdown();
@@ -1924,6 +1988,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
         httpServerToClose,
         httpsServerToClose,
         muxSockets,
+        idleHttpSockets,
         httpCloseGraceMs,
       );
     }
