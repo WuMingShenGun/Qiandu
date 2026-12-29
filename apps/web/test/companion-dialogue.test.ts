@@ -69,7 +69,36 @@ async function readBody(req: IncomingMessage) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-function stubText(input: Record<string, unknown>) {
+function stubText(prompt: string, input: Record<string, unknown>) {
+  if (prompt.includes('# Companion grade v1')) {
+    if (input.scenario === 'chapter_closing_if_then') {
+      return JSON.stringify({
+        feedback: '记下了你的行动触发器。',
+        copyDetected: false,
+        pointJudgments: [],
+        extractedIfThen: {
+          title: '缓存排查',
+          body: '如果下次遇到缓存问题，我就先检查写库顺序。',
+        },
+      });
+    }
+    const objects =
+      (input.coverageObjects as Array<{ objectId: string }> | undefined) ?? [];
+    return JSON.stringify({
+      feedback: '说清了核心机制。',
+      copyDetected: false,
+      pointJudgments: objects.map((object) => ({
+        objectId: object.objectId,
+        verdict: 'hit',
+        evidence: '说清了核心机制。',
+        gap: '',
+        evidenceAnchors: [],
+      })),
+      extractedIfThen: null,
+    });
+  }
+  if (String(input.hintLevel ?? 'none') !== 'none')
+    return `提示（${String(input.hintLevel)}）。`;
   const cluster = input.cluster as { claim?: string } | null;
   const beat = input.beat as { beatIndex?: number; beatTotal?: number } | null;
   const challenge = input.challengeTarget as { label?: string } | null;
@@ -387,7 +416,7 @@ describe.skipIf(!hasBrowser())('companion dialogue flow browser UI', () => {
       const input = JSON.parse(
         prompt.split('INPUT JSON\n')[1]!.split('\n')[0]!,
       ) as Record<string, unknown>;
-      const content = stubText(input);
+      const content = stubText(prompt, input);
       if (res.destroyed || res.writableEnded) return;
       res.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
@@ -744,6 +773,13 @@ describe.skipIf(!hasBrowser())('companion dialogue flow browser UI', () => {
     );
     await sendComposerText('先更新数据库再删除缓存，避免旧值回填');
     await wait(
+      `!!one('[data-companion-confirm-card="pending"]') && !!one('[data-companion-confirm-primary]')`,
+    );
+    expect(
+      await run<boolean>(`return !!one('[data-companion-confirm-point]')`),
+    ).toBe(false);
+    await click('[data-companion-confirm-primary]');
+    await wait(
       `one('[data-companion-progress]')?.innerText === '论点 2/2 · 第 1/1 段' && !!one('[data-companion-message-kind="prediction"]')`,
     );
     await sendComposerText('先删缓存会被并发读回填旧值');
@@ -754,7 +790,13 @@ describe.skipIf(!hasBrowser())('companion dialogue flow browser UI', () => {
     );
     await sendComposerText('延迟双删兜底，先删缓存也要重试');
     await wait(
-      `!!one('[data-companion-continuation-bar]') && !!one('[data-companion-continue-next]') && !!one('[data-companion-new-next]')`,
+      `!!one('[data-companion-confirm-card="pending"]') && !!one('[data-companion-confirm-primary]')`,
+    );
+    await click('[data-companion-confirm-primary]');
+    await wait(`!!one('[data-companion-if-then-skip]')`);
+    await sendComposerText('如果下次遇到缓存问题，我就先检查写库顺序');
+    await wait(
+      `!!one('[data-companion-continuation-bar]') && !!one('[data-companion-continue-next]') && !!one('[data-companion-new-next]') && !!one('[data-companion-takeaway]')`,
     );
     expect(await run<string>(`return document.body.innerText`)).toContain(
       '在这条对话里继续下一章',

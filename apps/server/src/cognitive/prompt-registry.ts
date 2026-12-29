@@ -243,6 +243,18 @@ export const PROMPT_REGISTRY = [
     filename: 'companion-milestone.v1.md',
     taskType: 'chat',
   },
+  {
+    promptId: 'prep-companion-lesson',
+    promptVersion: 'v1',
+    filename: 'prep-companion-lesson.v1.md',
+    taskType: 'prep',
+  },
+  {
+    promptId: 'prep-qc-companion-lesson',
+    promptVersion: 'v1',
+    filename: 'prep-qc-companion-lesson.v1.md',
+    taskType: 'prep',
+  },
 ] as const;
 
 export type PromptId = (typeof PROMPT_REGISTRY)[number]['promptId'];

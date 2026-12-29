@@ -874,6 +874,12 @@ group('companion-router.ts', [
     '200 CompanionCancelResponse',
     '400 404',
   ],
+  [
+    'POST /v1/books/:bookId/companion/threads/:threadId/confirm',
+    'CompanionConfirmRequest',
+    '200 CompanionConfirmResponse',
+    '400 403 404 409 422 422:QUALITY_GATE_FAILED 503',
+  ],
 ]);
 group('cognitive-post-router.ts', [
   [
