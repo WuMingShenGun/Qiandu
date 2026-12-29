@@ -1111,14 +1111,14 @@ async function run(): Promise<void> {
       })()`,
       5000,
     );
-    await browser.evaluate(`(() => {
+    await browser.evaluate(`(async () => {
       ${DOM_HELPERS_JS}
       const pool = document.querySelector('section[aria-label="AGY 账号池"]');
       const row = Array.from(pool.querySelectorAll('li')).find((li) =>
         (li.innerText || '').includes('Second Mock Account'),
       );
       if (!row) throw new Error('Second account row missing');
-      clickButtonByText('OAuth 登录', row);
+      await clickEnabledButtonByText('OAuth 登录', row);
     })()`);
     await browser.waitFor(
       'second account authUrl rendered',
