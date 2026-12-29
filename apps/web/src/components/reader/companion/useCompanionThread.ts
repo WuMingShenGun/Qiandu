@@ -9,36 +9,35 @@ import type {
   CompanionTurnAction,
 } from '@qiandu/shared';
 import { ApiClientError } from '../../../lib/auth-client.ts';
-import { reasonText } from '../../../lib/error-messages.ts';
+import { localizedErrorText } from '../../../lib/error-messages.ts';
 import { isGenuineNetworkError } from '../../../lib/network-error.ts';
 import { companionClient } from '../../../lib/companion-client.ts';
 
-function describeError(error: unknown): string {
+type CompanionThreadClient = typeof companionClient;
+
+export function describeError(error: unknown): string {
   if (error instanceof ApiClientError) {
-    const reason =
-      error.reason && error.reason in reasonText
-        ? reasonText[error.reason as keyof typeof reasonText]
-        : '';
-    return [reason, error.message].filter(Boolean).join(' · ');
+    return localizedErrorText({
+      reason: error.reason,
+      code: error.code,
+      status: error.status,
+      fallback: '未能完成请求，请重试。',
+    });
   }
   if (isGenuineNetworkError(error)) return '网络连接中断，请重试。';
-  if (error instanceof Error && error.message) return error.message;
   return '未能完成请求，请重试。';
 }
 
-function describeStreamError(error: {
+export function describeStreamError(error: {
   readonly code?: string;
   readonly reason?: string;
   readonly message?: string;
 }): string {
-  const reason =
-    error.reason && error.reason in reasonText
-      ? reasonText[error.reason as keyof typeof reasonText]
-      : '';
-  return (
-    [reason, error.message].filter(Boolean).join(' · ') ||
-    '伴读回合未能完成，请重试。'
-  );
+  return localizedErrorText({
+    reason: error.reason,
+    code: error.code,
+    fallback: '伴读回合未能完成，请重试。',
+  });
 }
 
 function newRequestId(): string {
@@ -56,9 +55,11 @@ interface CompanionTurnInput {
 export function useCompanionThread({
   bookId,
   currentPhysicalPage,
+  client = companionClient,
 }: {
   readonly bookId: string;
   readonly currentPhysicalPage: number;
+  readonly client?: CompanionThreadClient;
 }) {
   const [threads, setThreads] = useState<readonly CompanionThreadSummary[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
@@ -66,8 +67,10 @@ export function useCompanionThread({
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [mutating, setMutating] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [refreshError, setRefreshError] = useState('');
   const [streamingText, setStreamingText] = useState('');
   const [streamingThought, setStreamingThought] = useState('');
   const [pendingUserText, setPendingUserText] = useState('');
@@ -76,6 +79,7 @@ export function useCompanionThread({
 
   const mountedRef = useRef(true);
   const detailSeqRef = useRef(0);
+  const mutatingRef = useRef(false);
   const turnControllerRef = useRef<AbortController | null>(null);
   const pendingRequestIdRef = useRef<string | null>(null);
   const activeThreadRef = useRef<string | null>(null);
@@ -92,20 +96,19 @@ export function useCompanionThread({
       const threadId = activeThreadRef.current;
       const requestId = pendingRequestIdRef.current;
       if (threadId && requestId)
-        void companionClient
-          .cancel(bookId, threadId, requestId)
-          .catch(() => undefined);
+        void client.cancel(bookId, threadId, requestId).catch(() => undefined);
     };
-  }, [bookId]);
+  }, [bookId, client]);
 
   const refreshThreads = useCallback(
     async (signal?: AbortSignal) => {
-      const response = await companionClient.listThreads(bookId, signal);
+      const response = await client.listThreads(bookId, signal);
       if (!mountedRef.current) return response.threads;
       setThreads(response.threads);
+      setRefreshError('');
       return response.threads;
     },
-    [bookId],
+    [bookId, client],
   );
 
   const loadDetail = useCallback(
@@ -113,7 +116,7 @@ export function useCompanionThread({
       const seq = ++detailSeqRef.current;
       if (!options?.quiet) setDetailLoading(true);
       try {
-        const response = await companionClient.getThread(bookId, threadId);
+        const response = await client.getThread(bookId, threadId);
         if (!mountedRef.current || seq !== detailSeqRef.current) return;
         setDetail(response.detail);
         setActiveThreadId(threadId);
@@ -126,11 +129,12 @@ export function useCompanionThread({
           setDetailLoading(false);
       }
     },
-    [bookId],
+    [bookId, client],
   );
 
   const reload = useCallback(() => {
     setLoading(true);
+    setRefreshError('');
     setAttempt((value) => value + 1);
   }, []);
 
@@ -139,15 +143,13 @@ export function useCompanionThread({
     const controller = new AbortController();
     async function run() {
       try {
-        const response = await companionClient.listThreads(
-          bookId,
-          controller.signal,
-        );
+        const response = await client.listThreads(bookId, controller.signal);
         if (!active) return;
         setThreads(response.threads);
+        setRefreshError('');
         const first = response.threads[0];
         if (first) {
-          const detailResponse = await companionClient.getThread(
+          const detailResponse = await client.getThread(
             bookId,
             first.id,
             controller.signal,
@@ -174,13 +176,14 @@ export function useCompanionThread({
       active = false;
       controller.abort();
     };
-  }, [bookId, attempt]);
+  }, [bookId, attempt, client]);
 
   const selectThread = useCallback(
     async (threadId: string) => {
       if (busy || threadId === activeThreadId) return;
       setError('');
       setNotice('');
+      setRefreshError('');
       setActiveThreadId(threadId);
       await loadDetail(threadId);
     },
@@ -189,26 +192,35 @@ export function useCompanionThread({
 
   const createThread = useCallback(
     async (chapterId?: string, title?: string) => {
-      if (busy) return null;
+      if (busy || mutatingRef.current) return null;
+      mutatingRef.current = true;
+      setMutating(true);
       setError('');
       setNotice('');
+      setRefreshError('');
+      const seq = ++detailSeqRef.current;
       try {
-        const response = await companionClient.createThread(bookId, {
+        const response = await client.createThread(bookId, {
           ...(chapterId ? { chapterId } : {}),
           ...(title ? { title } : {}),
         });
         if (!mountedRef.current) return null;
-        detailSeqRef.current += 1;
-        setDetail(response.detail);
-        setActiveThreadId(response.detail.thread.id);
+        if (seq === detailSeqRef.current) {
+          setDetail(response.detail);
+          setActiveThreadId(response.detail.thread.id);
+          setLoadError('');
+        }
         await refreshThreads().catch(() => undefined);
         return response.detail;
       } catch (failure) {
         if (mountedRef.current) setError(describeError(failure));
         return null;
+      } finally {
+        mutatingRef.current = false;
+        if (mountedRef.current) setMutating(false);
       }
     },
-    [bookId, busy, refreshThreads],
+    [bookId, busy, client, refreshThreads],
   );
 
   const renameThread = useCallback(
@@ -217,7 +229,7 @@ export function useCompanionThread({
       if (!threadId) return;
       setError('');
       try {
-        const response = await companionClient.updateThread(bookId, threadId, {
+        const response = await client.updateThread(bookId, threadId, {
           title,
         });
         if (!mountedRef.current) return;
@@ -235,30 +247,57 @@ export function useCompanionThread({
         if (mountedRef.current) setError(describeError(failure));
       }
     },
-    [bookId],
+    [bookId, client],
   );
 
   const deleteThread = useCallback(
     async (threadId: string) => {
       setError('');
+      setRefreshError('');
+      const wasActive = activeThreadRef.current === threadId;
       try {
-        const wasActive = activeThreadRef.current === threadId;
-        await companionClient.deleteThread(bookId, threadId);
-        if (!mountedRef.current) return;
-        const remaining = await refreshThreads();
-        if (wasActive) {
-          detailSeqRef.current += 1;
-          setDetail(null);
-          setActiveThreadId(null);
-          if (remaining[0]) await loadDetail(remaining[0].id);
-        }
+        await client.deleteThread(bookId, threadId);
       } catch (failure) {
         if (mountedRef.current) setError(describeError(failure));
         throw failure;
       }
+      if (!mountedRef.current) return;
+      const seq = wasActive ? ++detailSeqRef.current : detailSeqRef.current;
+      setThreads((current) =>
+        current.filter((thread) => thread.id !== threadId),
+      );
+      if (wasActive) {
+        setDetail(null);
+        setActiveThreadId(null);
+        setLoadError('');
+      }
+      try {
+        const remaining = await refreshThreads();
+        if (!mountedRef.current) return;
+        if (wasActive && seq === detailSeqRef.current && remaining[0])
+          await loadDetail(remaining[0].id);
+      } catch (failure) {
+        if (!mountedRef.current) return;
+        setRefreshError(
+          `已删除这条伴读对话，但刷新对话列表失败：${describeError(failure)}`,
+        );
+      }
     },
-    [bookId, loadDetail, refreshThreads],
+    [bookId, client, loadDetail, refreshThreads],
   );
+
+  const retryThreadList = useCallback(async () => {
+    setRefreshError('');
+    try {
+      const remaining = await refreshThreads();
+      if (!mountedRef.current) return;
+      if (!activeThreadRef.current && remaining[0])
+        await loadDetail(remaining[0].id);
+    } catch (failure) {
+      if (mountedRef.current)
+        setRefreshError(`刷新对话列表失败：${describeError(failure)}`);
+    }
+  }, [loadDetail, refreshThreads]);
 
   const updateThreadSettings = useCallback(
     async (patch: {
@@ -266,14 +305,10 @@ export function useCompanionThread({
       readonly intensity?: CompanionIntensity;
     }) => {
       const threadId = activeThreadRef.current;
-      if (!threadId || busy) return;
+      if (!threadId || busy || mutatingRef.current) return;
       setError('');
       try {
-        const response = await companionClient.updateThread(
-          bookId,
-          threadId,
-          patch,
-        );
+        const response = await client.updateThread(bookId, threadId, patch);
         if (!mountedRef.current) return;
         setDetail((current) =>
           current && current.thread.id === threadId
@@ -293,22 +328,27 @@ export function useCompanionThread({
         if (mountedRef.current) setError(describeError(failure));
       }
     },
-    [bookId, busy],
+    [bookId, busy, client],
   );
 
   const switchChapter = useCallback(
     async (chapterId: string) => {
       const threadId = activeThreadRef.current;
-      if (!threadId || busy) return;
+      if (!threadId || busy || mutatingRef.current) return;
+      mutatingRef.current = true;
+      setMutating(true);
       setError('');
       setNotice('');
+      const seq = ++detailSeqRef.current;
       try {
-        const response = await companionClient.updateThread(bookId, threadId, {
+        const response = await client.updateThread(bookId, threadId, {
           chapterId,
         });
         if (!mountedRef.current) return;
-        detailSeqRef.current += 1;
-        setDetail(response.detail);
+        if (seq === detailSeqRef.current) {
+          setDetail(response.detail);
+          setLoadError('');
+        }
         setThreads((current) =>
           current.map((thread) =>
             thread.id === threadId ? response.detail.thread : thread,
@@ -316,9 +356,12 @@ export function useCompanionThread({
         );
       } catch (failure) {
         if (mountedRef.current) setError(describeError(failure));
+      } finally {
+        mutatingRef.current = false;
+        if (mountedRef.current) setMutating(false);
       }
     },
-    [bookId, busy],
+    [bookId, busy, client],
   );
 
   const sendTurn = useCallback(
@@ -343,7 +386,7 @@ export function useCompanionThread({
       let canceled = false;
       let terminal = false;
       try {
-        await companionClient.turn(
+        await client.turn(
           bookId,
           threadId,
           {
@@ -435,7 +478,7 @@ export function useCompanionThread({
         }
       }
     },
-    [bookId, busy, currentPhysicalPage],
+    [bookId, busy, client, currentPhysicalPage],
   );
 
   const cancel = useCallback(() => {
@@ -443,10 +486,8 @@ export function useCompanionThread({
     const requestId = pendingRequestIdRef.current;
     turnControllerRef.current?.abort();
     if (threadId && requestId)
-      void companionClient
-        .cancel(bookId, threadId, requestId)
-        .catch(() => undefined);
-  }, [bookId]);
+      void client.cancel(bookId, threadId, requestId).catch(() => undefined);
+  }, [bookId, client]);
 
   const activeThread =
     detail?.thread ??
@@ -466,13 +507,16 @@ export function useCompanionThread({
     loading,
     detailLoading,
     busy,
+    mutating,
     error,
     notice,
+    refreshError,
     loadError,
     streamingText,
     streamingThought,
     pendingUserText,
     reload,
+    retryThreadList,
     selectThread,
     createThread,
     renameThread,

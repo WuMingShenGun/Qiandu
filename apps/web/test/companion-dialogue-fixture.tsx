@@ -18,6 +18,7 @@ declare global {
     __companionFixture?: {
       setViewport(viewport: { chapterId: string | null; page: number }): void;
       setMode(mode: 'legacy' | 'dialogue'): void;
+      setChapterAvailable(available: boolean): void;
     };
     __companionJumps: JumpRecord[];
   }
@@ -25,7 +26,6 @@ declare global {
 
 const params = new URLSearchParams(location.search);
 const bookId = params.get('bookId') ?? 'book-ui';
-const bookTitle = params.get('bookTitle') ?? '伴读界面测试书';
 const ch1Id = params.get('ch1') ?? 'ch1';
 const ch2Id = params.get('ch2') ?? 'ch2';
 
@@ -78,13 +78,15 @@ function CompanionFixture() {
     page: number;
   }>({ chapterId: ch1.id, page: 2 });
   const [mode, setMode] = useState<'legacy' | 'dialogue'>('legacy');
+  const [chapterAvailable, setChapterAvailable] = useState(true);
   window.__companionFixture = {
     setViewport: (next) => setViewport(next),
     setMode: (next) => setMode(next),
+    setChapterAvailable: (available) => setChapterAvailable(available),
   };
   const noop = () => undefined;
   const learning = {
-    chapter: ch1,
+    chapter: chapterAvailable ? ch1 : null,
     state: null,
     session: null,
     loading: false,
@@ -140,7 +142,6 @@ function CompanionFixture() {
           isLastContentChapter={false}
           companionMode={mode}
           onCompanionModeChange={setMode}
-          bookTitle={bookTitle}
           chapters={chapters}
           viewportChapterId={viewport.chapterId}
           currentPhysicalPage={viewport.page}

@@ -659,4 +659,23 @@ describe.skipIf(!hasBrowser())('companion dialogue flow browser UI', () => {
     expect(await run<number>(`return window.__companionJumps.length`)).toBe(0);
     browser.assertZeroErrors('companion sync banners');
   }, 60000);
+
+  it('keeps the dialogue stream visible and interactive when the current page is outside any chapter', async () => {
+    await click('[data-companion-mode-switch="dialogue"]');
+    await wait(`!!one('[data-companion-create-thread]')`);
+    await run(`window.__companionFixture.setChapterAvailable(false)`);
+    await wait(
+      `one('[data-companion-mode="dialogue"]') !== null && !!one('[data-companion-create-thread]')`,
+    );
+    expect(await run<string>(`return document.body.innerText`)).not.toContain(
+      '当前页面不在章节范围内',
+    );
+    await click('[data-companion-create-thread]');
+    await wait(
+      `one('[data-companion-thread-title]')?.innerText === '第一章 缓存一致性' && !!one('[data-companion-message-kind="opening"]')`,
+    );
+    await click('[data-companion-mode-switch="legacy"]');
+    await wait(`document.body.innerText.includes('当前页面不在章节范围内')`);
+    browser.assertZeroErrors('dialogue without chapter');
+  }, 60000);
 });

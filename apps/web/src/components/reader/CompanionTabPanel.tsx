@@ -31,9 +31,7 @@ import {
 import type { ChapterCheckpoints } from './useChapterCheckpoints.ts';
 import type { useCompanionLearning } from './useCognitiveSession.ts';
 import { CompanionDialoguePanel } from './companion/CompanionDialoguePanel.tsx';
-
-const pill =
-  'inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--qiandu-border)] px-2.5 py-1.5 text-xs text-[var(--qiandu-muted)] aria-pressed:border-[var(--qiandu-accent)] aria-pressed:bg-[var(--qiandu-tint)] aria-pressed:text-[var(--qiandu-accent)]';
+import { companionPillClass as pill } from './companion/companion-pill.ts';
 const statusIcons = {
   待办: Circle,
   稍后: Clock3,
@@ -80,7 +78,6 @@ export function CompanionTabPanel({
   isLastContentChapter,
   companionMode,
   onCompanionModeChange,
-  bookTitle,
   chapters,
   viewportChapterId,
   currentPhysicalPage,
@@ -97,7 +94,6 @@ export function CompanionTabPanel({
   isLastContentChapter?: boolean;
   companionMode?: 'legacy' | 'dialogue';
   onCompanionModeChange?: (mode: 'legacy' | 'dialogue') => void;
-  bookTitle?: string;
   chapters?: readonly BookChapterSummary[];
   viewportChapterId?: string | null;
   currentPhysicalPage?: number;
@@ -110,11 +106,14 @@ export function CompanionTabPanel({
   const mode = companionMode ?? internalMode;
   const setMode = onCompanionModeChange ?? setInternalMode;
   const { loading, failure, reason } = controller;
-  if (!learning.chapter) return <p>当前页面不在章节范围内。</p>;
-  const chapterId = learning.chapter.id;
-  const showingPost = controller.postView?.chapterId === chapterId;
-  if (loading && !showingPost) return <p role="status">正在载入伴读…</p>;
-  if (failure && !showingPost)
+  const inDialogue = mode === 'dialogue';
+  if (!inDialogue && !learning.chapter) return <p>当前页面不在章节范围内。</p>;
+  const chapterId = learning.chapter?.id ?? null;
+  const showingPost =
+    chapterId !== null && controller.postView?.chapterId === chapterId;
+  if (!inDialogue && loading && !showingPost)
+    return <p role="status">正在载入伴读…</p>;
+  if (!inDialogue && failure && !showingPost)
     return (
       <p role="status">
         {failure}{' '}
@@ -167,18 +166,17 @@ export function CompanionTabPanel({
       {mode === 'dialogue' ? (
         <CompanionDialoguePanel
           bookId={controller.bookId}
-          bookTitle={bookTitle ?? learning.chapter.title}
           chapters={chapters ?? []}
           viewportChapterId={viewportChapterId ?? chapterId}
           currentPhysicalPage={currentPhysicalPage ?? 1}
           onJumpToAnchor={onJumpToAnchor ?? onJump}
-          onJumpToPage={onJumpToPage ?? (() => undefined)}
+          onJumpToPage={onJumpToPage}
         />
       ) : (
         <Stages
-          key={`${controller.bookId}:${chapterId}`}
+          key={`${controller.bookId}:${chapterId ?? ''}`}
           quiet={quiet}
-          chapterId={chapterId}
+          chapterId={chapterId ?? ''}
           learning={learning}
           controller={controller}
           post={post}

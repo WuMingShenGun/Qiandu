@@ -102,8 +102,6 @@ function parseUpdate(
   only(body, ['title', 'trackMode', 'intensity', 'chapterId']);
   if (Object.keys(body).length === 0) invalid('至少提供一个更新字段。');
   const chapterId = optionalId(body, 'chapterId');
-  if (body.chapterId !== undefined && chapterId === undefined)
-    invalid('chapterId 无效。');
   const title = optionalString(body, 'title');
   if (title !== undefined && !title.trim()) invalid('title 不能为空。');
   const trackMode = optionalString(body, 'trackMode');
@@ -185,8 +183,6 @@ function parseTurn(body: Record<string, unknown>): CompanionTurnRequest {
   )
     invalid('思考档位无效。');
   const chapterId = optionalId(body, 'chapterId');
-  if (body.chapterId !== undefined && chapterId === undefined)
-    invalid('chapterId 无效。');
   return {
     requestId: requestId.trim(),
     ...(action !== undefined

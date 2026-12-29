@@ -1,4 +1,4 @@
-import { reasonText } from '../../lib/error-messages.ts';
+import { errorReasonMessage } from '../../lib/error-messages.ts';
 import type {
   CheckpointItemView,
   CheckpointJudgment,
@@ -105,10 +105,7 @@ export { reasonText } from '../../lib/error-messages.ts';
 export function checkpointError(error: unknown) {
   if (error instanceof ApiClientError)
     return {
-      message: [
-        error.reason && reasonText[error.reason as keyof typeof reasonText],
-        error.message,
-      ]
+      message: [errorReasonMessage(error.reason), error.message]
         .filter(Boolean)
         .join(' · '),
       switchModel: error.code === 'MODEL_UNAVAILABLE' && !!error.canSwitchModel,

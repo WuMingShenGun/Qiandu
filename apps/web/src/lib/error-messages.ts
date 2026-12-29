@@ -103,6 +103,25 @@ function statusFallbackKey(status?: number): string | null {
     return `HTTP_${status}`;
   return null;
 }
+export function errorReasonMessage(reason: unknown): string | null {
+  return typeof reason === 'string' && reason in reasonText
+    ? reasonText[reason as keyof typeof reasonText]
+    : null;
+}
+export function localizedErrorText(input: {
+  readonly reason?: unknown;
+  readonly code?: unknown;
+  readonly status?: number;
+  readonly fallback?: string;
+}): string {
+  const reasonMessage = errorReasonMessage(input.reason);
+  if (reasonMessage) return reasonMessage;
+  const code = typeof input.code === 'string' ? input.code : '';
+  if (code && messages[code]) return messages[code];
+  const statusKey = statusFallbackKey(input.status);
+  if (statusKey) return messages[statusKey]!;
+  return input.fallback ?? '请求失败，请稍后重试';
+}
 export function formatApiErrorMessage(input: ApiErrorMessageInput): {
   userMessage: string;
   rawDetail: string | null;

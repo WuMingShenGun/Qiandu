@@ -760,6 +760,62 @@ describe('companion dialogue flow HTTP + SSE', () => {
     });
   });
 
+  it('orders opening argument teasers by each cluster earliest anchor even when stored anchors_json is unsorted', async () => {
+    db.prepare(
+      `UPDATE argument_clusters SET anchors_json=? WHERE id='c_late'`,
+    ).run(JSON.stringify([anchor(7), anchor(2, 18, 22), anchor(2, 5, 10)]));
+    db.prepare(
+      `UPDATE argument_clusters SET anchors_json=? WHERE id='c_early'`,
+    ).run(JSON.stringify([anchor(2, 12, 16)]));
+    const samePageOffset = await createThread();
+    const samePageOpening = samePageOffset.messages[0]!;
+    expect(samePageOpening.structuredPayload?.argumentTeasers).toEqual([
+      {
+        clusterId: 'c_late',
+        claim: '先删缓存存在并发旧值回填',
+        physicalPage: 2,
+      },
+      {
+        clusterId: 'c_early',
+        claim: '旁路缓存先更新数据库再删缓存',
+        physicalPage: 2,
+      },
+    ]);
+    expect(samePageOpening.content).toContain(
+      '1. 先删缓存存在并发旧值回填（第 2 页）',
+    );
+    expect(samePageOpening.content).toContain(
+      '2. 旁路缓存先更新数据库再删缓存（第 2 页）',
+    );
+
+    db.prepare(
+      `UPDATE argument_clusters SET anchors_json=? WHERE id='c_late'`,
+    ).run(JSON.stringify([anchor(7), anchor(2)]));
+    db.prepare(
+      `UPDATE argument_clusters SET anchors_json=? WHERE id='c_early'`,
+    ).run(JSON.stringify([anchor(5)]));
+    const differentPages = await createThread();
+    const differentPageOpening = differentPages.messages[0]!;
+    expect(differentPageOpening.structuredPayload?.argumentTeasers).toEqual([
+      {
+        clusterId: 'c_late',
+        claim: '先删缓存存在并发旧值回填',
+        physicalPage: 2,
+      },
+      {
+        clusterId: 'c_early',
+        claim: '旁路缓存先更新数据库再删缓存',
+        physicalPage: 5,
+      },
+    ]);
+    expect(differentPageOpening.content).toContain(
+      '1. 先删缓存存在并发旧值回填（第 2 页）',
+    );
+    expect(differentPageOpening.content).toContain(
+      '2. 旁路缓存先更新数据库再删缓存（第 5 页）',
+    );
+  });
+
   it('deletes only the companion thread and messages, never archive threads, learning events, review items, or takeaways', async () => {
     const detail = await createThread();
     const before = {

@@ -81,7 +81,6 @@ export function ReaderWorkbench(props: ReaderWorkbenchControllerProps) {
                 }}
                 companionMode={companionMode}
                 onCompanionModeChange={setCompanionMode}
-                bookTitle={bookMeta?.title ?? ''}
                 chapters={chapters}
                 viewportChapterId={session.chapter?.id ?? null}
                 currentPhysicalPage={currentPage}

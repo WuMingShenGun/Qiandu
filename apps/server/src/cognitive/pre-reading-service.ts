@@ -50,7 +50,7 @@ function parseStancePayload(
   }
 }
 
-function parsePreReadingMap(raw: unknown): PreReadingMapView | null {
+export function parsePreReadingMap(raw: unknown): PreReadingMapView | null {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   try {
     const parsed = JSON.parse(raw) as unknown;

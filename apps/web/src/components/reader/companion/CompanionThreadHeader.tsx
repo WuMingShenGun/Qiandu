@@ -1,8 +1,6 @@
 import { useState } from 'react';
 import type { CompanionCursor, CompanionThreadSummary } from '@qiandu/shared';
-
-const pill =
-  'inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--qiandu-border)] px-2.5 py-1.5 text-xs text-[var(--qiandu-muted)] aria-pressed:border-[var(--qiandu-accent)] aria-pressed:bg-[var(--qiandu-tint)] aria-pressed:text-[var(--qiandu-accent)] disabled:opacity-40';
+import { companionPillClass as pill } from './companion-pill.ts';
 
 function companionProgressLabel(cursor: CompanionCursor | null) {
   if (!cursor) return '';

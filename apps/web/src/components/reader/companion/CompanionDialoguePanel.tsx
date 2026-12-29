@@ -12,16 +12,15 @@ import { DialogueUserBubble } from '../../shared/dialogue/DialogueBubblePrimitiv
 import { CompanionMessageCards } from './CompanionMessageCards.tsx';
 import { CompanionSyncBanners } from './CompanionSyncBanners.tsx';
 import { CompanionThreadHeader } from './CompanionThreadHeader.tsx';
-import { useCompanionThread } from './useCompanionThread.ts';
+import { describeError, useCompanionThread } from './useCompanionThread.ts';
 
 interface CompanionDialoguePanelProps {
   readonly bookId: string;
-  readonly bookTitle: string;
   readonly chapters: readonly BookChapterSummary[];
   readonly viewportChapterId: string | null;
   readonly currentPhysicalPage: number;
   readonly onJumpToAnchor: (anchor: QuoteAnchor, firstLine?: boolean) => void;
-  readonly onJumpToPage: (physicalPage: number) => void;
+  readonly onJumpToPage?: (physicalPage: number) => void;
 }
 
 export function CompanionDialoguePanel({
@@ -37,13 +36,15 @@ export function CompanionDialoguePanel({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
+  const interacting = thread.busy || thread.mutating;
   const viewportChapter =
     chapters.find((chapter) => chapter.id === viewportChapterId) ?? null;
   const lastMessageId = thread.messages.at(-1)?.id ?? null;
 
   function sendText() {
     const text = draft.trim();
-    if (!text || thread.busy || !thread.activeThreadId) return;
+    if (!text || thread.busy || thread.mutating || !thread.activeThreadId)
+      return;
     setDraft('');
     void thread.sendTurn({ action: 'message', text }).then((ok) => {
       if (!ok) setDraft((current) => (current ? current : text));
@@ -57,7 +58,7 @@ export function CompanionDialoguePanel({
       readonly text?: string;
     },
   ) {
-    if (thread.busy) return;
+    if (thread.busy || thread.mutating) return;
     void thread.sendTurn({ action, ...options });
   }
 
@@ -70,9 +71,7 @@ export function CompanionDialoguePanel({
       await thread.deleteThread(id);
       setDeleteOpen(false);
     } catch (failure) {
-      setDeleteError(
-        failure instanceof Error ? failure.message : '删除失败，请重试。',
-      );
+      setDeleteError(describeError(failure));
     } finally {
       setDeleting(false);
     }
@@ -96,7 +95,7 @@ export function CompanionDialoguePanel({
             threads={thread.threads}
             activeThread={thread.activeThread}
             cursor={thread.cursor}
-            busy={thread.busy}
+            busy={interacting}
             onSelectThread={(id) => void thread.selectThread(id)}
             onCreateThread={() =>
               void thread.createThread(viewportChapterId ?? undefined)
@@ -117,7 +116,7 @@ export function CompanionDialoguePanel({
             viewportChapter={viewportChapter}
             cursor={thread.cursor}
             currentPhysicalPage={currentPhysicalPage}
-            busy={thread.busy}
+            busy={interacting}
             onSwitchChapterHere={() => {
               if (viewportChapter)
                 void thread.switchChapter(viewportChapter.id);
@@ -125,7 +124,7 @@ export function CompanionDialoguePanel({
             onNewThreadHere={() => {
               if (viewportChapter) void thread.createThread(viewportChapter.id);
             }}
-            onJumpToPausedPage={(page) => onJumpToPage(page)}
+            onJumpToPausedPage={onJumpToPage}
           />
         </>
       )}
@@ -141,7 +140,23 @@ export function CompanionDialoguePanel({
           </button>
         </p>
       )}
-      {!thread.activeThread && !thread.loadError && (
+      {thread.refreshError && (
+        <p
+          role="status"
+          data-companion-refresh-error="true"
+          className="text-xs text-[var(--qiandu-danger-text)]"
+        >
+          {thread.refreshError}{' '}
+          <button
+            type="button"
+            className="underline"
+            onClick={() => void thread.retryThreadList()}
+          >
+            重试刷新
+          </button>
+        </p>
+      )}
+      {!thread.activeThread && !thread.loadError && !thread.loading && (
         <div
           data-companion-empty="true"
           className="space-y-3 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-4 text-sm"
@@ -153,7 +168,8 @@ export function CompanionDialoguePanel({
           <button
             type="button"
             data-companion-create-thread="true"
-            className="rounded-lg bg-[var(--qiandu-accent)] px-3 py-2 text-xs text-[var(--qiandu-contrast)]"
+            disabled={thread.mutating}
+            className="rounded-lg bg-[var(--qiandu-accent)] px-3 py-2 text-xs text-[var(--qiandu-contrast)] disabled:opacity-40"
             onClick={() =>
               void thread.createThread(viewportChapterId ?? undefined)
             }
@@ -191,8 +207,8 @@ export function CompanionDialoguePanel({
                 <CompanionMessageCards
                   message={message}
                   cursor={thread.cursor}
-                  live={!thread.busy && message.id === lastMessageId}
-                  busy={thread.busy}
+                  live={!interacting && message.id === lastMessageId}
+                  busy={interacting}
                   onAction={runAction}
                   onStartNewThread={(chapterId) =>
                     void thread.createThread(chapterId)
@@ -239,8 +255,8 @@ export function CompanionDialoguePanel({
             onChange={setDraft}
             onSend={sendText}
             onCancel={thread.cancel}
-            busy={thread.busy}
-            sending={thread.busy}
+            busy={interacting}
+            sending={interacting}
             error={thread.error}
             ariaLabel="伴读输入"
             placeholder="写下你的直觉、回答或问题…（可直接粘贴原文或笔记）"

@@ -1,4 +1,5 @@
 import type { HintLevel } from './cognitive-contracts.ts';
+import type { PreReadingStanceKey } from './cognitive-session-contracts.ts';
 import type { ApiErrorBody } from './contracts.ts';
 import type { ReasoningLevel } from './model-contracts.ts';
 import type { QuoteAnchor } from './note-contracts.ts';
@@ -68,7 +69,7 @@ export const COMPANION_TURN_ACTIONS = [
 export type CompanionTurnAction = (typeof COMPANION_TURN_ACTIONS)[number];
 
 export const COMPANION_STANCE_KEYS = ['A', 'B', 'C'] as const;
-export type CompanionStanceKey = (typeof COMPANION_STANCE_KEYS)[number];
+export type CompanionStanceKey = PreReadingStanceKey;
 
 export interface CompanionCursor {
   readonly chapterId: string | null;

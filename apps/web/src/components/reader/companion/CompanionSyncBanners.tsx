@@ -11,7 +11,7 @@ interface CompanionSyncBannersProps {
   readonly busy: boolean;
   readonly onSwitchChapterHere: () => void;
   readonly onNewThreadHere: () => void;
-  readonly onJumpToPausedPage: (page: number) => void;
+  readonly onJumpToPausedPage?: (page: number) => void;
 }
 
 export function CompanionSyncBanners({
@@ -28,11 +28,12 @@ export function CompanionSyncBanners({
     !!cursor &&
     !!cursor.chapterId &&
     cursor.chapterId !== viewportChapter.id;
+  const pausedPage = cursor?.physicalPage ?? null;
   const pausedElsewhere =
     !!cursor &&
-    cursor.physicalPage !== null &&
+    pausedPage !== null &&
     (cursor.chapterId !== (viewportChapter?.id ?? null) ||
-      cursor.physicalPage !== currentPhysicalPage);
+      pausedPage !== currentPhysicalPage);
   if (!chapterMismatch && !pausedElsewhere) return null;
   return (
     <div className="space-y-2">
@@ -66,7 +67,7 @@ export function CompanionSyncBanners({
           </button>
         </div>
       )}
-      {pausedElsewhere && cursor && cursor.physicalPage !== null && (
+      {pausedElsewhere && cursor && pausedPage !== null && (
         <div
           role="status"
           aria-live="polite"
@@ -74,18 +75,19 @@ export function CompanionSyncBanners({
           className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-2.5 text-xs"
         >
           <span className="min-w-0 flex-1">
-            此对话停在《{cursor.chapterTitle ?? '当前章'}》第{' '}
-            {cursor.physicalPage} 页
+            此对话停在《{cursor.chapterTitle ?? '当前章'}》第 {pausedPage} 页
           </span>
-          <button
-            type="button"
-            data-companion-jump-paused="true"
-            disabled={busy}
-            className="rounded-full border border-[var(--qiandu-accent)] px-3 py-1.5 text-[var(--qiandu-accent)] disabled:opacity-40"
-            onClick={() => onJumpToPausedPage(cursor.physicalPage!)}
-          >
-            跳转过去 ↗
-          </button>
+          {onJumpToPausedPage && (
+            <button
+              type="button"
+              data-companion-jump-paused="true"
+              disabled={busy}
+              className="rounded-full border border-[var(--qiandu-accent)] px-3 py-1.5 text-[var(--qiandu-accent)] disabled:opacity-40"
+              onClick={() => onJumpToPausedPage(pausedPage)}
+            >
+              跳转过去 ↗
+            </button>
+          )}
         </div>
       )}
     </div>
