@@ -38,6 +38,11 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
 
+      - name: Setup Rust stable toolchain (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -59,6 +64,9 @@ jobs:
 
       - name: Fetch and verify pinned Windows Poppler
         run: pnpm fetch:win-poppler
+
+      - name: Fetch/build and verify pinned Windows local PP-OCRv6 runtime & Small weights
+        run: pnpm fetch:win-local-ocr
 
       - name: Package Windows x64 portable zip
         env:
@@ -103,6 +111,24 @@ jobs:
           $versionOutput | Write-Host
           if ($exitCode -ne 0) { throw "pdftoppm.exe -v failed with exit code $exitCode" }
           if (-not $versionOutput) { throw 'pdftoppm.exe -v produced no version output' }
+
+      - name: Smoke test bundled qiandu-local-ocr.exe with packaged DLLs
+        shell: pwsh
+        run: |
+          $extractDir = Join-Path $env:RUNNER_TEMP 'qiandu-portable-smoke'
+          $localOcr = Get-ChildItem -Path $extractDir -Recurse -Filter 'qiandu-local-ocr.exe' | Select-Object -First 1
+          if (-not $localOcr) { throw 'qiandu-local-ocr.exe not found inside packaged zip' }
+          $previousNativeErrorPref = $PSNativeCommandUseErrorActionPreference
+          $PSNativeCommandUseErrorActionPreference = $false
+          try {
+            $ocrVersionOutput = & $localOcr.FullName --version 2>&1
+            $ocrExitCode = $LASTEXITCODE
+          } finally {
+            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPref
+          }
+          $ocrVersionOutput | Write-Host
+          if ($ocrExitCode -ne 0) { throw "qiandu-local-ocr.exe --version failed with exit code $ocrExitCode" }
+          if (-not $ocrVersionOutput) { throw 'qiandu-local-ocr.exe --version produced no version output' }
 
       - name: Verify SHA256SUMS.txt
         shell: pwsh

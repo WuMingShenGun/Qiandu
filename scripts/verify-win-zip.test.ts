@@ -12,11 +12,19 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { PROMPT_REGISTRY } from '../apps/server/src/cognitive/prompt-registry.ts';
+import {
+  LOCAL_PPOCR_MODELS,
+  LOCAL_PPOCR_SIDECAR_BINARY_BASENAME,
+} from '../packages/shared/src/local-ppocr-manifest.ts';
 import { REQUIRED_WEB_DIST_FILES } from './lib/build-artifacts-gate.ts';
 import {
   verifyWinPortableZip,
   type VerifyWinZipResult,
 } from './lib/verify-win-zip.ts';
+import {
+  buildLocalOcrThirdPartyNotices,
+  mergeThirdPartyNotices,
+} from './lib/win-local-ocr.ts';
 import { WINDOWS_POPPLER_PIN } from './lib/win-poppler.ts';
 import { writeZipArchive, type ZipWriteEntry } from './lib/zip-archive.ts';
 
@@ -44,7 +52,7 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
-function noticeText(): string {
+function popplerNoticeText(): string {
   return [
     '# Third-Party Notices',
     '',
@@ -54,6 +62,20 @@ function noticeText(): string {
     'Qiandu license: AGPL-3.0-only',
     '',
   ].join('\n');
+}
+
+function localOcrNoticeText(): string {
+  return buildLocalOcrThirdPartyNotices({
+    sidecarSource: 'source-build',
+    sidecarSha256: 'a'.repeat(64),
+  });
+}
+
+function noticeText(): string {
+  return mergeThirdPartyNotices({
+    popplerNotices: popplerNoticeText(),
+    localOcrNotices: localOcrNoticeText(),
+  });
 }
 
 function baseEntries(rootPrefix: string = ROOT_PREFIX): ZipWriteEntry[] {
@@ -136,12 +158,30 @@ function baseEntries(rootPrefix: string = ROOT_PREFIX): ZipWriteEntry[] {
     },
     {
       path: full('resources/poppler/THIRD-PARTY-NOTICES.md'),
-      content: noticeText(),
+      content: popplerNoticeText(),
     },
     {
       path: full('resources/poppler/share/poppler/COPYING'),
       content: 'GPL license text',
     },
+    {
+      path: full(
+        `resources/local-ocr/${LOCAL_PPOCR_SIDECAR_BINARY_BASENAME}.exe`,
+      ),
+      content: 'MZ-local-ocr-stub',
+    },
+    {
+      path: full('resources/local-ocr/onnxruntime.dll'),
+      content: 'MZ-onnxruntime-dll-stub',
+    },
+    {
+      path: full('resources/local-ocr/THIRD-PARTY-NOTICES.md'),
+      content: localOcrNoticeText(),
+    },
+    ...LOCAL_PPOCR_MODELS.small.files.map((spec) => ({
+      path: full(`resources/local-ocr/models/small/${spec.filename}`),
+      content: `weight:${spec.filename}`,
+    })),
     {
       path: full('resources/web/dist/pdfjs/standard_fonts/FoxitFixed.pfb'),
       content: 'font-stub',
@@ -437,6 +477,84 @@ describe('Windows portable zip completeness smoke verifier', () => {
         violation.includes(WINDOWS_POPPLER_PIN.version),
       ),
     ).toBe(true);
+  });
+
+  it('fails when local PP-OCRv6 sidecar executable or companion DLL is missing', () => {
+    const exePath = `resources/local-ocr/${LOCAL_PPOCR_SIDECAR_BINARY_BASENAME}.exe`;
+    const missingExe = verifyEntries(withoutEntries(baseEntries(), [exePath]));
+    expect(missingExe.ok).toBe(false);
+    expect(
+      missingExe.violations.some((violation) => violation.includes(exePath)),
+    ).toBe(true);
+
+    const missingDll = verifyEntries(
+      withoutEntries(baseEntries(), ['resources/local-ocr/onnxruntime.dll']),
+    );
+    expect(missingDll.ok).toBe(false);
+    expect(
+      missingDll.violations.some(
+        (violation) =>
+          violation.includes('resources/local-ocr') &&
+          violation.includes('.dll'),
+      ),
+    ).toBe(true);
+  });
+
+  it.each(LOCAL_PPOCR_MODELS.small.files.map((spec) => spec.filename))(
+    'fails when bundled PP-OCRv6 Small weight %s is missing',
+    (filename) => {
+      const weightPath = `resources/local-ocr/models/small/${filename}`;
+      const result = verifyEntries(withoutEntries(baseEntries(), [weightPath]));
+      expect(result.ok).toBe(false);
+      expect(
+        result.violations.some((violation) => violation.includes(weightPath)),
+      ).toBe(true);
+    },
+  );
+
+  it('fails when PP-OCRv6 Medium weights are accidentally bundled', () => {
+    const mediumDet = LOCAL_PPOCR_MODELS.medium.files[0].filename;
+    const result = verifyEntries(
+      withExtraEntries(baseEntries(), [
+        {
+          path: `resources/local-ocr/models/medium/${mediumDet}`,
+          content: 'too-big',
+        },
+      ]),
+    );
+    expect(result.ok).toBe(false);
+    expect(
+      result.violations.some((violation) => /medium/i.test(violation)),
+    ).toBe(true);
+  });
+
+  it('fails when local PP-OCRv6 notices omit license or pinned Small SHA-256 declarations', () => {
+    const missingLocalNotice = verifyEntries(
+      withoutEntries(baseEntries(), [
+        'resources/local-ocr/THIRD-PARTY-NOTICES.md',
+      ]),
+    );
+    expect(missingLocalNotice.ok).toBe(false);
+    expect(
+      missingLocalNotice.violations.some((violation) =>
+        violation.includes('resources/local-ocr/THIRD-PARTY-NOTICES.md'),
+      ),
+    ).toBe(true);
+
+    const incompleteRootNotice = verifyEntries(
+      replaceEntryContent(
+        baseEntries(),
+        'THIRD-PARTY-NOTICES.md',
+        popplerNoticeText(),
+      ),
+    );
+    expect(incompleteRootNotice.ok).toBe(false);
+    const combined = incompleteRootNotice.violations.join('\n');
+    expect(combined).toContain('PP-OCRv6');
+    expect(combined).toContain('ONNX Runtime');
+    expect(combined).toContain('Apache-2.0');
+    expect(combined).toContain('MIT');
+    expect(combined).toContain(LOCAL_PPOCR_MODELS.small.files[0].sha256);
   });
 
   it('fails loudly on leaked data, secrets, logs, environment, and database files', () => {

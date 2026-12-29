@@ -6,6 +6,17 @@ export const DESKTOP_DEFAULT_AUTH_MODE = 'none';
 export const DESKTOP_HOST = '127.0.0.1';
 export const DESKTOP_LAN_HOST = '0.0.0.0';
 const DEV_PORTABLE_ROOT_ENV = 'QIANDU_DESKTOP_PORTABLE_ROOT';
+// Must stay aligned with packages/shared/src/local-ppocr-manifest.ts
+// (desktop shell keeps zero runtime dependency on @qiandu/shared).
+const LOCAL_OCR_BUNDLED_DIR_NAME = 'local-ocr';
+const LOCAL_OCR_BINARY_BASENAME = 'qiandu-local-ocr';
+const LOCAL_OCR_SMALL_FILENAMES = [
+  'pp-ocrv6_small_det.onnx',
+  'pp-ocrv6_small_rec.onnx',
+  'ppocrv6_dict.txt',
+] as const;
+const LOCAL_OCR_BIN_ENV = 'QIANDU_LOCAL_OCR_BIN';
+const LOCAL_OCR_MODEL_DIR_ENV = 'QIANDU_LOCAL_OCR_MODEL_DIR';
 
 interface ResolvePortablePathsInput {
   readonly isPackaged: boolean;
@@ -31,6 +42,8 @@ export interface PortablePaths {
   readonly serverEntryPath: string;
   readonly backendExecPath: string;
   readonly pdftoppmPath?: string;
+  readonly localOcrBinPath?: string;
+  readonly localOcrModelDir?: string;
 }
 
 function readTrimmedEnv(
@@ -64,6 +77,54 @@ function detectBundledPdftoppm(
     }
   }
   return undefined;
+}
+
+function detectBundledLocalOcr(
+  roots: readonly string[],
+  platform: NodeJS.Platform,
+): { readonly binPath?: string; readonly modelDir?: string } {
+  const binaryName =
+    platform === 'win32'
+      ? `${LOCAL_OCR_BINARY_BASENAME}.exe`
+      : LOCAL_OCR_BINARY_BASENAME;
+  const seen = new Set<string>();
+  let binPath: string | undefined;
+  let modelDir: string | undefined;
+
+  for (const root of roots) {
+    if (seen.has(root)) {
+      continue;
+    }
+    seen.add(root);
+    const localOcrDir = join(root, LOCAL_OCR_BUNDLED_DIR_NAME);
+    if (binPath === undefined) {
+      const candidateBin = join(localOcrDir, binaryName);
+      if (statSync(candidateBin, { throwIfNoEntry: false })?.isFile()) {
+        binPath = candidateBin;
+      }
+    }
+    if (modelDir === undefined) {
+      const modelsRoot = join(localOcrDir, 'models');
+      const smallDir = join(modelsRoot, 'small');
+      const hasAllSmall = LOCAL_OCR_SMALL_FILENAMES.every((filename) => {
+        const stats = statSync(join(smallDir, filename), {
+          throwIfNoEntry: false,
+        });
+        return stats?.isFile() === true && stats.size > 0;
+      });
+      if (hasAllSmall) {
+        modelDir = modelsRoot;
+      }
+    }
+    if (binPath !== undefined && modelDir !== undefined) {
+      break;
+    }
+  }
+
+  return {
+    ...(binPath !== undefined ? { binPath } : {}),
+    ...(modelDir !== undefined ? { modelDir } : {}),
+  };
 }
 
 /**
@@ -108,6 +169,10 @@ export function resolvePortablePaths(
     [resourcesRoot, portableRoot],
     platform,
   );
+  const bundledLocalOcr = detectBundledLocalOcr(
+    [resourcesRoot, portableRoot],
+    platform,
+  );
 
   return {
     portableRoot,
@@ -123,6 +188,12 @@ export function resolvePortablePaths(
     serverEntryPath: join(appRelativeRoot, 'server', 'dist', 'main.js'),
     backendExecPath: execPath,
     ...(pdftoppmPath !== undefined ? { pdftoppmPath } : {}),
+    ...(bundledLocalOcr.binPath !== undefined
+      ? { localOcrBinPath: bundledLocalOcr.binPath }
+      : {}),
+    ...(bundledLocalOcr.modelDir !== undefined
+      ? { localOcrModelDir: bundledLocalOcr.modelDir }
+      : {}),
   };
 }
 
@@ -178,6 +249,18 @@ export function buildBackendEnv(
 
   if (input.paths.pdftoppmPath !== undefined) {
     env.QIANDU_PDFTOPPM_PATH = input.paths.pdftoppmPath;
+  }
+  if (
+    input.paths.localOcrBinPath !== undefined &&
+    readTrimmedEnv(parent, LOCAL_OCR_BIN_ENV) === undefined
+  ) {
+    env[LOCAL_OCR_BIN_ENV] = input.paths.localOcrBinPath;
+  }
+  if (
+    input.paths.localOcrModelDir !== undefined &&
+    readTrimmedEnv(parent, LOCAL_OCR_MODEL_DIR_ENV) === undefined
+  ) {
+    env[LOCAL_OCR_MODEL_DIR_ENV] = input.paths.localOcrModelDir;
   }
 
   if (input.lanEnabled) {

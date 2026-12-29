@@ -1,5 +1,10 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
+import {
+  LOCAL_PPOCR_MODELS,
+  LOCAL_PPOCR_SIDECAR_BINARY_BASENAME,
+} from '../../packages/shared/src/local-ppocr-manifest.ts';
 import { REQUIRED_WEB_DIST_FILES } from './build-artifacts-gate.ts';
+import { isMediumWeightFilename } from './win-local-ocr.ts';
 import { WINDOWS_POPPLER_PIN } from './win-poppler.ts';
 import {
   isSafeZipEntryPath,
@@ -149,7 +154,10 @@ export function verifyWinPortableZip(options: {
       return undefined;
     }
   };
-  const checkNoticeContent = (entry: ZipEntry, relativePath: string): void => {
+  const checkPopplerNoticeContent = (
+    entry: ZipEntry,
+    relativePath: string,
+  ): void => {
     const text = readEntryText(entry, relativePath);
     if (text === undefined) {
       return;
@@ -165,13 +173,43 @@ export function verifyWinPortableZip(options: {
       );
     }
   };
+  const checkLocalOcrNoticeContent = (
+    entry: ZipEntry,
+    relativePath: string,
+  ): void => {
+    const text = readEntryText(entry, relativePath);
+    if (text === undefined) {
+      return;
+    }
+    for (const requiredToken of [
+      'PP-OCRv6',
+      'ONNX Runtime',
+      'Apache-2.0',
+      'MIT',
+      'oar-ocr',
+    ]) {
+      if (!text.includes(requiredToken)) {
+        violations.push(
+          `${relativePath} must declare "${requiredToken}" for the bundled local PP-OCRv6 runtime and weights.`,
+        );
+      }
+    }
+    for (const spec of LOCAL_PPOCR_MODELS.small.files) {
+      if (!text.includes(spec.sha256)) {
+        violations.push(
+          `${relativePath} must record the pinned SHA-256 ${spec.sha256} for ${spec.filename}.`,
+        );
+      }
+    }
+  };
 
   const rootNotice = requireNonEmptyFile(
     'THIRD-PARTY-NOTICES.md',
     'third-party notice file',
   );
   if (rootNotice !== undefined) {
-    checkNoticeContent(rootNotice, 'THIRD-PARTY-NOTICES.md');
+    checkPopplerNoticeContent(rootNotice, 'THIRD-PARTY-NOTICES.md');
+    checkLocalOcrNoticeContent(rootNotice, 'THIRD-PARTY-NOTICES.md');
   }
   requireNonEmptyFile('LICENSE', 'license file');
   requireNonEmptyFile('resources/server/dist/main.js', 'server build entry');
@@ -316,9 +354,70 @@ export function verifyWinPortableZip(options: {
     'bundled Poppler license notice',
   );
   if (popplerNotice !== undefined) {
-    checkNoticeContent(
+    checkPopplerNoticeContent(
       popplerNotice,
       'resources/poppler/THIRD-PARTY-NOTICES.md',
+    );
+  }
+
+  const localOcrExeRel = `resources/local-ocr/${LOCAL_PPOCR_SIDECAR_BINARY_BASENAME}.exe`;
+  requireNonEmptyFile(localOcrExeRel, 'bundled local PP-OCRv6 executable');
+  const localOcrPrefix = fullPath('resources/local-ocr/');
+  const localOcrDllEntries = entries.filter((entry) => {
+    if (
+      entry.isDirectory ||
+      entry.isSymlink ||
+      !entry.path.startsWith(localOcrPrefix)
+    ) {
+      return false;
+    }
+    const relativePath = entry.path.slice(localOcrPrefix.length);
+    return (
+      !relativePath.includes('/') && relativePath.toLowerCase().endsWith('.dll')
+    );
+  });
+  if (localOcrDllEntries.length === 0) {
+    violations.push(
+      `Missing bundled local PP-OCRv6 companion DLLs: resources/local-ocr/*.dll (such as onnxruntime.dll) must sit next to ${LOCAL_PPOCR_SIDECAR_BINARY_BASENAME}.exe.`,
+    );
+  }
+  for (const dllEntry of localOcrDllEntries) {
+    if (dllEntry.uncompressedSize <= 0) {
+      violations.push(
+        `Required bundled local PP-OCRv6 DLL is empty: resources/local-ocr/${dllEntry.path.slice(localOcrPrefix.length)}`,
+      );
+    }
+  }
+  for (const spec of LOCAL_PPOCR_MODELS.small.files) {
+    requireNonEmptyFile(
+      `resources/local-ocr/models/small/${spec.filename}`,
+      'bundled PP-OCRv6 Small weight',
+    );
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory || !entry.path.startsWith(localOcrPrefix)) {
+      continue;
+    }
+    const relativeUnderLocalOcr = entry.path.slice(localOcrPrefix.length);
+    const segments = relativeUnderLocalOcr.split('/');
+    const baseName = segments[segments.length - 1] ?? '';
+    if (
+      relativeUnderLocalOcr.toLowerCase().startsWith('models/medium/') ||
+      isMediumWeightFilename(baseName)
+    ) {
+      violations.push(
+        `PP-OCRv6 Medium weight must not be bundled in the Windows portable zip: ${entry.path}`,
+      );
+    }
+  }
+  const localOcrNotice = requireNonEmptyFile(
+    'resources/local-ocr/THIRD-PARTY-NOTICES.md',
+    'bundled local PP-OCRv6 license notice',
+  );
+  if (localOcrNotice !== undefined) {
+    checkLocalOcrNoticeContent(
+      localOcrNotice,
+      'resources/local-ocr/THIRD-PARTY-NOTICES.md',
     );
   }
 

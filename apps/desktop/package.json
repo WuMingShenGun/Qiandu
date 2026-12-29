@@ -47,6 +47,10 @@
       {
         "from": "dist/stage/poppler",
         "to": "poppler"
+      },
+      {
+        "from": "dist/stage/local-ocr",
+        "to": "local-ocr"
       }
     ],
     "extraFiles": [
