@@ -1,7 +1,6 @@
 import { ChevronDown, ChevronUp, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import {
-  DEFAULT_LOCAL_PPOCR_MIRROR_URL,
   DEFAULT_MINERU_BASE_URL,
   DEFAULT_PADDLEOCR_BASE_URL,
   MAX_MINERU_BATCH_SIZE,
@@ -21,6 +20,7 @@ import {
   type OcrModel,
   type OcrSettingsView,
 } from '@qiandu/shared';
+import { LocalPpocrConfigFields } from './LocalPpocrConfigFields.tsx';
 
 const PADDLE_MODEL_OPTIONS: ReadonlyArray<{
   readonly value: OcrModel;
@@ -376,50 +376,16 @@ export function OcrEngineConfigSection({
 
   if (engine === 'local_ppocr') {
     return (
-      <div className="space-y-3 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-3">
-        <p className="text-xs text-[var(--qiandu-muted)]">
-          纯本地 ONNX 推理，零原文外发；可豁免单书原文外发授权与全局 AI 总开关。
-        </p>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="block space-y-1">
-            <span className="text-xs text-[var(--qiandu-muted)]">模型档位</span>
-            <select
-              value={draft.localTier}
-              onChange={(e) =>
-                onChange('localTier', e.target.value as LocalPpocrTier)
-              }
-              className="w-full rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-3 py-1.5 text-xs outline-none focus:border-[var(--qiandu-accent)]"
-            >
-              <option value="small">Small（轻量内置，推荐离线默认）</option>
-              <option value="medium">Medium（高精度，按需下载）</option>
-            </select>
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs text-[var(--qiandu-muted)]">
-              自定义本地模型目录（可选）
-            </span>
-            <input
-              type="text"
-              value={draft.localModelDir}
-              onChange={(e) => onChange('localModelDir', e.target.value)}
-              placeholder="留空自动探测内置或数据目录"
-              className={INPUT_CLASS}
-            />
-          </label>
-        </div>
-        <label className="block space-y-1">
-          <span className="text-xs text-[var(--qiandu-muted)]">
-            模型下载镜像地址（国内友好默认，可自定义）
-          </span>
-          <input
-            type="url"
-            value={draft.localMirrorUrl}
-            onChange={(e) => onChange('localMirrorUrl', e.target.value)}
-            placeholder={DEFAULT_LOCAL_PPOCR_MIRROR_URL}
-            className={INPUT_CLASS}
-          />
-        </label>
-      </div>
+      <LocalPpocrConfigFields
+        tier={draft.localTier}
+        modelDir={draft.localModelDir}
+        mirrorUrl={draft.localMirrorUrl}
+        busy={busy}
+        inputClass={INPUT_CLASS}
+        onChangeTier={(next) => onChange('localTier', next)}
+        onChangeModelDir={(next) => onChange('localModelDir', next)}
+        onChangeMirrorUrl={(next) => onChange('localMirrorUrl', next)}
+      />
     );
   }
 

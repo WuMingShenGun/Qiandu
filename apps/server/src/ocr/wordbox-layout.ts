@@ -1106,3 +1106,47 @@ export function parsePaddleOcrResultPayload(options: {
   );
   return assembleCanonicalLayout(groups, pageWidth, pageHeight);
 }
+
+export interface DetectedLineInput {
+  readonly text: string;
+  readonly box: unknown;
+  readonly confidence?: number;
+}
+
+/**
+ * Shared line-box-to-wordBox interpolation helper used by Local PP-OCRv6
+ * (and reusable by other line-level OCR adapters) to emit normalized [0..1]
+ * wordBoxes strictly aligned to canonicalText offsets in the segregated `ocr` layer.
+ */
+export function buildNormalizedLayoutFromLines(options: {
+  readonly lines: readonly DetectedLineInput[];
+  readonly fallbackWidth: number;
+  readonly fallbackHeight: number;
+}): ParsedOcrLayout {
+  const pageWidth = Math.max(1, options.fallbackWidth);
+  const pageHeight = Math.max(1, options.fallbackHeight);
+  const rawLines: RawLineItem[] = [];
+
+  for (const entry of options.lines) {
+    const text = entry.text.replace(/\s+/g, ' ').trim();
+    if (text.length === 0) {
+      continue;
+    }
+    const region = parseFlexibleRegion(entry.box, false);
+    if (!region) {
+      continue;
+    }
+    const confidence =
+      typeof entry.confidence === 'number' && Number.isFinite(entry.confidence)
+        ? entry.confidence
+        : undefined;
+    const words = splitBoxAcrossTokens(text, region, confidence);
+    const line = makeLineFromWords(words);
+    if (line) {
+      rawLines.push(line);
+    }
+  }
+
+  const groups = groupLinesIntoParagraphs(rawLines);
+  return assembleCanonicalLayout(groups, pageWidth, pageHeight);
+}
