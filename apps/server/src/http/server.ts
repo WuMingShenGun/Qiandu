@@ -169,6 +169,10 @@ import {
   createHostUpdateStore,
   type HostUpdateStore,
 } from '../system/host-update-store.ts';
+import {
+  createHostLanStore,
+  type HostLanStore,
+} from '../system/host-lan-store.ts';
 import { createAcpRouter } from './acp-router.ts';
 import { createApiRouter } from './api-router.ts';
 import { isLoopbackHost } from './host-safety.ts';
@@ -207,6 +211,7 @@ export type QianduServerOptions = Pick<
     afterMigrations?(info: { fromVersion: number; toVersion: number }): void;
   };
   readonly hostUpdateStore?: HostUpdateStore;
+  readonly hostLanStore?: HostLanStore;
   readonly masterKey?: string;
   readonly ownerUsername?: string;
   readonly ownerPassword?: string;
@@ -284,6 +289,8 @@ export interface QianduServer {
   getAcpProcessManager(): AcpProcessManager | null;
   getCapabilityCatalogService(): CapabilityCatalogService | null;
   getHostUpdateStore(): HostUpdateStore;
+  getHostLanStore(): HostLanStore;
+  getAuthService(): AuthService | null;
   getBackupRestoreService(): BackupRestoreService | null;
   sweepIdleAcpProcesses(): Promise<string[]>;
   purgeExpiredBooks(): PurgeExpiredBooksResponse;
@@ -541,6 +548,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
   );
   const webDistRoot = resolve(options.webDistDir);
   const hostUpdateStore = options.hostUpdateStore ?? createHostUpdateStore();
+  const hostLanStore = options.hostLanStore ?? createHostLanStore();
   const rawLogger = options.logger ?? DEFAULT_LOGGER;
   const redactor = createSecretRedactor(options.extraRedactedSecrets);
 
@@ -883,6 +891,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     getExportContext: () =>
       database && dataDir ? { db: database.db, dataDir, clock } : null,
     getHostUpdateStore: () => hostUpdateStore,
+    getHostLanStore: () => hostLanStore,
     getBackupRestoreService: () => backupRestoreService,
     maxBackupUploadBytes: options.maxBackupUploadBytes,
     getLocalTlsCa: () => localTlsCa,
@@ -2046,6 +2055,8 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
     getAcpProcessManager: () => acpProcessManager,
     getCapabilityCatalogService: () => capabilityCatalogService,
     getHostUpdateStore: () => hostUpdateStore,
+    getHostLanStore: () => hostLanStore,
+    getAuthService: () => authService,
     getBackupRestoreService: () => backupRestoreService,
     sweepIdleAcpProcesses: async () => {
       if (acpProcessManager === null) {

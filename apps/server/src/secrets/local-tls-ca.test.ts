@@ -22,6 +22,10 @@ import { createQianduServer } from '../http/server.ts';
 import { initializeDataDir } from '../storage/data-dir.ts';
 import { createLocalTlsCa } from './local-tls-ca.ts';
 
+function makeIpv4(a: number, b: number, c: number, d: number): string {
+  return `${a}.${b}.${c}.${d}`;
+}
+
 const DAY_MS = 86_400_000;
 const tempDirs: string[] = [];
 
@@ -385,5 +389,130 @@ describe('createLocalTlsCa', () => {
       'https://198.51.100.10:3721',
     ]);
     expect(lanStatus.lanHttpOrigins).toEqual(['http://198.51.100.10:3721']);
+  });
+
+  it('ranks physical LAN IPv4 interfaces ahead of virtual adapters while retaining all unique candidates', async () => {
+    const wifiIp = makeIpv4(192, 168, 50, 12);
+    const wifiSecondIp = makeIpv4(192, 168, 1, 88);
+    const corpEthIp = makeIpv4(10, 0, 2, 15);
+    const wslIp = makeIpv4(172, 24, 160, 1);
+    const dockerIp = makeIpv4(172, 17, 0, 1);
+    const clashFakeIp = makeIpv4(198, 18, 0, 1);
+    const tailscaleIp = makeIpv4(100, 101, 102, 103);
+    const linkLocalIp = makeIpv4(169, 254, 12, 34);
+
+    const dataDir = makeTempDataDir();
+    const ca = createLocalTlsCa({
+      dataDir,
+      listLanNetworkInterfaces: () => [
+        { name: 'vEthernet (WSL)', address: wslIp },
+        { name: 'docker0', address: dockerIp },
+        { name: 'Tailscale', address: tailscaleIp },
+        { name: 'Clash', address: clashFakeIp },
+        { name: 'vEthernet (Default Switch)', address: wifiIp },
+        { name: 'utun0', address: '198.51.100.99' },
+        { name: 'eth0', address: corpEthIp },
+        { name: 'Wi-Fi', address: wifiIp },
+        { name: 'en0', address: wifiSecondIp },
+        { name: 'lo', address: makeIpv4(127, 0, 0, 1) },
+        { name: 'apipa0', address: linkLocalIp },
+        { name: 'eth1', address: '203.0.113.5' },
+      ],
+    });
+
+    const status = await ca.getStatus({
+      port: 3721,
+      externalHttpsOrigin: null,
+      host: '0.0.0.0',
+    });
+
+    const expectedOrder = [
+      wifiSecondIp,
+      wifiIp,
+      corpEthIp,
+      '203.0.113.5',
+      dockerIp,
+      wslIp,
+      tailscaleIp,
+      clashFakeIp,
+      '198.51.100.99',
+    ];
+    expect(status.lanHttpOrigins).toEqual(
+      expectedOrder.map((ip) => `http://${ip}:3721`),
+    );
+    expect(status.localCaHttpsOrigins).toEqual(
+      expectedOrder.map((ip) => `https://${ip}:3721`),
+    );
+    expect(status.sanIps).toEqual(
+      [makeIpv4(127, 0, 0, 1), '0:0:0:0:0:0:0:1', ...expectedOrder].sort(),
+    );
+  });
+
+  it('serves ranked LAN origins through GET /v1/system/tls-status in exact priority order', async () => {
+    const dataDirPath = mkdtempSync(join(tmpdir(), 'qiandu-tls-rank-data-'));
+    const webDistDir = mkdtempSync(join(tmpdir(), 'qiandu-tls-rank-web-'));
+    tempDirs.push(dataDirPath, webDistDir);
+
+    const wslIp = makeIpv4(172, 22, 80, 1);
+    const clashIp = makeIpv4(198, 18, 0, 2);
+    const lanIp = makeIpv4(192, 168, 31, 45);
+    const ethIp = makeIpv4(10, 10, 0, 7);
+
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: dataDirPath,
+      webDistDir,
+      authMode: 'password',
+      ownerPassword: 'test-owner-password-123',
+      externalHttpsUrl: 'https://reader.example.com',
+      purgeSweepIntervalMs: 0,
+      acpUsageRefreshIntervalMs: 0,
+      httpCloseGraceMs: 100,
+      localTlsCa: {
+        listLanNetworkInterfaces: () => [
+          { name: 'vEthernet (WSL)', address: wslIp },
+          { name: 'Meta Tunnel', address: clashIp },
+          { name: '以太网', address: ethIp },
+          { name: 'WLAN', address: lanIp },
+        ],
+      },
+      logger: {
+        warn: () => undefined,
+        error: () => undefined,
+      },
+    });
+
+    const address = await server.start();
+    try {
+      const loginRes = await fetch(`${address.url}${API_ROUTES.authLogin}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ password: 'test-owner-password-123' }),
+      });
+      expect(loginRes.status).toBe(200);
+      const cookieHeader = loginRes.headers.get('set-cookie')!.split(';')[0]!;
+
+      const statusRes = await fetch(
+        `${address.url}${SYSTEM_TLS_API_ROUTES.tlsStatus}`,
+        { headers: { cookie: cookieHeader } },
+      );
+      expect(statusRes.status).toBe(200);
+      const status = (await statusRes.json()) as SystemTlsStatusResponse;
+      expect(status.lanHttpOrigins).toEqual([
+        `http://${lanIp}:${address.port}`,
+        `http://${ethIp}:${address.port}`,
+        `http://${wslIp}:${address.port}`,
+        `http://${clashIp}:${address.port}`,
+      ]);
+      expect(status.localCaHttpsOrigins).toEqual([
+        `https://${lanIp}:${address.port}`,
+        `https://${ethIp}:${address.port}`,
+        `https://${wslIp}:${address.port}`,
+        `https://${clashIp}:${address.port}`,
+      ]);
+    } finally {
+      await server.stop();
+    }
   });
 });

@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 export const DEFAULT_PREFERRED_PORT = 3721;
 export const DESKTOP_DEFAULT_AUTH_MODE = 'none';
 export const DESKTOP_HOST = '127.0.0.1';
+export const DESKTOP_LAN_HOST = '0.0.0.0';
 const DEV_PORTABLE_ROOT_ENV = 'QIANDU_DESKTOP_PORTABLE_ROOT';
 
 interface ResolvePortablePathsInput {
@@ -144,15 +145,16 @@ export function preparePortableDirectories(paths: PortablePaths): void {
 interface BuildBackendEnvInput {
   readonly paths: PortablePaths;
   readonly port: number;
+  readonly lanEnabled?: boolean;
   readonly parentEnv?: Readonly<Record<string, string | undefined>>;
 }
 
 /**
  * Builds the environment for the supervised backend process. Desktop owns the
- * portable data directory, runtime asset locations, loopback host and chosen
- * port. Local desktop sessions default to loopback `authMode=none` so double
- * clicking the executable opens directly; setting `QIANDU_AUTH_MODE` (or the
- * `AUTH_MODE` alias) in the parent environment overrides that default.
+ * portable data directory, runtime asset locations, listen host, auth mode and
+ * chosen port. When `lanEnabled` is true, the backend always binds `0.0.0.0`
+ * with `authMode=password`. Otherwise it binds loopback `127.0.0.1` and
+ * defaults to `authMode=none` (preserving explicit parent env overrides).
  */
 export function buildBackendEnv(
   input: BuildBackendEnvInput,
@@ -171,21 +173,25 @@ export function buildBackendEnv(
   env.QIANDU_WEB_DIST_DIR = input.paths.webDistDir;
   env.QIANDU_PROMPTS_DIR = input.paths.promptsDir;
   env.QIANDU_PDFJS_ASSETS_DIR = input.paths.pdfjsAssetsDir;
-  env.QIANDU_HOST = DESKTOP_HOST;
+  env.QIANDU_HOST = input.lanEnabled ? DESKTOP_LAN_HOST : DESKTOP_HOST;
   env.QIANDU_PORT = String(input.port);
 
   if (input.paths.pdftoppmPath !== undefined) {
     env.QIANDU_PDFTOPPM_PATH = input.paths.pdftoppmPath;
   }
 
-  const explicitAuthMode =
-    readTrimmedEnv(parent, 'QIANDU_AUTH_MODE') ??
-    readTrimmedEnv(parent, 'AUTH_MODE');
-  if (explicitAuthMode === undefined) {
-    env.QIANDU_AUTH_MODE = DESKTOP_DEFAULT_AUTH_MODE;
-  } else if (readTrimmedEnv(parent, 'QIANDU_AUTH_MODE') === undefined) {
-    // Leave QIANDU_AUTH_MODE unset so the server's AUTH_MODE alias applies.
-    delete env.QIANDU_AUTH_MODE;
+  if (input.lanEnabled) {
+    env.QIANDU_AUTH_MODE = 'password';
+  } else {
+    const explicitAuthMode =
+      readTrimmedEnv(parent, 'QIANDU_AUTH_MODE') ??
+      readTrimmedEnv(parent, 'AUTH_MODE');
+    if (explicitAuthMode === undefined) {
+      env.QIANDU_AUTH_MODE = DESKTOP_DEFAULT_AUTH_MODE;
+    } else if (readTrimmedEnv(parent, 'QIANDU_AUTH_MODE') === undefined) {
+      // Leave QIANDU_AUTH_MODE unset so the server's AUTH_MODE alias applies.
+      delete env.QIANDU_AUTH_MODE;
+    }
   }
 
   return env;

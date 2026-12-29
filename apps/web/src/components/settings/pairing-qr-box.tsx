@@ -30,11 +30,47 @@ export function resolveDefaultPairingTrack(
 export function resolveOriginForTrack(
   status: SystemTlsStatusResponse | null,
   track: PairingTlsMode,
+  lanIndex = 0,
 ): string | null {
   if (!status) return null;
   if (track === 'external_https') return status.externalHttpsOrigin;
-  if (track === 'local_ca_https') return status.localCaHttpsOrigins[0] ?? null;
-  return status.lanHttpOrigins[0] ?? null;
+  const list =
+    track === 'local_ca_https'
+      ? status.localCaHttpsOrigins
+      : status.lanHttpOrigins;
+  return list[lanIndex] ?? list[0] ?? null;
+}
+
+export function resolveCertBaseForSelection(
+  status: SystemTlsStatusResponse | null,
+  selectedOrigin: string | null,
+  lanIndex: number,
+): string {
+  if (!status || status.lanHttpOrigins.length === 0) return '';
+  if (selectedOrigin) {
+    try {
+      const targetHost = new URL(selectedOrigin).host;
+      const match = status.lanHttpOrigins.find((candidate) => {
+        try {
+          return new URL(candidate).host === targetHost;
+        } catch {
+          return false;
+        }
+      });
+      if (match) return match;
+    } catch {
+      // Fall through to index lookup.
+    }
+  }
+  return status.lanHttpOrigins[lanIndex] ?? status.lanHttpOrigins[0] ?? '';
+}
+
+export function formatOriginHostLabel(origin: string): string {
+  try {
+    return new URL(origin).host;
+  } catch {
+    return origin;
+  }
 }
 
 export function QrSvgBox({

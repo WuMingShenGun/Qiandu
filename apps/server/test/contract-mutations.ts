@@ -375,6 +375,18 @@ const replacements: Replacement[] = [
     '422 VALIDATION_ERROR',
     'POST /v1/models/capability-catalog/refresh error statuses',
   ],
+  [
+    'GET /v1/system/host-lan',
+    'HostLanResponse',
+    'HostUpdateResponse',
+    'GET /v1/system/host-lan success contract',
+  ],
+  [
+    'POST /v1/system/host-lan/action',
+    'HostLanActionRequest',
+    'HostUpdateActionRequest',
+    'POST /v1/system/host-lan/action request contract',
+  ],
 ];
 
 const swaps = [

@@ -72,9 +72,15 @@ interface LocalTlsCaState {
   readonly resigned: boolean;
 }
 
+interface LanNetworkInterface {
+  readonly name?: string;
+  readonly address: string;
+}
+
 export interface LocalTlsCaOptions {
   readonly dataDir: DataDirLayout;
   readonly listLanIpv4Addresses?: () => readonly string[];
+  readonly listLanNetworkInterfaces?: () => readonly LanNetworkInterface[];
   readonly listExtraDnsNames?: () => readonly string[];
   readonly now?: () => number;
   readonly onLeafKeyRotated?: (leafKeyPem: string) => void;
@@ -168,19 +174,58 @@ function writeSecretFileAtomic(
   }
 }
 
-function normalizeLanIpv4List(raw: readonly string[]): string[] {
-  const seen = new Set<string>();
+const VIRTUAL_INTERFACE_NAME_PATTERN =
+  /vethernet|wsl|hyper-?v|docker|^br-|veth|virbr|vmnet|vbox|virtualbox|tailscale|wireguard|^wg\d*$|^u?(?:tun|tap)\d*$|tunnel|clash|mihomo|sing-box|zerotier|^zt|hamachi|npcap|loopback|^ppp\d*$|flannel|cni|kube|podman|teredo|isatap/i;
+
+function isVirtualInterfaceName(name: string | undefined): boolean {
+  if (!name) return false;
+  return VIRTUAL_INTERFACE_NAME_PATTERN.test(name.trim());
+}
+
+function classifyLanIpv4Rank(entry: LanNetworkInterface): number {
+  const parts = entry.address.split('.').map((part) => Number.parseInt(part, 10));
+  const o0 = parts[0] ?? -1;
+  const o1 = parts[1] ?? -1;
+  const isHomeLan = o0 === 192 && o1 === 168;
+  const isPrivateLan = o0 === 10 || (o0 === 172 && o1 >= 16 && o1 <= 31);
+  const isCgnat = o0 === 100 && o1 >= 64 && o1 <= 127;
+  const isBenchmark = o0 === 198 && (o1 === 18 || o1 === 19);
+  const isVirtual =
+    isVirtualInterfaceName(entry.name) || isCgnat || isBenchmark;
+
+  if (!isVirtual) {
+    if (isHomeLan) return 0;
+    if (isPrivateLan) return 1;
+    return 2;
+  }
+  if (isHomeLan) return 10;
+  if (isPrivateLan) return 11;
+  if (isCgnat) return 12;
+  if (isBenchmark) return 13;
+  return 14;
+}
+
+function rankLanIpv4Interfaces(
+  raw: readonly LanNetworkInterface[],
+): string[] {
+  const bestRankByIp = new Map<string, number>();
   for (const entry of raw) {
-    const trimmed = entry.trim();
+    const trimmed = entry.address.trim();
     if (isIP(trimmed) !== 4) {
       continue;
     }
     if (trimmed.startsWith('127.') || trimmed.startsWith('169.254.')) {
       continue;
     }
-    seen.add(trimmed);
+    const rank = classifyLanIpv4Rank({ name: entry.name, address: trimmed });
+    const prev = bestRankByIp.get(trimmed);
+    if (prev === undefined || rank < prev) {
+      bestRankByIp.set(trimmed, rank);
+    }
   }
-  return [...seen].sort();
+  return [...bestRankByIp.entries()]
+    .sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .map(([ip]) => ip);
 }
 
 function normalizeDnsList(raw: readonly string[]): string[] {
@@ -194,10 +239,10 @@ function normalizeDnsList(raw: readonly string[]): string[] {
   return [...seen].sort();
 }
 
-function defaultListLanIpv4Addresses(): string[] {
+function defaultListLanNetworkInterfaces(): LanNetworkInterface[] {
   const interfaces = networkInterfaces();
-  const ips: string[] = [];
-  for (const entries of Object.values(interfaces)) {
+  const candidates: LanNetworkInterface[] = [];
+  for (const [name, entries] of Object.entries(interfaces)) {
     if (!entries) {
       continue;
     }
@@ -205,10 +250,10 @@ function defaultListLanIpv4Addresses(): string[] {
       if (internal || family !== 'IPv4') {
         continue;
       }
-      ips.push(address);
+      candidates.push({ name, address });
     }
   }
-  return normalizeLanIpv4List(ips);
+  return candidates;
 }
 
 function parseCertificateSans(cert: X509Certificate): {
@@ -341,8 +386,12 @@ function isFileReadable(filePath: string): boolean {
 
 export function createLocalTlsCa(options: LocalTlsCaOptions): LocalTlsCa {
   const { dataDir } = options;
-  const listLanIpv4 =
-    options.listLanIpv4Addresses ?? defaultListLanIpv4Addresses;
+  const listLanInterfaces =
+    options.listLanNetworkInterfaces ??
+    (options.listLanIpv4Addresses
+      ? () =>
+          options.listLanIpv4Addresses!().map((address) => ({ address }))
+      : defaultListLanNetworkInterfaces);
   const listExtraDns = options.listExtraDnsNames ?? (() => []);
   const now = options.now ?? (() => Date.now());
   const onLeafKeyRotated = options.onLeafKeyRotated;
@@ -554,7 +603,7 @@ export function createLocalTlsCa(options: LocalTlsCaOptions): LocalTlsCa {
 
   async function ensureFreshLeafCertificateUnlocked(): Promise<LocalTlsCaState> {
     const nowMs = now();
-    const lanIps = normalizeLanIpv4List(listLanIpv4());
+    const lanIps = rankLanIpv4Interfaces(listLanInterfaces());
     const dnsNames = normalizeDnsList(listExtraDns());
     const { rootCaPem, rootCaKey, rootCaCert } = await loadOrCreateRootCa();
 
@@ -632,7 +681,9 @@ export function createLocalTlsCa(options: LocalTlsCaOptions): LocalTlsCa {
         host !== undefined &&
         isLoopbackHost(host) &&
         externalHttpsOrigin === null;
-      const lanIps = loopbackOnly ? [] : normalizeLanIpv4List(listLanIpv4());
+      const lanIps = loopbackOnly
+        ? []
+        : rankLanIpv4Interfaces(listLanInterfaces());
       return {
         externalHttpsOrigin,
         localCaHttpsOrigins: lanIps.map((ip) => `https://${ip}:${port}`),

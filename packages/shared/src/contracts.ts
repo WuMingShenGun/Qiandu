@@ -92,6 +92,8 @@ export const API_ROUTES = {
   settingsAiEnabled: '/v1/settings/ai-enabled',
   systemHostUpdate: '/v1/system/host-update',
   systemHostUpdateAction: '/v1/system/host-update/action',
+  systemHostLan: '/v1/system/host-lan',
+  systemHostLanAction: '/v1/system/host-lan/action',
 } as const;
 
 export interface HealthResponse {

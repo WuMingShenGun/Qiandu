@@ -141,6 +141,15 @@ group('host-update-router.ts', [
     '400 401',
   ],
 ]);
+group('host-lan-router.ts', [
+  ['GET /v1/system/host-lan', 'none', '200 HostLanResponse', '401'],
+  [
+    'POST /v1/system/host-lan/action',
+    'HostLanActionRequest',
+    '200/202 HostLanActionResponse',
+    '400 401',
+  ],
+]);
 group('system-tls-router.ts', [
   ['GET /v1/system/tls-status', 'none', '200 SystemTlsStatusResponse', '401'],
   [

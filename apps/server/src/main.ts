@@ -1,4 +1,5 @@
 import { loadServerConfig, resolveAppRoot, type LogLevel } from './config.ts';
+import { isLoopbackHost } from './http/host-safety.ts';
 import { createQianduServer, type ServerLogger } from './http/server.ts';
 import {
   createSecretRedactor,
@@ -8,6 +9,10 @@ import {
   createHostUpdateStore,
   parseHostUpdateStateMessage,
 } from './system/host-update-store.ts';
+import {
+  createHostLanStore,
+  parseHostLanStateMessage,
+} from './system/host-lan-store.ts';
 
 const LOG_PRIORITY: Readonly<Record<LogLevel, number>> = {
   debug: 10,
@@ -72,11 +77,13 @@ async function main(): Promise<void> {
     'https://registry.npmjs.org';
   const hasIpc = typeof process.send === 'function';
   const hostUpdateStore = createHostUpdateStore();
+  const hostLanStore = createHostLanStore();
   const server = createQianduServer({
     ...config,
     appRoot,
     logger,
     hostUpdateStore,
+    hostLanStore,
     ...(hasIpc
       ? {
           migrationHooks: {
@@ -107,6 +114,7 @@ async function main(): Promise<void> {
   activeRedactor = server.getRedactor();
 
   let unsubscribeHostUpdateAction: (() => void) | null = null;
+  let unsubscribeHostLanAction: (() => void) | null = null;
   let started = false;
   let shuttingDown = false;
   let pendingShutdownSignal: string | null = null;
@@ -117,6 +125,8 @@ async function main(): Promise<void> {
     shuttingDown = true;
     unsubscribeHostUpdateAction?.();
     unsubscribeHostUpdateAction = null;
+    unsubscribeHostLanAction?.();
+    unsubscribeHostLanAction = null;
     logger.info?.(`[qiandu] received ${signal}, shutting down...`);
     void server.stop().then(
       () => process.exit(0),
@@ -149,6 +159,15 @@ async function main(): Promise<void> {
     unsubscribeHostUpdateAction = hostUpdateStore.onAction((action) => {
       sendIpcMessage({ channel: 'qiandu:host-update-action', action });
     });
+    unsubscribeHostLanAction = hostLanStore.onAction((request) => {
+      sendIpcMessage({
+        channel: 'qiandu:host-lan-action',
+        action: request.action,
+        ...(request.password !== undefined
+          ? { password: request.password }
+          : {}),
+      });
+    });
     process.on('message', (message: unknown) => {
       if (typeof message !== 'object' || message === null) {
         return;
@@ -162,26 +181,71 @@ async function main(): Promise<void> {
       }
       if ('channel' in message) {
         const channel = (message as { channel?: unknown }).channel;
-        if (channel !== 'qiandu:host-update') {
-          logger.warn(
-            `[qiandu] ignoring invalid IPC channel: ${String(channel)}`,
-          );
+        if (channel === 'qiandu:host-update') {
+          const parsed = parseHostUpdateStateMessage(message);
+          if (parsed === null) {
+            logger.warn(
+              '[qiandu] ignoring invalid qiandu:host-update IPC payload',
+            );
+            return;
+          }
+          hostUpdateStore.set({
+            ...parsed,
+            message:
+              typeof parsed.message === 'string'
+                ? activeRedactor.redact(parsed.message)
+                : null,
+          });
           return;
         }
-        const parsed = parseHostUpdateStateMessage(message);
-        if (parsed === null) {
-          logger.warn(
-            '[qiandu] ignoring invalid qiandu:host-update IPC payload',
-          );
+        if (channel === 'qiandu:host-lan') {
+          const parsed = parseHostLanStateMessage(message);
+          if (parsed === null) {
+            logger.warn(
+              '[qiandu] ignoring invalid qiandu:host-lan IPC payload',
+            );
+            return;
+          }
+          hostLanStore.set({
+            ...parsed,
+            lastError:
+              typeof parsed.lastError === 'string'
+                ? activeRedactor.redact(parsed.lastError)
+                : null,
+          });
           return;
         }
-        hostUpdateStore.set({
-          ...parsed,
-          message:
-            typeof parsed.message === 'string'
-              ? activeRedactor.redact(parsed.message)
-              : null,
-        });
+        if (channel === 'qiandu:request-loopback-pair-token') {
+          const rawRequestId = (message as { requestId?: unknown }).requestId;
+          const requestId =
+            typeof rawRequestId === 'string' ? rawRequestId : undefined;
+          const auth = server.getAuthService();
+          const addr = server.getAddress();
+          if (
+            auth &&
+            addr &&
+            (config.authMode !== 'password' || auth.hasOwnerCredential())
+          ) {
+            const minted = auth.createLoopbackPairingToken();
+            sendIpcMessage({
+              channel: 'qiandu:loopback-pair-token',
+              ...(requestId !== undefined ? { requestId } : {}),
+              rawToken: minted.rawToken,
+              pairingUrl: `${addr.url}/#pair=${minted.rawToken}`,
+              expiresAtMs: minted.expiresAtMs,
+            });
+          } else {
+            sendIpcMessage({
+              channel: 'qiandu:loopback-pair-token',
+              ...(requestId !== undefined ? { requestId } : {}),
+              error: 'Owner credential is not initialized.',
+            });
+          }
+          return;
+        }
+        logger.warn(
+          `[qiandu] ignoring invalid IPC channel: ${String(channel)}`,
+        );
       }
     });
     process.once('disconnect', () => shutdown('ipc:disconnect'));
@@ -212,6 +276,20 @@ async function main(): Promise<void> {
       authMode: config.authMode,
       schemaVersion,
     });
+    const auth = server.getAuthService();
+    if (
+      config.authMode === 'password' &&
+      !isLoopbackHost(config.host) &&
+      auth?.hasOwnerCredential()
+    ) {
+      const minted = auth.createLoopbackPairingToken();
+      sendIpcMessage({
+        channel: 'qiandu:loopback-pair-token',
+        rawToken: minted.rawToken,
+        pairingUrl: `${address.url}/#pair=${minted.rawToken}`,
+        expiresAtMs: minted.expiresAtMs,
+      });
+    }
   }
 }
 

@@ -4,12 +4,17 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import {
   DESKTOP_HOST,
+  DESKTOP_LAN_HOST,
   DEFAULT_PREFERRED_PORT,
   buildBackendEnv,
   preparePortableDirectories,
   resolvePortablePaths,
   type PortablePaths,
 } from './portable-paths.ts';
+import {
+  readDesktopSettings,
+  updateDesktopSettings,
+} from './desktop-settings.ts';
 import {
   htmlToDataUrl,
   renderErrorPageHtml,
@@ -391,6 +396,84 @@ function parseHostUpdateActionMessage(
   return null;
 }
 
+interface HostLanActionMessage {
+  readonly action: 'enable' | 'disable' | 'dismiss_error';
+  readonly password?: string;
+}
+
+function parseHostLanActionMessage(
+  message: unknown,
+): HostLanActionMessage | null {
+  if (typeof message !== 'object' || message === null) {
+    return null;
+  }
+  const record = message as {
+    channel?: unknown;
+    action?: unknown;
+    password?: unknown;
+  };
+  if (record.channel !== 'qiandu:host-lan-action') {
+    return null;
+  }
+  if (
+    record.action !== 'enable' &&
+    record.action !== 'disable' &&
+    record.action !== 'dismiss_error'
+  ) {
+    return null;
+  }
+  if (typeof record.password === 'string' && record.action === 'enable') {
+    return { action: record.action, password: record.password };
+  }
+  return { action: record.action };
+}
+
+interface LoopbackPairTokenMessage {
+  readonly requestId?: string;
+  readonly rawToken?: string;
+  readonly expiresAtMs?: number;
+  readonly error?: string;
+}
+
+function parseLoopbackPairTokenMessage(
+  message: unknown,
+): LoopbackPairTokenMessage | null {
+  if (typeof message !== 'object' || message === null) {
+    return null;
+  }
+  const record = message as {
+    channel?: unknown;
+    requestId?: unknown;
+    rawToken?: unknown;
+    expiresAtMs?: unknown;
+    error?: unknown;
+  };
+  if (record.channel !== 'qiandu:loopback-pair-token') {
+    return null;
+  }
+  return {
+    ...(typeof record.requestId === 'string'
+      ? { requestId: record.requestId }
+      : {}),
+    ...(typeof record.rawToken === 'string'
+      ? { rawToken: record.rawToken }
+      : {}),
+    ...(typeof record.expiresAtMs === 'number'
+      ? { expiresAtMs: record.expiresAtMs }
+      : {}),
+    ...(typeof record.error === 'string' ? { error: record.error } : {}),
+  };
+}
+
+interface DesktopHostLanState {
+  readonly supported: true;
+  readonly enabled: boolean;
+  readonly restarting: boolean;
+  readonly requiresPasswordSetup: boolean;
+  readonly lastError: string | null;
+  readonly updatedAt: string;
+}
+
 async function waitForBackendHealth(
   baseUrl: string,
   fetchImpl: typeof fetch,
@@ -646,6 +729,20 @@ class DesktopController implements DesktopAppController {
   private quitPromise: Promise<DesktopExitOutcome> | null = null;
   private exited = false;
   private unexpectedExitShown = false;
+  private lanEnabled: boolean;
+  private lanRestarting = false;
+  private lanLastError: string | null = null;
+  private restartingBackend = false;
+  private restartPromise: Promise<void> | null = null;
+  private restartSeq = 0;
+  private pendingLoopbackPairToken: {
+    readonly rawToken: string;
+    readonly expiresAtMs: number;
+  } | null = null;
+  private readonly loopbackTokenWaiters = new Map<
+    string,
+    (msg: LoopbackPairTokenMessage) => void
+  >();
   private exitOutcomeResolve: ((outcome: DesktopExitOutcome) => void) | null =
     null;
   private readonly exitOutcomePromise: Promise<DesktopExitOutcome>;
@@ -673,6 +770,7 @@ class DesktopController implements DesktopAppController {
     this.handshakeTimeoutMs = options.handshakeTimeoutMs;
     this.handshakePollIntervalMs = options.handshakePollIntervalMs;
     this.logger = logger;
+    this.lanEnabled = readDesktopSettings(paths.dataDir).lanAccessEnabled;
     this.exitOutcomePromise = new Promise<DesktopExitOutcome>((resolveExit) => {
       this.exitOutcomeResolve = resolveExit;
     });
@@ -881,6 +979,299 @@ class DesktopController implements DesktopAppController {
     }
   }
 
+  private getHostLanState(): DesktopHostLanState {
+    return {
+      supported: true,
+      enabled: this.lanEnabled,
+      restarting: this.lanRestarting,
+      requiresPasswordSetup: false,
+      lastError: this.lanLastError,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  private sendHostLanState(
+    state: DesktopHostLanState = this.getHostLanState(),
+  ): void {
+    const child = this.active?.child;
+    if (!child || !child.connected || typeof child.send !== 'function') {
+      return;
+    }
+    try {
+      child.send({ channel: 'qiandu:host-lan', state });
+    } catch (error) {
+      this.logger.warn(
+        `[desktop] failed to send host-lan state over IPC: ${describeError(error)}`,
+      );
+    }
+  }
+
+  private handleHostLanAction(message: HostLanActionMessage): void {
+    if (this.stopping || this.quitPromise !== null) {
+      return;
+    }
+    if (message.action === 'dismiss_error') {
+      this.lanLastError = null;
+      this.sendHostLanState();
+      return;
+    }
+    const nextEnabled = message.action === 'enable';
+    this.trackBackgroundTask(
+      this.hotRestartBackend(nextEnabled, {
+        ...(message.password !== undefined
+          ? { setupPassword: message.password }
+          : {}),
+      }),
+      `host-lan:${message.action}`,
+    );
+  }
+
+  private async requestLoopbackPairToken(
+    active: ActiveBackend,
+  ): Promise<{ readonly rawToken: string; readonly expiresAtMs: number }> {
+    if (this.pendingLoopbackPairToken !== null) {
+      const token = this.pendingLoopbackPairToken;
+      this.pendingLoopbackPairToken = null;
+      return token;
+    }
+    const child = active.child;
+    if (!child.connected || typeof child.send !== 'function') {
+      throw new Error('后端 IPC 通道不可用，无法签发本机静默配对令牌。');
+    }
+    const requestId = `pair-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    return await new Promise((resolveToken, rejectToken) => {
+      const timer = setTimeout(() => {
+        this.loopbackTokenWaiters.delete(requestId);
+        rejectToken(new Error('获取本机静默配对令牌超时。'));
+      }, 5_000);
+      timer.unref?.();
+      this.loopbackTokenWaiters.set(requestId, (msg) => {
+        clearTimeout(timer);
+        if (typeof msg.rawToken === 'string' && msg.rawToken.length > 0) {
+          resolveToken({
+            rawToken: msg.rawToken,
+            expiresAtMs: msg.expiresAtMs ?? Date.now() + 60_000,
+          });
+        } else {
+          rejectToken(new Error(msg.error ?? '后端拒绝签发本机静默配对令牌。'));
+        }
+      });
+      try {
+        child.send({
+          channel: 'qiandu:request-loopback-pair-token',
+          requestId,
+        });
+      } catch (error) {
+        clearTimeout(timer);
+        this.loopbackTokenWaiters.delete(requestId);
+        rejectToken(error);
+      }
+    });
+  }
+
+  async resolveStartupWindowUrl(backend: ReadyAddress): Promise<string> {
+    if (!this.lanEnabled) {
+      return backend.url;
+    }
+    const active = this.active;
+    if (!active) {
+      return backend.url;
+    }
+    try {
+      const token = await this.requestLoopbackPairToken(active);
+      return `${backend.url}/#pair=${encodeURIComponent(token.rawToken)}`;
+    } catch (error) {
+      this.logger.warn(
+        `[desktop] failed to obtain startup loopback pairing token: ${describeError(error)}`,
+      );
+      return backend.url;
+    }
+  }
+
+  private async hotRestartBackend(
+    nextLanEnabled: boolean,
+    options?: { readonly setupPassword?: string },
+  ): Promise<void> {
+    if (this.restartPromise !== null) {
+      await this.restartPromise;
+      return;
+    }
+    if (this.stopping || this.quitPromise !== null) {
+      return;
+    }
+    if (nextLanEnabled && this.lanEnabled && this.active !== null) {
+      this.lanLastError = null;
+      this.sendHostLanState();
+      return;
+    }
+    if (!nextLanEnabled && !this.lanEnabled && this.active !== null) {
+      this.lanLastError = null;
+      this.sendHostLanState();
+      return;
+    }
+
+    const previousLanEnabled = this.lanEnabled;
+    const previousActive = this.active;
+
+    if (nextLanEnabled && !options?.setupPassword && previousActive?.url) {
+      try {
+        const checkRes = await this.fetchImpl(
+          `${previousActive.url}/v1/system/host-lan`,
+          { signal: AbortSignal.timeout(3_000) },
+        );
+        if (checkRes.ok) {
+          const payload = (await checkRes.json()) as {
+            state?: { requiresPasswordSetup?: boolean };
+          };
+          if (payload.state?.requiresPasswordSetup === true) {
+            this.lanLastError =
+              '首次开启局域网访问请先设置至少 8 位的访问密码。';
+            this.sendHostLanState();
+            return;
+          }
+        }
+      } catch {
+        // Proceed and validate against /v1/auth/status after restart if probe fails.
+      }
+    }
+
+    if (
+      this.restartPromise !== null ||
+      this.stopping ||
+      this.quitPromise !== null
+    ) {
+      return;
+    }
+
+    const seq = ++this.restartSeq;
+    const run = async (): Promise<void> => {
+      this.restartingBackend = true;
+      this.lanRestarting = true;
+      this.lanLastError = null;
+      this.pendingLoopbackPairToken = null;
+      this.sendHostLanState();
+
+      try {
+        if (previousActive !== null) {
+          await this.stopCurrentBackend(previousActive);
+          if (this.active === previousActive) {
+            this.active = null;
+          }
+        }
+        if (this.stopping || this.quitPromise !== null) {
+          return;
+        }
+        this.lanEnabled = nextLanEnabled;
+        const ready = await this.startBackend();
+        const active = this.active;
+        if (!active) {
+          throw new Error('新后端进程未就绪。');
+        }
+
+        let targetUrl = ready.url;
+        if (nextLanEnabled) {
+          const statusRes = await this.fetchImpl(
+            `${ready.url}/v1/auth/status`,
+            {
+              signal: AbortSignal.timeout(5_000),
+            },
+          );
+          if (!statusRes.ok) {
+            throw new Error(`无法读取鉴权状态（HTTP ${statusRes.status}）。`);
+          }
+          const statusBody = (await statusRes.json()) as {
+            initialized?: boolean;
+          };
+          if (statusBody.initialized !== true) {
+            if (!options?.setupPassword) {
+              throw new Error(
+                '首次开启局域网访问请先设置至少 8 位的访问密码。',
+              );
+            }
+            const setupRes = await this.fetchImpl(
+              `${ready.url}/v1/auth/setup`,
+              {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  password: options.setupPassword,
+                  deviceLabel: 'Desktop Setup',
+                }),
+                signal: AbortSignal.timeout(10_000),
+              },
+            );
+            if (!setupRes.ok) {
+              let message = `初始化局域网访问密码失败（HTTP ${setupRes.status}）。`;
+              try {
+                const errBody = (await setupRes.json()) as {
+                  error?: { message?: string };
+                };
+                if (typeof errBody.error?.message === 'string') {
+                  message = errBody.error.message;
+                }
+              } catch {
+                // Keep generic message.
+              }
+              throw new Error(message);
+            }
+          }
+          const pairToken = await this.requestLoopbackPairToken(active);
+          targetUrl = `${ready.url}/#pair=${encodeURIComponent(pairToken.rawToken)}`;
+        }
+
+        updateDesktopSettings(this.paths.dataDir, {
+          lanAccessEnabled: nextLanEnabled,
+        });
+        this.setAppOrigin(ready.url);
+        this.unexpectedExitShown = false;
+        this.lanRestarting = false;
+        this.lanLastError = null;
+        this.sendHostLanState();
+        this.loadInWindow(targetUrl);
+        this.markReady();
+        this.logger.info(
+          `[desktop] hot-restarted backend (lanEnabled=${String(nextLanEnabled)}, url=${ready.url})`,
+        );
+      } catch (error) {
+        const reason = describeError(error);
+        this.logger.error(
+          `[desktop] backend hot-restart failed (target lanEnabled=${String(nextLanEnabled)}): ${reason}`,
+        );
+        this.lanEnabled = previousLanEnabled;
+        this.lanLastError = reason;
+        this.lanRestarting = false;
+        this.pendingLoopbackPairToken = null;
+        if (!this.stopping && this.quitPromise === null) {
+          if (this.active !== null) {
+            await this.stopCurrentBackend(this.active);
+            this.active = null;
+          }
+          try {
+            const recovered = await this.startBackend();
+            this.setAppOrigin(recovered.url);
+            this.sendHostLanState();
+            this.loadInWindow(await this.resolveStartupWindowUrl(recovered));
+            this.markReady();
+          } catch (recoverError) {
+            this.logger.error(
+              `[desktop] rollback restart also failed: ${describeError(recoverError)}`,
+            );
+          }
+        }
+      } finally {
+        if (this.restartSeq === seq) {
+          this.restartingBackend = false;
+          this.lanRestarting = false;
+          this.restartPromise = null;
+        }
+      }
+    };
+
+    const promise = run();
+    this.restartPromise = promise;
+    await promise;
+  }
+
   private handleHostUpdateAction(action: HostUpdateAction): void {
     if (!this.updater) {
       return;
@@ -904,10 +1295,9 @@ class DesktopController implements DesktopAppController {
 
   async startBackend(): Promise<ReadyAddress> {
     const preferred = this.preferredPort;
+    const bindHost = this.lanEnabled ? DESKTOP_LAN_HOST : DESKTOP_HOST;
     const preferredAvailable =
-      preferred > 0
-        ? await isLocalPortAvailable(preferred, DESKTOP_HOST)
-        : false;
+      preferred > 0 ? await isLocalPortAvailable(preferred, bindHost) : false;
     const initialPort = preferred > 0 && preferredAvailable ? preferred : 0;
     if (preferred > 0 && !preferredAvailable) {
       this.logger.warn(
@@ -935,13 +1325,15 @@ class DesktopController implements DesktopAppController {
   }
 
   private async spawnAndWaitForBackend(port: number): Promise<ReadyAddress> {
+    const bindHost = this.lanEnabled ? DESKTOP_LAN_HOST : DESKTOP_HOST;
     const env = buildBackendEnv({
       paths: this.paths,
       port,
+      lanEnabled: this.lanEnabled,
       parentEnv: this.host.env ?? process.env,
     });
     this.logger.info(
-      `[desktop] starting backend ${this.paths.serverEntryPath} on ${DESKTOP_HOST}:${port === 0 ? 'auto' : String(port)}`,
+      `[desktop] starting backend ${this.paths.serverEntryPath} on ${bindHost}:${port === 0 ? 'auto' : String(port)} (lanEnabled=${String(this.lanEnabled)})`,
     );
     const child = this.spawnProcess(
       this.paths.backendExecPath,
@@ -955,15 +1347,45 @@ class DesktopController implements DesktopAppController {
       },
     );
     const exitPromise = createExitWatcher(child);
-    const onHostUpdateMessage = (message: unknown): void => {
-      const action = parseHostUpdateActionMessage(message);
-      if (action !== null) {
-        this.handleHostUpdateAction(action);
+    const onIpcMessage = (message: unknown): void => {
+      const updateAction = parseHostUpdateActionMessage(message);
+      if (updateAction !== null) {
+        this.handleHostUpdateAction(updateAction);
+        return;
+      }
+      const lanAction = parseHostLanActionMessage(message);
+      if (lanAction !== null) {
+        this.handleHostLanAction(lanAction);
+        return;
+      }
+      const pairTokenMsg = parseLoopbackPairTokenMessage(message);
+      if (pairTokenMsg !== null) {
+        if (pairTokenMsg.requestId !== undefined) {
+          const waiter = this.loopbackTokenWaiters.get(pairTokenMsg.requestId);
+          if (waiter) {
+            this.loopbackTokenWaiters.delete(pairTokenMsg.requestId);
+            waiter(pairTokenMsg);
+            return;
+          }
+        }
+        if (
+          typeof pairTokenMsg.rawToken === 'string' &&
+          pairTokenMsg.rawToken.length > 0
+        ) {
+          this.pendingLoopbackPairToken = {
+            rawToken: pairTokenMsg.rawToken,
+            expiresAtMs: pairTokenMsg.expiresAtMs ?? Date.now() + 60_000,
+          };
+        }
       }
     };
-    child.on('message', onHostUpdateMessage);
+    child.on('message', onIpcMessage);
     void exitPromise.finally(() => {
-      child.off('message', onHostUpdateMessage);
+      child.off('message', onIpcMessage);
+      for (const [reqId, waiter] of this.loopbackTokenWaiters.entries()) {
+        this.loopbackTokenWaiters.delete(reqId);
+        waiter({ error: '后端进程在签发配对令牌前已退出。' });
+      }
     });
     const capture = createOutputCapture(join(this.paths.logsDir, 'server.log'));
     capture.attach(child);
@@ -1022,6 +1444,7 @@ class DesktopController implements DesktopAppController {
     if (this.updater) {
       this.sendHostUpdateState(this.updater.getState());
     }
+    this.sendHostLanState();
     return ready;
   }
 
@@ -1130,7 +1553,11 @@ class DesktopController implements DesktopAppController {
 
   private attachExitSupervisor(active: ActiveBackend): void {
     void active.exitPromise.then((exit) => {
-      if (this.stopping || this.quitPromise !== null) {
+      if (
+        this.stopping ||
+        this.quitPromise !== null ||
+        this.restartingBackend
+      ) {
         return;
       }
       if (!active.ready || this.active !== active || this.unexpectedExitShown) {
@@ -1182,15 +1609,9 @@ class DesktopController implements DesktopAppController {
     return this.stopPromise;
   }
 
-  private async performStopBackend(): Promise<BackendStopInfo> {
-    this.stopping = true;
-    const active = this.active;
-    if (active === null) {
-      this.logger.info(
-        '[desktop] backend stopped (code=null, signal=null, forcedKill=false)',
-      );
-      return { code: null, signal: null, forcedKill: false };
-    }
+  private async stopCurrentBackend(
+    active: ActiveBackend,
+  ): Promise<BackendStopInfo> {
     active.healthAbortController.abort();
     const { child, exitPromise } = active;
     let sentIpc = false;
@@ -1236,6 +1657,18 @@ class DesktopController implements DesktopAppController {
     };
   }
 
+  private async performStopBackend(): Promise<BackendStopInfo> {
+    this.stopping = true;
+    const active = this.active;
+    if (active === null) {
+      this.logger.info(
+        '[desktop] backend stopped (code=null, signal=null, forcedKill=false)',
+      );
+      return { code: null, signal: null, forcedKill: false };
+    }
+    return await this.stopCurrentBackend(active);
+  }
+
   quit(): Promise<DesktopExitOutcome> {
     this.explicitQuitting = true;
     if (this.quitPromise !== null) {
@@ -1250,6 +1683,9 @@ class DesktopController implements DesktopAppController {
     this.quitPromise = promise;
     void (async (): Promise<DesktopExitOutcome> => {
       this.updater?.abortActive();
+      if (this.restartPromise !== null) {
+        await Promise.allSettled([this.restartPromise]);
+      }
       if (this.backgroundTasks.size > 0) {
         await Promise.allSettled([...this.backgroundTasks]);
       }
@@ -1502,7 +1938,8 @@ export async function startDesktopApp(
   try {
     const backend = await controller.startBackend();
     controller.setAppOrigin(backend.url);
-    await window.loadURL(backend.url);
+    const startupUrl = await controller.resolveStartupWindowUrl(backend);
+    await window.loadURL(startupUrl);
     controller.markReady();
     logger.info(`[desktop] loaded UI at ${backend.url}`);
     if (updater) {

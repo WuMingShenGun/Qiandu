@@ -93,6 +93,19 @@ POST /v1/system/host-update/action
   Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED
 ~~~
 
+## [host-lan-router.ts](../apps/server/src/http/host-lan-router.ts)
+
+~~~text
+GET /v1/system/host-lan
+  Request  none
+  Success  200 HostLanResponse
+  Errors   401 UNAUTHORIZED
+POST /v1/system/host-lan/action
+  Request  HostLanActionRequest
+  Success  200/202 HostLanActionResponse
+  Errors   400 VALIDATION_ERROR, 401 UNAUTHORIZED
+~~~
+
 ## [system-tls-router.ts](../apps/server/src/http/system-tls-router.ts)
 
 ~~~text
