@@ -9,16 +9,19 @@ import {
   type CompanionCursor,
   type CompanionCursorPhase,
   type CompanionIntensity,
+  type CompanionJumpInTarget,
   type CompanionMessageKind,
   type CompanionMessageRecord,
   type CompanionMessageStructuredPayload,
   type CompanionModelMeta,
+  type CompanionPrerequisiteSummary,
   type CompanionStanceKey,
   type CompanionStreamEvent,
   type CompanionTrackMode,
   type CompanionTurnAction,
   type CompanionTurnRequest,
   type HintLevel,
+  type JumpCard,
   type PendingCheckpointVerdict,
   type QuoteAnchor,
 } from '@qiandu/shared';
@@ -50,6 +53,30 @@ import {
   invokeCompanionGrade,
 } from './companion-model.ts';
 import {
+  buildCompanionMilestonePrompt,
+  parseCompanionMilestoneOutput,
+} from './companion-prompts.ts';
+import {
+  detectJumpInIntent,
+  jumpInTargetInfo,
+  locateJumpTarget,
+} from './companion-jump-in.ts';
+import {
+  appendMilestoneDigest,
+  boundMilestoneDigests,
+  buildDeterministicMilestoneDigest,
+  buildSlidingWindow,
+  normalizeMilestoneDigest,
+  parseMilestoneDigestList,
+  type CompanionMilestoneDigest,
+  type CompanionWindowEntry,
+  type CompanionWindowMessage,
+} from './companion-milestone.ts';
+import {
+  attachPrerequisiteJumpCards,
+  loadOneHopPrerequisites,
+} from './companion-prerequisites.ts';
+import {
   beatPosition,
   buildThreadResponse,
   checkChapterExists,
@@ -64,8 +91,8 @@ import {
   maxMessageSeq,
   nextActiveChapter,
   parseJson,
-  parseMilestones,
   saveThreadCursor,
+  saveThreadMilestones,
   stateFromThread,
   toMessage,
   type BeatPosition,
@@ -288,6 +315,7 @@ interface CompanionFlowEngineOptions {
   readonly onCursor?: (cursor: CompanionCursor) => void;
   readonly fingerprint?: string | null;
   readonly readerMessage?: string | null;
+  readonly currentPhysicalPage?: number | null;
 }
 
 interface ActiveChallenge {
@@ -323,6 +351,8 @@ export class CompanionFlowEngine {
   private readonly loadPlan: ReturnType<typeof createPlanLoader>;
   private callCounter = 0;
   private gradeCounter = 0;
+  milestoneDigestsJson: string;
+  private jumpIntroInjectedClusterId: string | null = null;
 
   constructor(options: CompanionFlowEngineOptions) {
     this.runtime = options.runtime;
@@ -334,6 +364,7 @@ export class CompanionFlowEngine {
     this.loadPlan = createPlanLoader(options.runtime.db, options.book.id);
     this.timing = createJudgmentService(options.runtime).timing({});
     this.options = options;
+    this.milestoneDigestsJson = options.thread.milestone_digests_json;
   }
 
   private readonly options: CompanionFlowEngineOptions;
@@ -447,6 +478,94 @@ export class CompanionFlowEngine {
     return rows.slice(-8);
   }
 
+  private windowMessages(): CompanionWindowMessage[] {
+    return [
+      ...this.existingMessages.map((message) => ({
+        role: message.role,
+        kind: message.kind,
+        content: message.content,
+        chapterId: message.cursorSnapshot?.chapterId ?? null,
+      })),
+      ...this.drafts.map((draft) => ({
+        role: draft.role,
+        kind: draft.kind,
+        content: draft.content,
+        chapterId: draft.cursorSnapshot.chapterId,
+      })),
+    ];
+  }
+
+  private currentTargetRetention(): number {
+    const row = this.db
+      .prepare(
+        'SELECT target_retention AS targetRetention FROM runtime_settings WHERE id=1',
+      )
+      .get() as { readonly targetRetention?: number } | undefined;
+    const value = Number(row?.targetRetention ?? 0.8);
+    return Number.isFinite(value) && value >= 0.75 && value <= 0.9
+      ? value
+      : 0.8;
+  }
+
+  private clusterEarliestPage(cluster: CompanionClusterPlan): number | null {
+    const pages: number[] = cluster.beats.flatMap((beat) => [
+      beat.startPhysicalPage,
+      beat.endPhysicalPage,
+    ]);
+    for (const anchor of cluster.anchors) pages.push(anchor.physicalPage);
+    if (pages.length === 0) return null;
+    return Math.min(...pages);
+  }
+
+  private lastAssistantWasJumpInFor(clusterId: string): boolean {
+    const combined: Array<{
+      readonly role: string;
+      readonly kind: string;
+      readonly clusterId: string | null;
+    }> = [
+      ...this.existingMessages.map((message) => ({
+        role: message.role,
+        kind: message.kind,
+        clusterId: message.cursorSnapshot?.clusterId ?? null,
+      })),
+      ...this.drafts.map((draft) => ({
+        role: draft.role,
+        kind: draft.kind,
+        clusterId: draft.cursorSnapshot.clusterId,
+      })),
+    ];
+    for (let index = combined.length - 1; index >= 0; index--) {
+      const item = combined[index]!;
+      if (item.role !== 'assistant') continue;
+      return item.kind === 'jump_in' && item.clusterId === clusterId;
+    }
+    return false;
+  }
+
+  private prerequisiteBundleForCluster(
+    loaded: LoadedChapter,
+    cluster: CompanionClusterPlan,
+  ): {
+    readonly summaries: readonly CompanionPrerequisiteSummary[];
+    readonly jumpCards: readonly JumpCard[];
+  } {
+    const raw = loadOneHopPrerequisites(this.db, {
+      bookId: this.book.id,
+      clusterId: cluster.clusterId,
+      chapterId: loaded.chapter.id,
+      chapterIndex: loaded.chapter.chapter_index,
+      clusterPage: this.clusterEarliestPage(cluster),
+      objectIds: cluster.objectIds,
+      nowIso: this.runtime.clock.toIsoString(),
+      targetRetention: this.currentTargetRetention(),
+    });
+    const attached = attachPrerequisiteJumpCards(this.db, this.book.id, raw);
+    return {
+      summaries: attached.summaries,
+      jumpCards: attached.jumpCards,
+    };
+  }
+
   private lastPredictionText(): string | null {
     const all = this.allMessages();
     for (let index = all.length - 1; index >= 0; index--) {
@@ -470,15 +589,37 @@ export class CompanionFlowEngine {
     readonly text: string;
     readonly thought: string | null;
     readonly modelMeta: CompanionModelMeta;
+    readonly prerequisites: readonly CompanionPrerequisiteSummary[];
+    readonly jumpCards: readonly JumpCard[];
   }> {
     this.throwIfAborted();
     const loaded = this.loadedFor();
+    const position = beatPosition(loaded, this.state);
+    const cluster = position?.cluster ?? null;
+    const beat = position?.beat ?? null;
+    const includePrerequisites =
+      cluster !== null &&
+      this.jumpIntroInjectedClusterId !== cluster.clusterId &&
+      (promptPhase === 'jump_in_intro' ||
+        ((promptPhase === 'beat_predict' || promptPhase === 'beat_reading') &&
+          beat !== null &&
+          beat.beatIndex === 1) ||
+        this.lastAssistantWasJumpInFor(cluster.clusterId));
+    const prereqBundle =
+      includePrerequisites && loaded && cluster
+        ? this.prerequisiteBundleForCluster(loaded, cluster)
+        : {
+            summaries: [] as CompanionPrerequisiteSummary[],
+            jumpCards: [] as JumpCard[],
+          };
     const modelRequestId = `${this.options.requestIdSeed}#c${this.callCounter++}`;
     const result = await invokeCompanionCoach({
       runtime: this.runtime,
       book: this.book,
       threadId: this.thread.id,
-      milestoneDigests: parseMilestones(this.thread.milestone_digests_json),
+      milestoneDigests: boundMilestoneDigests(
+        parseMilestoneDigestList(this.milestoneDigestsJson),
+      ),
       state: this.state,
       loaded,
       modelId: this.options.modelId,
@@ -491,17 +632,25 @@ export class CompanionFlowEngine {
         else this.emitEvent({ type: 'text_delta', text: event.text });
       },
       readerMessage: this.options.readerMessage ?? null,
-      readerPhysicalPage: null,
+      readerPhysicalPage: this.options.currentPhysicalPage ?? null,
       previousPrediction: this.lastPredictionText(),
-      recentMessages: this.recentMessagesPayload(),
+      recentMessages: buildSlidingWindow(
+        this.windowMessages(),
+        this.state.chapterId,
+      ),
+      prerequisites: prereqBundle.summaries,
       extra,
       promptPhase,
     });
     this.throwIfAborted();
+    if (prereqBundle.jumpCards.length > 0)
+      this.emitEvent({ type: 'jump_cards', jumpCards: prereqBundle.jumpCards });
     return {
       text: result.text,
       thought: result.thought,
       modelMeta: result.modelMeta,
+      prerequisites: prereqBundle.summaries,
+      jumpCards: prereqBundle.jumpCards,
     };
   }
 
@@ -579,10 +728,16 @@ export class CompanionFlowEngine {
       clusterIndex: clusterPosition.clusterIndex,
       clusterTotal: clusterPosition.clusterTotal,
     });
+    const payload: CompanionMessageStructuredPayload = {
+      ...(result.prerequisites.length > 0
+        ? { prerequisites: result.prerequisites }
+        : {}),
+      ...(result.jumpCards.length > 0 ? { jumpCards: result.jumpCards } : {}),
+    };
     this.pushAssistantMessage(
       'prediction',
       result.text,
-      null,
+      Object.keys(payload).length > 0 ? payload : null,
       result.thought,
       result.modelMeta,
     );
@@ -1070,6 +1225,201 @@ export class CompanionFlowEngine {
       null,
       null,
     );
+  }
+
+  private chapterMessageWindow(chapterId: string): CompanionWindowEntry[] {
+    return buildSlidingWindow(this.windowMessages(), chapterId, {
+      maxMessages: 24,
+      charBudget: 5000,
+      perMessageCap: 400,
+    });
+  }
+
+  private chapterReaderMessages(chapterId: string): string[] {
+    const texts: string[] = [];
+    for (const message of this.existingMessages) {
+      if (
+        message.role === 'user' &&
+        message.cursorSnapshot?.chapterId === chapterId
+      )
+        texts.push(message.content);
+    }
+    for (const draft of this.drafts) {
+      if (draft.role === 'user' && draft.cursorSnapshot.chapterId === chapterId)
+        texts.push(draft.content);
+    }
+    return texts;
+  }
+
+  async generateMilestoneDigestFor(loaded: LoadedChapter): Promise<void> {
+    const { gateway, appRoot, promptsDir } = this.runtime;
+    const chapterId = loaded.chapter.id;
+    const completedAt = this.runtime.clock.toIsoString();
+    const chapterMessages = this.chapterMessageWindow(chapterId);
+    const promptInput = {
+      bookTitle: this.book.title,
+      qaLanguage: this.book.qa_language,
+      readingGoal: this.book.reading_goal,
+      chapter: {
+        chapterId,
+        title: loaded.chapter.title,
+        chapterIndex: loaded.chapter.chapter_index,
+      },
+      chapterClaims: loaded.plan.clusters.map((cluster) => cluster.claim),
+      chapterMessages,
+      completedAt,
+    };
+    let digest: CompanionMilestoneDigest | null = null;
+    try {
+      this.throwIfAborted();
+      const modelRequestId = `${this.options.requestIdSeed}#m${this.callCounter++}`;
+      gateway.assertRequestAvailable(modelRequestId);
+      const selection = {
+        requestId: modelRequestId,
+        taskType: 'chat' as const,
+        model: this.options.modelId,
+        reasoningLevel: this.options.reasoningLevel,
+      };
+      gateway.validateModelSelection(selection);
+      const prompt = buildCompanionMilestonePrompt(
+        appRoot,
+        promptInput,
+        promptsDir,
+      );
+      let streamed = '';
+      const response = await gateway.invoke(
+        {
+          bookId: this.book.id,
+          taskType: 'chat',
+          model: this.options.modelId,
+          reasoningLevel: this.options.reasoningLevel,
+          requestId: modelRequestId,
+          messages: [{ role: 'user', content: prompt }],
+        },
+        {
+          conversationId: this.thread.id,
+          ephemeral: true,
+          ...(this.options.signal ? { signal: this.options.signal } : {}),
+          onEvent(event) {
+            if (event.type === 'text_delta') streamed += event.text;
+          },
+        },
+      );
+      this.throwIfAborted();
+      const parsed = parseCompanionMilestoneOutput(response.text || streamed);
+      if (parsed.ok) {
+        digest = normalizeMilestoneDigest({
+          chapterId,
+          chapterTitle: loaded.chapter.title,
+          completedAt,
+          chapterSummary: parsed.value.chapterSummary,
+          readerGoals: parsed.value.readerGoals,
+          masteredTakeaways: parsed.value.masteredTakeaways,
+          openConfusions: parsed.value.openConfusions,
+          ifThenTriggers: parsed.value.ifThenTriggers,
+        });
+      }
+    } catch (error) {
+      if (
+        this.options.signal?.aborted ||
+        (error instanceof Error && error.name === 'AbortError')
+      )
+        throw this.options.signal?.reason ?? error;
+    }
+    if (!digest) {
+      digest = buildDeterministicMilestoneDigest({
+        chapterId,
+        chapterTitle: loaded.chapter.title,
+        completedAt,
+        claims: loaded.plan.clusters.map((cluster) => cluster.claim),
+        readingGoal: this.book.reading_goal,
+        readerMessages: this.chapterReaderMessages(chapterId),
+      });
+    }
+    this.milestoneDigestsJson = appendMilestoneDigest(
+      this.milestoneDigestsJson,
+      digest,
+    );
+  }
+
+  async runJumpTurn(resolvedJumpPage: number | null): Promise<void> {
+    const discardPendingConfirmIfAny = () => {
+      const pendingId =
+        this.state.pendingConfirmEventId ??
+        this.thread.pending_confirm_event_id;
+      if (pendingId) this.discardedPendingEventId = pendingId;
+    };
+    if (resolvedJumpPage === null) {
+      this.pushAssistantMessage(
+        'transition',
+        '想从你正在看的这一页开始的话，请告诉我具体页码（比如「从第 12 页开始读」），或者翻到想开始的那一页再点「从当前页开始伴读」。',
+        { honestNotice: '没有识别到要空降到的页码。' },
+        null,
+        null,
+      );
+      return;
+    }
+    const target = locateJumpTarget(
+      this.db,
+      this.book.id,
+      this.book,
+      resolvedJumpPage,
+    );
+    if (target.kind === 'unavailable') {
+      this.pushAssistantMessage(
+        'jump_in',
+        target.honestNotice,
+        {
+          honestNotice: target.honestNotice,
+          ...(target.redirect ? { redirect: target.redirect } : {}),
+        },
+        null,
+        null,
+      );
+      return;
+    }
+    if (target.selection.isChapterStart) {
+      discardPendingConfirmIfAny();
+      await this.switchChapterTo(target.chapter, '');
+      return;
+    }
+    const loaded = target.loaded;
+    const selection = target.selection;
+    discardPendingConfirmIfAny();
+    this.state = {
+      ...this.state,
+      chapterId: target.chapter.id,
+      clusterId: selection.cluster?.clusterId ?? null,
+      unitId: selection.unitId,
+      phase: 'jump_in_intro',
+      tempTrackOverride: null,
+      activeHintLevel: 'none',
+      pendingConfirmEventId: null,
+    };
+    this.publishCursor();
+    const info: CompanionJumpInTarget = jumpInTargetInfo(target);
+    const result = await this.callCoach('jump_in_intro', { jumpIn: info });
+    this.jumpIntroInjectedClusterId = selection.cluster?.clusterId ?? null;
+    this.pushAssistantMessage(
+      'jump_in',
+      result.text,
+      {
+        jumpIn: info,
+        ...(result.prerequisites.length > 0
+          ? { prerequisites: result.prerequisites }
+          : {}),
+        ...(result.jumpCards.length > 0 ? { jumpCards: result.jumpCards } : {}),
+      },
+      result.thought,
+      result.modelMeta,
+    );
+    const clusterPosition: ClusterPosition = selection.cluster
+      ? {
+          clusterIndex: selection.clusterIndex,
+          clusterTotal: selection.clusterTotal,
+        }
+      : NO_CLUSTER_POSITION;
+    await this.enterBeat(loaded, selection.beat, clusterPosition);
   }
 
   private activeChallenge(): ActiveChallenge | null {
@@ -1588,7 +1938,7 @@ export class CompanionFlowEngine {
     await this.advanceByChallenge(loaded, challenge);
   }
 
-  finishChapterWithoutTakeaway(loaded: LoadedChapter): void {
+  async finishChapterWithoutTakeaway(loaded: LoadedChapter): Promise<void> {
     const next = nextActiveChapter(this.db, this.book.id, loaded.chapter);
     this.state = {
       ...this.state,
@@ -1613,6 +1963,7 @@ export class CompanionFlowEngine {
       null,
       null,
     );
+    await this.generateMilestoneDigestFor(loaded);
   }
 
   async handleIfThenReply(loaded: LoadedChapter, text: string): Promise<void> {
@@ -1716,6 +2067,7 @@ export class CompanionFlowEngine {
       thought,
       modelMeta,
     );
+    await this.generateMilestoneDigestFor(loaded);
   }
 
   async handleChapterClosingReply(
@@ -1741,7 +2093,7 @@ export class CompanionFlowEngine {
       sessionError(409, '当前阶段不支持此操作。');
     }
     if (effectiveAction === 'skip') {
-      this.finishChapterWithoutTakeaway(loaded);
+      await this.finishChapterWithoutTakeaway(loaded);
       return;
     }
     if (effectiveAction === 'message') {
@@ -1847,15 +2199,38 @@ export async function executeTurn(
     },
     fingerprint,
     readerMessage: input.text || null,
+    currentPhysicalPage: input.currentPhysicalPage,
   });
   const throwIfAborted = () => {
     if (!signal.aborted) return;
     throw signal.reason ?? new DOMException('Canceled.', 'AbortError');
   };
 
+  const jumpIntent =
+    input.action === 'jump_to_page' || input.action === 'message'
+      ? detectJumpInIntent(input.text)
+      : { matched: false, explicitPhysicalPage: null };
+  const isJumpTurn =
+    input.action === 'jump_to_page' ||
+    (input.action === 'message' && jumpIntent.matched);
+  let resolvedJumpPage = input.currentPhysicalPage;
+  if (jumpIntent.explicitPhysicalPage !== null)
+    resolvedJumpPage = jumpIntent.explicitPhysicalPage;
+  if (isJumpTurn) {
+    if (resolvedJumpPage === null && input.action === 'jump_to_page')
+      sessionError(400, 'jump_to_page 需要当前页码或明确的页码。');
+    if (
+      resolvedJumpPage !== null &&
+      (resolvedJumpPage < 1 || resolvedJumpPage > Number(book.page_count ?? 0))
+    )
+      sessionError(400, '页码超出当前书范围。');
+  }
+
   // Validate action availability before mutating anything.
   const currentLoaded = engine.loadedFor();
-  const effectiveAction = engine.effectiveHintAction(input.action, input.text);
+  const effectiveAction = isJumpTurn
+    ? input.action
+    : engine.effectiveHintAction(input.action, input.text);
   if (
     effectiveAction === 'select_stance' &&
     engine.state.phase !== 'chapter_opening'
@@ -1872,11 +2247,19 @@ export async function executeTurn(
     sessionError(400, 'start_chapter 需要 chapterId。');
   if (
     effectiveAction === 'read_done' &&
-    !['beat_predict', 'beat_reading'].includes(engine.state.phase)
+    !['beat_predict', 'beat_reading', 'jump_in_intro'].includes(
+      engine.state.phase,
+    )
   )
     sessionError(409, '当前阶段没有可提交的阅读完成。');
 
   const userContent = (() => {
+    if (isJumpTurn) {
+      if (input.text) return input.text;
+      return resolvedJumpPage !== null
+        ? `从当前这页开始伴读（第 ${resolvedJumpPage} 页）`
+        : '从当前这页开始伴读';
+    }
     switch (effectiveAction) {
       case 'select_stance': {
         const key = input.stanceKey!;
@@ -1894,6 +2277,8 @@ export async function executeTurn(
         return input.text || '开始这一章';
       case 'request_hint':
         return input.text || '提示一下';
+      case 'jump_to_page':
+        return input.text || '从当前这页开始伴读';
       case 'message':
         return input.text;
     }
@@ -1901,10 +2286,15 @@ export async function executeTurn(
   const userPayload: CompanionMessageStructuredPayload = {
     action: effectiveAction,
     ...(input.stanceKey ? { stanceKey: input.stanceKey } : {}),
+    ...(isJumpTurn && resolvedJumpPage !== null
+      ? { physicalPage: resolvedJumpPage }
+      : {}),
   };
   engine.pushUserMessage(userContent, userPayload);
 
-  if (effectiveAction === 'start_chapter') {
+  if (isJumpTurn) {
+    await engine.runJumpTurn(resolvedJumpPage);
+  } else if (effectiveAction === 'start_chapter') {
     const chapter = checkChapterExists(db, bookId, input.chapterId!);
     await engine.switchChapterTo(
       chapter,
@@ -1917,6 +2307,8 @@ export async function executeTurn(
       if (engine.state.phase === 'chapter_closing') {
         engine.state = { ...engine.state, phase: 'chapter_done' };
         engine.publishCursor();
+        if (currentLoaded)
+          await engine.generateMilestoneDigestFor(currentLoaded);
       }
       engine.pushAssistantMessage(
         'transition',
@@ -1932,10 +2324,26 @@ export async function executeTurn(
         null,
       );
     } else {
+      if (engine.state.phase === 'chapter_closing' && currentLoaded)
+        await engine.generateMilestoneDigestFor(currentLoaded);
       await engine.switchChapterTo(
         next,
         `（我们继续读下一章《${next.title}》。）`,
       );
+    }
+  } else if (engine.state.phase === 'jump_in_intro') {
+    const loaded = currentLoaded;
+    const position = beatPosition(loaded, engine.state);
+    if (!loaded || !position) sessionError(409, '当前空降位置已失效。');
+    if (effectiveAction === 'skip') {
+      engine.enterBeatReading(loaded, position.beat, position.clusterPosition);
+    } else if (
+      effectiveAction === 'message' ||
+      effectiveAction === 'read_done'
+    ) {
+      await engine.enterBeat(loaded, position.beat, position.clusterPosition);
+    } else {
+      sessionError(409, '当前阶段不支持此操作。');
     }
   } else if (engine.state.phase === 'chapter_opening') {
     const loaded = currentLoaded;
@@ -2121,6 +2529,14 @@ export async function executeTurn(
       records.push(toMessage(insertMessageRow(db, threadId, seq, draft, now)));
     }
     saveThreadCursor(db, threadId, bookId, stateToSave, now);
+    if (engine.milestoneDigestsJson !== thread.milestone_digests_json)
+      saveThreadMilestones(
+        db,
+        threadId,
+        bookId,
+        engine.milestoneDigestsJson,
+        now,
+      );
     const finalRow = loadThreadRow(db, bookId, threadId);
     if (!finalRow) sessionError(404, 'Companion thread not found.');
     return { records, finalRow };

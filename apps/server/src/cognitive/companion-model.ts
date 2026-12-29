@@ -1,6 +1,7 @@
 import type {
   CompanionCursorPhase,
   CompanionModelMeta,
+  CompanionPrerequisiteSummary,
   CompanionTurnRequest,
   PointVerdict,
 } from '@qiandu/shared';
@@ -10,6 +11,7 @@ import {
   buildCompanionGradePrompt,
   parseCompanionGradeOutput,
 } from './companion-prompts.ts';
+import { boundUnitSourceText } from './companion-milestone.ts';
 import { createCognitiveAiGate } from './cognitive-ai-gate.ts';
 import type { LoadedChapter } from './companion-store.ts';
 import {
@@ -63,6 +65,7 @@ interface CompanionModelInvocation {
     readonly kind: string;
     readonly content: string;
   }[];
+  readonly prerequisites?: readonly CompanionPrerequisiteSummary[];
   readonly extra?: Record<string, unknown>;
   readonly promptPhase: CompanionCursorPhase;
 }
@@ -143,12 +146,15 @@ export async function invokeCompanionCoach(
         }
       : null,
     unitSourceText:
-      loaded && beat ? loadBeatSourceText(db, bookId, beat) : null,
+      loaded && beat
+        ? boundUnitSourceText(loadBeatSourceText(db, bookId, beat))
+        : null,
     readerMessage: params.readerMessage,
     readerPhysicalPage: params.readerPhysicalPage,
     previousPrediction: params.previousPrediction,
     recentMessages: params.recentMessages,
     milestoneDigests: params.milestoneDigests,
+    prerequisites: params.prerequisites ?? [],
     ...(params.extra ?? {}),
   };
   const prompt = buildCompanionCoachPrompt(appRoot, promptInput, promptsDir);

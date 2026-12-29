@@ -202,11 +202,6 @@ function parseStringArray(raw: string | null | undefined): string[] {
     : [];
 }
 
-export function parseMilestones(raw: string): readonly unknown[] {
-  const parsed = parseJson<unknown>(raw, []);
-  return Array.isArray(parsed) ? parsed : [];
-}
-
 function isActiveChapter(chapter: ChapterRow): boolean {
   return chapter.section_kind === 'content' && chapter.prep_enabled === 1;
 }
@@ -925,6 +920,19 @@ export function saveThreadCursor(
     threadId,
     bookId,
   );
+}
+
+export function saveThreadMilestones(
+  db: DatabaseSync,
+  threadId: string,
+  bookId: string,
+  milestoneDigestsJson: string,
+  updatedAt: string,
+): void {
+  db.prepare(
+    `UPDATE companion_threads SET milestone_digests_json=?, updated_at=?
+     WHERE id=? AND book_id=?`,
+  ).run(milestoneDigestsJson, updatedAt, threadId, bookId);
 }
 
 export function deleteThreadRow(
