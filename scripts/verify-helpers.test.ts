@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   acquireHostVerifyLock,
+  DEFAULT_HOST_LOCK_TIMEOUT_MS,
   formatGitHubErrorAnnotation,
   VerifyCommandError,
 } from './lib/verify-helpers.ts';
@@ -304,6 +305,102 @@ describe('acquireHostVerifyLock', () => {
     } finally {
       clearTimeout(abortTimer);
     }
+  });
+
+  it('defaults host lock timeout to 40 minutes', () => {
+    expect(DEFAULT_HOST_LOCK_TIMEOUT_MS).toBe(40 * 60_000);
+  });
+
+  it('refreshes updatedAt via heartbeat and stops the timer cleanly on release', async () => {
+    const { root, lockPath } = createTempGitRepo();
+    const handle = await acquireHostVerifyLock({
+      root,
+      mode: 'core',
+      heartbeatMs: 20,
+    });
+    const initial = JSON.parse(readFileSync(lockPath, 'utf8')) as {
+      acquiredAt: string;
+      updatedAt: string;
+    };
+    expect(initial.updatedAt).toBe(initial.acquiredAt);
+
+    const deadline = Date.now() + 2_000;
+    let refreshed = initial.updatedAt;
+    while (refreshed === initial.acquiredAt && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 15));
+      const current = JSON.parse(readFileSync(lockPath, 'utf8')) as {
+        updatedAt: string;
+      };
+      refreshed = current.updatedAt;
+    }
+    expect(Date.parse(refreshed)).toBeGreaterThan(
+      Date.parse(initial.acquiredAt),
+    );
+
+    handle.release();
+    expect(existsSync(lockPath)).toBe(false);
+
+    // Replace lock file after release and confirm released heartbeat never touches it.
+    const foreign = {
+      pid: process.pid,
+      token: randomUUID(),
+      mode: 'other',
+      root: '/other-worktree',
+      acquiredAt: '2026-01-01T00:00:00.000Z',
+    };
+    writeFileSync(lockPath, JSON.stringify(foreign));
+    await new Promise((r) => setTimeout(r, 60));
+    expect(JSON.parse(readFileSync(lockPath, 'utf8'))).toEqual(foreign);
+  });
+
+  it('emits periodic wait-progress logs with holder details and opt-out hint', async () => {
+    const { root, lockPath } = createTempGitRepo();
+    const nowIso = new Date().toISOString();
+    writeFileSync(
+      lockPath,
+      JSON.stringify({
+        pid: process.pid,
+        token: randomUUID(),
+        mode: 'full',
+        root: '/sibling-worktree',
+        acquiredAt: nowIso,
+        updatedAt: nowIso,
+      }),
+    );
+    const logs: string[] = [];
+    const releaseTimer = setTimeout(() => {
+      rmSync(lockPath, { force: true });
+    }, 120);
+
+    try {
+      const handle = await acquireHostVerifyLock({
+        root,
+        mode: 'core',
+        pollMs: 15,
+        timeoutMs: 5_000,
+        waitLogIntervalMs: 35,
+        log: (msg) => logs.push(msg),
+      });
+      handle.release();
+    } finally {
+      clearTimeout(releaseTimer);
+    }
+
+    expect(
+      logs.filter((msg) => msg.includes('Waiting for sibling worktree')),
+    ).toHaveLength(1);
+    const progressLogs = logs.filter((msg) =>
+      msg.includes(
+        '[verify] Still waiting for cross-worktree lock held by PID',
+      ),
+    );
+    expect(progressLogs.length).toBeGreaterThanOrEqual(1);
+    expect(progressLogs[0]).toContain(
+      `(full in /sibling-worktree, elapsed 0m0s, last heartbeat `,
+    );
+    expect(progressLogs[0]).toContain(
+      'set QIANDU_VERIFY_NO_HOST_LOCK=1 for lightweight targeted checks',
+    );
   });
 });
 
