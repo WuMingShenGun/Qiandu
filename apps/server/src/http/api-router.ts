@@ -23,6 +23,8 @@ import type { CapabilitiesService } from '../capabilities/capabilities-service.t
 import { handleSettingsRequest } from './settings-router.ts';
 import { handleHostUpdateRequest } from './host-update-router.ts';
 import type { HostUpdateStore } from '../system/host-update-store.ts';
+import { handleHostLanRequest } from './host-lan-router.ts';
+import type { HostLanStore } from '../system/host-lan-store.ts';
 import { handleBackupRequest } from './backup-router.ts';
 import type { BackupRestoreService } from '../backup/backup-restore-service.ts';
 import {
@@ -108,6 +110,7 @@ interface ApiRouterDeps {
   readonly getOfflineSyncService?: () => OfflineSyncService | null;
   readonly getExportContext?: () => ExportContext | null;
   readonly getHostUpdateStore?: () => HostUpdateStore | null;
+  readonly getHostLanStore?: () => HostLanStore | null;
   readonly getBackupRestoreService?: () => BackupRestoreService | null;
   readonly maxBackupUploadBytes?: number;
   readonly getLocalTlsCa?: () => LocalTlsCa | null;
@@ -481,6 +484,7 @@ export function createApiRouter(deps: ApiRouterDeps) {
           typeof body.deviceLabel === 'string' ? body.deviceLabel : undefined,
         userAgent: getHeaderString(req, 'user-agent'),
         ip: req.socket.remoteAddress ?? null,
+        isLoopback: isLoopbackRemoteAddress(req),
       });
       const payload: AuthActionResponse = {
         ok: true,
@@ -752,6 +756,23 @@ export function createApiRouter(deps: ApiRouterDeps) {
         pathname,
         headOnly,
         hostUpdateStore,
+        respond,
+        () => sendMethodNotAllowed(res, method, pathname, headOnly),
+      ))
+    )
+      return;
+
+    const hostLanStore = deps.getHostLanStore?.();
+    if (
+      hostLanStore &&
+      (await handleHostLanRequest(
+        req,
+        res,
+        method,
+        pathname,
+        headOnly,
+        hostLanStore,
+        () => auth.hasOwnerCredential(),
         respond,
         () => sendMethodNotAllowed(res, method, pathname, headOnly),
       ))

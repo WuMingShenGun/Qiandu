@@ -1,11 +1,7 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-
-const DESKTOP_SETTINGS_FILENAME = 'desktop-settings.json';
-
-interface DesktopTrayPreferences {
-  readonly keepRunningInTray: boolean;
-}
+import {
+  readDesktopSettings,
+  updateDesktopSettings,
+} from './desktop-settings.ts';
 
 export interface DesktopTrayMenuItem {
   readonly type?: 'normal' | 'separator' | 'checkbox';
@@ -24,42 +20,6 @@ export interface DesktopTrayHandle {
 export interface DesktopTrayController {
   isKeepInTrayEnabled(): boolean;
   destroy(): void;
-}
-
-function resolveSettingsPath(dataDir: string): string {
-  return join(dataDir, DESKTOP_SETTINGS_FILENAME);
-}
-
-function readDesktopTrayPreferences(dataDir: string): DesktopTrayPreferences {
-  try {
-    const raw = readFileSync(resolveSettingsPath(dataDir), 'utf8');
-    const parsed = JSON.parse(raw) as unknown;
-    if (
-      typeof parsed === 'object' &&
-      parsed !== null &&
-      typeof (parsed as { keepRunningInTray?: unknown }).keepRunningInTray ===
-        'boolean'
-    ) {
-      return {
-        keepRunningInTray: (parsed as { keepRunningInTray: boolean })
-          .keepRunningInTray,
-      };
-    }
-  } catch {
-    // Missing or unreadable preferences default to close-to-quit.
-  }
-  return { keepRunningInTray: false };
-}
-
-function writeDesktopTrayPreferences(
-  dataDir: string,
-  prefs: DesktopTrayPreferences,
-): void {
-  const targetPath = resolveSettingsPath(dataDir);
-  mkdirSync(dirname(targetPath), { recursive: true });
-  const tempPath = `${targetPath}.${process.pid}.tmp`;
-  writeFileSync(tempPath, `${JSON.stringify(prefs, null, 2)}\n`, 'utf8');
-  renameSync(tempPath, targetPath);
 }
 
 function buildDesktopTrayMenuTemplate(options: {
@@ -96,7 +56,7 @@ export function createTrayController(options: {
   readonly onQuitCompletely: () => void;
   readonly onPersistError?: (error: unknown) => void;
 }): DesktopTrayController {
-  let keepRunningInTray = readDesktopTrayPreferences(
+  let keepRunningInTray = readDesktopSettings(
     options.dataDir,
   ).keepRunningInTray;
   let destroyed = false;
@@ -110,7 +70,7 @@ export function createTrayController(options: {
         onToggleKeepInTray: () => {
           keepRunningInTray = !keepRunningInTray;
           try {
-            writeDesktopTrayPreferences(options.dataDir, { keepRunningInTray });
+            updateDesktopSettings(options.dataDir, { keepRunningInTray });
           } catch (error) {
             options.onPersistError?.(error);
           }

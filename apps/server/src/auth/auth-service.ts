@@ -170,6 +170,18 @@ export function createAuthService(options: AuthServiceOptions) {
   const sessionTtlMs = options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
   const PAIRING_RATE_LIMIT_MAX_TRACKED_IPS = 1024;
   const pairingFailuresByIp = new Map<string, number[]>();
+  const loopbackPairingTokens = new Map<
+    string,
+    { readonly expiresAtMs: number }
+  >();
+
+  function pruneLoopbackPairingTokens(nowMs: number): void {
+    for (const [tokenHash, entry] of loopbackPairingTokens.entries()) {
+      if (entry.expiresAtMs <= nowMs) {
+        loopbackPairingTokens.delete(tokenHash);
+      }
+    }
+  }
 
   function getPairingRateLimitKey(ip: string | null | undefined): string {
     return ip && ip.trim().length > 0 ? ip.trim() : '__unknown__';
@@ -922,11 +934,29 @@ export function createAuthService(options: AuthServiceOptions) {
     };
   }
 
+  function hasOwnerCredential(): boolean {
+    return getOwnerRow() !== undefined;
+  }
+
+  function createLoopbackPairingToken(): {
+    readonly rawToken: string;
+    readonly expiresAtMs: number;
+  } {
+    const nowMs = clock.nowMs();
+    pruneLoopbackPairingTokens(nowMs);
+    const rawToken = randomBytes(32).toString('base64url');
+    const tokenHash = sha256Hex(rawToken);
+    const expiresAtMs = nowMs + PAIRING_TOKEN_TTL_MS;
+    loopbackPairingTokens.set(tokenHash, { expiresAtMs });
+    return { rawToken, expiresAtMs };
+  }
+
   function consumePairingToken(input: {
     readonly rawToken: unknown;
     readonly deviceLabel?: string;
     readonly userAgent?: string | null;
     readonly ip?: string | null;
+    readonly isLoopback?: boolean;
   }): CreatedSession {
     const nowMs = clock.nowMs();
     assertPairingNotRateLimited(input.ip, nowMs);
@@ -944,6 +974,43 @@ export function createAuthService(options: AuthServiceOptions) {
     }
 
     const tokenHash = sha256Hex(input.rawToken.trim());
+    const loopbackEntry = loopbackPairingTokens.get(tokenHash);
+    if (loopbackEntry !== undefined) {
+      if (input.isLoopback !== true) {
+        recordPairingFailure(input.ip, nowMs);
+        throw new AuthServiceError({
+          statusCode: 403,
+          code: 'FORBIDDEN',
+          message:
+            'Loopback pairing token can only be consumed from local loopback.',
+        });
+      }
+      // Atomic single-use removal before issuing session.
+      loopbackPairingTokens.delete(tokenHash);
+      if (loopbackEntry.expiresAtMs <= nowMs) {
+        recordPairingFailure(input.ip, nowMs);
+        throw new AuthServiceError({
+          statusCode: 401,
+          code: 'UNAUTHORIZED',
+          message: 'Pairing token is invalid, expired, or already used.',
+        });
+      }
+      const owner = getOwnerRow();
+      if (authMode === 'password' && !owner) {
+        throw new AuthServiceError({
+          statusCode: 401,
+          code: 'UNAUTHORIZED',
+          message: 'Owner credential has not been initialized yet.',
+        });
+      }
+      return insertSession({
+        username: owner?.username ?? DEFAULT_OWNER_USERNAME,
+        deviceLabel: input.deviceLabel ?? 'Desktop Window',
+        userAgent: input.userAgent,
+        ip: input.ip,
+        ttlMs: PAIRING_SESSION_TTL_MS,
+      });
+    }
     try {
       return withImmediateTransaction(db, () => {
         const txNowMs = clock.nowMs();
@@ -1004,6 +1071,8 @@ export function createAuthService(options: AuthServiceOptions) {
     resetPasswordWithToken,
     validatePairingTokenInput,
     createPairingToken,
+    hasOwnerCredential,
+    createLoopbackPairingToken,
     consumePairingToken,
   };
 }

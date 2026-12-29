@@ -15,6 +15,8 @@ import type {
   SystemTlsStatusResponse,
 } from '@qiandu/shared';
 import { authClient } from '../../lib/auth-client.ts';
+import { DesktopLanToggle } from './DesktopLanToggle.tsx';
+import { useHostLanStatus } from './useHostLanStatus.ts';
 import {
   PairingCertCard,
   QrSvgBox,
@@ -56,7 +58,19 @@ export function DevicePairingModal({
   const [error, setError] = useState<string | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(60);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [statusTick, setStatusTick] = useState(0);
   const [wasOpen, setWasOpen] = useState(open);
+
+  const handleHostLanSettled = useCallback(() => {
+    setPairToken(null);
+    setError(null);
+    setLoading(true);
+    setStatusTick((t) => t + 1);
+  }, []);
+  const hostLan = useHostLanStatus({
+    enabled: open && !initialStatus,
+    onStateSettled: handleHostLanSettled,
+  });
 
   // Reset stale error / token when dialog re-opens (false -> true).
   if (open !== wasOpen) {
@@ -133,7 +147,7 @@ export function DevicePairingModal({
         if (!ctrl.signal.aborted) setLoading(false);
       });
     return () => ctrl.abort();
-  }, [open, initialStatus, initialTrack]);
+  }, [open, initialStatus, initialTrack, statusTick]);
 
   useEffect(() => {
     if (
@@ -223,16 +237,20 @@ export function DevicePairingModal({
           </button>
         </header>
 
-        {status && !hasLan && (
-          <div className="mb-4 flex items-start gap-2 rounded-xl border border-[var(--qiandu-warn-border)] bg-[var(--qiandu-warn-bg)] p-3 text-xs text-[var(--qiandu-warn-text)]">
-            <Wifi className="mt-0.5 h-4 w-4 shrink-0" />
-            <p>
-              当前仅监听本机回环（127.0.0.1）。如需局域网连接，请设置{' '}
-              <code>QIANDU_HOST=0.0.0.0</code> 与{' '}
-              <code>QIANDU_AUTH_MODE=password</code> 后重启服务。
-            </p>
-          </div>
-        )}
+        {status &&
+          !hasLan &&
+          (hostLan.state?.supported ? (
+            <DesktopLanToggle variant="banner" hostLan={hostLan} />
+          ) : (
+            <div className="mb-4 flex items-start gap-2 rounded-xl border border-[var(--qiandu-warn-border)] bg-[var(--qiandu-warn-bg)] p-3 text-xs text-[var(--qiandu-warn-text)]">
+              <Wifi className="mt-0.5 h-4 w-4 shrink-0" />
+              <p>
+                当前仅监听本机回环（127.0.0.1）。如需局域网连接，请设置{' '}
+                <code>QIANDU_HOST=0.0.0.0</code> 与{' '}
+                <code>QIANDU_AUTH_MODE=password</code> 后重启服务。
+              </p>
+            </div>
+          ))}
 
         <div className="mb-4 flex flex-wrap gap-2">
           {TRACK_MODES.map((m) => (

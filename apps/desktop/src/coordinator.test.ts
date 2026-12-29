@@ -2375,7 +2375,7 @@ describe('desktop startup coordinator', () => {
     const showBefore = win1.showCount;
     win1.simulateClose();
     expect(win1.hideCount).toBe(1);
-    expect(s1.sentIpc).toEqual([]);
+    expect(s1.sentIpc).not.toContainEqual({ type: 'qiandu:shutdown' });
     expect(s1.baseHost.exitCodes).toEqual([]);
 
     // Clicking tray restores and focuses main window.
@@ -2408,5 +2408,356 @@ describe('desktop startup coordinator', () => {
     expect(win2.hideCount).toBe(0);
     expect(s2.sentIpc).toContainEqual({ type: 'qiandu:shutdown' });
     expect(s2.isTrayDestroyed()).toBe(true);
+  });
+
+  it('hot-restarts real backend between loopback none and 0.0.0.0 password with loopback silent pairing and preserves password hash across disable/re-enable', async () => {
+    const waitUntilAsync = async (
+      predicate: () => Promise<boolean> | boolean,
+      timeoutMs: number,
+    ): Promise<boolean> => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await predicate()) return true;
+        await new Promise((resolveWait) => setTimeout(resolveWait, 25));
+      }
+      return await predicate();
+    };
+    const portableRoot = makeTempDir('qiandu-desktop-lan-hot-');
+    const paths = pathsWithServerEntry(portableRoot, ensureCompiledServer());
+    const catalog = await startCatalogStub();
+    const host = new FakeHost({
+      portableRootOverride: portableRoot,
+      env: cleanEnv({ QIANDU_PI_CATALOG_REGISTRY_URL: catalog.url }),
+    });
+    const startRes = await startDesktopApp(host, {
+      paths,
+      preferredPort: 0,
+      readyTimeoutMs: 25_000,
+      healthTimeoutMs: 10_000,
+      shutdownGraceMs: 5_000,
+    });
+    expect(startRes.status).toBe('running');
+    if (startRes.status !== 'running') {
+      throw new Error(`expected running, got ${startRes.status}`);
+    }
+    track(startRes.app);
+
+    const win = host.lastWindow();
+    const firstUrl = startRes.app.backendUrl!;
+    const firstPid = startRes.app.backendPid;
+    expect(firstUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+
+    // Wait for initial qiandu:host-lan state push to settle.
+    expect(
+      await waitUntilAsync(async () => {
+        const res = await fetch(`${firstUrl}/v1/system/host-lan`);
+        if (!res.ok) return false;
+        const body = (await res.json()) as {
+          state: {
+            supported: boolean;
+            enabled: boolean;
+            requiresPasswordSetup: boolean;
+          };
+        };
+        return body.state.supported === true && body.state.enabled === false;
+      }, 5_000),
+    ).toBe(true);
+
+    const initLanBody = (await (
+      await fetch(`${firstUrl}/v1/system/host-lan`)
+    ).json()) as {
+      state: {
+        supported: boolean;
+        enabled: boolean;
+        requiresPasswordSetup: boolean;
+      };
+    };
+    expect(initLanBody.state.requiresPasswordSetup).toBe(true);
+
+    // Enable without password on first-time setup must NOT restart and must report lastError.
+    const noPwRes = await fetch(`${firstUrl}/v1/system/host-lan/action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'enable' }),
+    });
+    expect(noPwRes.status).toBe(202);
+    expect(
+      await waitUntilAsync(async () => {
+        const res = await fetch(`${firstUrl}/v1/system/host-lan`);
+        if (!res.ok) return false;
+        const body = (await res.json()) as {
+          state: { lastError: string | null };
+        };
+        return (
+          typeof body.state.lastError === 'string' &&
+          body.state.lastError.length > 0
+        );
+      }, 5_000),
+    ).toBe(true);
+    expect(startRes.app.backendPid).toBe(firstPid);
+
+    // First-time enable with password hot-restarts to 0.0.0.0 + password and loads #pair=<token>.
+    const password = 'DesktopLanPassword123!';
+    const loadedCountBeforeEnable = win.loadCalls.length;
+    const enableRes = await fetch(`${firstUrl}/v1/system/host-lan/action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'enable', password }),
+    });
+    expect(enableRes.status).toBe(202);
+
+    expect(
+      await waitUntilAsync(
+        () =>
+          win.loadCalls.length > loadedCountBeforeEnable &&
+          win.loadCalls.at(-1)!.includes('/#pair='),
+        20_000,
+      ),
+    ).toBe(true);
+    const lanUrl = startRes.app.backendUrl!;
+    const pairLoadedUrl = win.loadCalls.at(-1)!;
+    const rawToken = decodeURIComponent(pairLoadedUrl.split('/#pair=')[1]!);
+    expect(startRes.app.backendPid).not.toBe(firstPid);
+
+    // Unauthenticated access to protected route is blocked (401).
+    const unauthRes = await fetch(`${lanUrl}/v1/system/host-lan`);
+    expect(unauthRes.status).toBe(401);
+
+    // desktop-settings.json persists lanAccessEnabled:true and NEVER stores plaintext password.
+    const { readFileSync } = await import('node:fs');
+    const settingsRaw = readFileSync(
+      join(paths.dataDir, 'desktop-settings.json'),
+      'utf8',
+    );
+    expect(settingsRaw).not.toContain(password);
+    expect(JSON.parse(settingsRaw)).toMatchObject({ lanAccessEnabled: true });
+
+    // Consume loopback pairing token -> receives HttpOnly session cookie.
+    const consumeRes = await fetch(`${lanUrl}/v1/auth/pair-consume`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ rawToken, deviceLabel: 'Desktop Window' }),
+    });
+    expect(consumeRes.status).toBe(200);
+    const setCookie = consumeRes.headers.get('set-cookie') ?? '';
+    expect(setCookie).toContain('HttpOnly');
+    const cookiePair = setCookie.split(';')[0]!;
+
+    // Authenticated host-lan state reports enabled:true, requiresPasswordSetup:false.
+    const lanStateRes = await fetch(`${lanUrl}/v1/system/host-lan`, {
+      headers: { cookie: cookiePair },
+    });
+    expect(lanStateRes.status).toBe(200);
+    const lanStateBody = (await lanStateRes.json()) as {
+      state: {
+        enabled: boolean;
+        requiresPasswordSetup: boolean;
+        restarting: boolean;
+      };
+    };
+    expect(lanStateBody.state).toMatchObject({
+      enabled: true,
+      requiresPasswordSetup: false,
+      restarting: false,
+    });
+
+    // Disable LAN -> hot-restarts back to 127.0.0.1 + none and preserves password hash!
+    const loadedCountBeforeDisable = win.loadCalls.length;
+    const disableRes = await fetch(`${lanUrl}/v1/system/host-lan/action`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: cookiePair,
+      },
+      body: JSON.stringify({ action: 'disable' }),
+    });
+    expect(disableRes.status).toBe(202);
+
+    expect(
+      await waitUntilAsync(async () => {
+        if (win.loadCalls.length <= loadedCountBeforeDisable) return false;
+        const url = startRes.app.backendUrl!;
+        try {
+          const res = await fetch(`${url}/v1/system/host-lan`);
+          if (!res.ok) return false;
+          const body = (await res.json()) as {
+            state: {
+              enabled: boolean;
+              requiresPasswordSetup: boolean;
+              restarting: boolean;
+            };
+          };
+          return !body.state.enabled && !body.state.restarting;
+        } catch {
+          return false;
+        }
+      }, 20_000),
+    ).toBe(true);
+
+    const disabledUrl = startRes.app.backendUrl!;
+    const afterDisableState = (await (
+      await fetch(`${disabledUrl}/v1/system/host-lan`)
+    ).json()) as {
+      state: { enabled: boolean; requiresPasswordSetup: boolean };
+    };
+    expect(afterDisableState.state.enabled).toBe(false);
+    expect(afterDisableState.state.requiresPasswordSetup).toBe(false);
+
+    // Re-enable WITHOUT password reuses persisted password hash and silently pairs again.
+    const loadedCountBeforeReenable = win.loadCalls.length;
+    const reenableRes = await fetch(
+      `${disabledUrl}/v1/system/host-lan/action`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'enable' }),
+      },
+    );
+    expect(reenableRes.status).toBe(202);
+    expect(
+      await waitUntilAsync(
+        () =>
+          win.loadCalls.length > loadedCountBeforeReenable &&
+          win.loadCalls.at(-1)!.includes('/#pair='),
+        20_000,
+      ),
+    ).toBe(true);
+    const reenableUrl = startRes.app.backendUrl!;
+    const reenableUnauth = await fetch(`${reenableUrl}/v1/system/host-lan`);
+    expect(reenableUnauth.status).toBe(401);
+
+    const exit = await startRes.app.quit();
+    expect(exit.appExitCode).toBe(0);
+  }, 60_000);
+
+  it('rolls back lanAccessEnabled and surfaces lastError when hot-restart backend spawn fails', async () => {
+    const { EventEmitter } = await import('node:events');
+    const { existsSync, readFileSync } = await import('node:fs');
+    const portableRoot = makeTempDir('qiandu-desktop-lan-rollback-');
+    const paths = pathsWithServerEntry(
+      portableRoot,
+      join(portableRoot, 'fake-server.js'),
+    );
+    let spawnCount = 0;
+
+    class FakeChild extends EventEmitter {
+      stdout = new EventEmitter();
+      stderr = new EventEmitter();
+      pid = undefined;
+      exitCode: number | null = null;
+      signalCode: NodeJS.Signals | null = null;
+      connected = true;
+      readonly sent: Record<string, unknown>[] = [];
+      send(msg: unknown) {
+        if (typeof msg === 'object' && msg !== null) {
+          this.sent.push(msg as Record<string, unknown>);
+          if ((msg as { type?: unknown }).type === 'qiandu:shutdown') {
+            this.exitCode = 0;
+            setImmediate(() => this.emit('close', 0, null));
+          }
+        }
+        return true;
+      }
+      kill() {
+        this.exitCode = 0;
+        this.emit('close', 0, null);
+        return true;
+      }
+    }
+
+    const children: FakeChild[] = [];
+    const spawnFake = (() => {
+      spawnCount += 1;
+      const child = new FakeChild();
+      children.push(child);
+      if (spawnCount === 2) {
+        // Fail the hot-restart target spawn immediately.
+        setImmediate(() => {
+          child.exitCode = 1;
+          child.emit('close', 1, null);
+        });
+      } else {
+        // Initial launch (1) and rollback launch (3) succeed.
+        setImmediate(() => {
+          child.emit('message', {
+            type: 'qiandu:ready',
+            host: '127.0.0.1',
+            port: 3799,
+            url: 'http://127.0.0.1:3799',
+            authMode: 'none',
+            schemaVersion: 22,
+          });
+        });
+      }
+      return child;
+    }) as unknown as typeof nodeSpawn;
+
+    const host = new FakeHost({ portableRootOverride: portableRoot });
+    const startRes = await startDesktopApp(host, {
+      paths,
+      preferredPort: 0,
+      readyTimeoutMs: 5_000,
+      healthTimeoutMs: 2_000,
+      spawnProcess: spawnFake,
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.endsWith('/v1/system/host-lan')) {
+          return new Response(
+            JSON.stringify({
+              state: {
+                supported: true,
+                enabled: false,
+                restarting: false,
+                requiresPasswordSetup: false,
+                lastError: null,
+                updatedAt: '2026-12-29T06:00:00.000Z',
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ status: 'ok' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    });
+    expect(startRes.status).toBe('running');
+    if (startRes.status !== 'running') {
+      throw new Error(`expected running, got ${startRes.status}`);
+    }
+    track(startRes.app);
+
+    children[0]!.emit('message', {
+      channel: 'qiandu:host-lan-action',
+      action: 'enable',
+    });
+
+    await waitUntil(() => children.length >= 3, 5_000);
+    await waitUntil(
+      () =>
+        children[2]!.sent.some(
+          (m) =>
+            m.channel === 'qiandu:host-lan' &&
+            typeof m.state === 'object' &&
+            m.state !== null &&
+            (m.state as { enabled?: boolean; lastError?: string | null })
+              .enabled === false &&
+            typeof (m.state as { lastError?: string | null }).lastError ===
+              'string',
+        ),
+      5_000,
+    );
+
+    // Settings file was NOT flipped to enabled:true.
+    if (existsSync(join(paths.dataDir, 'desktop-settings.json'))) {
+      const persisted = JSON.parse(
+        readFileSync(join(paths.dataDir, 'desktop-settings.json'), 'utf8'),
+      ) as { lanAccessEnabled?: boolean };
+      expect(persisted.lanAccessEnabled).not.toBe(true);
+    }
+
+    const exit = await startRes.app.quit();
+    expect(exit.appExitCode).toBe(0);
   });
 });
