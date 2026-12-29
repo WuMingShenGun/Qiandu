@@ -15,6 +15,18 @@ const intro = '`SelectionQueryRequest` and `SendChatMessageRequest`';
 
 const replacements: Replacement[] = [
   [
+    'POST /v1/ocr/local-models/download',
+    'DownloadLocalModelRequest',
+    'CancelLocalModelDownloadRequest',
+    'POST /v1/ocr/local-models/download request contract',
+  ],
+  [
+    'DELETE /v1/ocr/local-models/:tier',
+    '409 SUBMISSION_CONFLICT',
+    '404 NOT_FOUND',
+    'DELETE /v1/ocr/local-models/:param error statuses',
+  ],
+  [
     mergeRoute,
     'MergeChaptersRequest',
     'RedetectChaptersRequest',

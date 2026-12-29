@@ -1,7 +1,13 @@
 import {
   OCR_API_ROUTES,
   buildBookOcrRoute,
+  buildLocalModelTierRoute,
   type ApiErrorBody,
+  type CancelLocalModelDownloadRequest,
+  type DownloadLocalModelRequest,
+  type LocalModelDownloadResponse,
+  type LocalModelsStatusResponse,
+  type LocalPpocrTier,
   type OcrSettingsResponse,
   type TestOcrConnectionRequest,
   type TestOcrConnectionResponse,
@@ -124,6 +130,45 @@ export function createOcrClient(options?: OcrClientOptions) {
         body: payload,
         signal,
       });
+    },
+
+    getLocalModels(signal?: AbortSignal): Promise<LocalModelsStatusResponse> {
+      return requestJson<LocalModelsStatusResponse>(
+        OCR_API_ROUTES.localModels,
+        { signal },
+      );
+    },
+
+    downloadLocalModel(
+      payload: DownloadLocalModelRequest,
+      signal?: AbortSignal,
+    ): Promise<LocalModelDownloadResponse> {
+      return requestJson<LocalModelDownloadResponse>(
+        OCR_API_ROUTES.localModelsDownload,
+        { method: 'POST', body: payload, signal },
+      );
+    },
+
+    cancelLocalModelDownload(
+      payload: CancelLocalModelDownloadRequest = {},
+      signal?: AbortSignal,
+    ): Promise<LocalModelsStatusResponse> {
+      return requestJson<LocalModelsStatusResponse>(
+        OCR_API_ROUTES.localModelsCancel,
+        { method: 'POST', body: payload, signal },
+      );
+    },
+
+    async deleteLocalModel(
+      tier: LocalPpocrTier,
+      signal?: AbortSignal,
+    ): Promise<LocalModelsStatusResponse> {
+      const updated = await requestJson<LocalModelsStatusResponse>(
+        buildLocalModelTierRoute(tier),
+        { method: 'DELETE', signal },
+      );
+      capabilities.invalidate();
+      return updated;
     },
   };
 }

@@ -883,6 +883,25 @@ group('ocr-router.ts', [
     '200 TestOcrConnectionResponse',
     '400',
   ],
+  ['GET /v1/ocr/local-models', 'none', '200 LocalModelsStatusResponse', '401'],
+  [
+    'POST /v1/ocr/local-models/download',
+    'DownloadLocalModelRequest',
+    '202 LocalModelDownloadResponse',
+    '400 409',
+  ],
+  [
+    'POST /v1/ocr/local-models/cancel',
+    'CancelLocalModelDownloadRequest',
+    '200 LocalModelsStatusResponse',
+    '400',
+  ],
+  [
+    'DELETE /v1/ocr/local-models/:tier',
+    'none',
+    '200 LocalModelsStatusResponse',
+    '400 409',
+  ],
   [
     'POST /v1/books/:bookId/ocr',
     'TriggerBookOcrRequest',

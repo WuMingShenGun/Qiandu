@@ -721,6 +721,22 @@ POST /v1/ocr/test
   Request  TestOcrConnectionRequest
   Success  200 TestOcrConnectionResponse
   Errors   400 VALIDATION_ERROR
+GET /v1/ocr/local-models
+  Request  none
+  Success  200 LocalModelsStatusResponse
+  Errors   401 UNAUTHORIZED
+POST /v1/ocr/local-models/download
+  Request  DownloadLocalModelRequest
+  Success  202 LocalModelDownloadResponse
+  Errors   400 VALIDATION_ERROR, 409 SUBMISSION_CONFLICT
+POST /v1/ocr/local-models/cancel
+  Request  CancelLocalModelDownloadRequest
+  Success  200 LocalModelsStatusResponse
+  Errors   400 VALIDATION_ERROR
+DELETE /v1/ocr/local-models/:tier
+  Request  none
+  Success  200 LocalModelsStatusResponse
+  Errors   400 VALIDATION_ERROR, 409 SUBMISSION_CONFLICT
 POST /v1/books/:bookId/ocr
   Request  TriggerBookOcrRequest
   Success  202 TriggerBookOcrResponse
