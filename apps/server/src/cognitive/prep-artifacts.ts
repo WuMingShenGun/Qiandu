@@ -5,6 +5,7 @@ import {
   type BookChapterSummary,
   type BookPrepResponse,
   type BookQaLanguage,
+  type CompanionLessonAsset,
   type PreReadingMapView,
   type QuoteAnchor,
   type PrepMode,
@@ -30,6 +31,7 @@ import type {
 import type { Extraction, Generation } from './prep-schemas.ts';
 import { promptVersionOf } from './prompt-registry.ts';
 import { beginReconciliation, countChapterClusters } from './prep-rerun.ts';
+import { remapCompanionLessonIds } from './companion-lesson-gate.ts';
 
 function writeEdge(
   db: DatabaseSync,
@@ -448,6 +450,7 @@ export function storeQualityResult(
   prepMode: PrepMode,
   reuseStructure: boolean,
   questionsOnly = false,
+  companionLesson: CompanionLessonAsset | null = null,
 ) {
   const { bookId, id } = chapter;
   const previousState = questionsOnly
@@ -599,8 +602,11 @@ export function storeQualityResult(
           stance: result.stance,
         } satisfies PreReadingMapView)
       : null;
+  const companionLessonJson = companionLesson
+    ? JSON.stringify(remapCompanionLessonIds(companionLesson, retained))
+    : null;
   db.prepare(
-    `UPDATE chapter_prep_states SET prep_mode=?,total_clusters=?,usable_clusters=?,status=?,error_code=?,prepared_at=?,updated_at=?,qa_language_used=?,pre_reading_map_json=coalesce(?,pre_reading_map_json) WHERE chapter_id=?`,
+    `UPDATE chapter_prep_states SET prep_mode=?,total_clusters=?,usable_clusters=?,status=?,error_code=?,prepared_at=?,updated_at=?,qa_language_used=?,pre_reading_map_json=coalesce(?,pre_reading_map_json),companion_lesson_json=coalesce(?,companion_lesson_json) WHERE chapter_id=?`,
   ).run(
     prepMode === 'full' && reuseStructure && result.incomplete && !preserveFull
       ? 'structure_only'
@@ -613,6 +619,7 @@ export function storeQualityResult(
     now,
     qaLanguage,
     preReadingMapJson,
+    companionLessonJson,
     id,
   );
 }

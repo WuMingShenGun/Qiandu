@@ -5,6 +5,7 @@ import type {
   CognitiveArchetype,
   CompanionActiveBeatSpan,
   CompanionCursor,
+  CompanionLessonAsset,
   CompanionCursorPhase,
   CompanionIntensity,
   CompanionMessageKind,
@@ -32,6 +33,7 @@ import {
 } from './companion-beat-planner.ts';
 import { visibleL1Sql, visibleL2Sql } from './graph-corrections-sql.ts';
 import { parsePreReadingMap } from './pre-reading-service.ts';
+import { parseStoredCompanionLesson } from './companion-lesson-gate.ts';
 import { sessionError } from './reading-progress-service.ts';
 
 export interface BookRow {
@@ -59,6 +61,7 @@ export interface LoadedChapter {
   readonly chapter: ChapterRow;
   readonly plan: CompanionChapterPlan;
   readonly preReadingMap: PreReadingMapView | null;
+  readonly companionLesson: CompanionLessonAsset | null;
 }
 
 export interface ThreadRow {
@@ -538,19 +541,26 @@ export function nextActiveChapter(
   );
 }
 
-function hasCompanionLesson(db: DatabaseSync, chapterId: string): boolean {
+function loadCompanionLesson(
+  db: DatabaseSync,
+  chapterId: string,
+): CompanionLessonAsset | null {
   const column = db
     .prepare(
       "SELECT 1 AS present FROM pragma_table_info('chapter_prep_states') WHERE name='companion_lesson_json'",
     )
     .get() as { present: number } | undefined;
-  if (!column) return false;
+  if (!column) return null;
   const row = db
     .prepare(
       'SELECT companion_lesson_json AS lesson FROM chapter_prep_states WHERE chapter_id=?',
     )
     .get(chapterId) as { lesson?: unknown } | undefined;
-  return typeof row?.lesson === 'string' && row.lesson.trim().length > 0;
+  return parseStoredCompanionLesson(row?.lesson ?? null);
+}
+
+function hasCompanionLesson(db: DatabaseSync, chapterId: string): boolean {
+  return loadCompanionLesson(db, chapterId) !== null;
 }
 
 export function createPlanLoader(db: DatabaseSync, bookId: string) {
@@ -565,12 +575,19 @@ export function createPlanLoader(db: DatabaseSync, bookId: string) {
     if (!chapter) return null;
     const prepState = db
       .prepare(
-        `SELECT pre_reading_map_json FROM chapter_prep_states
+        `SELECT pre_reading_map_json, companion_lesson_json FROM chapter_prep_states
          WHERE chapter_id=? AND book_id=?`,
       )
       .get(chapterId, bookId) as
-      { pre_reading_map_json: string | null } | undefined;
+      | {
+          pre_reading_map_json: string | null;
+          companion_lesson_json: string | null;
+        }
+      | undefined;
     const preReadingMap = parsePreReadingMap(prepState?.pre_reading_map_json);
+    const companionLesson = parseStoredCompanionLesson(
+      prepState?.companion_lesson_json ?? null,
+    );
     if (!isActiveChapter(chapter))
       return {
         chapter,
@@ -580,6 +597,7 @@ export function createPlanLoader(db: DatabaseSync, bookId: string) {
           isolatedObjects: [],
         }),
         preReadingMap,
+        companionLesson,
       };
     const units: CompanionPlannerUnit[] = (
       db
@@ -682,6 +700,7 @@ export function createPlanLoader(db: DatabaseSync, bookId: string) {
       chapter,
       plan: planCompanionChapter({ clusters, units, isolatedObjects }),
       preReadingMap,
+      companionLesson,
     };
   }
   return (chapterId: string | null): LoadedChapter | null => {

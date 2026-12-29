@@ -332,7 +332,7 @@ it('builds anchored structure on demand and adds only questions on switching bac
   expect(
     calls.filter((prompt) => prompt.includes('Task prep-qc')),
   ).toHaveLength(2);
-  expect(calls).toHaveLength(8);
+  expect(calls).toHaveLength(10);
   expect(clusters()).toEqual(original);
   seedHistory(db, id, full.chapters[0]!.chapterId);
   await request(base, 'PATCH', {
@@ -343,7 +343,7 @@ it('builds anchored structure on demand and adds only questions on switching bac
   await request(base, 'PATCH', { readingMode: 'cognitive' });
   expect((await inspect(id)).latestPrepJob?.id).toBe(full.latestPrepJob?.id);
   expect(db.prepare('SELECT * FROM notes').all()).toEqual([reflection]);
-  expect(calls).toHaveLength(8);
+  expect(calls).toHaveLength(10);
   for (const table of historyTables)
     expect(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()?.n).toBe(1);
 });
@@ -2626,7 +2626,7 @@ it('uses the original book language directive and persists English model output'
   db.prepare("UPDATE books SET qa_language='book' WHERE id=?").run(id);
   await request(`/v1/books/${id}`, 'PATCH', { readingMode: 'cognitive' });
   expect((await finish(id)).prepStatus).toBe('completed');
-  expect(calls).toHaveLength(4);
+  expect(calls).toHaveLength(5);
   expect(
     db.prepare('SELECT qa_language_used FROM chapter_prep_states').get()
       ?.qa_language_used,
@@ -2682,7 +2682,7 @@ it('switches to reflective during prep and resets only unfinished chapters', asy
     result.chapters.map((chapter) => chapter.chapterPrepState.status),
   ).toEqual(['ready', 'not_started', 'needs_ocr']);
   expect(db.prepare('SELECT count(*) AS n FROM questions').get()?.n).toBe(5);
-  expect(calls).toHaveLength(6);
+  expect(calls).toHaveLength(7);
 });
 
 it('retries unfinished chapters in the newly selected QA language and leaves completed chapters alone', async () => {
@@ -2695,7 +2695,7 @@ it('retries unfinished chapters in the newly selected QA language and leaves com
     return prepAnswer(prompt);
   });
   const id = await upload(2);
-  await vi.waitFor(() => expect(calls).toHaveLength(6));
+  await vi.waitFor(() => expect(calls).toHaveLength(7));
   const job = (await inspect(id)).latestPrepJob!;
   await request(`/v1/jobs/${job.id}/cancel`, 'POST');
   await request(`/v1/books/${id}/qa-language`, 'PATCH', { qaLanguage: 'book' });
@@ -2706,8 +2706,8 @@ it('retries unfinished chapters in the newly selected QA language and leaves com
     'zh',
     'book',
   ]);
-  expect(calls).toHaveLength(9);
-  for (const prompt of calls.slice(6)) {
+  expect(calls).toHaveLength(11);
+  for (const prompt of calls.slice(7)) {
     expect(prompt).toContain('Topic 2');
     expect(prompt).toContain("in the book's original language");
   }
@@ -3229,7 +3229,7 @@ it('caps new cluster checkpoints at six per chapter', async () => {
     return answer;
   });
   expect((await finish(await upload())).prepStatus).toBe('completed');
-  expect(calls).toHaveLength(4);
+  expect(calls).toHaveLength(5);
   expect(
     db.prepare('SELECT count(*) AS n FROM argument_clusters').get()?.n,
   ).toBe(6);
@@ -3444,7 +3444,7 @@ it.each([2, 3])('applies the isolated-object rule to %i L2s', async (count) => {
     return answer;
   });
   const result = await finish(await upload());
-  expect(calls).toHaveLength(4);
+  expect(calls).toHaveLength(5);
   expect(result.prepStatus).toBe('completed');
   expect(
     db

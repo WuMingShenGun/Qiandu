@@ -1291,7 +1291,7 @@ describe('versioned sqlite database', () => {
 
     const handle = openDatabase({ dataDir, clock });
     try {
-      expect(handle.schemaVersion).toBe(24);
+      expect(handle.schemaVersion).toBe(25);
       expect(handle.dbRelativePath).toBe('db/qiandu.sqlite');
       expect(handle.snapshotPaths).toEqual([]);
 
@@ -1420,6 +1420,11 @@ describe('versioned sqlite database', () => {
         {
           version: 24,
           name: 'companion_dialogue_threads_and_messages',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+        {
+          version: 25,
+          name: 'chapter_prep_companion_lesson',
           applied_at: '2026-12-14T08:00:00.000Z',
         },
       ]);
@@ -2368,11 +2373,11 @@ describe('versioned sqlite database', () => {
 
     const upgraded = openDatabase({ dataDir, clock });
     try {
-      expect(LATEST_SCHEMA_VERSION).toBe(24);
-      expect(upgraded.schemaVersion).toBe(24);
+      expect(LATEST_SCHEMA_VERSION).toBe(25);
+      expect(upgraded.schemaVersion).toBe(25);
       expect(upgraded.snapshotPaths).toHaveLength(1);
       expect(upgraded.db.prepare('PRAGMA user_version').get()).toEqual({
-        user_version: 24,
+        user_version: 25,
       });
       expect(upgraded.db.prepare('PRAGMA foreign_keys').get()).toEqual({
         foreign_keys: 1,
@@ -3242,10 +3247,10 @@ describe('versioned sqlite database', () => {
 
     const upgraded = openDatabase({ dataDir, clock });
     try {
-      expect(LATEST_SCHEMA_VERSION).toBe(24);
-      expect(upgraded.schemaVersion).toBe(24);
+      expect(LATEST_SCHEMA_VERSION).toBe(25);
+      expect(upgraded.schemaVersion).toBe(25);
       expect(upgraded.db.prepare('PRAGMA user_version').get()).toEqual({
-        user_version: 24,
+        user_version: 25,
       });
       expect(upgraded.db.prepare('PRAGMA foreign_keys').get()).toEqual({
         foreign_keys: 1,
@@ -3626,8 +3631,8 @@ describe('versioned sqlite database', () => {
 
     const upgraded = openDatabase({ dataDir, clock });
     try {
-      expect(LATEST_SCHEMA_VERSION).toBe(24);
-      expect(upgraded.schemaVersion).toBe(24);
+      expect(LATEST_SCHEMA_VERSION).toBe(25);
+      expect(upgraded.schemaVersion).toBe(25);
       expect(upgraded.db.prepare('PRAGMA foreign_keys').get()).toEqual({
         foreign_keys: 1,
       });
@@ -3762,11 +3767,11 @@ describe('versioned sqlite database', () => {
 
     const upgraded = openDatabase({ dataDir, clock });
     try {
-      expect(LATEST_SCHEMA_VERSION).toBe(24);
-      expect(upgraded.schemaVersion).toBe(24);
+      expect(LATEST_SCHEMA_VERSION).toBe(25);
+      expect(upgraded.schemaVersion).toBe(25);
       expect(upgraded.snapshotPaths).toHaveLength(1);
       expect(upgraded.db.prepare('PRAGMA user_version').get()).toEqual({
-        user_version: 24,
+        user_version: 25,
       });
       expect(upgraded.db.prepare('PRAGMA foreign_keys').get()).toEqual({
         foreign_keys: 1,
@@ -4035,6 +4040,135 @@ describe('versioned sqlite database', () => {
           .prepare('SELECT count(*) AS n FROM checkpoint_threads')
           .get(),
       ).toEqual({ n: 0 });
+    } finally {
+      upgraded.close();
+    }
+  });
+
+  it('migrates v24 to v25 by adding nullable companion_lesson_json without table rebuild and preserves existing prep state rows', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-29T07:00:00.000Z');
+    const previous = openDatabase({
+      dataDir,
+      clock,
+      migrations: DEFAULT_MIGRATIONS.slice(0, 24),
+    });
+    try {
+      expect(previous.schemaVersion).toBe(24);
+      const columnsBefore = previous.db
+        .prepare("PRAGMA table_info('chapter_prep_states')")
+        .all() as Array<{ name: string }>;
+      expect(columnsBefore.map((column) => column.name)).not.toContain(
+        'companion_lesson_json',
+      );
+      previous.db
+        .prepare(
+          `INSERT INTO books (id, file_hash, title, original_filename, file_size_bytes, original_pdf_path, reading_mode, allow_outbound_content, page_count, import_status, created_at, updated_at)
+           VALUES ('b_v25', 'hash_v25', 'Lesson Book', 'book.pdf', 100, 'books/b_v25.pdf', 'cognitive', 1, 10, 'readable', 't1', 't1')`,
+        )
+        .run();
+      previous.db
+        .prepare(
+          `INSERT INTO book_chapters (id, book_id, chapter_index, title, level, start_physical_page, end_physical_page, start_printed_page, end_printed_page, source, confidence, created_at, section_kind)
+           VALUES ('ch_v25', 'b_v25', 0, '第一章', 1, 1, 10, '1', '10', 'outline', 1.0, 't1', 'content')`,
+        )
+        .run();
+      previous.db
+        .prepare(
+          `INSERT INTO chapter_prep_states (chapter_id, book_id, status, total_clusters, usable_clusters, total_objects, pre_reading_map_json, prepared_at, updated_at)
+           VALUES ('ch_v25', 'b_v25', 'ready', 2, 2, 5, '{"schemaVer":1}', 't1', 't1')`,
+        )
+        .run();
+    } finally {
+      previous.close();
+    }
+
+    const upgraded = openDatabase({ dataDir, clock });
+    try {
+      expect(LATEST_SCHEMA_VERSION).toBe(25);
+      expect(upgraded.schemaVersion).toBe(25);
+      expect(upgraded.db.prepare('PRAGMA user_version').get()).toEqual({
+        user_version: 25,
+      });
+      expect(
+        upgraded.db
+          .prepare(
+            'SELECT version, name FROM schema_migrations WHERE version = 25',
+          )
+          .get(),
+      ).toEqual({
+        version: 25,
+        name: 'chapter_prep_companion_lesson',
+      });
+      const columns = upgraded.db
+        .prepare("PRAGMA table_info('chapter_prep_states')")
+        .all() as Array<{
+        name: string;
+        type: string;
+        notnull: number;
+        dflt_value: unknown;
+      }>;
+      const lessonColumn = columns.find(
+        (column) => column.name === 'companion_lesson_json',
+      );
+      expect(lessonColumn).toMatchObject({
+        type: 'TEXT',
+        notnull: 0,
+        dflt_value: null,
+      });
+      // Existing table columns, rowid and index survive the incremental ALTER.
+      expect(columns.map((column) => column.name)).toEqual(
+        expect.arrayContaining([
+          'chapter_id',
+          'book_id',
+          'status',
+          'pre_reading_map_json',
+          'prep_mode',
+          'companion_lesson_json',
+        ]),
+      );
+      expect(
+        upgraded.db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_chapter_prep_states_status'",
+          )
+          .get(),
+      ).toEqual({ name: 'idx_chapter_prep_states_status' });
+      expect(
+        upgraded.db
+          .prepare(
+            "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name LIKE 'chapter_prep_states_%'",
+          )
+          .get(),
+      ).toEqual({ n: 0 });
+      const row = upgraded.db
+        .prepare(
+          'SELECT rowid, status, pre_reading_map_json, companion_lesson_json FROM chapter_prep_states WHERE chapter_id = ?',
+        )
+        .get('ch_v25') as {
+        rowid: number;
+        status: string;
+        pre_reading_map_json: string | null;
+        companion_lesson_json: string | null;
+      };
+      expect(row).toEqual({
+        rowid: expect.any(Number),
+        status: 'ready',
+        pre_reading_map_json: '{"schemaVer":1}',
+        companion_lesson_json: null,
+      });
+      upgraded.db
+        .prepare(
+          'UPDATE chapter_prep_states SET companion_lesson_json = ? WHERE chapter_id = ?',
+        )
+        .run('{"lessonVersion":1}', 'ch_v25');
+      expect(
+        upgraded.db
+          .prepare(
+            'SELECT companion_lesson_json FROM chapter_prep_states WHERE chapter_id = ?',
+          )
+          .get('ch_v25'),
+      ).toEqual({ companion_lesson_json: '{"lessonVersion":1}' });
     } finally {
       upgraded.close();
     }

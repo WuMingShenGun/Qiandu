@@ -16,6 +16,8 @@ function buildContradictionMap(loaded: LoadedChapter): {
   readonly coreQuestion: string;
   readonly targetMisconception: string;
 } {
+  if (loaded.companionLesson?.contradictionMap)
+    return loaded.companionLesson.contradictionMap;
   const map = loaded.preReadingMap;
   const firstQuestion = map?.questions[0];
   const firstCluster = loaded.plan.clusters[0];
@@ -59,6 +61,31 @@ function buildStancePrompt(loaded: LoadedChapter, coreQuestion: string) {
   };
 }
 
+function buildLessonStancePrompt(loaded: LoadedChapter) {
+  const hook = loaded.companionLesson?.priorHook;
+  if (!hook) return null;
+  const configured = hook.options
+    .filter((option) => option.key !== 'C')
+    .slice(0, 2);
+  if (
+    configured.length !== 2 ||
+    configured[0]?.key !== 'A' ||
+    configured[1]?.key !== 'B'
+  )
+    return null;
+  const skipLabel =
+    hook.options.find((option) => option.key === 'C')?.label.trim() ||
+    '暂无直觉';
+  return {
+    question: hook.question,
+    options: configured.map((option) => ({
+      key: option.key as CompanionStanceKey,
+      label: option.label,
+    })),
+    skipLabel,
+  };
+}
+
 function earliestAnchor(anchors: readonly QuoteAnchor[]): QuoteAnchor | null {
   let earliest: QuoteAnchor | null = null;
   for (const anchor of anchors) {
@@ -98,13 +125,30 @@ export function buildOpeningView(
   }
   const chapter = loaded!;
   const plan = chapter.plan;
+  const lesson = chapter.companionLesson;
   const contradictionMap = buildContradictionMap(chapter);
-  const teasers = plan.clusters
+  const planById = new Map(
+    plan.clusters.map((cluster) => [cluster.clusterId, cluster]),
+  );
+  const lessonOrderedIds = lesson
+    ? lesson.orderedClusterIds.filter((clusterId) => planById.has(clusterId))
+    : [];
+  const orderedPlanClusters = [
+    ...lessonOrderedIds.flatMap((clusterId) => {
+      const cluster = planById.get(clusterId);
+      return cluster ? [cluster] : [];
+    }),
+    ...plan.clusters.filter(
+      (cluster) => !lessonOrderedIds.includes(cluster.clusterId),
+    ),
+  ];
+  const teasers = orderedPlanClusters
     .map((cluster, order) => {
       const earliest = earliestAnchor(cluster.anchors);
       return {
         clusterId: cluster.clusterId,
-        claim: cluster.claim,
+        claim:
+          lesson?.clusters[cluster.clusterId]?.teaser?.trim() || cluster.claim,
         physicalPage:
           earliest?.physicalPage ?? cluster.beats[0]?.startPhysicalPage ?? null,
         earliest,
@@ -131,7 +175,8 @@ export function buildOpeningView(
   const stancePrompt =
     intensity === 'light'
       ? null
-      : buildStancePrompt(chapter, contradictionMap.coreQuestion);
+      : (buildLessonStancePrompt(chapter) ??
+        buildStancePrompt(chapter, contradictionMap.coreQuestion));
   const lines: string[] = [
     `**本章核心问题**：${contradictionMap.coreQuestion}`,
     `**先留意这个旧直觉**：${contradictionMap.targetMisconception}`,

@@ -331,6 +331,12 @@ export function useCompanionThread({
     [bookId, busy, client],
   );
 
+  const refreshThreadDetail = useCallback(async () => {
+    const threadId = activeThreadRef.current;
+    if (!threadId) return;
+    await loadDetail(threadId, { quiet: true });
+  }, [loadDetail]);
+
   const switchChapter = useCallback(
     async (chapterId: string) => {
       const threadId = activeThreadRef.current;
@@ -522,6 +528,7 @@ export function useCompanionThread({
     renameThread,
     deleteThread,
     updateThreadSettings,
+    refreshThreadDetail,
     switchChapter,
     sendTurn,
     cancel,

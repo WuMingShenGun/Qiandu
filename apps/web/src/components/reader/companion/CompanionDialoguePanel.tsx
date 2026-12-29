@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   BookChapterSummary,
   CompanionStanceKey,
   CompanionTurnAction,
   QuoteAnchor,
 } from '@qiandu/shared';
+import { capabilitiesClient } from '../../../lib/capabilities-client.ts';
+import { prepClient } from '../../../lib/prep-client.ts';
 import { ConfirmDeleteThreadDialog } from '../../shared/dialogue/ConfirmDeleteThreadDialog.tsx';
 import { DialogueInputBar } from '../../shared/dialogue/DialogueInputBar.tsx';
 import { DialogueScrollList } from '../../shared/dialogue/DialogueScrollList.tsx';
@@ -36,10 +38,85 @@ export function CompanionDialoguePanel({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
+  const [prepAvailable, setPrepAvailable] = useState(false);
+  const [lessonUpgrading, setLessonUpgrading] = useState(false);
+  const [lessonUpgradeError, setLessonUpgradeError] = useState('');
+  const [dismissedLessonKey, setDismissedLessonKey] = useState<string | null>(
+    null,
+  );
+  const upgradeInFlightRef = useRef(false);
+  const upgradeAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const interacting = thread.busy || thread.mutating;
   const viewportChapter =
     chapters.find((chapter) => chapter.id === viewportChapterId) ?? null;
   const lastMessageId = thread.messages.at(-1)?.id ?? null;
+  const lessonKey = `${bookId}:${thread.cursor?.chapterId ?? ''}`;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      upgradeAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    void capabilitiesClient
+      .getCapabilities({ bookId, signal: controller.signal })
+      .then((capabilities) => {
+        if (active) setPrepAvailable(capabilities.features.prep.available);
+      })
+      .catch(() => {
+        if (active) setPrepAvailable(false);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [bookId]);
+
+  async function upgradeLesson() {
+    const chapterId = thread.cursor?.chapterId;
+    if (!chapterId || upgradeInFlightRef.current) return;
+    upgradeInFlightRef.current = true;
+    const controller = new AbortController();
+    upgradeAbortRef.current = controller;
+    setLessonUpgrading(true);
+    setLessonUpgradeError('');
+    try {
+      const triggered = await prepClient.rerunChapterPrep(
+        bookId,
+        chapterId,
+        'questions_only',
+        controller.signal,
+      );
+      const finished = await prepClient.streamJobEvents(triggered.job.id, {
+        onEvent: () => undefined,
+        signal: controller.signal,
+      });
+      if (!mountedRef.current || controller.signal.aborted) return;
+      if (!finished || finished.status !== 'succeeded') {
+        setLessonUpgradeError(
+          finished?.status === 'canceled'
+            ? '升级已取消，请重试。'
+            : '升级备课未能完成，请重试。',
+        );
+        return;
+      }
+      await thread.refreshThreadDetail();
+    } catch (failure) {
+      if (!mountedRef.current || controller.signal.aborted) return;
+      setLessonUpgradeError(describeError(failure));
+    } finally {
+      if (upgradeAbortRef.current === controller)
+        upgradeAbortRef.current = null;
+      upgradeInFlightRef.current = false;
+      if (mountedRef.current) setLessonUpgrading(false);
+    }
+  }
 
   function sendText() {
     const text = draft.trim();
@@ -125,6 +202,14 @@ export function CompanionDialoguePanel({
               if (viewportChapter) void thread.createThread(viewportChapter.id);
             }}
             onJumpToPausedPage={onJumpToPage}
+            needsLessonUpgrade={
+              thread.needsLessonUpgrade && dismissedLessonKey !== lessonKey
+            }
+            prepAvailable={prepAvailable}
+            lessonUpgrading={lessonUpgrading}
+            lessonUpgradeError={lessonUpgradeError}
+            onUpgradeLesson={() => void upgradeLesson()}
+            onDismissLessonUpgrade={() => setDismissedLessonKey(lessonKey)}
           />
         </>
       )}

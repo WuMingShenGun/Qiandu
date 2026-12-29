@@ -57,4 +57,30 @@ describe('CompanionSyncBanners', () => {
     expect(html).toContain('把当前对话切到这里');
     expect(html).toContain('新开对话读第 1 章');
   });
+
+  it('renders a dismissible non-blocking lesson upgrade banner only when prep is available', () => {
+    const html = renderToStaticMarkup(
+      createElement(CompanionSyncBanners, {
+        ...baseProps,
+        needsLessonUpgrade: true,
+        prepAvailable: true,
+        onUpgradeLesson: () => undefined,
+        onDismissLessonUpgrade: () => undefined,
+      }),
+    );
+    expect(html).toContain('data-companion-lesson-upgrade-banner="true"');
+    expect(html).toContain('不会影响已有笔记与复习记录');
+    expect(html).toContain('一键升级教案');
+    expect(html).toContain('data-companion-lesson-dismiss="true"');
+    const unavailable = renderToStaticMarkup(
+      createElement(CompanionSyncBanners, {
+        ...baseProps,
+        needsLessonUpgrade: true,
+        prepAvailable: false,
+        onUpgradeLesson: () => undefined,
+        onDismissLessonUpgrade: () => undefined,
+      }),
+    );
+    expect(unavailable).not.toContain('data-companion-lesson-upgrade-banner');
+  });
 });
