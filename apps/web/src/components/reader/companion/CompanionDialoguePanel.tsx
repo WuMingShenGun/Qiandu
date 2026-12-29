@@ -294,7 +294,7 @@ export function CompanionDialoguePanel({
             onSend={sendText}
             onCancel={thread.cancel}
             busy={interacting}
-            sending={interacting}
+            sending={thread.busy}
             error={thread.error}
             ariaLabel="伴读输入"
             placeholder="写下你的直觉、回答或问题…（可直接粘贴原文或笔记）"

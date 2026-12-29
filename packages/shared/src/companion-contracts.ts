@@ -72,6 +72,8 @@ export const COMPANION_TURN_ACTIONS = [
   'select_stance',
   'read_done',
   'skip',
+  'temp_coach_explain',
+  'escape_reveal',
   'continue_next_chapter',
   'start_chapter',
   'request_hint',

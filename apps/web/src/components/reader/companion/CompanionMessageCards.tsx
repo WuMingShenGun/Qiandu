@@ -83,8 +83,14 @@ export function CompanionMessageCards({
   const stancePrompt = payload?.stancePrompt;
   const readingTask = payload?.readingTask;
   const continuation = payload?.chapterContinuation;
+  const effectiveTrack =
+    cursor?.tempTrackOverride ?? cursor?.trackMode ?? 'read_guided';
   const showStance =
-    live && !busy && cursor?.phase === 'chapter_opening' && !!stancePrompt;
+    live &&
+    !busy &&
+    cursor?.phase === 'chapter_opening' &&
+    cursor.intensity !== 'light' &&
+    !!stancePrompt;
   const showLightStart =
     live &&
     !busy &&
@@ -164,6 +170,39 @@ export function CompanionMessageCards({
               过招焦点：{payload.challenge.label}
             </p>
           )}
+          {live &&
+            !busy &&
+            cursor?.phase === 'beat_debrief' &&
+            message.kind === 'debrief' && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-companion-next-beat="true"
+                  disabled={busy}
+                  className={primaryButton}
+                  onClick={() => onAction('read_done')}
+                >
+                  下一段
+                </button>
+              </div>
+            )}
+          {live &&
+            !busy &&
+            cursor?.phase === 'cluster_challenge' &&
+            message.kind === 'challenge' &&
+            payload?.challenge?.kind !== 'rescue' && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-companion-escape-reveal="true"
+                  disabled={busy}
+                  className={actionButton}
+                  onClick={() => onAction('escape_reveal')}
+                >
+                  直接揭底
+                </button>
+              </div>
+            )}
           {live &&
             !busy &&
             cursor?.phase === 'chapter_closing' &&
@@ -270,6 +309,17 @@ export function CompanionMessageCards({
               >
                 我读完了
               </button>
+              {effectiveTrack === 'read_guided' && (
+                <button
+                  type="button"
+                  data-companion-temp-coach-explain="true"
+                  disabled={busy}
+                  className={actionButton}
+                  onClick={() => onAction('temp_coach_explain')}
+                >
+                  这段你直接讲
+                </button>
+              )}
               <button
                 type="button"
                 data-companion-read-skip="true"
