@@ -83,4 +83,43 @@ describe('CompanionSyncBanners', () => {
     );
     expect(unavailable).not.toContain('data-companion-lesson-upgrade-banner');
   });
+
+  it('hides the lesson upgrade banner when prep availability is not confirmed', () => {
+    const html = renderToStaticMarkup(
+      createElement(CompanionSyncBanners, {
+        ...baseProps,
+        needsLessonUpgrade: true,
+        onUpgradeLesson: () => undefined,
+        onDismissLessonUpgrade: () => undefined,
+      }),
+    );
+    expect(html).not.toContain('data-companion-lesson-upgrade-banner');
+  });
+
+  it('hides the dismiss button when no dismiss handler is provided', () => {
+    const html = renderToStaticMarkup(
+      createElement(CompanionSyncBanners, {
+        ...baseProps,
+        needsLessonUpgrade: true,
+        prepAvailable: true,
+        onUpgradeLesson: () => undefined,
+      }),
+    );
+    expect(html).toContain('data-companion-lesson-upgrade-banner="true"');
+    expect(html).toContain('data-companion-lesson-upgrade="true"');
+    expect(html).not.toContain('data-companion-lesson-dismiss');
+    expect(html).not.toContain('关闭');
+  });
+
+  it('hides the lesson upgrade banner when no upgrade handler is provided', () => {
+    const html = renderToStaticMarkup(
+      createElement(CompanionSyncBanners, {
+        ...baseProps,
+        needsLessonUpgrade: true,
+        prepAvailable: true,
+        onDismissLessonUpgrade: () => undefined,
+      }),
+    );
+    expect(html).not.toContain('data-companion-lesson-upgrade-banner');
+  });
 });

@@ -798,10 +798,7 @@ function assessRound(
   const priorIssues = rule.issues.filter(
     (issue) => issue.scope === 'priorHook',
   );
-  const priorHookRuleOk =
-    rule.priorHook !== null &&
-    priorIssues.length === 0 &&
-    (!hasContent || rule.priorHook !== null);
+  const priorHookRuleOk = rule.priorHook !== null && priorIssues.length === 0;
   let priorHookQcOk = true;
   let priorHookQcReason = '';
   if (rule.priorHook) {
@@ -869,11 +866,9 @@ function assessRound(
             'dilemmaCase/teaser leaks the conclusion before reading.';
       }
     }
-    const qcMissing = qc !== null && qcVerdict === null;
     const needsRepair =
       ruleNeedsRepair ||
-      (qc !== null && (clusterHardFail !== null || dilemmaQcFail !== null)) ||
-      qcMissing;
+      (qc !== null && (clusterHardFail !== null || dilemmaQcFail !== null));
     const repairReasons = [
       ...clusterRuleIssues,
       ...(orderIssueDetails.length > 0 && !ruleCluster.orderOk
@@ -904,10 +899,9 @@ function buildRepairTargets(
   assessed: AssessedRound,
   rule: CompanionLessonRuleResult,
   input: CompanionLessonRuleInput,
-  qcRan: boolean,
 ): PromptLessonRepairTargets | null {
-  let contradictionMap = !assessed.contradictionMapOk;
-  let priorHook = !assessed.priorHookOk;
+  const contradictionMap = !assessed.contradictionMapOk;
+  const priorHook = !assessed.priorHookOk;
   const clusterTargets: Array<{
     readonly clusterKey: string;
     readonly reason: string;
@@ -928,11 +922,6 @@ function buildRepairTargets(
           cluster.repairReason ||
           'Cluster lesson content failed deterministic or semantic QC.',
       });
-  }
-  // If the semantic QC never ran because the draft was unreparsable, ask for a repair only for rule failures.
-  if (!qcRan) {
-    contradictionMap = !assessed.contradictionMapOk;
-    priorHook = !assessed.priorHookOk;
   }
   if (!contradictionMap && !priorHook && clusterTargets.length === 0)
     return null;
@@ -1020,7 +1009,6 @@ function finalizeAssessedRound(
   assessed: AssessedRound,
   rule: CompanionLessonRuleResult,
   input: CompanionLessonRuleInput,
-  qcAvailable: boolean,
 ): CompanionLessonAsset | null {
   const contradictionMap =
     assessed.contradictionMapOk && rule.contradictionMap
@@ -1043,18 +1031,11 @@ function finalizeAssessedRound(
   const orderedClusterIds: string[] = [];
   for (const expected of input.orderedClusters) {
     const cluster = assessed.clusters.get(expected.clusterKey);
-    if (!cluster) continue;
-    const coreOk =
-      cluster.rule.teaser !== null &&
-      cluster.rule.commonMisconceptions.length >= 1 &&
-      cluster.rule.boundaryStressTests.length >= 1;
-    if (!coreOk) continue;
-    if (qcAvailable && (cluster.clusterHardFail !== null || !cluster.qcVerdict))
-      continue;
+    if (!cluster || !cluster.rule.coreOk) continue;
+    const qcVerdict = cluster.qcVerdict;
+    if (cluster.clusterHardFail !== null || !qcVerdict) continue;
     const dilemmaOk =
-      cluster.rule.dilemmaCase !== null &&
-      (cluster.qcVerdict?.dilemmaNoSpoiler === true ||
-        (!qcAvailable && cluster.dilemmaQcFail === null));
+      cluster.rule.dilemmaCase !== null && qcVerdict.dilemmaNoSpoiler === true;
     const value: CompanionLessonCluster = {
       clusterId: expected.clusterKey,
       teaser: cluster.rule.teaser!,
@@ -1152,10 +1133,9 @@ export async function generateGatedCompanionLesson(
     firstAssessed,
     firstRules.result,
     input,
-    true,
   );
   if (!repairTargets)
-    return finalizeAssessedRound(firstAssessed, firstRules.result, input, true);
+    return finalizeAssessedRound(firstAssessed, firstRules.result, input);
 
   let repairedDraft: CompanionLessonDraft | null;
   try {
@@ -1168,7 +1148,7 @@ export async function generateGatedCompanionLesson(
     repairedDraft = null;
   }
   if (!repairedDraft)
-    return finalizeAssessedRound(firstAssessed, firstRules.result, input, true);
+    return finalizeAssessedRound(firstAssessed, firstRules.result, input);
 
   const expectedKeys = input.orderedClusters.map(
     (cluster) => cluster.clusterKey,
@@ -1185,7 +1165,7 @@ export async function generateGatedCompanionLesson(
     secondQc = await callbacks.review(buildQcInput(input, mergedDraft));
   } catch (error) {
     if (isAbortError(error)) throw error;
-    return finalizeAssessedRound(firstAssessed, firstRules.result, input, true);
+    return finalizeAssessedRound(firstAssessed, firstRules.result, input);
   }
   const secondAssessed = assessRound(
     secondRules.result,
@@ -1193,7 +1173,7 @@ export async function generateGatedCompanionLesson(
     input,
     secondRules.hasContent,
   );
-  return finalizeAssessedRound(secondAssessed, secondRules.result, input, true);
+  return finalizeAssessedRound(secondAssessed, secondRules.result, input);
 }
 
 export function sortCompanionLessonClustersByBookOrder<

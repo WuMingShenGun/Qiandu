@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -8,6 +9,7 @@ import {
   MODEL_API_ROUTES,
   buildCompanionThreadRoute,
   buildCompanionThreadsRoute,
+  buildJobCancelRoute,
   createManualClock,
   type CompanionThreadResponse,
 } from '@qiandu/shared';
@@ -202,6 +204,27 @@ describe.skipIf(!hasBrowser())(
     let browser: CdpBrowser;
     let upstream: ReturnType<typeof createHttpServer>;
     let prompts: string[] = [];
+    let failPrep = false;
+    let dropLesson = false;
+    let holdNextPrep: {
+      readonly started: Promise<void>;
+      readonly waitRelease: () => Promise<void>;
+      readonly release: () => void;
+      readonly markStarted: () => void;
+    } | null = null;
+
+    function holdPrepPrompt() {
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const hold = {
+        started: started.promise,
+        waitRelease: () => release.promise,
+        release: () => release.resolve(),
+        markStarted: () => started.resolve(),
+      };
+      holdNextPrep = hold;
+      return hold;
+    }
 
     const run = <Result = void>(code: string) =>
       browser.evaluate<Result>(
@@ -219,6 +242,14 @@ describe.skipIf(!hasBrowser())(
         `!!one(${JSON.stringify(selector)}) && !one(${JSON.stringify(selector)}).disabled`,
       );
       await run(`one(${JSON.stringify(selector)}).click()`);
+    };
+    const waitForUpgradeError = async (message: string) => {
+      await wait(
+        `!!one('[data-companion-lesson-upgrade-error]') && one('[data-companion-lesson-upgrade-error]').innerText.includes(${JSON.stringify(message)})`,
+      );
+      await wait(
+        `!!one('[data-companion-lesson-upgrade]') && !one('[data-companion-lesson-upgrade]').disabled`,
+      );
     };
 
     async function createLegacyThread() {
@@ -267,10 +298,23 @@ describe.skipIf(!hasBrowser())(
         };
         const prompt = String(body.messages?.[0]?.content ?? '');
         prompts.push(prompt);
+        if (prompt.includes('Task prep-') && holdNextPrep) {
+          const hold = holdNextPrep;
+          hold.markStarted();
+          await hold.waitRelease();
+        }
+        if (res.writableEnded || res.destroyed) return;
+        if (failPrep && prompt.includes('Task prep-')) {
+          res.writeHead(500, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'Synthetic failure.' } }));
+          return;
+        }
         const answer = prompt.includes('Task prep-qc-companion-lesson')
           ? qcOutputFor(inputOf(prompt))
           : prompt.includes('Task prep-companion-lesson')
-            ? lessonDraftFor(inputOf(prompt))
+            ? dropLesson
+              ? {}
+              : lessonDraftFor(inputOf(prompt))
             : prompt.includes('Task prep-')
               ? prepAnswer(prompt)
               : '伴读回复';
@@ -307,7 +351,7 @@ describe.skipIf(!hasBrowser())(
         displayName: 'UI Loopback',
         baseUrl: `http://127.0.0.1:${address.port}/v1`,
         defaultProtocol: 'openai-chat',
-        apiKey: 'ui-secret',
+        apiKey: randomUUID(),
       });
       await postGit(MODEL_API_ROUTES.models, {
         providerId: 'ui-provider',
@@ -368,6 +412,9 @@ describe.skipIf(!hasBrowser())(
 
     beforeEach(async () => {
       prompts = [];
+      failPrep = false;
+      dropLesson = false;
+      holdNextPrep = null;
       seedLegacyBook(server);
       await createLegacyThread();
       await openFixture();
@@ -439,6 +486,76 @@ describe.skipIf(!hasBrowser())(
           `return !!one('[data-companion-message-kind="opening"]')`,
         ),
       ).toBe(true);
+    }, 60000);
+
+    it('recovers from a failed upgrade job: shows retry copy, re-enables the button, and clears the banner on retry', async () => {
+      failPrep = true;
+      await click('[data-companion-lesson-upgrade]');
+      await waitForUpgradeError('升级备课未能完成，请重试。');
+      expect(
+        await run<boolean>(
+          `return !!one('[data-companion-lesson-upgrade-banner]')`,
+        ),
+      ).toBe(true);
+      failPrep = false;
+      await click('[data-companion-lesson-upgrade]');
+      await wait(`!one('[data-companion-lesson-upgrade-banner]')`, 30000);
+      const db = server.getDatabase()!.db;
+      const row = db
+        .prepare(
+          'SELECT companion_lesson_json FROM chapter_prep_states WHERE chapter_id=?',
+        )
+        .get(CHAPTER_ID) as { companion_lesson_json: string | null };
+      expect(row.companion_lesson_json).toBeTruthy();
+    }, 60000);
+
+    it('recovers from a canceled upgrade job and clears the banner on retry', async () => {
+      const hold = holdPrepPrompt();
+      await click('[data-companion-lesson-upgrade]');
+      await hold.started;
+      const db = server.getDatabase()!.db;
+      const job = db
+        .prepare(
+          "SELECT id FROM async_jobs WHERE book_id=? AND job_type='prep' ORDER BY rowid DESC LIMIT 1",
+        )
+        .get(BOOK_ID) as { id: string };
+      const cancel = await fetch(apiUrl + buildJobCancelRoute(job.id), {
+        method: 'POST',
+      });
+      expect(cancel.status).toBe(200);
+      hold.release();
+      holdNextPrep = null;
+      await waitForUpgradeError('升级已取消，请重试。');
+      await click('[data-companion-lesson-upgrade]');
+      await wait(`!one('[data-companion-lesson-upgrade-banner]')`, 30000);
+      const row = db
+        .prepare(
+          'SELECT companion_lesson_json FROM chapter_prep_states WHERE chapter_id=?',
+        )
+        .get(CHAPTER_ID) as { companion_lesson_json: string | null };
+      expect(row.companion_lesson_json).toBeTruthy();
+    }, 60000);
+
+    it('surfaces a retry message when a succeeded upgrade still lacks a usable lesson and clears on retry', async () => {
+      dropLesson = true;
+      await click('[data-companion-lesson-upgrade]');
+      await waitForUpgradeError('升级备课未能生成可用的伴读教案，请重试。');
+      const db = server.getDatabase()!.db;
+      const before = db
+        .prepare(
+          'SELECT companion_lesson_json FROM chapter_prep_states WHERE chapter_id=?',
+        )
+        .get(CHAPTER_ID) as { companion_lesson_json: string | null };
+      expect(before.companion_lesson_json).toBeNull();
+      dropLesson = false;
+      await click('[data-companion-lesson-upgrade]');
+      await wait(`!one('[data-companion-lesson-upgrade-banner]')`, 30000);
+      const row = db
+        .prepare(
+          'SELECT companion_lesson_json FROM chapter_prep_states WHERE chapter_id=?',
+        )
+        .get(CHAPTER_ID) as { companion_lesson_json: string | null };
+      expect(row.companion_lesson_json).toBeTruthy();
     }, 60000);
   },
 );

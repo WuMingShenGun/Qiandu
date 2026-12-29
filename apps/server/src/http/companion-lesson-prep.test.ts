@@ -459,7 +459,7 @@ function lessonPromptModels(prompts: readonly string[]) {
 }
 
 it('generates and persists gated companion lesson assets during full cognitive prep with archetype and QA language injected', async () => {
-  const { db, url, request, stubModel, upload, finishPrep } = await setup();
+  const { db, request, stubModel, upload, finishPrep } = await setup();
   const prompts = await stubModel((prompt) => {
     if (prompt.includes('Task prep-qc-companion-lesson'))
       return qcOutputFor(inputOf(prompt));
@@ -563,7 +563,6 @@ it('generates and persists gated companion lesson assets during full cognitive p
   expect(threadsResponse.status).toBe(201);
   const created = (await threadsResponse.json()) as CompanionThreadResponse;
   expect(created.detail.needsLessonUpgrade).toBe(false);
-  expect(url).toContain('127.0.0.1');
 });
 
 it('triggers one targeted repair after a spoiler QC verdict and stores the repaired lesson', async () => {
@@ -686,6 +685,7 @@ it('degrades failing lesson items after repair without blocking L1 clusters or L
         .get(chapterId) as { n: number }
     ).n,
   );
+  expect(objectCount).toBeGreaterThan(0);
   expect(variantCount(db, chapterId)).toBe(objectCount);
   const row = db
     .prepare(

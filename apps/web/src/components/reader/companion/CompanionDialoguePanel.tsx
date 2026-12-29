@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type {
   BookChapterSummary,
   CompanionStanceKey,
+  CompanionThreadDetail,
   CompanionTurnAction,
   QuoteAnchor,
 } from '@qiandu/shared';
@@ -40,7 +41,10 @@ export function CompanionDialoguePanel({
   const [deleteError, setDeleteError] = useState('');
   const [prepAvailable, setPrepAvailable] = useState(false);
   const [lessonUpgrading, setLessonUpgrading] = useState(false);
-  const [lessonUpgradeError, setLessonUpgradeError] = useState('');
+  const [lessonUpgradeErrorState, setLessonUpgradeErrorState] = useState<{
+    readonly key: string;
+    readonly message: string;
+  }>({ key: '', message: '' });
   const [dismissedLessonKey, setDismissedLessonKey] = useState<string | null>(
     null,
   );
@@ -52,6 +56,12 @@ export function CompanionDialoguePanel({
     chapters.find((chapter) => chapter.id === viewportChapterId) ?? null;
   const lastMessageId = thread.messages.at(-1)?.id ?? null;
   const lessonKey = `${bookId}:${thread.cursor?.chapterId ?? ''}`;
+  const lessonUpgradeError =
+    lessonUpgradeErrorState.key === lessonKey
+      ? lessonUpgradeErrorState.message
+      : '';
+  const setLessonUpgradeError = (message: string) =>
+    setLessonUpgradeErrorState({ key: lessonKey, message });
 
   useEffect(() => {
     mountedRef.current = true;
@@ -78,6 +88,27 @@ export function CompanionDialoguePanel({
     };
   }, [bookId]);
 
+  async function refreshLessonTruth(): Promise<CompanionThreadDetail | null> {
+    try {
+      return await thread.refreshThreadDetail();
+    } catch {
+      return null;
+    }
+  }
+
+  async function reconcileUpgradeFailure(
+    fallbackMessage: string,
+    controller: AbortController,
+  ) {
+    const refreshed = await refreshLessonTruth();
+    if (!mountedRef.current || controller.signal.aborted) return;
+    if (refreshed && !refreshed.needsLessonUpgrade) {
+      setLessonUpgradeError('');
+      return;
+    }
+    setLessonUpgradeError(fallbackMessage);
+  }
+
   async function upgradeLesson() {
     const chapterId = thread.cursor?.chapterId;
     if (!chapterId || upgradeInFlightRef.current) return;
@@ -86,6 +117,7 @@ export function CompanionDialoguePanel({
     upgradeAbortRef.current = controller;
     setLessonUpgrading(true);
     setLessonUpgradeError('');
+    let rerunTriggered = false;
     try {
       const triggered = await prepClient.rerunChapterPrep(
         bookId,
@@ -93,23 +125,35 @@ export function CompanionDialoguePanel({
         'questions_only',
         controller.signal,
       );
+      rerunTriggered = true;
       const finished = await prepClient.streamJobEvents(triggered.job.id, {
         onEvent: () => undefined,
         signal: controller.signal,
       });
       if (!mountedRef.current || controller.signal.aborted) return;
       if (!finished || finished.status !== 'succeeded') {
-        setLessonUpgradeError(
+        await reconcileUpgradeFailure(
           finished?.status === 'canceled'
             ? '升级已取消，请重试。'
             : '升级备课未能完成，请重试。',
+          controller,
         );
         return;
       }
-      await thread.refreshThreadDetail();
+      const refreshed = await refreshLessonTruth();
+      if (!mountedRef.current || controller.signal.aborted) return;
+      if (refreshed && !refreshed.needsLessonUpgrade) {
+        setLessonUpgradeError('');
+        return;
+      }
+      setLessonUpgradeError('升级备课未能生成可用的伴读教案，请重试。');
     } catch (failure) {
       if (!mountedRef.current || controller.signal.aborted) return;
-      setLessonUpgradeError(describeError(failure));
+      if (!rerunTriggered) {
+        setLessonUpgradeError(describeError(failure));
+        return;
+      }
+      await reconcileUpgradeFailure(describeError(failure), controller);
     } finally {
       if (upgradeAbortRef.current === controller)
         upgradeAbortRef.current = null;

@@ -29,7 +29,7 @@ export function CompanionSyncBanners({
   onNewThreadHere,
   onJumpToPausedPage,
   needsLessonUpgrade = false,
-  prepAvailable = true,
+  prepAvailable = false,
   lessonUpgrading = false,
   lessonUpgradeError = '',
   onUpgradeLesson,
@@ -81,16 +81,18 @@ export function CompanionSyncBanners({
           >
             {lessonUpgrading ? '升级中…' : '一键升级教案'}
           </button>
-          <button
-            type="button"
-            data-companion-lesson-dismiss="true"
-            aria-label="关闭升级提示"
-            disabled={lessonUpgrading}
-            className="px-1 py-1.5 text-[var(--qiandu-muted)] underline disabled:opacity-40"
-            onClick={onDismissLessonUpgrade}
-          >
-            关闭
-          </button>
+          {onDismissLessonUpgrade && (
+            <button
+              type="button"
+              data-companion-lesson-dismiss="true"
+              aria-label="关闭升级提示"
+              disabled={lessonUpgrading}
+              className="px-1 py-1.5 text-[var(--qiandu-muted)] underline disabled:opacity-40"
+              onClick={onDismissLessonUpgrade}
+            >
+              关闭
+            </button>
+          )}
         </div>
       )}
       {chapterMismatch && viewportChapter && (

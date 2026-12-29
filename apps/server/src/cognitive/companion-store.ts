@@ -541,28 +541,6 @@ export function nextActiveChapter(
   );
 }
 
-function loadCompanionLesson(
-  db: DatabaseSync,
-  chapterId: string,
-): CompanionLessonAsset | null {
-  const column = db
-    .prepare(
-      "SELECT 1 AS present FROM pragma_table_info('chapter_prep_states') WHERE name='companion_lesson_json'",
-    )
-    .get() as { present: number } | undefined;
-  if (!column) return null;
-  const row = db
-    .prepare(
-      'SELECT companion_lesson_json AS lesson FROM chapter_prep_states WHERE chapter_id=?',
-    )
-    .get(chapterId) as { lesson?: unknown } | undefined;
-  return parseStoredCompanionLesson(row?.lesson ?? null);
-}
-
-function hasCompanionLesson(db: DatabaseSync, chapterId: string): boolean {
-  return loadCompanionLesson(db, chapterId) !== null;
-}
-
 export function createPlanLoader(db: DatabaseSync, bookId: string) {
   const cache = new Map<string, LoadedChapter | null>();
   const chapterStatement = db.prepare(
@@ -1013,7 +991,7 @@ export function detailFor(
     cursor: computeCursor(state, loaded),
     activeBeatSpan: activeBeatSpanFor(state, loaded),
     needsLessonUpgrade: row.cursor_chapter_id
-      ? !hasCompanionLesson(db, row.cursor_chapter_id)
+      ? loaded?.companionLesson == null
       : false,
   };
 }
@@ -1034,7 +1012,7 @@ export function buildThreadResponse(
     cursor: computeCursor(state, loaded),
     activeBeatSpan: activeBeatSpanFor(state, loaded),
     needsLessonUpgrade: row.cursor_chapter_id
-      ? !hasCompanionLesson(db, row.cursor_chapter_id)
+      ? loaded?.companionLesson == null
       : false,
     messages: newMessages,
   };
