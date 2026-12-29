@@ -217,6 +217,7 @@ describe('host-lan HTTP relay endpoints', () => {
     expect(actionRes.status).toBe(202);
     expect(await actionRes.json()).toEqual({ accepted: true });
     expect(received).toEqual([{ action: 'enable', password }]);
+    expect(logs.length).toBeGreaterThan(0);
     expect(logs.join('\n')).not.toContain(password);
 
     // Seed owner credential in password mode on the same dataDir, then reopen in none mode.

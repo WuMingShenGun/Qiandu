@@ -908,6 +908,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
       database && dataDir ? { db: database.db, dataDir, clock } : null,
     getHostUpdateStore: () => hostUpdateStore,
     getHostLanStore: () => hostLanStore,
+    logInfo: (message) => logger.info?.(message),
     getBackupRestoreService: () => backupRestoreService,
     maxBackupUploadBytes: options.maxBackupUploadBytes,
     getLocalTlsCa: () => localTlsCa,

@@ -154,6 +154,7 @@ describe.skipIf(!hasBrowser())(
         errorMessage: null,
         ocrEngine: 'vision',
         ocrFallbackFrom: null,
+        ocrPendingPages: 25,
         createdAt: '2026-12-29T07:00:00.000Z',
         updatedAt: '2026-12-29T07:01:00.000Z',
         startedAt: '2026-12-29T07:00:01.000Z',
@@ -193,6 +194,23 @@ describe.skipIf(!hasBrowser())(
         `Boolean(document.querySelector('[data-testid="vision-cloud-cost-warning"]'))`,
       );
       expect(hasWarning).toBe(false);
+
+      // Mostly-native 100-page PDF with only 2 scanned pages -> must NOT falsely warn.
+      const mostlyNativeJob = {
+        ...baseJob,
+        id: 'job_vocr_native_100',
+        totalPages: 100,
+        processedPages: 98,
+        ocrPendingPages: 2,
+      };
+      await browser.evaluate(
+        `window.mountVisionProgress(${JSON.stringify(mostlyNativeJob)}, 'm_cloud_vision')`,
+      );
+      await browser.evaluate(`new Promise((r) => setTimeout(r, 80))`);
+      const hasFalseWarning = await browser.evaluate(
+        `Boolean(document.querySelector('[data-testid="vision-cloud-cost-warning"]'))`,
+      );
+      expect(hasFalseWarning).toBe(false);
     });
 
     it('renders empty-wordBoxes scanned PDF page in original canvas (with region selector) and reflow surface with zero errors', async () => {

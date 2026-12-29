@@ -71,19 +71,29 @@ export function ImportProgressStep({
   const [overrideEngine, setOverrideEngine] = useState<OcrEngineKind | ''>('');
   const [cloudWarningKey, setCloudWarningKey] = useState<string | null>(null);
 
+  const activeJobId = job?.id ?? null;
+  const activeOcrEngine = job?.ocrEngine ?? null;
+  const activePendingOcrPages =
+    job !== null
+      ? (job.ocrPendingPages ??
+        (job.jobType === 'ocr'
+          ? Math.max(0, job.totalPages - job.processedPages)
+          : 0))
+      : 0;
   const shouldCheckVisionCost =
     job !== null &&
     job.stage === 'ocr' &&
-    job.ocrEngine === 'vision' &&
-    job.totalPages > VISION_CLOUD_COST_PAGE_THRESHOLD;
-  const activeCostKey = shouldCheckVisionCost
-    ? `${job.id}:${job.ocrEngine}:${job.totalPages}`
-    : null;
+    activeOcrEngine === 'vision' &&
+    activePendingOcrPages > VISION_CLOUD_COST_PAGE_THRESHOLD;
+  const activeCostKey =
+    shouldCheckVisionCost && activeJobId !== null && activeOcrEngine !== null
+      ? `${activeJobId}:${activeOcrEngine}:${activePendingOcrPages}`
+      : null;
   const visionCloudWarning =
     activeCostKey !== null && cloudWarningKey === activeCostKey;
 
   useEffect(() => {
-    if (!activeCostKey || !job) {
+    if (!activeCostKey || activeOcrEngine === null) {
       return;
     }
     const controller = new AbortController();
@@ -103,9 +113,9 @@ export function ImportProgressStep({
         });
         setCloudWarningKey(
           shouldWarnVisionCloudCost({
-            engine: job.ocrEngine,
+            engine: activeOcrEngine,
             isLocal: summary.isLocal,
-            pendingPages: job.totalPages,
+            pendingPages: activePendingOcrPages,
           })
             ? activeCostKey
             : null,
@@ -119,7 +129,7 @@ export function ImportProgressStep({
     return () => {
       controller.abort();
     };
-  }, [activeCostKey, job]);
+  }, [activeCostKey, activeOcrEngine, activePendingOcrPages]);
   const isActive =
     job !== null &&
     (job.status === 'queued' ||
@@ -169,8 +179,8 @@ export function ImportProgressStep({
         </div>
       </dl>
 
-      {visionCloudWarning && job && (
-        <VisionCloudCostNotice pendingPages={job.totalPages} />
+      {visionCloudWarning && (
+        <VisionCloudCostNotice pendingPages={activePendingOcrPages} />
       )}
 
       {job?.ocrFallbackFrom && job.ocrEngine && (

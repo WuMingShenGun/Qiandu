@@ -4,6 +4,7 @@ import { buildBookReadHashUrl } from '../lib/hash-route.ts';
 import { BookChaptersAndPrepSection } from './book-detail/BookChaptersAndPrepSection.tsx';
 import { BookDetailHeaderSection } from './book-detail/BookDetailHeaderSection.tsx';
 import { BookEntryCardsSection } from './book-detail/BookEntryCardsSection.tsx';
+import { BookOcrControl } from './book-detail/BookOcrControl.tsx';
 import { BookTakeawaysSection } from './book-detail/BookTakeawaysSection.tsx';
 import { OfflinePackControl } from './book-detail/OfflinePackControl.tsx';
 import { BookSynthesisPanel } from './synthesis/BookSynthesisPanel.tsx';
@@ -76,6 +77,14 @@ export function BookDetailView({
     <div className="space-y-6 font-sans text-sm">
       <BookDetailHeaderSection state={state} readUrl={readUrl} />
       <OfflinePackControl bookId={bookId} />
+      {state.status === 'ready' && (
+        <BookOcrControl
+          bookId={bookId}
+          pageCount={state.book.pageCount}
+          fileFormat={state.book.fileFormat}
+          isOffline={isOffline}
+        />
+      )}
       <BookEntryCardsSection
         state={state}
         isOffline={isOffline}

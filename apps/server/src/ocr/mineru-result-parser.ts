@@ -1,4 +1,5 @@
 import type { OcrWordBox, PdfParagraph } from '@qiandu/shared';
+import { OcrEngineError } from './ocr-engine.ts';
 import {
   clamp01,
   stripSimpleMarkdownSyntax,
@@ -342,38 +343,59 @@ function parseDocVortexMiddle(
     ? extensions.mineru_source_transforms
     : {};
 
+  const resolvePageGeometry = (
+    pageIdx: number,
+  ): {
+    readonly pageWidth: number;
+    readonly pageHeight: number;
+    readonly transformMatrix: unknown;
+  } => {
+    const pageDimEntry = layoutPages.find(
+      (entry) => isRecord(entry) && entry.page_idx === pageIdx,
+    );
+    const pageWidth =
+      isRecord(pageDimEntry) &&
+      typeof pageDimEntry.width_pt === 'number' &&
+      pageDimEntry.width_pt > 0
+        ? pageDimEntry.width_pt
+        : Math.max(1, fallbackWidth);
+    const pageHeight =
+      isRecord(pageDimEntry) &&
+      typeof pageDimEntry.height_pt === 'number' &&
+      pageDimEntry.height_pt > 0
+        ? pageDimEntry.height_pt
+        : Math.max(1, fallbackHeight);
+    return {
+      pageWidth,
+      pageHeight,
+      transformMatrix: transforms[String(pageIdx)],
+    };
+  };
+
   const pages = Array.isArray(doc.pages) ? doc.pages : [];
   const firstPage = pages.find(isRecord);
-  const pageIdx =
+  const firstGeometry = resolvePageGeometry(
     firstPage && typeof firstPage.page_idx === 'number'
       ? firstPage.page_idx
-      : 0;
-  const pageDimEntry = layoutPages.find(
-    (entry) => isRecord(entry) && entry.page_idx === pageIdx,
+      : 0,
   );
-  const pageWidth =
-    isRecord(pageDimEntry) &&
-    typeof pageDimEntry.width_pt === 'number' &&
-    pageDimEntry.width_pt > 0
-      ? pageDimEntry.width_pt
-      : Math.max(1, fallbackWidth);
-  const pageHeight =
-    isRecord(pageDimEntry) &&
-    typeof pageDimEntry.height_pt === 'number' &&
-    pageDimEntry.height_pt > 0
-      ? pageDimEntry.height_pt
-      : Math.max(1, fallbackHeight);
-
-  const transformMatrix = transforms[String(pageIdx)];
   const blocks: PositionedBlock[] = [];
 
-  const emitBlock = (block: Record<string, unknown>, idx: number): void => {
+  const emitBlock = (
+    block: Record<string, unknown>,
+    idx: number,
+    geometry: {
+      readonly pageWidth: number;
+      readonly pageHeight: number;
+      readonly transformMatrix: unknown;
+    },
+  ): void => {
     const children = Array.isArray(block.children)
       ? block.children.filter(isRecord)
       : [];
     if (children.length > 0) {
       for (let c = 0; c < children.length; c += 1) {
-        emitBlock(children[c]!, idx + c);
+        emitBlock(children[c]!, idx + c, geometry);
       }
       return;
     }
@@ -383,6 +405,7 @@ function parseDocVortexMiddle(
       return;
     }
 
+    const { pageWidth, pageHeight, transformMatrix } = geometry;
     const rawBbox = normalizeBboxTuple(block.bbox);
     let box: PixelBox;
     if (rawBbox) {
@@ -409,22 +432,44 @@ function parseDocVortexMiddle(
         height: Math.min(32, pageHeight * 0.1),
       };
     }
+    // Rescale each page's box into firstGeometry dimensions so assemblePositionedBlocks
+    // normalizes every block against its own page_idx width_pt/height_pt.
+    if (
+      pageWidth !== firstGeometry.pageWidth ||
+      pageHeight !== firstGeometry.pageHeight
+    ) {
+      const rx = firstGeometry.pageWidth / pageWidth;
+      const ry = firstGeometry.pageHeight / pageHeight;
+      box = {
+        x: box.x * rx,
+        y: box.y * ry,
+        width: box.width * rx,
+        height: box.height * ry,
+      };
+    }
     blocks.push({ text, box, isEquation });
   };
 
-  for (const page of pages) {
+  for (let p = 0; p < pages.length; p += 1) {
+    const page = pages[p];
     if (!isRecord(page) || !Array.isArray(page.blocks)) {
       continue;
     }
+    const pageIdx = typeof page.page_idx === 'number' ? page.page_idx : p;
+    const geometry = resolvePageGeometry(pageIdx);
     for (let i = 0; i < page.blocks.length; i += 1) {
       const block = page.blocks[i];
       if (isRecord(block)) {
-        emitBlock(block, i);
+        emitBlock(block, i, geometry);
       }
     }
   }
 
-  return assemblePositionedBlocks(blocks, pageWidth, pageHeight);
+  return assemblePositionedBlocks(
+    blocks,
+    firstGeometry.pageWidth,
+    firstGeometry.pageHeight,
+  );
 }
 
 function collectLegacyMiddleBlockText(block: Record<string, unknown>): {
@@ -646,7 +691,19 @@ function readJsonEntry(
   entry: ZipBufferEntry,
 ): unknown {
   const text = archive.readEntry(entry).toString('utf8');
-  return JSON.parse(text) as unknown;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new OcrEngineError({
+        category: 'task_failed',
+        code: 'TASK_FAILED',
+        retryable: false,
+        message: `MinerU 结果 ZIP 中的 ${entry.path} 不是有效 JSON。`,
+      });
+    }
+    throw error;
+  }
 }
 
 export function parseMinerUResultZip(options: {

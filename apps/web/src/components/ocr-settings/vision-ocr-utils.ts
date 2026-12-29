@@ -98,26 +98,22 @@ export function resolveVisionModelSummary(input: {
     return a.model.sortOrder - b.model.sortOrder;
   });
 
+  const findOptionByModelRef = (ref: string): VisionModelOption | null =>
+    options.find((opt) => opt.model.id === ref) ??
+    options.find((opt) => opt.model.modelId === ref) ??
+    null;
+
   const visionSlot = input.tierDefaults.find((slot) => slot.tier === 'vision');
   const defaultOption: VisionModelOption | null =
     visionSlot?.missingBoundModelId
       ? null
       : visionSlot?.catalogModelId
-        ? (options.find(
-            (opt) =>
-              opt.model.id === visionSlot.catalogModelId ||
-              opt.model.modelId === visionSlot.catalogModelId,
-          ) ?? null)
+        ? findOptionByModelRef(visionSlot.catalogModelId)
         : (options[0] ?? null);
 
   const trimmedOverride = input.overrideModelId?.trim() ?? '';
   if (trimmedOverride.length > 0) {
-    const match =
-      options.find(
-        (opt) =>
-          opt.model.id === trimmedOverride ||
-          opt.model.modelId === trimmedOverride,
-      ) ?? null;
+    const match = findOptionByModelRef(trimmedOverride);
     return {
       options,
       selected: match,

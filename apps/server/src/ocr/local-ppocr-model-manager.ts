@@ -4,6 +4,7 @@ import {
   createWriteStream,
   existsSync,
   mkdirSync,
+  readdirSync,
   renameSync,
   rmSync,
   statSync,
@@ -69,12 +70,73 @@ interface LocalPpocrResolvedModelPaths {
   readonly installedBytes: number;
 }
 
-function stripQianduEnv(
+export function stripQianduEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
   return Object.fromEntries(
     Object.entries(env).filter(([key]) => !/^QIANDU_/i.test(key)),
   );
+}
+
+const MAX_INFERENCE_YML_BYTES = 1024 * 1024;
+
+async function readResponseTextWithByteCap(
+  res: Response,
+  maxBytes: number,
+  label: string,
+): Promise<string> {
+  const contentLengthHeader = res.headers.get('content-length');
+  if (contentLengthHeader !== null) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`${label} 大小超过限制（>${maxBytes} 字节）。`);
+    }
+  }
+  if (!res.body) {
+    return '';
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error(`${label} 大小超过限制（>${maxBytes} 字节）。`);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function waitForWriteDrain(
+  writer: ReturnType<typeof createWriteStream>,
+): Promise<void> {
+  return new Promise<void>((resolveDrain, rejectDrain) => {
+    const cleanup = (): void => {
+      writer.off('drain', onDrain);
+      writer.off('error', onError);
+      writer.off('close', onClose);
+    };
+    const onDrain = (): void => {
+      cleanup();
+      resolveDrain();
+    };
+    const onError = (err: Error): void => {
+      cleanup();
+      rejectDrain(err);
+    };
+    const onClose = (): void => {
+      cleanup();
+      rejectDrain(new Error('模型文件写入流意外关闭。'));
+    };
+    writer.once('drain', onDrain);
+    writer.once('error', onError);
+    writer.once('close', onClose);
+  });
 }
 
 function isRegularNonEmptyFile(filePath: string): number | null {
@@ -322,6 +384,7 @@ async function fetchWithSafeRedirects(
     if (res.status >= 300 && res.status < 400 && res.headers.has('location')) {
       const location = res.headers.get('location')!;
       const resolvedNext = new URL(location, currentUrl).toString();
+      await res.body?.cancel().catch(() => undefined);
       currentUrl = validateResultJsonUrl(resolvedNext, mirrorBaseUrl);
       continue;
     }
@@ -709,7 +772,11 @@ export function createLocalPpocrModelManager(
 
         const destPath = join(stagingDir, spec.filename);
         if (artifact.extractFromInferenceYml) {
-          const ymlText = await res.text();
+          const ymlText = await readResponseTextWithByteCap(
+            res,
+            MAX_INFERENCE_YML_BYTES,
+            'inference.yml',
+          );
           if (spec.inferenceYmlSha256) {
             const ymlDigest = createHash('sha256')
               .update(ymlText, 'utf8')
@@ -749,7 +816,7 @@ export function createLocalPpocrModelManager(
               fileBytes += chunk.byteLength;
               const ok = writer.write(chunk);
               if (!ok) {
-                await new Promise<void>((r) => writer.once('drain', () => r()));
+                await waitForWriteDrain(writer);
               }
               const overall = completedBytes + fileBytes;
               setDownloadStatus(tier, {
@@ -937,6 +1004,16 @@ export function createLocalPpocrModelManager(
     const targetDir = derivedTierDir(tier);
     if (existsSync(targetDir)) {
       rmSync(targetDir, { recursive: true, force: true });
+    }
+    const rootDir = derivedModelsRoot();
+    if (existsSync(rootDir)) {
+      const stagingPrefix = `.staging-${tier}-`;
+      const backupPrefix = `.backup-${tier}-`;
+      for (const entry of readdirSync(rootDir)) {
+        if (entry.startsWith(stagingPrefix) || entry.startsWith(backupPrefix)) {
+          rmSync(join(rootDir, entry), { recursive: true, force: true });
+        }
+      }
     }
     downloadStatuses[tier] = createIdleDownloadStatus();
     return getStatus(customModelDir);

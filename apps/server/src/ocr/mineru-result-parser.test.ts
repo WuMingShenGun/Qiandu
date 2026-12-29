@@ -224,4 +224,80 @@ describe('zip-reader & MinerU result parser', () => {
     expect(mdParsed.canonicalText).toContain('这是纯 Markdown 兜底段落。');
     expect(mdParsed.wordBoxes).toEqual([]);
   });
+
+  it('classifies corrupt JSON inside result ZIP as non-retryable task_failed OcrEngineError', () => {
+    const corruptZip = writeTestZip([
+      { path: 'middle.json', content: '{not valid json' },
+    ]);
+    let caught: unknown;
+    try {
+      parseMinerUResultZip({
+        zipBytes: corruptZip,
+        fallbackWidth: 1000,
+        fallbackHeight: 1400,
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({
+      category: 'task_failed',
+      code: 'TASK_FAILED',
+      retryable: false,
+    });
+  });
+
+  it('resolves docvortex.middle page dimensions and source transforms per page_idx', () => {
+    const multiPageDoc = {
+      schema: 'docvortex.middle',
+      schema_version: '2.1',
+      pages: [
+        {
+          page_idx: 0,
+          blocks: [
+            { type: 'text', bbox: [0.1, 0.1, 0.5, 0.2], content: '首页' },
+          ],
+        },
+        {
+          page_idx: 1,
+          blocks: [
+            { type: 'text', bbox: [0.5, 0.5, 0.9, 0.6], content: '次页' },
+          ],
+        },
+      ],
+      extensions: {
+        docvortex_layout: {
+          pages: [
+            { page_idx: 0, width_pt: 500, height_pt: 700 },
+            { page_idx: 1, width_pt: 1000, height_pt: 1400 },
+          ],
+        },
+        mineru_source_transforms: {
+          '0': [
+            [1, 0, 0],
+            [0, 1, 0],
+            [0, 0, 1],
+          ],
+          '1': [
+            [1, 0, 0],
+            [0, 1, 0],
+            [0, 0, 1],
+          ],
+        },
+      },
+    };
+    const zip = writeTestZip([
+      { path: 'middle.json', content: JSON.stringify(multiPageDoc) },
+    ]);
+    const parsed = parseMinerUResultZip({
+      zipBytes: zip,
+      fallbackWidth: 800,
+      fallbackHeight: 1000,
+    });
+    expect(parsed.canonicalText).toContain('首页');
+    expect(parsed.canonicalText).toContain('次页');
+    const secondPageBox = parsed.wordBoxes.find((w) => w.text === '次');
+    expect(secondPageBox).toBeDefined();
+    expect(secondPageBox!.x).toBeCloseTo(0.5, 2);
+    expect(secondPageBox!.y).toBeCloseTo(0.5, 2);
+  });
 });

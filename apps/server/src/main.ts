@@ -231,7 +231,6 @@ async function main(): Promise<void> {
               channel: 'qiandu:loopback-pair-token',
               ...(requestId !== undefined ? { requestId } : {}),
               rawToken: minted.rawToken,
-              pairingUrl: `${addr.url}/#pair=${minted.rawToken}`,
               expiresAtMs: minted.expiresAtMs,
             });
           } else {
@@ -286,7 +285,6 @@ async function main(): Promise<void> {
       sendIpcMessage({
         channel: 'qiandu:loopback-pair-token',
         rawToken: minted.rawToken,
-        pairingUrl: `${address.url}/#pair=${minted.rawToken}`,
         expiresAtMs: minted.expiresAtMs,
       });
     }
