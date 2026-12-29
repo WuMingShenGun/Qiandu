@@ -219,6 +219,30 @@ export const PROMPT_REGISTRY = [
     filename: 'vision-ocr-transcribe.v1.md',
     taskType: 'parse',
   },
+  {
+    promptId: 'companion-coach',
+    promptVersion: 'v1',
+    filename: 'companion-coach.v1.md',
+    taskType: 'chat',
+  },
+  {
+    promptId: 'companion-grade',
+    promptVersion: 'v1',
+    filename: 'companion-grade.v1.md',
+    taskType: 'chat',
+  },
+  {
+    promptId: 'companion-interjection',
+    promptVersion: 'v1',
+    filename: 'companion-interjection.v1.md',
+    taskType: 'chat',
+  },
+  {
+    promptId: 'companion-milestone',
+    promptVersion: 'v1',
+    filename: 'companion-milestone.v1.md',
+    taskType: 'chat',
+  },
 ] as const;
 
 export type PromptId = (typeof PROMPT_REGISTRY)[number]['promptId'];

@@ -2,13 +2,18 @@ import {
   appendFileSync,
   cpSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { loadPromptTemplate, verifyPromptRegistry } from './prompt-registry.ts';
+import {
+  PROMPT_REGISTRY,
+  loadPromptTemplate,
+  verifyPromptRegistry,
+} from './prompt-registry.ts';
 
 const bundledPromptsDir = resolve(import.meta.dirname, '../../prompts');
 const tempDirs: string[] = [];
@@ -108,5 +113,28 @@ describe('prompt registry directory resolution', () => {
     expect(() => verifyPromptRegistry(appRoot, missingDir)).toThrow(
       /Prompt directory not found.*missing-prompts/,
     );
+  });
+
+  it('registers every bundled prompt file including all four companion templates', () => {
+    const bundledFiles = readdirSync(bundledPromptsDir).sort();
+    const registeredFiles = PROMPT_REGISTRY.map(
+      (entry) => entry.filename,
+    ).sort();
+    expect(bundledFiles).toEqual(registeredFiles);
+    expect(PROMPT_REGISTRY).toHaveLength(40);
+    for (const id of [
+      'companion-coach',
+      'companion-grade',
+      'companion-interjection',
+      'companion-milestone',
+    ] as const) {
+      expect(
+        PROMPT_REGISTRY.find((entry) => entry.promptId === id),
+      ).toMatchObject({
+        promptId: id,
+        promptVersion: 'v1',
+        taskType: 'chat',
+      });
+    }
   });
 });
