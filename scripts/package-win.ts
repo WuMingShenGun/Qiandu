@@ -21,6 +21,8 @@ const USAGE = [
   'Set QIANDU_RELEASE_TAG (or pass --tag) to enforce release tag vs desktop version match.',
   'Set QIANDU_POPPLER_DIR to an extracted poppler-windows release to skip the',
   'pinned download (for offline or local test runs).',
+  'Set QIANDU_LOCAL_OCR_DIR (or QIANDU_LOCAL_OCR_SIDECAR_ARCHIVE) to supply the',
+  'Windows local PP-OCRv6 sidecar binary and Small weights offline.',
 ].join('\n');
 const repoRoot = resolve(import.meta.dirname, '..');
 const args = process.argv.slice(2);
@@ -126,7 +128,7 @@ try {
     log: (message) => console.info(`[qiandu] ${message}`),
   });
   console.info(
-    `[qiandu] staged Windows resources at ${staged.stageDir} (Poppler source: ${staged.popplerSource})`,
+    `[qiandu] staged Windows resources at ${staged.stageDir} (Poppler source: ${staged.popplerSource}, local PP-OCRv6 source: ${staged.localOcrSource})`,
   );
   if (stageOnly) {
     console.info('[qiandu] --stage-only requested; skipping electron-builder');

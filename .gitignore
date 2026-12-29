@@ -6,6 +6,7 @@ node_modules/
 **/dist/
 apps/*/build/
 packages/*/build/
+tools/local-ocr-sidecar/target/
 coverage/
 .vite/
 *.tsbuildinfo

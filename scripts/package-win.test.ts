@@ -29,6 +29,10 @@ import {
   writeUpdateManifest,
 } from './lib/win-package.ts';
 import {
+  LOCAL_PPOCR_MODELS,
+  LOCAL_PPOCR_SIDECAR_BINARY_BASENAME,
+} from '../packages/shared/src/local-ppocr-manifest.ts';
+import {
   stagePopplerFromArchive,
   stagePopplerFromDirectory,
   verifyPinnedPopplerArchive,
@@ -87,6 +91,29 @@ function createMockPopplerDir(): string {
   writeFileSync(join(shareDir, 'COPYING'), 'GPL license text');
   writeFileSync(join(shareDir, 'cMap', 'Adobe-GB1-UCS2'), 'cmap data');
   return root;
+}
+
+function createMockLocalOcrDir(): {
+  readonly root: string;
+  readonly shaOverrides: Readonly<Record<string, string>>;
+} {
+  const root = makeSharedTempDir('qiandu-mock-local-ocr-');
+  const smallDir = join(root, 'models', 'small');
+  mkdirSync(smallDir, { recursive: true });
+  writeFileSync(
+    join(root, `${LOCAL_PPOCR_SIDECAR_BINARY_BASENAME}.exe`),
+    'MZ-mock-local-ocr-exe',
+  );
+  writeFileSync(join(root, 'onnxruntime.dll'), 'MZ-mock-onnxruntime-dll');
+  const shaOverrides: Record<string, string> = {};
+  for (const spec of LOCAL_PPOCR_MODELS.small.files) {
+    const content = Buffer.from(`mock-local-ocr-weight:${spec.filename}`);
+    writeFileSync(join(smallDir, spec.filename), content);
+    shaOverrides[spec.filename] = createHash('sha256')
+      .update(content)
+      .digest('hex');
+  }
+  return { root, shaOverrides };
 }
 
 function collectStagedFiles(
@@ -271,6 +298,8 @@ function loadAppBuilderFileMatcher(): AppBuilderFileMatcherModule {
 let fakeDesktopDir: string;
 let stagedDir: string;
 let mockPopplerDir: string;
+let mockLocalOcrDir: string;
+let mockLocalOcrShaOverrides: Readonly<Record<string, string>>;
 
 beforeAll(async () => {
   if (
@@ -284,13 +313,19 @@ beforeAll(async () => {
   fakeDesktopDir = makeSharedTempDir('qiandu-win-stage-root-');
   stagedDir = join(fakeDesktopDir, 'dist', 'stage');
   mockPopplerDir = createMockPopplerDir();
+  const mockLocalOcr = createMockLocalOcrDir();
+  mockLocalOcrDir = mockLocalOcr.root;
+  mockLocalOcrShaOverrides = mockLocalOcr.shaOverrides;
   const result = await stageWindowsResources({
     repoRoot,
     stageDir: stagedDir,
     popplerDir: mockPopplerDir,
+    localOcrDir: mockLocalOcrDir,
+    localOcrSha256Overrides: mockLocalOcrShaOverrides,
   });
   expect(result.stageDir).toBe(stagedDir);
   expect(result.popplerSource).toBe('directory');
+  expect(result.localOcrSource).toBe('directory');
 }, 60_000);
 
 describe('Windows portable resource staging', () => {
@@ -388,12 +423,46 @@ describe('Windows portable resource staging', () => {
     expect(notice).toContain(WINDOWS_POPPLER_PIN.releaseTag);
     expect(notice).toContain(WINDOWS_POPPLER_PIN.sha256);
     expect(notice).toContain('AGPL-3.0-only');
+    expect(notice).toContain('PP-OCRv6');
+    expect(notice).toContain('ONNX Runtime');
+    expect(notice).toContain('Apache-2.0');
+    expect(notice).toContain('MIT');
+    for (const spec of LOCAL_PPOCR_MODELS.small.files) {
+      expect(notice).toContain(spec.sha256);
+      expect(
+        existsSync(
+          join(stagedDir, 'local-ocr', 'models', 'small', spec.filename),
+        ),
+      ).toBe(true);
+    }
+    expect(
+      readFileSync(
+        join(
+          stagedDir,
+          'local-ocr',
+          `${LOCAL_PPOCR_SIDECAR_BINARY_BASENAME}.exe`,
+        ),
+        'utf8',
+      ),
+    ).toBe('MZ-mock-local-ocr-exe');
+    expect(
+      readFileSync(join(stagedDir, 'local-ocr', 'onnxruntime.dll'), 'utf8'),
+    ).toBe('MZ-mock-onnxruntime-dll');
+    expect(existsSync(join(stagedDir, 'local-ocr', 'models', 'medium'))).toBe(
+      false,
+    );
     expect(
       readFileSync(
         join(stagedDir, 'poppler', 'THIRD-PARTY-NOTICES.md'),
         'utf8',
       ),
-    ).toBe(notice);
+    ).toContain('Poppler');
+    expect(
+      readFileSync(
+        join(stagedDir, 'local-ocr', 'THIRD-PARTY-NOTICES.md'),
+        'utf8',
+      ),
+    ).toContain('PP-OCRv6');
     expect(existsSync(join(stagedDir, 'LICENSE'))).toBe(true);
 
     const stagedFiles = collectStagedFiles(stagedDir);
@@ -830,9 +899,13 @@ describe('Windows portable resource staging', () => {
     expect(workflow).toContain('QIANDU_RELEASE_TAG');
 
     const checkTagIndex = workflow.indexOf('package-win.ts --check-tag-only');
+    const fetchLocalOcrIndex = workflow.indexOf('pnpm fetch:win-local-ocr');
     const packageIndex = workflow.indexOf('pnpm package:win');
     expect(checkTagIndex).toBeGreaterThan(-1);
-    expect(packageIndex).toBeGreaterThan(checkTagIndex);
+    expect(fetchLocalOcrIndex).toBeGreaterThan(checkTagIndex);
+    expect(packageIndex).toBeGreaterThan(fetchLocalOcrIndex);
+    expect(workflow).toContain('qiandu-local-ocr.exe');
+    expect(workflow).toContain('--version');
 
     const artifactMatches = workflow.match(
       /apps\/desktop\/dist\/package\/latest-win-x64\.json/g,
@@ -897,6 +970,7 @@ describe('Windows portable resource staging', () => {
       'server/node_modules',
       'web',
       'poppler',
+      'local-ocr',
     ]);
     for (const entry of desktopManifest.build?.extraResources ?? []) {
       expect(entry.from?.startsWith('dist/stage/')).toBe(true);
@@ -955,7 +1029,8 @@ describe('Windows portable resource staging', () => {
         (relPath) =>
           relPath.startsWith('server/') ||
           relPath.startsWith('web/') ||
-          relPath.startsWith('poppler/'),
+          relPath.startsWith('poppler/') ||
+          relPath.startsWith('local-ocr/'),
       )
       .filter((relPath) => {
         const baseName = relPath.split('/').pop();

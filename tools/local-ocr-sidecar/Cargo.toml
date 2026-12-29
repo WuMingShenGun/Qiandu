@@ -1,0 +1,24 @@
+[package]
+name = "qiandu-local-ocr"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "Minimal CPU-only ONNX Runtime sidecar for Qiandu local PP-OCRv6 recognition."
+publish = false
+
+[[bin]]
+name = "qiandu-local-ocr"
+path = "src/main.rs"
+
+[dependencies]
+# Pin oar-ocr (Apache-2.0) with CPU-only ONNX Runtime (MIT) and SIMD.
+# Zero Python, zero VLM (oar-ocr-vl) dependencies.
+oar-ocr = { version = "=0.12.0", default-features = false, features = ["download-binaries", "simd"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = "symbols"
