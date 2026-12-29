@@ -100,8 +100,7 @@ function isVisionModelLocal(
       `SELECT p.kind, p.base_url, c.input_modalities_json
        FROM model_catalog c
        INNER JOIN model_providers p ON p.id = c.provider_id
-       WHERE c.tier = 'vision'
-         AND c.enabled = 1
+       WHERE c.enabled = 1
          AND p.enabled = 1
        ORDER BY p.sort_order ASC, c.sort_order ASC`,
     )

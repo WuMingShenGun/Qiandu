@@ -1894,7 +1894,7 @@ it('checks all registered files and prompt call sites, failing startup for missi
   expect(readdirSync(join(appRoot, 'prompts')).sort()).toEqual(
     PROMPT_REGISTRY.map((entry) => entry.filename).sort(),
   );
-  const source = ['cognitive', 'notes', 'chat']
+  const source = ['cognitive', 'notes', 'chat', 'ocr']
     .flatMap((folder) => {
       const directory = join(appRoot, 'src', folder);
       return readdirSync(directory)

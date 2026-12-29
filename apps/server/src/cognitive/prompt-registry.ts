@@ -213,6 +213,12 @@ export const PROMPT_REGISTRY = [
     filename: 'local-search-query.v1.md',
     taskType: 'classify',
   },
+  {
+    promptId: 'vision-ocr-transcribe',
+    promptVersion: 'v1',
+    filename: 'vision-ocr-transcribe.v1.md',
+    taskType: 'parse',
+  },
 ] as const;
 
 export type PromptId = (typeof PROMPT_REGISTRY)[number]['promptId'];

@@ -8,19 +8,18 @@ import {
   MAX_OCR_DPI,
   MAX_OCR_POLL_INTERVAL_MS,
   MAX_OCR_TIMEOUT_MS,
-  MAX_VISION_OCR_CONCURRENCY,
   MINERU_API_KEY_URL,
   MIN_MINERU_BATCH_SIZE,
   MIN_OCR_DPI,
   MIN_OCR_POLL_INTERVAL_MS,
   MIN_OCR_TIMEOUT_MS,
-  MIN_VISION_OCR_CONCURRENCY,
   PADDLEOCR_API_KEY_URL,
   type LocalPpocrTier,
   type OcrEngineKind,
   type OcrModel,
   type OcrSettingsView,
 } from '@qiandu/shared';
+import { VisionOcrConfigFields } from './VisionOcrConfigFields.tsx';
 
 const PADDLE_MODEL_OPTIONS: ReadonlyArray<{
   readonly value: OcrModel;
@@ -424,53 +423,13 @@ export function OcrEngineConfigSection({
   }
 
   return (
-    <div className="space-y-3 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-3">
-      <p className="text-xs text-[var(--qiandu-muted)]">
-        复用 AI 助手视觉档位或指定多模态模型。指向本机/局域网端点（如
-        Ollama）时豁免原文外发授权；云端视觉模型解析超过 20 页扫描页时请注意
-        Token 用量。
-      </p>
-      <div className="grid gap-3 sm:grid-cols-3">
-        <label className="block space-y-1 sm:col-span-1">
-          <span className="text-xs text-[var(--qiandu-muted)]">
-            视觉模型 ID 覆写（可选）
-          </span>
-          <input
-            type="text"
-            value={draft.visionModelId}
-            onChange={(e) => onChange('visionModelId', e.target.value)}
-            placeholder="留空走默认 vision 档位"
-            className={INPUT_CLASS}
-          />
-        </label>
-        <label className="block space-y-1">
-          <span className="text-xs text-[var(--qiandu-muted)]">
-            渲染 DPI（{MIN_OCR_DPI}–{MAX_OCR_DPI}）
-          </span>
-          <input
-            type="number"
-            min={MIN_OCR_DPI}
-            max={MAX_OCR_DPI}
-            value={draft.visionDpi}
-            onChange={(e) => onChange('visionDpi', e.target.value)}
-            className={INPUT_CLASS}
-          />
-        </label>
-        <label className="block space-y-1">
-          <span className="text-xs text-[var(--qiandu-muted)]">
-            页级并发数（{MIN_VISION_OCR_CONCURRENCY}–
-            {MAX_VISION_OCR_CONCURRENCY}）
-          </span>
-          <input
-            type="number"
-            min={MIN_VISION_OCR_CONCURRENCY}
-            max={MAX_VISION_OCR_CONCURRENCY}
-            value={draft.visionConcurrency}
-            onChange={(e) => onChange('visionConcurrency', e.target.value)}
-            className={INPUT_CLASS}
-          />
-        </label>
-      </div>
-    </div>
+    <VisionOcrConfigFields
+      modelId={draft.visionModelId}
+      dpi={draft.visionDpi}
+      concurrency={draft.visionConcurrency}
+      onChangeModelId={(value) => onChange('visionModelId', value)}
+      onChangeDpi={(value) => onChange('visionDpi', value)}
+      onChangeConcurrency={(value) => onChange('visionConcurrency', value)}
+    />
   );
 }

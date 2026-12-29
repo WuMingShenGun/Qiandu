@@ -25,6 +25,7 @@ import {
 } from '@qiandu/shared';
 import { AcpJsonRpcError } from '../acp/acp-jsonrpc.ts';
 import { createCognitiveAiGate } from '../cognitive/cognitive-ai-gate.ts';
+import { localEndpoint } from '../retrieval/outbound.ts';
 import { createTaskModelResolver } from './task-model-resolver.ts';
 import type { SecretRedactor } from '../secrets/redaction.ts';
 import type {
@@ -96,6 +97,8 @@ export interface InvokeOptions {
   readonly singleAttempt?: boolean;
   readonly researchEnhanced?: boolean;
   readonly ephemeral?: boolean;
+  /** Narrow internal opt-in allowing verified loopback/LAN HTTP endpoints (e.g. local Ollama vision OCR) to bypass aiEnabled and book outbound gates. */
+  readonly allowLocalEndpointBypassAiGate?: boolean;
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
   readonly idleTimeoutMs?: number;
@@ -602,6 +605,20 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
     | 'requiresVision'
   >;
 
+  function isLocalHttpCandidate(candidate: ResolvedModelCandidate): boolean {
+    if (
+      candidate.provider.summary.kind !== 'http' ||
+      !candidate.resolvedBaseUrl
+    ) {
+      return false;
+    }
+    try {
+      return localEndpoint(new URL(candidate.resolvedBaseUrl));
+    } catch {
+      return false;
+    }
+  }
+
   function resolveSelection(
     request: ModelSelection,
     researchEnhanced?: boolean,
@@ -819,6 +836,7 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
     readonly subTask?: string;
     readonly lane?: GatewayLane;
     readonly singleAttempt?: boolean;
+    readonly allowLocalEndpointBypassAiGate?: boolean;
     readonly candidate: ResolvedModelCandidate;
     readonly request: ReturnType<typeof validateInvokeRequest>;
     readonly fallbackUsed: boolean;
@@ -965,13 +983,16 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
                 }
               };
 
+              const candidateIsLocal =
+                input.allowLocalEndpointBypassAiGate === true &&
+                isLocalHttpCandidate(candidate);
               const beforeSend = () => {
                 scope.signal.throwIfAborted();
-                if (request.bookId)
+                if (request.bookId && !candidateIsLocal)
                   aiGate.assertBookAiAllowed(request.bookId, request.requestId);
                 input.onSend?.();
               };
-              if (request.bookId)
+              if (request.bookId && !candidateIsLocal)
                 aiGate.assertBookAiAllowed(request.bookId, request.requestId);
               const result =
                 providerKind === 'acp'
@@ -1162,17 +1183,32 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
     const completed = existingInFlight
       ? null
       : readCompletedIdempotency(request.requestId);
+    const allowLocalBypass =
+      invokeOptions?.allowLocalEndpointBypassAiGate === true;
+    const isAiOff = Boolean(options.isAiEnabled && !options.isAiEnabled());
+    let preResolvedSelection: ReturnType<typeof resolveSelection> | null = null;
+    let bookAiGateError: unknown = null;
+
     if (request.bookId) {
       const purgedChatReplay =
         request.taskType === 'chat' &&
         !invokeOptions?.ephemeral &&
         completed?.payloadHash === payloadHash &&
         !db.prepare('SELECT 1 FROM books WHERE id=?').get(request.bookId);
-      if (!purgedChatReplay)
-        aiGate.assertBookAiAllowed(request.bookId, request.requestId);
+      if (!purgedChatReplay) {
+        if (allowLocalBypass) {
+          try {
+            aiGate.assertBookAiAllowed(request.bookId, request.requestId);
+          } catch (error) {
+            bookAiGateError = error;
+          }
+        } else {
+          aiGate.assertBookAiAllowed(request.bookId, request.requestId);
+        }
+      }
     }
 
-    if (options.isAiEnabled && !options.isAiEnabled()) {
+    if (isAiOff && !allowLocalBypass) {
       throw new ModelServiceError({
         statusCode: 503,
         code: 'MODEL_UNAVAILABLE',
@@ -1183,6 +1219,35 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
         canSwitchModel: false,
         requestId: request.requestId,
       });
+    }
+
+    if (allowLocalBypass && (isAiOff || bookAiGateError !== null)) {
+      preResolvedSelection = resolveSelection(
+        request,
+        invokeOptions?.researchEnhanced,
+      );
+      const localCandidates =
+        preResolvedSelection.candidates.filter(isLocalHttpCandidate);
+      if (localCandidates.length === 0) {
+        if (bookAiGateError !== null) {
+          throw bookAiGateError;
+        }
+        throw new ModelServiceError({
+          statusCode: 503,
+          code: 'MODEL_UNAVAILABLE',
+          category: 'model_unavailable',
+          message: 'Global AI switch is currently disabled (ai_off).',
+          reason: 'ai_off',
+          retryable: false,
+          canSwitchModel: false,
+          requestId: request.requestId,
+        });
+      }
+      preResolvedSelection = {
+        ...preResolvedSelection,
+        model: localCandidates[0]!.model,
+        candidates: localCandidates,
+      };
     }
 
     // 1. Check in-flight idempotency first.
@@ -1243,7 +1308,8 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
       providerFallbackUsed,
       reasoningLevel,
       candidates: eligibleCandidates,
-    } = resolveSelection(request, invokeOptions?.researchEnhanced);
+    } = preResolvedSelection ??
+    resolveSelection(request, invokeOptions?.researchEnhanced);
 
     const effectiveLane = resolveEffectiveLane(
       request.taskType,
@@ -1301,6 +1367,8 @@ export function createModelGatewayService(options: ModelGatewayServiceOptions) {
             lane: invokeOptions?.lane,
             singleAttempt: invokeOptions?.singleAttempt,
             onSend: invokeOptions?.onSend,
+            allowLocalEndpointBypassAiGate:
+              invokeOptions?.allowLocalEndpointBypassAiGate,
             candidate,
             request: { ...request, model: model.id, reasoningLevel },
             fallbackUsed,
