@@ -1,4 +1,7 @@
-import type { ChapterConflictReason } from '@qiandu/shared';
+import type {
+  CapabilityReasonCode,
+  ChapterConflictReason,
+} from '@qiandu/shared';
 
 interface ApiErrorMessageInput {
   code?: string | null;
@@ -9,8 +12,21 @@ interface ApiErrorMessageInput {
   lockedUntil?: string | null;
   fallback?: string;
 }
-export const visionRequiredMessage =
+const visionRequiredMessage =
   '当前对话模型不支持图片识别，请在模型设置中选用支持视觉输入的模型。';
+export const reasonText: Record<
+  CapabilityReasonCode | 'vision_required',
+  string
+> = {
+  vision_required: visionRequiredMessage,
+  ai_off: '全局 AI 已关闭',
+  book_not_authorized: '本书未授权原文外发',
+  provider_not_configured: '尚未配置模型接入点',
+  acp_auth_required: 'ACP 接入点需要登录',
+  model_unavailable: '当前模型不可用',
+  feature_disabled: '回顾功能未启用',
+  auth_missing: '请先登录',
+};
 const messages: Record<string, string> = {
   vision_required: visionRequiredMessage,
   INTERNAL_ERROR: '服务暂时出了问题，请稍后重试',

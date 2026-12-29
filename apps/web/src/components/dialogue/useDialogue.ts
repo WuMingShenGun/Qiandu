@@ -22,7 +22,7 @@ import {
   usableModels,
   type ModelChoice,
 } from '../shared/model-defaults.ts';
-import { reasonText } from '../reader/checkpoint-ui-state.ts';
+import { reasonText } from '../../lib/error-messages.ts';
 import type { Destination } from './DialogueDrawerProvider.tsx';
 
 const newId = () =>

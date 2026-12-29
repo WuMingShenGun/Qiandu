@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { normalizeAnswerMode, type PointVerdict } from '@qiandu/shared';
+import { isRetrievalAnswerMode, type PointVerdict } from '@qiandu/shared';
 import { ACTIVE_CHAPTER_SQL } from './active-chapter-sql.ts';
 import { visibleL2Sql } from './graph-corrections-sql.ts';
 
@@ -53,7 +53,7 @@ export function readChapterReadCoverage(
         `SELECT e.point_judgments_json, e.answer_mode
          FROM learning_events e
          WHERE e.book_id = ? AND e.chapter_id = ? AND e.event_type = 'checkpoint'
-           AND e.confirmed_at IS NOT NULL AND e.answer_mode IN ('free_text', 'typed') AND e.superseded_by IS NULL
+           AND e.confirmed_at IS NOT NULL AND e.answer_mode IN ('free_text', 'typed', 'coach_guided') AND e.superseded_by IS NULL
          ORDER BY e.confirmed_at ASC, e.rowid ASC`,
       )
       .all(bookId, chapterId) as Array<{
@@ -62,7 +62,7 @@ export function readChapterReadCoverage(
     }>;
 
     for (const row of rows) {
-      if (normalizeAnswerMode(row.answer_mode) !== 'free_text') continue;
+      if (!isRetrievalAnswerMode(row.answer_mode)) continue;
       if (!row.point_judgments_json) continue;
       let judgments: unknown;
       try {

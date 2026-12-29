@@ -1,6 +1,7 @@
 import { ACTIVE_CHAPTER_SQL } from './active-chapter-sql.ts';
 import { visibleL1Sql, visibleL2Sql } from './graph-corrections-sql.ts';
 import {
+  isRetrievalAnswerMode,
   normalizeAnswerMode,
   type CheckpointHint,
   type CheckpointItemView,
@@ -188,7 +189,7 @@ export function createCheckpointStore(context: SessionContext) {
     // SQL 仅筛选 event_type='checkpoint'；stance_choice(读前) 与 mental_self_check(复习) 不会出现在此，故不改 SQL。
     const latestPending =
       db.prepare(`SELECT * FROM learning_events WHERE book_id=? AND chapter_id=? AND question_id=? AND event_type='checkpoint'
-      AND confirmed_at IS NULL AND answer_mode='free_text' AND pending_draft_json IS NOT NULL
+      AND confirmed_at IS NULL AND answer_mode IN ('free_text', 'coach_guided') AND pending_draft_json IS NOT NULL
       ORDER BY created_at DESC,rowid DESC LIMIT 1`);
     const threadsQuery = db.prepare(
       `SELECT id,seq,title,parent_thread_id,forked_before_message_id,active_event_id,is_confirmed,created_at,updated_at
@@ -314,7 +315,7 @@ export function createCheckpointStore(context: SessionContext) {
             activeEvent?.pending_draft_json &&
             !activeEvent.confirmed_at &&
             !activeEvent.superseded_by &&
-            normalizeAnswerMode(activeEvent.answer_mode) === 'free_text'
+            isRetrievalAnswerMode(activeEvent.answer_mode)
               ? JSON.parse(activeEvent.pending_draft_json)
               : null;
           const threadConfirmed = threadRow.is_confirmed

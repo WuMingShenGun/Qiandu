@@ -34,7 +34,7 @@ import {
 import type { CapabilitiesService } from '../capabilities/capabilities-service.ts';
 import type { PrepRuntime } from './prep-pipeline.ts';
 import { withImmediateTransaction } from '../db/database.ts';
-import { createJudgmentService } from './checkpoint-service.ts';
+import { createJudgmentService } from './fsrs-judgment-kernel.ts';
 import { masteryAt } from './fsrs-write-service.ts';
 import { learningModel } from './checkpoint-model.ts';
 import { generateReviewVariant } from './review-variant.ts';

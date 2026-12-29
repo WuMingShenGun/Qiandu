@@ -3,7 +3,7 @@ import type { ChatMessageRecord, FeatureCapability } from '@qiandu/shared';
 import { DialogueJumpCards } from './DialogueJumpCards.tsx';
 import { SaveInsightDialog } from './SaveInsightDialog.tsx';
 import type { Dialogue } from './useDialogue.ts';
-import { reasonText } from '../reader/checkpoint-ui-state.ts';
+import { reasonText } from '../../lib/error-messages.ts';
 
 function disabledText(value: FeatureCapability | undefined, service: string) {
   if (!value?.reason) return '';

@@ -1,11 +1,9 @@
 import {
-  applyHintCapToRating,
   buildBookReadHashUrl,
   canonicalizeAnchorText,
   computeWholeQuestionSuggestedRating,
   createVerdictStreamFilter,
   detectVerbatimCopy,
-  mapVerdictToBaseRating,
   parseStructuredModelOutput,
   splitLeadingFeedbackAndVerdict,
   VERDICT_FINALIZING_STATUS,
@@ -32,6 +30,7 @@ import { findCrossChapterLinkForCluster } from './cross-chapter-index.ts';
 import { gradeSchema, hintSchema } from './checkpoint-schemas.ts';
 import { createCognitiveAiGate } from './cognitive-ai-gate.ts';
 import type { PreparedCheckpoint } from './checkpoint-store.ts';
+import { suggestPointRating } from './fsrs-judgment-kernel.ts';
 import { createAnchorResolver } from './prep-anchor-resolver.ts';
 import type { PrepRuntime } from './prep-pipeline.ts';
 import type { Validator } from './prep-schemas.ts';
@@ -549,10 +548,7 @@ export function learningModel(
           feedback,
           verbatimCopyDetected,
           verdict,
-          suggestedRating: applyHintCapToRating(
-            mapVerdictToBaseRating(verdict),
-            hintLevel,
-          )!,
+          suggestedRating: suggestPointRating(verdict, hintLevel)!,
         };
       },
     );
