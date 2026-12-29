@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type {
   CreatePairTokenResponse,
   PairingTlsMode,
@@ -19,6 +20,8 @@ import {
   QrSvgBox,
   TRACK_LABELS,
   TRACK_MODES,
+  formatOriginHostLabel,
+  resolveCertBaseForSelection,
   resolveDefaultPairingTrack,
   resolveOriginForTrack,
 } from './pairing-qr-box.tsx';
@@ -48,6 +51,7 @@ export function DevicePairingModal({
         : 'local_ca_https'),
   );
   const [pairToken, setPairToken] = useState(initialPairToken);
+  const [selectedLanIndex, setSelectedLanIndex] = useState(0);
   const [loading, setLoading] = useState(open && !initialStatus);
   const [error, setError] = useState<string | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(60);
@@ -60,6 +64,7 @@ export function DevicePairingModal({
     if (open) {
       setError(null);
       setPairToken(initialPairToken);
+      setSelectedLanIndex(0);
       setRefreshTick(0);
       setSecondsLeft(60);
       setLoading(!initialStatus);
@@ -73,7 +78,27 @@ export function DevicePairingModal({
     setRefreshTick((t) => t + 1);
   }, []);
 
-  const selectedOrigin = resolveOriginForTrack(status, track);
+  const handleSelectLanIndex = useCallback((nextIndex: number) => {
+    setSelectedLanIndex(nextIndex);
+    setPairToken(null);
+    setError(null);
+    setLoading(true);
+    setRefreshTick((t) => t + 1);
+  }, []);
+
+  const lanOrigins =
+    !status || track === 'external_https'
+      ? []
+      : track === 'local_ca_https'
+        ? status.localCaHttpsOrigins
+        : status.lanHttpOrigins;
+  const effectiveLanIndex =
+    selectedLanIndex < lanOrigins.length ? selectedLanIndex : 0;
+  const selectedOrigin = resolveOriginForTrack(
+    status,
+    track,
+    effectiveLanIndex,
+  );
   const hasLan =
     status !== null &&
     (status.externalHttpsOrigin !== null ||
@@ -114,7 +139,9 @@ export function DevicePairingModal({
     if (
       !open ||
       !selectedOrigin ||
-      (refreshTick === 0 && initialPairToken?.tlsMode === track)
+      (refreshTick === 0 &&
+        effectiveLanIndex === 0 &&
+        initialPairToken?.tlsMode === track)
     ) {
       return;
     }
@@ -142,7 +169,14 @@ export function DevicePairingModal({
         if (!ctrl.signal.aborted) setLoading(false);
       });
     return () => ctrl.abort();
-  }, [open, selectedOrigin, track, refreshTick, initialPairToken]);
+  }, [
+    open,
+    selectedOrigin,
+    track,
+    refreshTick,
+    effectiveLanIndex,
+    initialPairToken,
+  ]);
 
   useEffect(() => {
     if (!open || !pairToken || !selectedOrigin || error !== null) return;
@@ -158,9 +192,13 @@ export function DevicePairingModal({
   }, [open, pairToken, selectedOrigin, loading, error, triggerRefresh]);
 
   if (!open) return null;
-  const certBase = status?.lanHttpOrigins[0] ?? '';
+  const certBase = resolveCertBaseForSelection(
+    status,
+    selectedOrigin,
+    effectiveLanIndex,
+  );
 
-  return (
+  const dialog = (
     <div
       role="dialog"
       aria-modal="true"
@@ -208,6 +246,28 @@ export function DevicePairingModal({
             </button>
           ))}
         </div>
+
+        {lanOrigins.length > 1 && (
+          <label className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-3 py-2 text-xs text-[var(--qiandu-muted)]">
+            <span className="shrink-0 font-medium text-[var(--qiandu-ink)]">
+              局域网地址
+            </span>
+            <select
+              aria-label="选择局域网地址"
+              value={effectiveLanIndex}
+              onChange={(event) =>
+                handleSelectLanIndex(Number(event.currentTarget.value))
+              }
+              className="min-w-0 flex-1 rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-2.5 py-1 font-mono text-xs text-[var(--qiandu-ink)] focus:border-[var(--qiandu-accent)] focus:outline-none"
+            >
+              {lanOrigins.map((origin, index) => (
+                <option key={origin} value={index}>
+                  {formatOriginHostLabel(origin)}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
 
         {track === 'lan_http_online_only' && (
           <div className="mb-4 rounded-xl border border-[var(--qiandu-warn-border)] bg-[var(--qiandu-warn-bg)] p-3 text-xs text-[var(--qiandu-warn-text)]">
@@ -280,6 +340,10 @@ export function DevicePairingModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(dialog, document.body)
+    : dialog;
 }
 
 export function DevicePairingTrigger({
