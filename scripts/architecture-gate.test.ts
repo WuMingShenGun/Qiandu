@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ESLint } from 'eslint';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runArchitectureGate } from './lib/architecture-gate.ts';
 
@@ -984,6 +985,150 @@ describe('static architecture and OSS hygiene gate', () => {
           v.file === 'scripts/e2e-sample.ts',
       ),
     ).toEqual([]);
+  });
+
+  it('blocks new inline JSX or virtual fixture template strings in apps/web/test while allowing legacy allowlist and typed .tsx fixtures (no-new-inline-jsx-test-fixtures)', () => {
+    const root = createCleanFixtureRepo();
+    writeFixtureFile(
+      root,
+      'apps/web/test/dialogue-sidebar.test.ts',
+      [
+        "const fixture = `import { createRoot } from 'react-dom/client'; createRoot(document.body).render(<div />);`;",
+        'export const plugin = {',
+        "  resolveId(id: string) { if (id === '/fixture.tsx') return '/fixture.tsx'; },",
+        '};',
+        'void fixture;',
+      ].join('\n') + '\n',
+    );
+    writeFixtureFile(
+      root,
+      'apps/web/test/typed-fixture.test.ts',
+      'export const html = `<script type="module" src="/test/typed-fixture.tsx"></script>`;\n',
+    );
+    expect(
+      runArchitectureGate(root).violations.filter(
+        (v) => v.rule === 'no-new-inline-jsx-test-fixtures',
+      ),
+    ).toEqual([]);
+
+    writeFixtureFile(
+      root,
+      'apps/web/test/bad-inline-fixture.test.ts',
+      [
+        "const fixture = `import { createRoot } from 'react-dom/client'; createRoot(document.body).render(<div />);`;",
+        'export const inlineHtml = `<script type="module">console.log(1);</script>`;',
+        'export const interpolatedHtml = `<main></main><script type="module">${fixture}</script>`;',
+        'export const plugin = {',
+        "  resolveId(id: string) { if (id === '/fixture.tsx') return '/fixture.tsx'; },",
+        '};',
+      ].join('\n') + '\n',
+    );
+
+    const result = runArchitectureGate(root);
+    const violations = result.violations.filter(
+      (v) => v.rule === 'no-new-inline-jsx-test-fixtures',
+    );
+    expect(violations).toHaveLength(4);
+    expect(new Set(violations.map((v) => v.file))).toEqual(
+      new Set(['apps/web/test/bad-inline-fixture.test.ts']),
+    );
+  });
+
+  it('blocks hardcoded current app version literals in app tests while allowing dynamic reads and synthetic versions (no-hardcoded-app-version-in-tests)', () => {
+    const root = createCleanFixtureRepo();
+    writeFixtureFile(
+      root,
+      'package.json',
+      JSON.stringify(
+        { name: 'qiandu', version: '1.2.3', packageManager: 'pnpm@11.7.0' },
+        null,
+        2,
+      ),
+    );
+    writeFixtureFile(
+      root,
+      'apps/web/test/good-version.test.ts',
+      [
+        "const version = '9.8.7';",
+        'export const dynamic = `v${version}`;',
+        "export const synthetic = '当前版本 v9.8.7';",
+        "export const neighborA = '1.2.30';",
+        "export const neighborB = 'v1.2.3-beta.1';",
+      ].join('\n') + '\n',
+    );
+    expect(
+      runArchitectureGate(root).violations.filter(
+        (v) => v.rule === 'no-hardcoded-app-version-in-tests',
+      ),
+    ).toEqual([]);
+
+    writeFixtureFile(
+      root,
+      'apps/web/test/bad-version.test.ts',
+      [
+        "export const exact = '1.2.3';",
+        "export const prefixed = 'v1.2.3';",
+        "export const banner = '当前版本 v1.2.3';",
+      ].join('\n') + '\n',
+    );
+    writeFixtureFile(
+      root,
+      'apps/server/src/bad-version.test.ts',
+      ['export const templated = (label: string) => `${label} v1.2.3`;'].join(
+        '\n',
+      ) + '\n',
+    );
+
+    const result = runArchitectureGate(root);
+    const violations = result.violations.filter(
+      (v) => v.rule === 'no-hardcoded-app-version-in-tests',
+    );
+    expect(violations).toHaveLength(4);
+    expect(violations.map((v) => `${v.file}:${v.line}`)).toEqual([
+      'apps/server/src/bad-version.test.ts:1',
+      'apps/web/test/bad-version.test.ts:1',
+      'apps/web/test/bad-version.test.ts:2',
+      'apps/web/test/bad-version.test.ts:3',
+    ]);
+  });
+
+  it('ESLint rule rejects nested setState inside updater callbacks and allows sibling/timer calls', async () => {
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+    const eslint = new ESLint({ cwd: repoRoot });
+    const filePath = join(
+      repoRoot,
+      'apps/web/src/components/__eslint_nested_setstate_probe.tsx',
+    );
+
+    const [badResult] = await eslint.lintText(
+      [
+        'export function Bad(setA: (fn: (prev: number) => number) => void, setB: (value: number) => void) {',
+        '  setA((prev) => { setB(prev); return prev; });',
+        '  setA((prev) => setB(prev) as unknown as number);',
+        '  setA(function (prev) { if (prev > 0) { setB(prev); } return prev; });',
+        '}',
+      ].join('\n') + '\n',
+      { filePath },
+    );
+    const badMatches = (badResult?.messages ?? []).filter(
+      (msg) => msg.ruleId === 'no-restricted-syntax',
+    );
+    expect(badMatches).toHaveLength(3);
+
+    const [goodResult] = await eslint.lintText(
+      [
+        'export function Good(setA: (value: number | ((prev: number) => number)) => void, setB: (value: number) => void) {',
+        '  setA((prev) => prev + 1);',
+        '  setB(2);',
+        '  setTimeout(() => { setA(1); }, 100);',
+        '}',
+      ].join('\n') + '\n',
+      { filePath },
+    );
+    const goodMatches = (goodResult?.messages ?? []).filter(
+      (msg) => msg.ruleId === 'no-restricted-syntax',
+    );
+    expect(goodMatches).toEqual([]);
   });
 
   it('passes cleanly on the actual qiandu repository', () => {
