@@ -53,9 +53,10 @@ function isVisionModelLocal(
          WHERE (c.id = ? OR c.model_id = ?)
            AND c.enabled = 1
            AND p.enabled = 1
+         ORDER BY CASE WHEN c.id = ? THEN 0 ELSE 1 END ASC, p.sort_order ASC, c.sort_order ASC
          LIMIT 1`,
       )
-      .get(trimmedId, trimmedId) as
+      .get(trimmedId, trimmedId, trimmedId) as
       | {
           readonly kind: string;
           readonly base_url: string | null;

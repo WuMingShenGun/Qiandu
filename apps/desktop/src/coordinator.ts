@@ -1,4 +1,5 @@
 import { spawn as defaultSpawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
@@ -735,6 +736,11 @@ class DesktopController implements DesktopAppController {
   private restartingBackend = false;
   private restartPromise: Promise<void> | null = null;
   private restartSeq = 0;
+  private pendingLanRestart: {
+    readonly nextLanEnabled: boolean;
+    readonly setupPassword?: string;
+  } | null = null;
+  private readonly shutdownAbortController = new AbortController();
   private pendingLoopbackPairToken: {
     readonly rawToken: string;
     readonly expiresAtMs: number;
@@ -1032,13 +1038,15 @@ class DesktopController implements DesktopAppController {
     if (this.pendingLoopbackPairToken !== null) {
       const token = this.pendingLoopbackPairToken;
       this.pendingLoopbackPairToken = null;
-      return token;
+      if (token.expiresAtMs > Date.now()) {
+        return token;
+      }
     }
     const child = active.child;
     if (!child.connected || typeof child.send !== 'function') {
       throw new Error('后端 IPC 通道不可用，无法签发本机静默配对令牌。');
     }
-    const requestId = `pair-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const requestId = `pair-${randomUUID()}`;
     return await new Promise((resolveToken, rejectToken) => {
       const timer = setTimeout(() => {
         this.loopbackTokenWaiters.delete(requestId);
@@ -1093,31 +1101,98 @@ class DesktopController implements DesktopAppController {
     options?: { readonly setupPassword?: string },
   ): Promise<void> {
     if (this.restartPromise !== null) {
+      // Preserve the latest requested action so a second toggle during an active
+      // hot-restart is executed once the current restart settles instead of dropped.
+      this.pendingLanRestart = {
+        nextLanEnabled,
+        ...(options?.setupPassword !== undefined
+          ? { setupPassword: options.setupPassword }
+          : {}),
+      };
       await this.restartPromise;
       return;
     }
     if (this.stopping || this.quitPromise !== null) {
       return;
     }
-    if (nextLanEnabled && this.lanEnabled && this.active !== null) {
-      this.lanLastError = null;
-      this.sendHostLanState();
-      return;
-    }
-    if (!nextLanEnabled && !this.lanEnabled && this.active !== null) {
-      this.lanLastError = null;
-      this.sendHostLanState();
-      return;
-    }
 
+    const seq = ++this.restartSeq;
+    const run = async (): Promise<void> => {
+      let currentTarget: {
+        readonly nextLanEnabled: boolean;
+        readonly setupPassword?: string;
+      } | null = {
+        nextLanEnabled,
+        ...(options?.setupPassword !== undefined
+          ? { setupPassword: options.setupPassword }
+          : {}),
+      };
+
+      try {
+        while (
+          currentTarget !== null &&
+          !this.stopping &&
+          this.quitPromise === null
+        ) {
+          const targetLanEnabled = currentTarget.nextLanEnabled;
+          const setupPassword = currentTarget.setupPassword;
+          currentTarget = null;
+
+          if (targetLanEnabled && this.lanEnabled && this.active !== null) {
+            this.lanLastError = null;
+            this.sendHostLanState();
+          } else if (
+            !targetLanEnabled &&
+            !this.lanEnabled &&
+            this.active !== null
+          ) {
+            this.lanLastError = null;
+            this.sendHostLanState();
+          } else {
+            await this.executeSingleHotRestart(targetLanEnabled, setupPassword);
+          }
+
+          if (
+            this.pendingLanRestart !== null &&
+            !this.stopping &&
+            this.quitPromise === null
+          ) {
+            currentTarget = this.pendingLanRestart;
+            this.pendingLanRestart = null;
+          }
+        }
+      } finally {
+        if (this.restartSeq === seq) {
+          this.pendingLanRestart = null;
+          this.restartingBackend = false;
+          this.lanRestarting = false;
+          this.restartPromise = null;
+        }
+      }
+    };
+
+    const promise = run();
+    this.restartPromise = promise;
+    await promise;
+  }
+
+  private async executeSingleHotRestart(
+    nextLanEnabled: boolean,
+    setupPassword?: string,
+  ): Promise<void> {
     const previousLanEnabled = this.lanEnabled;
     const previousActive = this.active;
 
-    if (nextLanEnabled && !options?.setupPassword && previousActive?.url) {
+    if (nextLanEnabled && !setupPassword && previousActive?.url) {
       try {
         const checkRes = await this.fetchImpl(
           `${previousActive.url}/v1/system/host-lan`,
-          { signal: AbortSignal.timeout(3_000) },
+          {
+            signal: AbortSignal.any([
+              AbortSignal.timeout(3_000),
+              this.shutdownAbortController.signal,
+            ]),
+          },
         );
         if (checkRes.ok) {
           const payload = (await checkRes.json()) as {
@@ -1131,145 +1206,129 @@ class DesktopController implements DesktopAppController {
           }
         }
       } catch {
+        if (this.stopping || this.quitPromise !== null) {
+          return;
+        }
         // Proceed and validate against /v1/auth/status after restart if probe fails.
       }
     }
 
-    if (
-      this.restartPromise !== null ||
-      this.stopping ||
-      this.quitPromise !== null
-    ) {
+    if (this.stopping || this.quitPromise !== null) {
       return;
     }
 
-    const seq = ++this.restartSeq;
-    const run = async (): Promise<void> => {
-      this.restartingBackend = true;
-      this.lanRestarting = true;
-      this.lanLastError = null;
-      this.pendingLoopbackPairToken = null;
-      this.sendHostLanState();
+    this.restartingBackend = true;
+    this.lanRestarting = true;
+    this.lanLastError = null;
+    this.pendingLoopbackPairToken = null;
+    this.sendHostLanState();
 
-      try {
-        if (previousActive !== null) {
-          await this.stopCurrentBackend(previousActive);
-          if (this.active === previousActive) {
-            this.active = null;
-          }
-        }
-        if (this.stopping || this.quitPromise !== null) {
-          return;
-        }
-        this.lanEnabled = nextLanEnabled;
-        const ready = await this.startBackend();
-        const active = this.active;
-        if (!active) {
-          throw new Error('新后端进程未就绪。');
-        }
-
-        let targetUrl = ready.url;
-        if (nextLanEnabled) {
-          const statusRes = await this.fetchImpl(
-            `${ready.url}/v1/auth/status`,
-            {
-              signal: AbortSignal.timeout(5_000),
-            },
-          );
-          if (!statusRes.ok) {
-            throw new Error(`无法读取鉴权状态（HTTP ${statusRes.status}）。`);
-          }
-          const statusBody = (await statusRes.json()) as {
-            initialized?: boolean;
-          };
-          if (statusBody.initialized !== true) {
-            if (!options?.setupPassword) {
-              throw new Error(
-                '首次开启局域网访问请先设置至少 8 位的访问密码。',
-              );
-            }
-            const setupRes = await this.fetchImpl(
-              `${ready.url}/v1/auth/setup`,
-              {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({
-                  password: options.setupPassword,
-                  deviceLabel: 'Desktop Setup',
-                }),
-                signal: AbortSignal.timeout(10_000),
-              },
-            );
-            if (!setupRes.ok) {
-              let message = `初始化局域网访问密码失败（HTTP ${setupRes.status}）。`;
-              try {
-                const errBody = (await setupRes.json()) as {
-                  error?: { message?: string };
-                };
-                if (typeof errBody.error?.message === 'string') {
-                  message = errBody.error.message;
-                }
-              } catch {
-                // Keep generic message.
-              }
-              throw new Error(message);
-            }
-          }
-          const pairToken = await this.requestLoopbackPairToken(active);
-          targetUrl = `${ready.url}/#pair=${encodeURIComponent(pairToken.rawToken)}`;
-        }
-
-        updateDesktopSettings(this.paths.dataDir, {
-          lanAccessEnabled: nextLanEnabled,
-        });
-        this.setAppOrigin(ready.url);
-        this.unexpectedExitShown = false;
-        this.lanRestarting = false;
-        this.lanLastError = null;
-        this.sendHostLanState();
-        this.loadInWindow(targetUrl);
-        this.markReady();
-        this.logger.info(
-          `[desktop] hot-restarted backend (lanEnabled=${String(nextLanEnabled)}, url=${ready.url})`,
-        );
-      } catch (error) {
-        const reason = describeError(error);
-        this.logger.error(
-          `[desktop] backend hot-restart failed (target lanEnabled=${String(nextLanEnabled)}): ${reason}`,
-        );
-        this.lanEnabled = previousLanEnabled;
-        this.lanLastError = reason;
-        this.lanRestarting = false;
-        this.pendingLoopbackPairToken = null;
-        if (!this.stopping && this.quitPromise === null) {
-          if (this.active !== null) {
-            await this.stopCurrentBackend(this.active);
-            this.active = null;
-          }
-          try {
-            const recovered = await this.startBackend();
-            this.setAppOrigin(recovered.url);
-            this.sendHostLanState();
-            this.loadInWindow(await this.resolveStartupWindowUrl(recovered));
-            this.markReady();
-          } catch (recoverError) {
-            this.logger.error(
-              `[desktop] rollback restart also failed: ${describeError(recoverError)}`,
-            );
-          }
-        }
-      } finally {
-        if (this.restartSeq === seq) {
-          this.restartingBackend = false;
-          this.lanRestarting = false;
-          this.restartPromise = null;
+    try {
+      if (previousActive !== null) {
+        await this.stopCurrentBackend(previousActive);
+        if (this.active === previousActive) {
+          this.active = null;
         }
       }
-    };
+      if (this.stopping || this.quitPromise !== null) {
+        return;
+      }
+      this.lanEnabled = nextLanEnabled;
+      const ready = await this.startBackend();
+      const active = this.active;
+      if (!active) {
+        throw new Error('新后端进程未就绪。');
+      }
 
-    const promise = run();
-    this.restartPromise = promise;
-    await promise;
+      let targetUrl = ready.url;
+      if (nextLanEnabled) {
+        const statusRes = await this.fetchImpl(`${ready.url}/v1/auth/status`, {
+          signal: AbortSignal.any([
+            AbortSignal.timeout(5_000),
+            this.shutdownAbortController.signal,
+          ]),
+        });
+        if (!statusRes.ok) {
+          throw new Error(`无法读取鉴权状态（HTTP ${statusRes.status}）。`);
+        }
+        const statusBody = (await statusRes.json()) as {
+          initialized?: boolean;
+        };
+        if (statusBody.initialized !== true) {
+          if (!setupPassword) {
+            throw new Error('首次开启局域网访问请先设置至少 8 位的访问密码。');
+          }
+          const setupRes = await this.fetchImpl(`${ready.url}/v1/auth/setup`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              password: setupPassword,
+              deviceLabel: 'Desktop Setup',
+            }),
+            signal: AbortSignal.any([
+              AbortSignal.timeout(10_000),
+              this.shutdownAbortController.signal,
+            ]),
+          });
+          if (!setupRes.ok) {
+            let message = `初始化局域网访问密码失败（HTTP ${setupRes.status}）。`;
+            try {
+              const errBody = (await setupRes.json()) as {
+                error?: { message?: string };
+              };
+              if (typeof errBody.error?.message === 'string') {
+                message = errBody.error.message;
+              }
+            } catch {
+              // Keep generic message.
+            }
+            throw new Error(message);
+          }
+        }
+        const pairToken = await this.requestLoopbackPairToken(active);
+        targetUrl = `${ready.url}/#pair=${encodeURIComponent(pairToken.rawToken)}`;
+      }
+
+      updateDesktopSettings(this.paths.dataDir, {
+        lanAccessEnabled: nextLanEnabled,
+      });
+      this.setAppOrigin(ready.url);
+      this.unexpectedExitShown = false;
+      this.lanRestarting = false;
+      this.lanLastError = null;
+      this.sendHostLanState();
+      this.loadInWindow(targetUrl);
+      this.markReady();
+      this.logger.info(
+        `[desktop] hot-restarted backend (lanEnabled=${String(nextLanEnabled)}, url=${ready.url})`,
+      );
+    } catch (error) {
+      const reason = describeError(error);
+      this.logger.error(
+        `[desktop] backend hot-restart failed (target lanEnabled=${String(nextLanEnabled)}): ${reason}`,
+      );
+      this.lanEnabled = previousLanEnabled;
+      this.lanLastError = reason;
+      this.lanRestarting = false;
+      this.pendingLoopbackPairToken = null;
+      if (!this.stopping && this.quitPromise === null) {
+        if (this.active !== null) {
+          await this.stopCurrentBackend(this.active);
+          this.active = null;
+        }
+        try {
+          const recovered = await this.startBackend();
+          this.setAppOrigin(recovered.url);
+          this.sendHostLanState();
+          this.loadInWindow(await this.resolveStartupWindowUrl(recovered));
+          this.markReady();
+        } catch (recoverError) {
+          this.logger.error(
+            `[desktop] rollback restart also failed: ${describeError(recoverError)}`,
+          );
+        }
+      }
+    }
   }
 
   private handleHostUpdateAction(action: HostUpdateAction): void {
@@ -1390,6 +1449,18 @@ class DesktopController implements DesktopAppController {
     const capture = createOutputCapture(join(this.paths.logsDir, 'server.log'));
     capture.attach(child);
     const healthAbortController = new AbortController();
+    const onShutdownAbort = (): void => {
+      healthAbortController.abort();
+    };
+    if (this.shutdownAbortController.signal.aborted) {
+      healthAbortController.abort();
+    } else {
+      this.shutdownAbortController.signal.addEventListener(
+        'abort',
+        onShutdownAbort,
+        { once: true },
+      );
+    }
     const active: ActiveBackend = {
       child,
       exitPromise,
@@ -1424,6 +1495,10 @@ class DesktopController implements DesktopAppController {
         capture.tail,
       );
     } catch (error) {
+      this.shutdownAbortController.signal.removeEventListener(
+        'abort',
+        onShutdownAbort,
+      );
       healthAbortController.abort();
       if (!this.stopping && this.active === active) {
         await this.terminateChildAfterFailure(child, exitPromise);
@@ -1439,6 +1514,10 @@ class DesktopController implements DesktopAppController {
         capture.tail(),
       );
     }
+    this.shutdownAbortController.signal.removeEventListener(
+      'abort',
+      onShutdownAbort,
+    );
 
     this.attachExitSupervisor(active);
     if (this.updater) {
@@ -1683,6 +1762,9 @@ class DesktopController implements DesktopAppController {
     this.quitPromise = promise;
     void (async (): Promise<DesktopExitOutcome> => {
       this.updater?.abortActive();
+      this.shutdownAbortController.abort();
+      this.active?.healthAbortController.abort();
+      this.pendingLanRestart = null;
       if (this.restartPromise !== null) {
         await Promise.allSettled([this.restartPromise]);
       }

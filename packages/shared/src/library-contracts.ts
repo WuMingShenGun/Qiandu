@@ -346,6 +346,7 @@ export interface ParseJobSummary {
   readonly finishedAt: string | null;
   readonly ocrEngine?: OcrEngineKind | null;
   readonly ocrFallbackFrom?: OcrEngineKind | null;
+  readonly ocrPendingPages?: number;
 }
 
 export interface RetryJobRequest {

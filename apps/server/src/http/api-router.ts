@@ -113,6 +113,7 @@ interface ApiRouterDeps {
   readonly getExportContext?: () => ExportContext | null;
   readonly getHostUpdateStore?: () => HostUpdateStore | null;
   readonly getHostLanStore?: () => HostLanStore | null;
+  readonly logInfo?: (message: string) => void;
   readonly getBackupRestoreService?: () => BackupRestoreService | null;
   readonly maxBackupUploadBytes?: number;
   readonly getLocalTlsCa?: () => LocalTlsCa | null;
@@ -778,6 +779,7 @@ export function createApiRouter(deps: ApiRouterDeps) {
         () => auth.hasOwnerCredential(),
         respond,
         () => sendMethodNotAllowed(res, method, pathname, headOnly),
+        deps.logInfo,
       ))
     )
       return;

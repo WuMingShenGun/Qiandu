@@ -21,6 +21,7 @@ function isFallbackEligibleError(error: unknown): boolean {
 }
 
 interface OcrSchedulerState {
+  readonly primaryEngine: OcrEngineKind;
   readonly activeEngine: OcrEngineKind;
   readonly fallbackFrom: OcrEngineKind | null;
   readonly circuitBroken: boolean;
@@ -39,12 +40,14 @@ export function createOcrTaskScheduler(params: {
       : null;
 
   let consecutivePrimaryFailures = 0;
+  let primaryFailureEpoch = 0;
   let circuitBroken = false;
   let fallbackFrom: OcrEngineKind | null = params.initialFallbackFrom ?? null;
   let activeEngine: OcrEngineKind = primaryEngine;
 
   function getState(): OcrSchedulerState {
     return {
+      primaryEngine,
       activeEngine,
       fallbackFrom,
       circuitBroken,
@@ -74,9 +77,13 @@ export function createOcrTaskScheduler(params: {
       };
     }
 
+    const startFailureEpoch = primaryFailureEpoch;
     try {
       const result = await input.recognizeWithEngine(primaryEngine);
-      consecutivePrimaryFailures = 0;
+      // Only reset the streak if no primary failure happened while this call was in flight.
+      if (primaryFailureEpoch === startFailureEpoch) {
+        consecutivePrimaryFailures = 0;
+      }
       return {
         result,
         engineUsed: primaryEngine,
@@ -92,6 +99,7 @@ export function createOcrTaskScheduler(params: {
         throw error;
       }
 
+      primaryFailureEpoch += 1;
       consecutivePrimaryFailures += 1;
       const shouldBreak =
         consecutivePrimaryFailures >= OCR_CIRCUIT_BREAKER_THRESHOLD;

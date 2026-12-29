@@ -14,10 +14,10 @@ const OAR_OCR_VERSION: &str = "0.12.0";
 struct JsonLine {
     text: String,
     score: f32,
+    #[serde(rename = "box")]
     box_points: [[f32; 2]; 4],
 }
 
-// Serialize `box_points` under the Ticket 06 contract key `"box"`.
 impl JsonLine {
     fn from_region(text: String, score: f32, raw_points: &[[f32; 2]]) -> Option<Self> {
         let box_points = to_quad(raw_points)?;
@@ -30,18 +30,10 @@ impl JsonLine {
 }
 
 #[derive(Debug, Serialize)]
-struct JsonLineWire<'a> {
-    text: &'a str,
-    score: f32,
-    #[serde(rename = "box")]
-    box_points: [[f32; 2]; 4],
-}
-
-#[derive(Debug, Serialize)]
 struct JsonOutput<'a> {
     width: u32,
     height: u32,
-    lines: Vec<JsonLineWire<'a>>,
+    lines: &'a [JsonLine],
 }
 
 struct CliArgs {
@@ -52,6 +44,7 @@ struct CliArgs {
     image: Option<PathBuf>,
     threads: usize,
     format: String,
+    tier: String,
 }
 
 fn parse_args<I>(args: I) -> Result<CliArgs, String>
@@ -66,6 +59,7 @@ where
         image: None,
         threads: 2,
         format: String::from("json"),
+        tier: String::from("small"),
     };
 
     let mut iter = args.into_iter();
@@ -120,6 +114,17 @@ where
                 }
                 parsed.format = value;
             }
+            "--tier" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| String::from("Missing value for --tier"))?;
+                if value != "small" && value != "medium" {
+                    return Err(format!(
+                        "Unsupported --tier value: {value} (expected small or medium)"
+                    ));
+                }
+                parsed.tier = value;
+            }
             other => {
                 return Err(format!("Unknown argument: {other}"));
             }
@@ -133,6 +138,12 @@ fn to_quad(points: &[[f32; 2]]) -> Option<[[f32; 2]; 4]> {
     if points.is_empty() {
         return None;
     }
+    if points
+        .iter()
+        .any(|&[x, y]| !x.is_finite() || !y.is_finite())
+    {
+        return None;
+    }
     if points.len() == 4 {
         return Some([points[0], points[1], points[2], points[3]]);
     }
@@ -141,9 +152,6 @@ fn to_quad(points: &[[f32; 2]]) -> Option<[[f32; 2]; 4]> {
     let mut max_x = f32::NEG_INFINITY;
     let mut max_y = f32::NEG_INFINITY;
     for &[x, y] in points {
-        if !x.is_finite() || !y.is_finite() {
-            return None;
-        }
         min_x = min_x.min(x);
         min_y = min_y.min(y);
         max_x = max_x.max(x);
@@ -160,7 +168,19 @@ fn to_quad(points: &[[f32; 2]]) -> Option<[[f32; 2]; 4]> {
     ])
 }
 
-fn pp_ocrv6_small_detection_config() -> TextDetectionConfig {
+fn detection_config_for_tier(tier: &str) -> TextDetectionConfig {
+    if tier == "medium" {
+        // PP-OCRv6 Medium uses higher-precision DBPostProcess defaults.
+        return TextDetectionConfig {
+            score_threshold: 0.3,
+            box_threshold: 0.5,
+            unclip_ratio: 1.5,
+            max_candidates: 3000,
+            limit_side_len: Some(64),
+            limit_type: Some(LimitType::Min),
+            max_side_len: Some(4000),
+        };
+    }
     // Matches verified PaddleX PP-OCRv6 Small `inference.yml` DBPostProcess thresholds.
     TextDetectionConfig {
         score_threshold: 0.2,
@@ -198,7 +218,7 @@ fn run() -> Result<(), String> {
     let ort_config = OrtSessionConfig::new().with_intra_threads(args.threads);
     let ocr = OAROCRBuilder::new(det, rec, dict)
         .ort_session(ort_config)
-        .text_detection_config(pp_ocrv6_small_detection_config())
+        .text_detection_config(detection_config_for_tier(&args.tier))
         .build()
         .map_err(|err| format!("Failed to initialize PP-OCRv6 pipeline: {err}"))?;
 
@@ -234,19 +254,14 @@ fn run() -> Result<(), String> {
         }
     }
 
-    let wire_lines: Vec<JsonLineWire<'_>> = owned_lines
-        .iter()
-        .map(|line| JsonLineWire {
-            text: &line.text,
-            score: line.score,
-            box_points: line.box_points,
-        })
-        .collect();
+    if args.format != "json" {
+        return Err(format!("Unsupported --format value: {}", args.format));
+    }
 
     let output = JsonOutput {
         width,
         height,
-        lines: wire_lines,
+        lines: &owned_lines,
     };
 
     let json = serde_json::to_string(&output)

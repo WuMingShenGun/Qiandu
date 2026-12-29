@@ -41,7 +41,7 @@ import {
 } from '../library/book-service.ts';
 import { streamPdfWithRange } from '../library/range-stream.ts';
 import type { ApiResponseHelpers } from './api-router.ts';
-import { readJsonBody } from './json-body.ts';
+import { hasRequestBody, readJsonBody } from './json-body.ts';
 
 const DEFAULT_MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MiB
 
@@ -1257,15 +1257,8 @@ export function createLibraryRouter(deps: LibraryRouterDeps) {
             sendMethodNotAllowed(res, method, pathname, headOnly);
             return true;
           }
-          const hasBody =
-            (typeof req.headers['content-type'] === 'string' &&
-              req.headers['content-type'].trim().length > 0) ||
-            (typeof req.headers['content-length'] === 'string' &&
-              Number(req.headers['content-length']) > 0) ||
-            (typeof req.headers['transfer-encoding'] === 'string' &&
-              req.headers['transfer-encoding'].trim().length > 0);
           let overrideOcrEngine: OcrEngineKind | undefined;
-          if (hasBody) {
+          if (hasRequestBody(req)) {
             const body = (await readJsonBody(req)) as RetryJobRequest;
             if (body.overrideOcrEngine !== undefined) {
               if (

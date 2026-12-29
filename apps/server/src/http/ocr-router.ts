@@ -21,7 +21,7 @@ import {
   type OcrConfigService,
 } from '../ocr/ocr-config-service.ts';
 import type { ApiResponseHelpers } from './api-router.ts';
-import { readJsonBody } from './json-body.ts';
+import { hasRequestBody, readJsonBody } from './json-body.ts';
 
 interface OcrRouterDeps {
   readonly getOcrConfigService: () => OcrConfigService | null;
@@ -74,25 +74,6 @@ function rethrowAsOcrServiceError(error: unknown): never {
     });
   }
   throw error;
-}
-
-function hasRequestBody(req: IncomingMessage): boolean {
-  const contentType = req.headers['content-type'];
-  if (typeof contentType === 'string' && contentType.trim().length > 0) {
-    return true;
-  }
-  const contentLength = req.headers['content-length'];
-  if (typeof contentLength === 'string' && Number(contentLength) > 0) {
-    return true;
-  }
-  const transferEncoding = req.headers['transfer-encoding'];
-  if (
-    typeof transferEncoding === 'string' &&
-    transferEncoding.trim().length > 0
-  ) {
-    return true;
-  }
-  return false;
 }
 
 async function readOptionalJsonBody(
@@ -279,8 +260,18 @@ export function createOcrRouter(deps: OcrRouterDeps) {
       }
       const customModelDir =
         deps.getOcrConfigService()?.getSettingsView().localPpocr.modelDir ?? '';
-      const payload = await manager.getStatus(customModelDir);
-      respond.sendJson(res, 200, payload, { headOnly });
+      const controller = new AbortController();
+      const onClose = () => controller.abort();
+      req.once('close', onClose);
+      try {
+        const payload = await manager.getStatus(
+          customModelDir,
+          controller.signal,
+        );
+        respond.sendJson(res, 200, payload, { headOnly });
+      } finally {
+        req.off('close', onClose);
+      }
       return true;
     }
 

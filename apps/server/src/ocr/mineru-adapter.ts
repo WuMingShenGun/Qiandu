@@ -37,6 +37,54 @@ const CONNECTIVITY_PROBE_PNG = new Uint8Array(
 
 const DEFAULT_RATE_LIMIT_BACKOFF_MS = [3_000, 8_000, 15_000] as const;
 const MAX_RETRY_AFTER_MS = 30_000;
+const MAX_ZIP_DOWNLOAD_BYTES = 64 * 1024 * 1024;
+
+async function readZipBytesWithCap(
+  res: Response,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  const contentLengthHeader = res.headers.get('content-length');
+  if (contentLengthHeader !== null) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new OcrEngineError({
+        category: 'upstream',
+        code: 'UPSTREAM_ERROR',
+        retryable: false,
+        message: `MinerU 结果 ZIP 大小超出限制（>${maxBytes} 字节）。`,
+      });
+    }
+  }
+  if (!res.body) {
+    return new Uint8Array(0);
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new OcrEngineError({
+        category: 'upstream',
+        code: 'UPSTREAM_ERROR',
+        retryable: false,
+        message: `MinerU 结果 ZIP 大小超出限制（>${maxBytes} 字节）。`,
+      });
+    }
+    chunks.push(value);
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
 
 const PENDING_STATES = new Set([
   'waiting-file',
@@ -557,6 +605,10 @@ export function createMinerUAdapter(options?: MinerUAdapterOptions): OcrEngine {
       // Step 3: Poll batch status until all entries reach terminal state
       const pollUrl = `${baseUrl}/api/v4/extract-results/batch/${encodeURIComponent(batchId)}`;
       let extractResults: Record<string, unknown>[] = [];
+      let pollRateLimitAttempts = 0;
+      const maxPollRateLimitAttempts = opts.allowRateLimitRetry
+        ? backoffSchedule.length
+        : 0;
       while (true) {
         let pollRes: Response;
         try {
@@ -581,14 +633,43 @@ export function createMinerUAdapter(options?: MinerUAdapterOptions): OcrEngine {
 
         const pollText = await pollRes.text().catch(() => '');
         if (!pollRes.ok) {
-          throw classifyHttpError(
+          const retryAfterMs = parseRetryAfterMs(
+            pollRes.headers.get('retry-after'),
+          );
+          const classified = classifyHttpError(
             pollRes.status,
             pollText,
             apiKey,
             '轮询结果',
-            parseRetryAfterMs(pollRes.headers.get('retry-after')),
-          ).error;
+            retryAfterMs,
+          );
+          const remaining = ctx.remainingMs();
+          if (
+            classified.error.code === 'RATE_LIMITED' &&
+            pollRateLimitAttempts < maxPollRateLimitAttempts &&
+            remaining > 0
+          ) {
+            const delay = Math.min(
+              classified.retryAfterMs ??
+                backoffSchedule[pollRateLimitAttempts] ??
+                1_000,
+              remaining,
+            );
+            pollRateLimitAttempts += 1;
+            await sleepWithSignal(delay, ctx.signal).catch((err) => {
+              throw classifyNetworkOrAbortError(
+                err,
+                ctx,
+                apiKey,
+                config.timeoutMs,
+                '轮询限流退避',
+              );
+            });
+            continue;
+          }
+          throw classified.error;
         }
+        pollRateLimitAttempts = 0;
 
         let parsedPoll: unknown;
         try {
@@ -752,7 +833,10 @@ export function createMinerUAdapter(options?: MinerUAdapterOptions): OcrEngine {
               parseRetryAfterMs(zipRes.headers.get('retry-after')),
             ).error;
           }
-          const zipBytes = new Uint8Array(await zipRes.arrayBuffer());
+          const zipBytes = await readZipBytesWithCap(
+            zipRes,
+            MAX_ZIP_DOWNLOAD_BYTES,
+          );
           const layout = parseMinerUResultZip({
             zipBytes,
             fallbackWidth: page.imageWidth,

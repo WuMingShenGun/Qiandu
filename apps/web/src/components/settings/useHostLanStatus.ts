@@ -30,40 +30,57 @@ export function useHostLanStatus(options?: {
   const [error, setError] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const prevRestartingRef = useRef(false);
+  const sawActualRestartingRef = useRef(false);
   const targetEnabledRef = useRef<boolean | null>(null);
+  const refreshSeqRef = useRef(0);
+  const refreshAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      refreshAbortRef.current?.abort();
     };
   }, []);
 
   const applyState = useCallback((next: HostLanState) => {
     const wasRestarting = prevRestartingRef.current;
+    if (next.restarting) {
+      sawActualRestartingRef.current = true;
+    }
     prevRestartingRef.current = next.restarting;
     setState(next);
 
     const targetEnabled = targetEnabledRef.current;
+    const settledTarget =
+      targetEnabled !== null && next.enabled === targetEnabled;
+    const settledObservedRestart =
+      sawActualRestartingRef.current && next.supported;
+    const settledError = next.lastError !== null;
+
     if (
       !next.restarting &&
-      ((wasRestarting && next.supported) ||
-        (targetEnabled !== null && next.enabled === targetEnabled) ||
-        next.lastError !== null)
+      (settledError || settledTarget || settledObservedRestart)
     ) {
       targetEnabledRef.current = null;
+      sawActualRestartingRef.current = false;
       setAwaitingRestart(false);
       setBusy(false);
-      if (wasRestarting || targetEnabled !== null) {
+      if (wasRestarting || targetEnabled !== null || settledObservedRestart) {
         onStateSettledRef.current?.(next);
       }
     }
   }, []);
 
   const refresh = useCallback(async () => {
+    refreshAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    refreshAbortRef.current = ctrl;
+    const seq = ++refreshSeqRef.current;
     try {
-      const res = await getHostLan();
-      if (!mountedRef.current) return;
+      const res = await getHostLan(ctrl.signal);
+      if (ctrl.signal.aborted || !mountedRef.current) return;
+      if (seq !== refreshSeqRef.current) return;
       setError(null);
       applyState(res.state);
     } catch {
@@ -74,9 +91,14 @@ export function useHostLanStatus(options?: {
   useEffect(() => {
     if (!activeFlag || typeof window === 'undefined') return;
     const ctrl = new AbortController();
+    const seq = ++refreshSeqRef.current;
     void getHostLan(ctrl.signal)
       .then((res) => {
-        if (!ctrl.signal.aborted && mountedRef.current) {
+        if (
+          !ctrl.signal.aborted &&
+          mountedRef.current &&
+          seq === refreshSeqRef.current
+        ) {
           applyState(res.state);
         }
       })
@@ -131,7 +153,10 @@ export function useHostLanStatus(options?: {
           return false;
         }
         targetEnabledRef.current = nextEnabled;
+        sawActualRestartingRef.current = false;
         prevRestartingRef.current = true;
+        refreshSeqRef.current += 1;
+        refreshAbortRef.current?.abort();
         setAwaitingRestart(true);
         setState((prev) =>
           prev ? { ...prev, restarting: true, lastError: null } : prev,

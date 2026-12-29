@@ -12,6 +12,25 @@ export class JsonBodyError extends Error {
   }
 }
 
+export function hasRequestBody(req: IncomingMessage): boolean {
+  const contentType = req.headers['content-type'];
+  if (typeof contentType === 'string' && contentType.trim().length > 0) {
+    return true;
+  }
+  const contentLength = req.headers['content-length'];
+  if (typeof contentLength === 'string' && Number(contentLength) > 0) {
+    return true;
+  }
+  const transferEncoding = req.headers['transfer-encoding'];
+  if (
+    typeof transferEncoding === 'string' &&
+    transferEncoding.trim().length > 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function assertJsonContentType(req: IncomingMessage): void {
   const rawHeader = req.headers['content-type'];
   const raw = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;

@@ -64,19 +64,41 @@ export function LocalPpocrConfigFields({
   const [actionTier, setActionTier] = useState<LocalPpocrTier | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const prevDownloadingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const requestSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
+    const seq = ++requestSeqRef.current;
     void ocrClient.getLocalModels(controller.signal).then(
       (next) => {
-        if (controller.signal.aborted) return;
+        if (
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          seq !== requestSeqRef.current
+        ) {
+          return;
+        }
         prevDownloadingRef.current = next.tiers.some(isTierDownloading);
         setStatus(next);
         setErrorMsg(null);
         setLoading(false);
       },
       (error: unknown) => {
-        if (controller.signal.aborted) return;
+        if (
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          seq !== requestSeqRef.current
+        ) {
+          return;
+        }
         setErrorMsg(
           error instanceof Error ? error.message : '加载本地模型状态失败。',
         );
@@ -91,28 +113,61 @@ export function LocalPpocrConfigFields({
   useEffect(() => {
     if (!anyDownloading) return;
     const controller = new AbortController();
-    const timer = window.setInterval(() => {
-      void ocrClient.getLocalModels(controller.signal).then(
-        (next) => {
-          if (controller.signal.aborted) return;
-          const stillDownloading = next.tiers.some(isTierDownloading);
-          if (prevDownloadingRef.current && !stillDownloading) {
-            capabilitiesClient.invalidate();
-          }
-          prevDownloadingRef.current = stillDownloading;
-          setStatus(next);
-          setErrorMsg(null);
-        },
-        (error: unknown) => {
-          if (controller.signal.aborted) return;
-          setErrorMsg(
-            error instanceof Error ? error.message : '加载本地模型状态失败。',
-          );
-        },
-      );
-    }, 500);
+    let timerId: number | null = null;
+    let active = true;
+
+    const scheduleNext = (): void => {
+      if (!active || controller.signal.aborted) return;
+      timerId = window.setTimeout(() => {
+        void pollOnce();
+      }, 500);
+    };
+
+    const pollOnce = async (): Promise<void> => {
+      if (!active || controller.signal.aborted) return;
+      const seq = ++requestSeqRef.current;
+      try {
+        const next = await ocrClient.getLocalModels(controller.signal);
+        if (
+          !active ||
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          seq !== requestSeqRef.current
+        ) {
+          return;
+        }
+        const stillDownloading = next.tiers.some(isTierDownloading);
+        if (prevDownloadingRef.current && !stillDownloading) {
+          capabilitiesClient.invalidate();
+        }
+        prevDownloadingRef.current = stillDownloading;
+        setStatus(next);
+        setErrorMsg(null);
+        if (stillDownloading) {
+          scheduleNext();
+        }
+      } catch (error: unknown) {
+        if (
+          !active ||
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          seq !== requestSeqRef.current
+        ) {
+          return;
+        }
+        setErrorMsg(
+          error instanceof Error ? error.message : '加载本地模型状态失败。',
+        );
+        scheduleNext();
+      }
+    };
+
+    scheduleNext();
     return () => {
-      window.clearInterval(timer);
+      active = false;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
       controller.abort();
     };
   }, [anyDownloading]);
@@ -120,50 +175,65 @@ export function LocalPpocrConfigFields({
   const handleDownload = async (targetTier: LocalPpocrTier) => {
     setErrorMsg(null);
     setActionTier(targetTier);
+    const seq = ++requestSeqRef.current;
     try {
       const res = await ocrClient.downloadLocalModel({
         tier: targetTier,
         mirrorUrl: mirrorUrl.trim() || DEFAULT_LOCAL_PPOCR_MIRROR_URL,
       });
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
       prevDownloadingRef.current = res.status.tiers.some(isTierDownloading);
       setStatus(res.status);
     } catch (error) {
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setErrorMsg(
         error instanceof Error ? error.message : '启动模型下载失败。',
       );
     } finally {
-      setActionTier(null);
+      if (mountedRef.current) {
+        setActionTier(null);
+      }
     }
   };
 
   const handleCancel = async (targetTier: LocalPpocrTier) => {
     setErrorMsg(null);
     setActionTier(targetTier);
+    const seq = ++requestSeqRef.current;
     try {
       const next = await ocrClient.cancelLocalModelDownload({
         tier: targetTier,
       });
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
       prevDownloadingRef.current = next.tiers.some(isTierDownloading);
       setStatus(next);
     } catch (error) {
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setErrorMsg(error instanceof Error ? error.message : '取消下载失败。');
     } finally {
-      setActionTier(null);
+      if (mountedRef.current) {
+        setActionTier(null);
+      }
     }
   };
 
   const handleDelete = async (targetTier: LocalPpocrTier) => {
     setErrorMsg(null);
     setActionTier(targetTier);
+    const seq = ++requestSeqRef.current;
     try {
       const next = await ocrClient.deleteLocalModel(targetTier);
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setStatus(next);
     } catch (error) {
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setErrorMsg(
         error instanceof Error ? error.message : '删除已下载模型失败。',
       );
     } finally {
-      setActionTier(null);
+      if (mountedRef.current) {
+        setActionTier(null);
+      }
     }
   };
 

@@ -237,6 +237,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
   const activeAttemptTokenByJob = new Map<string, number>();
   const pendingRestarts = new Set<string>();
   const scheduledSet = new Set<string>();
+  const ocrPendingPagesByJob = new Map<string, number>();
   const activeRedetects = new Map<
     string,
     { readonly controller: AbortController; readonly settled: Promise<void> }
@@ -292,6 +293,15 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     return row !== undefined;
   }
 
+  function enrichJobSummary(row: AsyncJobRow): ParseJobSummary {
+    const base = mapJobRow(row);
+    const pending = ocrPendingPagesByJob.get(row.id);
+    if (pending !== undefined && !isTerminalJobStatus(row.status)) {
+      return { ...base, ocrPendingPages: pending };
+    }
+    return base;
+  }
+
   function getLatestJobForBook(bookId: string): ParseJobSummary | null {
     if (!hasAsyncJobsTable()) {
       return null;
@@ -309,7 +319,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       )
       .get(bookId) as AsyncJobRow | undefined;
 
-    return row ? mapJobRow(row) : null;
+    return row ? enrichJobSummary(row) : null;
   }
 
   function getJobSnapshot(jobId: string): JobResponse {
@@ -322,7 +332,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       });
     }
     return {
-      job: mapJobRow(row),
+      job: enrichJobSummary(row),
       completedCheckpoints: countCompletedCheckpoints(row.book_id),
     };
   }
@@ -338,6 +348,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     readonly ocrEngine?: OcrEngineKind | null;
     readonly ocrFallbackFrom?: OcrEngineKind | null;
     readonly ocrEngineOverride?: OcrEngineKind | null;
+    readonly ocrPendingPages?: number | null;
     readonly startedAt?: string | null;
     readonly finishedAt?: string | null;
   }
@@ -411,8 +422,14 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       jobId,
     );
 
+    if (isTerminalJobStatus(nextStatus) || patch.ocrPendingPages === null) {
+      ocrPendingPagesByJob.delete(jobId);
+    } else if (patch.ocrPendingPages !== undefined) {
+      ocrPendingPagesByJob.set(jobId, Math.max(0, patch.ocrPendingPages));
+    }
+
     const updatedRow = readJobRow(jobId);
-    return updatedRow ? mapJobRow(updatedRow) : null;
+    return updatedRow ? enrichJobSummary(updatedRow) : null;
   }
 
   function updateAndPublishJob(
@@ -822,6 +839,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       stage: 'ocr',
       ocrEngine: preState.activeEngine,
       ocrFallbackFrom: preState.fallbackFrom,
+      ocrPendingPages: pages.length,
       ...(params.progressPercent !== undefined
         ? { progressPercent: params.progressPercent }
         : {}),
@@ -880,6 +898,9 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       return [];
     }
 
+    const committedSet = new Set<number>();
+    const committedPages: number[] = [];
+
     const scheduled = await scheduler.runBatch({
       signal: task.controller.signal,
       recognizeWithEngine: async (
@@ -897,12 +918,36 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
             task.controller.signal,
           );
         }
+        // Non-batch fallback engine: persist each completed page & checkpoint immediately
+        // so a later page failure never discards pages 1..k-1.
         const results: OcrRecognizeBatchItemResult[] = [];
-        for (const pageInput of inputs) {
+        for (let idx = 0; idx < inputs.length; idx += 1) {
+          const meta = rasterizedPages[idx]!;
+          if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+            break;
+          }
           const single = await adapter.recognizePage(
-            pageInput,
+            inputs[idx]!,
             task.controller.signal,
           );
+          const curState = scheduler.getState();
+          const ok = commitOcrPageResult({
+            task,
+            bookId,
+            jobId,
+            physicalPage: meta.physicalPage,
+            printedPage: meta.printedPage,
+            recognized: single,
+            engineUsed: engineKind,
+            fallbackFrom:
+              engineKind !== curState.primaryEngine
+                ? curState.primaryEngine
+                : curState.fallbackFrom,
+          });
+          if (ok) {
+            committedSet.add(meta.physicalPage);
+            committedPages.push(meta.physicalPage);
+          }
           results.push({ ok: true, result: single });
         }
         return results;
@@ -918,12 +963,14 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       },
     });
 
-    const committedPages: number[] = [];
     for (let i = 0; i < rasterizedPages.length; i += 1) {
       if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
         return committedPages;
       }
       const meta = rasterizedPages[i]!;
+      if (committedSet.has(meta.physicalPage)) {
+        continue;
+      }
       const item = scheduled.result[i];
       if (!item) {
         throw new OcrEngineError({
@@ -945,6 +992,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
           fallbackFrom: scheduled.fallbackFrom,
         });
         if (!ok) return committedPages;
+        committedSet.add(meta.physicalPage);
         committedPages.push(meta.physicalPage);
         continue;
       }
@@ -958,7 +1006,13 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
         throw item.error;
       }
 
-      // Single-page retry/fallback when one item inside an otherwise succeeded batch failed.
+      // If this batch already ran on the fallback engine, do not bounce a single-item
+      // failure back through the primary engine.
+      if (scheduled.engineUsed !== scheduler.getState().primaryEngine) {
+        throw item.error;
+      }
+
+      // Single-page retry/fallback when one item inside an otherwise succeeded primary batch failed.
       const singleScheduled = await scheduler.runPage({
         signal: task.controller.signal,
         recognizeWithEngine: async (engineKind) => {
@@ -999,6 +1053,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
         fallbackFrom: singleScheduled.fallbackFrom,
       });
       if (!ok) return committedPages;
+      committedSet.add(meta.physicalPage);
       committedPages.push(meta.physicalPage);
     }
 
@@ -1180,10 +1235,12 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
   async function runBoundedConcurrentOcrPages<T>(params: {
     readonly items: readonly T[];
     readonly concurrency: number;
+    readonly getMaxConcurrency?: () => number;
     readonly parentSignal: AbortSignal;
     readonly runItem: (item: T, signal: AbortSignal) => Promise<void>;
   }): Promise<void> {
-    const { items, concurrency, parentSignal, runItem } = params;
+    const { items, concurrency, getMaxConcurrency, parentSignal, runItem } =
+      params;
     if (items.length === 0) {
       return;
     }
@@ -1200,18 +1257,56 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     parentSignal.addEventListener('abort', onParentAbort, { once: true });
 
     let nextIndex = 0;
+    let activeWorkers = 0;
     let firstError: unknown = null;
     let hasError = false;
     const workerCount = Math.min(Math.max(1, concurrency), items.length);
+    const waiters: Array<() => void> = [];
+
+    const notifyWaiters = () => {
+      while (waiters.length > 0) {
+        const wake = waiters.shift();
+        wake?.();
+      }
+    };
+
+    const waitForSlot = async (): Promise<void> => {
+      if (!getMaxConcurrency) return;
+      while (!hasError && !batchController.signal.aborted) {
+        const maxAllowed = Math.max(1, getMaxConcurrency());
+        if (activeWorkers < maxAllowed) {
+          return;
+        }
+        await new Promise<void>((resolveSlot) => {
+          const onAbort = () => resolveSlot();
+          if (batchController.signal.aborted) {
+            resolveSlot();
+            return;
+          }
+          batchController.signal.addEventListener('abort', onAbort, {
+            once: true,
+          });
+          waiters.push(() => {
+            batchController.signal.removeEventListener('abort', onAbort);
+            resolveSlot();
+          });
+        });
+      }
+    };
 
     try {
       const workers = Array.from({ length: workerCount }, async () => {
         while (!hasError && !batchController.signal.aborted) {
+          await waitForSlot();
+          if (hasError || batchController.signal.aborted) {
+            return;
+          }
           const currentIndex = nextIndex;
           nextIndex += 1;
           if (currentIndex >= items.length) {
             return;
           }
+          activeWorkers += 1;
           try {
             await runItem(items[currentIndex]!, batchController.signal);
           } catch (error) {
@@ -1219,8 +1314,12 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
               hasError = true;
               firstError = error;
               batchController.abort(error);
+              notifyWaiters();
             }
             return;
+          } finally {
+            activeWorkers -= 1;
+            notifyWaiters();
           }
         }
       });
@@ -1272,6 +1371,10 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
           : {}),
         totalPages: targetPages.length,
         processedPages: completedOcrPages.size,
+        ocrPendingPages: Math.max(
+          0,
+          targetPages.length - completedOcrPages.size,
+        ),
         progressPercent: computeParseProgress(
           completedOcrPages.size,
           Math.max(1, targetPages.length),
@@ -1301,6 +1404,18 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       await runBoundedConcurrentOcrPages({
         items: pendingTargetPages,
         concurrency: visionConcurrency,
+        getMaxConcurrency: () => {
+          const st = activeScheduler?.getState();
+          if (
+            st &&
+            (st.circuitBroken ||
+              st.activeEngine !== 'vision' ||
+              st.consecutivePrimaryFailures > 0)
+          ) {
+            return 1;
+          }
+          return visionConcurrency;
+        },
         parentSignal: controller.signal,
         runItem: async (physicalPage, workerSignal) => {
           if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
@@ -1376,6 +1491,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
             ocrFallbackFrom: state.fallbackFrom,
             processedPages: processedCount,
             totalPages: targetPages.length,
+            ocrPendingPages: Math.max(0, targetPages.length - processedCount),
             progressPercent: computeParseProgress(
               processedCount,
               Math.max(1, targetPages.length),
@@ -2962,10 +3078,103 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       }> = [];
       let processedCount = completedPages.size;
       let didRunOcr = false;
+      let lastPublishedProcessed = 0;
+      let lastPublishedProgress = computeParseProgress(0, totalPages);
       const deferredVisionOcrPages: Array<{
         readonly physicalPage: number;
         readonly printedPage: string;
       }> = [];
+      let remainingDeferredCount = 0;
+
+      const publishMonotonicProgress = (params: {
+        readonly stage: ParseStage;
+        readonly candidateProcessed: number;
+        readonly ocrEngine?: OcrEngineKind | null;
+        readonly ocrFallbackFrom?: OcrEngineKind | null;
+        readonly ocrPendingPages?: number | null;
+      }): void => {
+        const clampedProcessed = Math.min(
+          totalPages,
+          Math.max(lastPublishedProcessed, params.candidateProcessed),
+        );
+        const clampedProgress = Math.max(
+          lastPublishedProgress,
+          computeParseProgress(clampedProcessed, totalPages),
+        );
+        lastPublishedProcessed = clampedProcessed;
+        lastPublishedProgress = clampedProgress;
+        updateAndPublishJob(jobId, {
+          stage: params.stage,
+          ...(params.ocrEngine !== undefined
+            ? { ocrEngine: params.ocrEngine }
+            : {}),
+          ...(params.ocrFallbackFrom !== undefined
+            ? { ocrFallbackFrom: params.ocrFallbackFrom }
+            : {}),
+          ...(params.ocrPendingPages !== undefined
+            ? { ocrPendingPages: params.ocrPendingPages }
+            : {}),
+          processedPages: clampedProcessed,
+          totalPages,
+          progressPercent: clampedProgress,
+        });
+      };
+
+      const handleIncidentalOcrFailure = async (
+        failedPages: readonly { readonly physicalPage: number }[],
+        ocrError: unknown,
+      ): Promise<boolean> => {
+        if (
+          shuttingDown ||
+          task.mode !== 'run' ||
+          controller.signal.aborted ||
+          !isCurrentAttempt(task) ||
+          !isBookStillActive(bookId) ||
+          (ocrError instanceof OcrEngineError && ocrError.isAbort)
+        ) {
+          throw ocrError;
+        }
+        if (!(ocrError instanceof OcrEngineError)) {
+          throw ocrError;
+        }
+        if (cachedPredominantlyNative === null) {
+          cachedPredominantlyNative = await isPredominantlyNativeTextPdf(
+            opened!.doc,
+            totalPages,
+            knownNativePages,
+            () => isCurrentAttempt(task) && isBookStillActive(bookId),
+          );
+          if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+            return false;
+          }
+        }
+        if (!cachedPredominantlyNative) {
+          throw ocrError;
+        }
+        for (const page of failedPages) {
+          const skipCommitted = recordOcrSkipCheckpoint(
+            task,
+            jobId,
+            bookId,
+            page.physicalPage,
+            'ocr_upstream_failed',
+          );
+          if (!skipCommitted || !isCurrentAttempt(task)) {
+            return false;
+          }
+          completedOcrPages.add(page.physicalPage);
+        }
+        consecutiveOcrFailures += 1;
+        if (
+          ocrError.code === 'RATE_LIMITED' ||
+          ocrError.category === 'auth' ||
+          ocrError.category === 'model_unavailable' ||
+          consecutiveOcrFailures >= 2
+        ) {
+          skipRemainingIncidentalOcr = true;
+        }
+        return true;
+      };
 
       const flushPendingOcrBatch = async (): Promise<boolean> => {
         if (pendingOcrBatch.length === 0 || !parseOcrScheduler) {
@@ -2979,9 +3188,9 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
             jobId,
             pages: batch,
             scheduler: parseOcrScheduler,
-            processedPages: processedCount,
+            processedPages: lastPublishedProcessed,
             totalPages,
-            progressPercent: computeParseProgress(processedCount, totalPages),
+            progressPercent: lastPublishedProgress,
           });
           if (!isCurrentAttempt(task)) {
             return false;
@@ -2989,70 +3198,36 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
           consecutiveOcrFailures = 0;
           for (const pageNum of committed) {
             completedOcrPages.add(pageNum);
+            hooks?.onPageParsed?.({ bookId, jobId, physicalPage: pageNum });
           }
           if (committed.length > 0) {
             didRunOcr = true;
             const ocrState = parseOcrScheduler.getState();
-            updateAndPublishJob(jobId, {
+            publishMonotonicProgress({
               stage: 'ocr',
               ocrEngine: ocrState.activeEngine,
               ocrFallbackFrom: ocrState.fallbackFrom,
-              processedPages: processedCount,
-              totalPages,
-              progressPercent: computeParseProgress(processedCount, totalPages),
+              ocrPendingPages: null,
+              candidateProcessed: Math.max(
+                0,
+                processedCount -
+                  pendingOcrBatch.length -
+                  deferredVisionOcrPages.length,
+              ),
             });
             return true;
           }
           return false;
         } catch (ocrError) {
-          if (
-            shuttingDown ||
-            task.mode !== 'run' ||
-            controller.signal.aborted ||
-            !isCurrentAttempt(task) ||
-            !isBookStillActive(bookId) ||
-            (ocrError instanceof OcrEngineError && ocrError.isAbort)
-          ) {
-            throw ocrError;
-          }
-          if (!(ocrError instanceof OcrEngineError)) {
-            throw ocrError;
-          }
-          if (cachedPredominantlyNative === null) {
-            cachedPredominantlyNative = await isPredominantlyNativeTextPdf(
-              opened!.doc,
-              totalPages,
-              knownNativePages,
-              () => isCurrentAttempt(task) && isBookStillActive(bookId),
-            );
-            if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
-              return false;
+          const skipped = await handleIncidentalOcrFailure(batch, ocrError);
+          if (skipped) {
+            for (const page of batch) {
+              hooks?.onPageParsed?.({
+                bookId,
+                jobId,
+                physicalPage: page.physicalPage,
+              });
             }
-          }
-          if (!cachedPredominantlyNative) {
-            throw ocrError;
-          }
-          for (const page of batch) {
-            const skipCommitted = recordOcrSkipCheckpoint(
-              task,
-              jobId,
-              bookId,
-              page.physicalPage,
-              'ocr_upstream_failed',
-            );
-            if (!skipCommitted || !isCurrentAttempt(task)) {
-              return false;
-            }
-            completedOcrPages.add(page.physicalPage);
-          }
-          consecutiveOcrFailures += 1;
-          if (
-            ocrError.code === 'RATE_LIMITED' ||
-            ocrError.category === 'auth' ||
-            ocrError.category === 'model_unavailable' ||
-            consecutiveOcrFailures >= 2
-          ) {
-            skipRemainingIncidentalOcr = true;
           }
           return false;
         }
@@ -3064,6 +3239,8 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
         processedPages: processedCount,
         progressPercent: computeParseProgress(processedCount, totalPages),
       });
+      lastPublishedProcessed = processedCount;
+      lastPublishedProgress = computeParseProgress(processedCount, totalPages);
 
       for (
         let physicalPage = 1;
@@ -3184,6 +3361,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
 
         // Automatic scanned-page OCR when native text layer is empty.
         let ranOcrOnPage = false;
+        let deferredPagePendingOcr = false;
         if (
           !hasNativeText &&
           !completedOcrPages.has(physicalPage) &&
@@ -3232,11 +3410,14 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
             const batchSize = getEngineBatchSize(activeOcrEngine);
             if (activeOcrEngine === 'vision' && visionConc > 1) {
               deferredVisionOcrPages.push({ physicalPage, printedPage });
+              deferredPagePendingOcr = true;
               didWorkOnPage = true;
             } else if (batchSize > 1) {
               pendingOcrBatch.push({ physicalPage, printedPage });
+              deferredPagePendingOcr = true;
               if (pendingOcrBatch.length >= batchSize) {
                 ranOcrOnPage = await flushPendingOcrBatch();
+                deferredPagePendingOcr = false;
                 if (!isCurrentAttempt(task)) {
                   return;
                 }
@@ -3250,12 +3431,9 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
                   physicalPage,
                   printedPage,
                   scheduler: parseOcrScheduler,
-                  processedPages: processedCount,
+                  processedPages: lastPublishedProcessed,
                   totalPages,
-                  progressPercent: computeParseProgress(
-                    processedCount,
-                    totalPages,
-                  ),
+                  progressPercent: lastPublishedProgress,
                 });
                 if (!ocrCommitted || !isCurrentAttempt(task)) {
                   return;
@@ -3265,53 +3443,9 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
                 didRunOcr = true;
                 ranOcrOnPage = true;
               } catch (ocrError) {
-                if (
-                  shuttingDown ||
-                  task.mode !== 'run' ||
-                  controller.signal.aborted ||
-                  !isCurrentAttempt(task) ||
-                  !isBookStillActive(bookId) ||
-                  (ocrError instanceof OcrEngineError && ocrError.isAbort)
-                ) {
-                  throw ocrError;
-                }
-                if (!(ocrError instanceof OcrEngineError)) {
-                  throw ocrError;
-                }
-                if (cachedPredominantlyNative === null) {
-                  cachedPredominantlyNative =
-                    await isPredominantlyNativeTextPdf(
-                      opened.doc,
-                      totalPages,
-                      knownNativePages,
-                      () => isCurrentAttempt(task) && isBookStillActive(bookId),
-                    );
-                  if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
-                    return;
-                  }
-                }
-                if (!cachedPredominantlyNative) {
-                  throw ocrError;
-                }
-                const skipCommitted = recordOcrSkipCheckpoint(
-                  task,
-                  jobId,
-                  bookId,
-                  physicalPage,
-                  'ocr_upstream_failed',
-                );
-                if (!skipCommitted || !isCurrentAttempt(task)) {
+                await handleIncidentalOcrFailure([{ physicalPage }], ocrError);
+                if (!isCurrentAttempt(task)) {
                   return;
-                }
-                completedOcrPages.add(physicalPage);
-                consecutiveOcrFailures += 1;
-                if (
-                  ocrError.code === 'RATE_LIMITED' ||
-                  ocrError.category === 'auth' ||
-                  ocrError.category === 'model_unavailable' ||
-                  consecutiveOcrFailures >= 2
-                ) {
-                  skipRemainingIncidentalOcr = true;
                 }
               }
             }
@@ -3324,20 +3458,27 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
         }
 
         const ocrState = ranOcrOnPage ? parseOcrScheduler?.getState() : null;
-        updateAndPublishJob(jobId, {
+        publishMonotonicProgress({
           stage: ranOcrOnPage ? 'ocr' : 'parse',
           ...(ocrState
             ? {
                 ocrEngine: ocrState.activeEngine,
                 ocrFallbackFrom: ocrState.fallbackFrom,
+                ocrPendingPages: 1,
               }
             : {}),
-          processedPages: processedCount,
-          totalPages,
-          progressPercent: computeParseProgress(processedCount, totalPages),
+          candidateProcessed: Math.max(
+            0,
+            processedCount -
+              pendingOcrBatch.length -
+              deferredVisionOcrPages.length,
+          ),
         });
 
-        hooks?.onPageParsed?.({ bookId, jobId, physicalPage });
+        // Do not fire onPageParsed prematurely for pages buffered for batch/deferred OCR.
+        if (!deferredPagePendingOcr) {
+          hooks?.onPageParsed?.({ bookId, jobId, physicalPage });
+        }
       }
 
       if (
@@ -3348,47 +3489,167 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       ) {
         const visionConc = getVisionConcurrency('vision');
         const activeScheduler = parseOcrScheduler;
+        remainingDeferredCount = deferredVisionOcrPages.length;
+        publishMonotonicProgress({
+          stage: 'ocr',
+          ocrEngine: activeScheduler.getState().activeEngine,
+          ocrFallbackFrom: activeScheduler.getState().fallbackFrom,
+          ocrPendingPages: remainingDeferredCount,
+          candidateProcessed: Math.max(
+            0,
+            totalPages - remainingDeferredCount - pendingOcrBatch.length,
+          ),
+        });
+
         await runBoundedConcurrentOcrPages({
           items: deferredVisionOcrPages,
           concurrency: visionConc,
+          getMaxConcurrency: () => {
+            const st = activeScheduler.getState();
+            if (
+              st.circuitBroken ||
+              st.activeEngine !== 'vision' ||
+              st.consecutivePrimaryFailures > 0
+            ) {
+              return 1;
+            }
+            return visionConc;
+          },
           parentSignal: controller.signal,
           runItem: async ({ physicalPage, printedPage }, workerSignal) => {
             if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
               return;
             }
-            const ocrCommitted = await runOcrForSinglePage({
-              task,
-              bookId,
-              jobId,
-              physicalPage,
-              printedPage,
-              scheduler: activeScheduler,
-              signal: workerSignal,
-              processedPages: completedOcrPages.size,
-              totalPages,
-              progressPercent: computeParseProgress(
-                completedOcrPages.size,
-                totalPages,
-              ),
-            });
-            if (!ocrCommitted || !isCurrentAttempt(task)) {
+            if (completedOcrPages.has(physicalPage)) {
               return;
             }
-            completedOcrPages.add(physicalPage);
-            didRunOcr = true;
-            const ocrState = activeScheduler.getState();
-            updateAndPublishJob(jobId, {
-              stage: 'ocr',
-              ocrEngine: ocrState.activeEngine,
-              ocrFallbackFrom: ocrState.fallbackFrom,
-              processedPages: processedCount,
-              totalPages,
-              progressPercent: computeParseProgress(
-                completedOcrPages.size,
+
+            if (hooks?.onBeforePage) {
+              await hooks.onBeforePage({
+                bookId,
+                jobId,
+                physicalPage,
+                attempt,
+                signal: workerSignal,
+              });
+            }
+
+            if (!isCurrentAttempt(task) || !isBookStillActive(bookId)) {
+              return;
+            }
+
+            const gate = resolveOcrAvailabilityForBook(
+              bookId,
+              initialRow.ocr_engine_override,
+            );
+            if (!gate.allowed) {
+              const skipCommitted = recordOcrSkipCheckpoint(
+                task,
+                jobId,
+                bookId,
+                physicalPage,
+                gate.reason,
+              );
+              if (!skipCommitted || !isCurrentAttempt(task)) {
+                return;
+              }
+              completedOcrPages.add(physicalPage);
+              remainingDeferredCount = Math.max(0, remainingDeferredCount - 1);
+              publishMonotonicProgress({
+                stage: 'ocr',
+                ocrEngine: activeScheduler.getState().activeEngine,
+                ocrFallbackFrom: activeScheduler.getState().fallbackFrom,
+                ocrPendingPages: remainingDeferredCount,
+                candidateProcessed: Math.max(
+                  0,
+                  totalPages - remainingDeferredCount - pendingOcrBatch.length,
+                ),
+              });
+              hooks?.onPageParsed?.({ bookId, jobId, physicalPage });
+              return;
+            }
+
+            if (skipRemainingIncidentalOcr) {
+              const skipCommitted = recordOcrSkipCheckpoint(
+                task,
+                jobId,
+                bookId,
+                physicalPage,
+                'ocr_upstream_failed',
+              );
+              if (!skipCommitted || !isCurrentAttempt(task)) {
+                return;
+              }
+              completedOcrPages.add(physicalPage);
+              remainingDeferredCount = Math.max(0, remainingDeferredCount - 1);
+              publishMonotonicProgress({
+                stage: 'ocr',
+                ocrEngine: activeScheduler.getState().activeEngine,
+                ocrFallbackFrom: activeScheduler.getState().fallbackFrom,
+                ocrPendingPages: remainingDeferredCount,
+                candidateProcessed: Math.max(
+                  0,
+                  totalPages - remainingDeferredCount - pendingOcrBatch.length,
+                ),
+              });
+              hooks?.onPageParsed?.({ bookId, jobId, physicalPage });
+              return;
+            }
+
+            try {
+              const ocrCommitted = await runOcrForSinglePage({
+                task,
+                bookId,
+                jobId,
+                physicalPage,
+                printedPage,
+                scheduler: activeScheduler,
+                signal: workerSignal,
+                processedPages: lastPublishedProcessed,
                 totalPages,
-              ),
-            });
-            hooks?.onPageParsed?.({ bookId, jobId, physicalPage });
+                progressPercent: lastPublishedProgress,
+              });
+              if (!ocrCommitted || !isCurrentAttempt(task)) {
+                return;
+              }
+              consecutiveOcrFailures = 0;
+              completedOcrPages.add(physicalPage);
+              didRunOcr = true;
+              remainingDeferredCount = Math.max(0, remainingDeferredCount - 1);
+              const ocrState = activeScheduler.getState();
+              publishMonotonicProgress({
+                stage: 'ocr',
+                ocrEngine: ocrState.activeEngine,
+                ocrFallbackFrom: ocrState.fallbackFrom,
+                ocrPendingPages: remainingDeferredCount,
+                candidateProcessed: Math.max(
+                  0,
+                  totalPages - remainingDeferredCount - pendingOcrBatch.length,
+                ),
+              });
+              hooks?.onPageParsed?.({ bookId, jobId, physicalPage });
+            } catch (ocrError) {
+              const skipped = await handleIncidentalOcrFailure(
+                [{ physicalPage }],
+                ocrError,
+              );
+              if (!skipped || !isCurrentAttempt(task)) {
+                return;
+              }
+              remainingDeferredCount = Math.max(0, remainingDeferredCount - 1);
+              const ocrState = activeScheduler.getState();
+              publishMonotonicProgress({
+                stage: 'ocr',
+                ocrEngine: ocrState.activeEngine,
+                ocrFallbackFrom: ocrState.fallbackFrom,
+                ocrPendingPages: remainingDeferredCount,
+                candidateProcessed: Math.max(
+                  0,
+                  totalPages - remainingDeferredCount - pendingOcrBatch.length,
+                ),
+              });
+              hooks?.onPageParsed?.({ bookId, jobId, physicalPage });
+            }
           },
         });
       }
@@ -4023,60 +4284,58 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
     jobId: string,
     retryOptions?: { readonly overrideOcrEngine?: OcrEngineKind },
   ): JobResponse {
-    const row = readJobRow(jobId);
-    if (!row) {
-      throw new LibraryServiceError({
-        statusCode: 404,
-        code: 'NOT_FOUND',
-        message: `Parse job not found: ${jobId}`,
-      });
-    }
-
-    if (row.status !== 'failed' && row.status !== 'canceled') {
-      throw new LibraryServiceError({
-        statusCode: 409,
-        code: 'SUBMISSION_CONFLICT',
-        message: `Only failed or canceled jobs can be retried (current status: "${row.status}").`,
-      });
-    }
-
-    if (!isBookStillActive(row.book_id)) {
-      throw new LibraryServiceError({
-        statusCode: 404,
-        code: 'NOT_FOUND',
-        message: `Book not found or deleted: ${row.book_id}`,
-      });
-    }
-
     const overrideEngine = retryOptions?.overrideOcrEngine ?? null;
-    if (overrideEngine !== null) {
-      if (!(OCR_ENGINES as readonly string[]).includes(overrideEngine)) {
-        throw new LibraryServiceError({
-          statusCode: 400,
-          code: 'VALIDATION_ERROR',
-          message: `Unsupported overrideOcrEngine "${String(overrideEngine)}".`,
-        });
-      }
-      const gate = resolveOcrAvailabilityForBook(row.book_id, overrideEngine);
-      if (!gate.allowed) {
-        throw new LibraryServiceError({
-          statusCode: gate.reason === 'provider_not_configured' ? 400 : 403,
-          code:
-            gate.reason === 'provider_not_configured'
-              ? 'VALIDATION_ERROR'
-              : 'FORBIDDEN',
-          message: `Cannot retry with OCR engine "${overrideEngine}" (${gate.reason}).`,
-        });
-      }
+    if (
+      overrideEngine !== null &&
+      !(OCR_ENGINES as readonly string[]).includes(overrideEngine)
+    ) {
+      throw new LibraryServiceError({
+        statusCode: 400,
+        code: 'VALIDATION_ERROR',
+        message: `Unsupported overrideOcrEngine "${String(overrideEngine)}".`,
+      });
     }
-
-    const nowIso = clock.toIsoString();
-    const completedPages =
-      row.job_type === 'ocr'
-        ? loadCompletedOcrCheckpoints(row.book_id, jobId).size
-        : loadCompletedPageCheckpoints(row.book_id).size;
 
     const updated = withImmediateTransaction(db, () => {
+      const row = readJobRow(jobId);
+      if (!row) {
+        throw new LibraryServiceError({
+          statusCode: 404,
+          code: 'NOT_FOUND',
+          message: `Parse job not found: ${jobId}`,
+        });
+      }
+
+      if (row.status !== 'failed' && row.status !== 'canceled') {
+        throw new LibraryServiceError({
+          statusCode: 409,
+          code: 'SUBMISSION_CONFLICT',
+          message: `Only failed or canceled jobs can be retried (current status: "${row.status}").`,
+        });
+      }
+
+      if (!isBookStillActive(row.book_id)) {
+        throw new LibraryServiceError({
+          statusCode: 404,
+          code: 'NOT_FOUND',
+          message: `Book not found or deleted: ${row.book_id}`,
+        });
+      }
+
+      if (overrideEngine !== null) {
+        const gate = resolveOcrAvailabilityForBook(row.book_id, overrideEngine);
+        if (!gate.allowed) {
+          throw new LibraryServiceError({
+            statusCode: gate.reason === 'provider_not_configured' ? 400 : 403,
+            code:
+              gate.reason === 'provider_not_configured'
+                ? 'VALIDATION_ERROR'
+                : 'FORBIDDEN',
+            message: `Cannot retry with OCR engine "${overrideEngine}" (${gate.reason}).`,
+          });
+        }
+      }
+
       const conflictingJob = db
         .prepare(
           `SELECT id, job_type, status
@@ -4101,6 +4360,12 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
           message: `Cannot retry job while another "${conflictingJob.job_type}" job (${conflictingJob.id}, status: ${conflictingJob.status}) is already active for this book.`,
         });
       }
+
+      const nowIso = clock.toIsoString();
+      const completedPages =
+        row.job_type === 'ocr'
+          ? loadCompletedOcrCheckpoints(row.book_id, jobId).size
+          : loadCompletedPageCheckpoints(row.book_id).size;
 
       // Reserve a fresh token so any still-tearing-down previous attempt can never claim ownership.
       activeAttemptTokenByJob.set(jobId, ++nextAttemptToken);
@@ -4140,7 +4405,7 @@ export function createParseJobQueue(options: ParseJobQueueOptions) {
       return readJobRow(jobId)!;
     });
 
-    sseHub.publish(mapJobRow(updated));
+    sseHub.publish(enrichJobSummary(updated));
     scheduleJob(jobId);
     return getJobSnapshot(jobId);
   }

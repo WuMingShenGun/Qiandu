@@ -175,7 +175,10 @@ export async function ensurePinnedLocalOcrSmallWeights(
 
     const downloadUrl = resolveSmallWeightDownloadUrl(spec);
     log(`downloading pinned ${spec.filename} from ${downloadUrl}`);
-    const response = await fetchImpl(downloadUrl, { redirect: 'follow' });
+    const response = await fetchImpl(downloadUrl, {
+      redirect: 'follow',
+      signal: AbortSignal.timeout(120_000),
+    });
     if (!response.ok) {
       throw new Error(
         `Failed to download pinned PP-OCRv6 Small artifact ${spec.filename} from ${downloadUrl}: HTTP ${String(response.status)} ${response.statusText}`,

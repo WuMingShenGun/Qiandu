@@ -21,6 +21,7 @@ export async function handleHostLanRequest(
   hasOwnerCredential: () => boolean,
   respond: ApiResponseHelpers,
   methodNotAllowed: () => void,
+  logInfo?: (message: string) => void,
 ): Promise<boolean> {
   if (pathname === API_ROUTES.systemHostLan) {
     if (method !== 'GET' && method !== 'HEAD') {
@@ -55,6 +56,9 @@ export async function handleHostLanRequest(
       return true;
     }
     const accepted = store.dispatchAction(parsed.request);
+    logInfo?.(
+      `[host-lan] relayed action=${parsed.request.action} accepted=${String(accepted)} hasPassword=${String(parsed.request.password !== undefined)}`,
+    );
     const payload: HostLanActionResponse = { accepted };
     respond.sendJson(res, accepted ? 202 : 200, payload);
     return true;

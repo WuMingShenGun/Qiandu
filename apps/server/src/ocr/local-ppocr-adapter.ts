@@ -11,6 +11,7 @@ import {
 } from '../acp/acp-process-kill.ts';
 import {
   probeLocalOcrBinaryVersion,
+  stripQianduEnv,
   type LocalPpocrModelManager,
 } from './local-ppocr-model-manager.ts';
 import {
@@ -28,14 +29,6 @@ import {
 
 const DEFAULT_LOCAL_OCR_TIMEOUT_MS = 120_000;
 const MAX_SIDE_STDOUT_BYTES = 16 * 1024 * 1024;
-
-function stripQianduEnv(
-  env: NodeJS.ProcessEnv = process.env,
-): NodeJS.ProcessEnv {
-  return Object.fromEntries(
-    Object.entries(env).filter(([key]) => !/^QIANDU_/i.test(key)),
-  );
-}
 
 function defaultCpuThreads(): number {
   const cpus =
