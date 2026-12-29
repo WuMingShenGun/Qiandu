@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
   DEFAULT_CAPABILITY_LIMITS,
+  DEFAULT_OCR_ENGINE,
   DEFAULT_PADDLEOCR_BASE_URL,
   type AiEnabledSettingResponse,
   type AuthMode,
@@ -11,8 +12,14 @@ import {
   type CapabilityReasonCode,
   type Clock,
   type FeatureCapability,
+  type OcrEngineKind,
 } from '@qiandu/shared';
 import { createCognitiveSettingsService } from '../cognitive/cognitive-settings.ts';
+import {
+  isOcrEngineLocal,
+  resolveOcrPolicy,
+  type OcrEngineAvailabilityStatus,
+} from '../ocr/ocr-privacy.ts';
 import { createPrivacySettingsService } from './privacy-settings.ts';
 import {
   embeddingConfigured,
@@ -48,6 +55,9 @@ interface CapabilitiesServiceOptions {
   readonly clock: Clock;
   readonly authMode: AuthMode;
   readonly listConfiguredModels?: () => readonly CapabilityModelSummary[];
+  readonly getOcrEngineStatus?: (
+    kind: OcrEngineKind,
+  ) => OcrEngineAvailabilityStatus;
 }
 
 function makeUniformFeatures(
@@ -175,57 +185,105 @@ export function createCapabilitiesService(options: CapabilitiesServiceOptions) {
     };
   }
 
-  function readOcrConfigStatus(): {
+  function readOcrSettingsMeta(): {
     readonly enabled: boolean;
-    readonly configured: boolean;
+    readonly primaryEngine: OcrEngineKind;
+    readonly fallbackEngine: OcrEngineKind | null;
+    readonly visionModelId: string | null;
+    readonly paddleConfigured: boolean;
+    readonly mineruConfigured: boolean;
   } {
-    if (!hasTable(db, 'ocr_settings'))
-      return { enabled: true, configured: false };
+    if (!hasTable(db, 'ocr_settings')) {
+      return {
+        enabled: true,
+        primaryEngine: DEFAULT_OCR_ENGINE,
+        fallbackEngine: null,
+        visionModelId: null,
+        paddleConfigured: false,
+        mineruConfigured: false,
+      };
+    }
 
     const row = db
       .prepare(
-        `SELECT enabled, base_url, api_key_encrypted
+        `SELECT enabled, engine, fallback_engine, base_url, api_key_encrypted,
+                mineru_base_url, mineru_api_key_encrypted, vision_model_id
          FROM ocr_settings
          WHERE id = 1`,
       )
       .get() as
       | {
           readonly enabled: number;
+          readonly engine: OcrEngineKind;
+          readonly fallback_engine: OcrEngineKind | null;
           readonly base_url: string;
           readonly api_key_encrypted: string | null;
+          readonly mineru_base_url: string;
+          readonly mineru_api_key_encrypted: string | null;
+          readonly vision_model_id: string | null;
         }
       | undefined;
 
     if (!row) {
-      return { enabled: true, configured: false };
+      return {
+        enabled: true,
+        primaryEngine: DEFAULT_OCR_ENGINE,
+        fallbackEngine: null,
+        visionModelId: null,
+        paddleConfigured: false,
+        mineruConfigured: false,
+      };
     }
 
-    const effectiveBaseUrl =
+    const effectivePaddleUrl =
       row.base_url.trim().length > 0
         ? row.base_url.trim()
         : DEFAULT_PADDLEOCR_BASE_URL;
 
     return {
       enabled: row.enabled === 1,
-      configured:
-        effectiveBaseUrl.length > 0 &&
+      primaryEngine: row.engine,
+      fallbackEngine: row.fallback_engine ?? null,
+      visionModelId: row.vision_model_id ?? null,
+      paddleConfigured:
+        effectivePaddleUrl.length > 0 &&
         row.api_key_encrypted !== null &&
         row.api_key_encrypted.length > 0,
+      mineruConfigured:
+        row.mineru_base_url.trim().length > 0 &&
+        row.mineru_api_key_encrypted !== null &&
+        row.mineru_api_key_encrypted.length > 0,
     };
   }
 
   function resolveOcrFeatureCapability(
+    aiEnabled: boolean,
     bookAuthorized: boolean | null,
   ): FeatureCapability {
-    const ocrStatus = readOcrConfigStatus();
-    if (!ocrStatus.enabled) {
-      return { available: false, reason: 'feature_disabled' };
-    }
-    if (bookAuthorized === false) {
-      return { available: false, reason: 'book_not_authorized' };
-    }
-    if (!ocrStatus.configured) {
-      return { available: false, reason: 'provider_not_configured' };
+    const meta = readOcrSettingsMeta();
+    const policy = resolveOcrPolicy({
+      aiEnabled,
+      enabled: meta.enabled,
+      primaryEngine: meta.primaryEngine,
+      fallbackEngine: meta.fallbackEngine,
+      bookAuthorized,
+      getEngineStatus: (kind) => {
+        if (options.getOcrEngineStatus) {
+          return options.getOcrEngineStatus(kind);
+        }
+        return {
+          configured:
+            kind === 'paddleocr'
+              ? meta.paddleConfigured
+              : kind === 'mineru'
+                ? meta.mineruConfigured
+                : false,
+          isLocal: isOcrEngineLocal(db, kind, meta.visionModelId),
+        };
+      },
+    });
+    if (!policy.allowed) {
+      return { available: false, reason: policy.reason };
     }
     return { available: true, reason: null };
   }
@@ -252,15 +310,29 @@ export function createCapabilitiesService(options: CapabilitiesServiceOptions) {
 
     const settings = readRuntimeSettings();
 
+    const trimmedBookId = input.bookId?.trim();
+    const policy = trimmedBookId ? readBookPolicy(trimmedBookId) : null;
+    if (trimmedBookId && !policy) {
+      throw new CapabilitiesBookNotFoundError(trimmedBookId);
+    }
+    const bookAuthorized = policy?.authorized ?? null;
+
     if (!settings.aiEnabled) {
+      const features = makeUniformFeatures({
+        available: false,
+        reason: 'ai_off',
+      });
+      // Pure local OCR stays available even when global AI toggle is off;
+      // otherwise preserve global 'ai_off' reason code precedence.
+      const ocrCap = resolveOcrFeatureCapability(false, bookAuthorized);
+      if (ocrCap.available) {
+        features.ocr = ocrCap;
+      }
       return {
         generatedAt,
         authMode,
         aiEnabled: false,
-        features: makeUniformFeatures({
-          available: false,
-          reason: 'ai_off',
-        }),
+        features,
         models: [],
         limits: settings.limits,
       };
@@ -270,14 +342,7 @@ export function createCapabilitiesService(options: CapabilitiesServiceOptions) {
       ? [...options.listConfiguredModels()]
       : [];
 
-    const trimmedBookId = input.bookId?.trim();
-    const policy = trimmedBookId ? readBookPolicy(trimmedBookId) : null;
-    if (trimmedBookId && !policy) {
-      throw new CapabilitiesBookNotFoundError(trimmedBookId);
-    }
-    const bookAuthorized = policy?.authorized ?? null;
-
-    const ocrCapability = resolveOcrFeatureCapability(bookAuthorized);
+    const ocrCapability = resolveOcrFeatureCapability(true, bookAuthorized);
     const otherCapability: FeatureCapability =
       bookAuthorized === false
         ? { available: false, reason: 'book_not_authorized' }

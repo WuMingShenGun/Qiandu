@@ -172,6 +172,8 @@ describe('OCR settings API, encrypted secret storage, connectivity test & capabi
     expect(savedBody.settings).toEqual({
       enabled: true,
       engine: 'paddleocr',
+      primaryEngine: 'paddleocr',
+      fallbackEngine: null,
       model: 'PP-OCRv6',
       baseUrl: stub.baseUrl,
       hasApiKey: true,
@@ -179,6 +181,33 @@ describe('OCR settings API, encrypted secret storage, connectivity test & capabi
       dpi: 180,
       pollIntervalMs: 25,
       timeoutMs: 5000,
+      paddleocr: {
+        model: 'PP-OCRv6',
+        baseUrl: stub.baseUrl,
+        hasApiKey: true,
+        apiKeyMasked: '****9876',
+        pollIntervalMs: 25,
+        timeoutMs: 5000,
+      },
+      mineru: {
+        baseUrl: 'https://mineru.net',
+        hasApiKey: false,
+        apiKeyMasked: null,
+        modelVersion: 'vlm',
+        batchSize: 10,
+        pollIntervalMs: 1000,
+        timeoutMs: 120_000,
+      },
+      localPpocr: {
+        tier: 'small',
+        modelDir: '',
+        mirrorUrl: 'https://www.modelscope.cn/models',
+      },
+      vision: {
+        modelId: null,
+        dpi: 150,
+        concurrency: 2,
+      },
       updatedAt: '2026-12-14T18:00:02.000Z',
     });
 
@@ -726,5 +755,384 @@ describe('OCR settings API, encrypted secret storage, connectivity test & capabi
 
     // Server logs MUST NEVER contain the unsaved caller key!
     expect(capturedLogs.join('\n')).not.toContain(unsavedKey);
+  });
+
+  it('isolates per-engine encrypted keys with distinct AADs, preserves keys on switch, clears only the changed origin engine, and rejects same fallback', async () => {
+    const dataDir = makeTempDir('qiandu-ocr-multi-data-');
+    const webDistDir = makeTempDir('qiandu-ocr-multi-web-');
+    const paddleKey = 'paddle-secret-key-1111';
+    const mineruKey = 'mineru-secret-tok-2222';
+    const mineruEngine: OcrEngine = {
+      kind: 'mineru',
+      async recognizePage() {
+        throw new Error('not used');
+      },
+      async testConnection(config) {
+        return {
+          ok: config.apiKey === mineruKey,
+          engine: 'mineru',
+          model: config.modelVersion ?? 'vlm',
+          latencyMs: 12,
+          message:
+            config.apiKey === mineruKey
+              ? 'MinerU 连通成功'
+              : 'MinerU Token 无效',
+          ...(config.apiKey === mineruKey ? {} : { errorCategory: 'auth' }),
+        };
+      },
+    };
+
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir,
+      webDistDir,
+      authMode: 'none',
+      clock: createManualClock('2026-12-29T05:00:00.000Z'),
+      ocrEngines: { mineru: mineruEngine },
+    });
+    runningServers.push(server);
+    const { url } = await server.start();
+
+    // Save both PaddleOCR and MinerU credentials and fallback chain.
+    const saveRes = await fetch(`${url}${OCR_API_ROUTES.settings}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        enabled: true,
+        primaryEngine: 'paddleocr',
+        fallbackEngine: 'mineru',
+        paddleocr: {
+          baseUrl: 'https://paddle-a.example.com',
+          apiKey: paddleKey,
+          timeoutMs: 180_000,
+          pollIntervalMs: 2500,
+        },
+        mineru: {
+          baseUrl: 'https://mineru-a.example.com',
+          apiKey: mineruKey,
+          modelVersion: 'pipeline',
+          batchSize: 8,
+          timeoutMs: 240_000,
+          pollIntervalMs: 3000,
+        },
+        localPpocr: {
+          tier: 'medium',
+          modelDir: '/opt/ocr-models',
+          mirrorUrl: 'https://mirror.example.com/models',
+        },
+        vision: {
+          modelId: 'gpt-4o',
+          dpi: 180,
+          concurrency: 3,
+        },
+      }),
+    });
+    expect(saveRes.status).toBe(200);
+    const savedText = await saveRes.text();
+    expect(savedText).not.toContain(paddleKey);
+    expect(savedText).not.toContain(mineruKey);
+    const saved = (JSON.parse(savedText) as OcrSettingsResponse).settings;
+    expect(saved.primaryEngine).toBe('paddleocr');
+    expect(saved.fallbackEngine).toBe('mineru');
+    expect(saved.paddleocr).toMatchObject({
+      baseUrl: 'https://paddle-a.example.com',
+      hasApiKey: true,
+      apiKeyMasked: '****1111',
+      timeoutMs: 180_000,
+      pollIntervalMs: 2500,
+    });
+    expect(saved.mineru).toMatchObject({
+      baseUrl: 'https://mineru-a.example.com',
+      hasApiKey: true,
+      apiKeyMasked: '****2222',
+      modelVersion: 'pipeline',
+      batchSize: 8,
+      timeoutMs: 240_000,
+      pollIntervalMs: 3000,
+    });
+    expect(saved.localPpocr).toEqual({
+      tier: 'medium',
+      modelDir: '/opt/ocr-models',
+      mirrorUrl: 'https://mirror.example.com/models',
+    });
+    expect(saved.vision).toEqual({
+      modelId: 'gpt-4o',
+      dpi: 180,
+      concurrency: 3,
+    });
+
+    // Reject fallbackEngine === primaryEngine.
+    const sameRes = await fetch(`${url}${OCR_API_ROUTES.settings}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        primaryEngine: 'mineru',
+        fallbackEngine: 'mineru',
+      }),
+    });
+    expect(sameRes.status).toBe(400);
+
+    // Distinct ciphertexts in SQLite (swapping ciphertext between columns must fail AAD check).
+    const dbRow = server
+      .getDatabase()!
+      .db.prepare(
+        'SELECT api_key_encrypted, mineru_api_key_encrypted FROM ocr_settings WHERE id = 1',
+      )
+      .get() as {
+      api_key_encrypted: string;
+      mineru_api_key_encrypted: string;
+    };
+    expect(dbRow.api_key_encrypted).toBeTruthy();
+    expect(dbRow.mineru_api_key_encrypted).toBeTruthy();
+    expect(dbRow.api_key_encrypted).not.toBe(dbRow.mineru_api_key_encrypted);
+
+    // Switching primaryEngine to mineru keeps both keys intact.
+    const switchRes = await fetch(`${url}${OCR_API_ROUTES.settings}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        primaryEngine: 'mineru',
+        fallbackEngine: 'paddleocr',
+      }),
+    });
+    expect(switchRes.status).toBe(200);
+    const switched = ((await switchRes.json()) as OcrSettingsResponse).settings;
+    expect(switched.paddleocr.hasApiKey).toBe(true);
+    expect(switched.mineru.hasApiKey).toBe(true);
+
+    // Connectivity test for MinerU uses saved MinerU key.
+    const testRes = await fetch(`${url}${OCR_API_ROUTES.test}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ engine: 'mineru' }),
+    });
+    expect(testRes.status).toBe(200);
+    expect(await testRes.json()).toMatchObject({
+      ok: true,
+      engine: 'mineru',
+      model: 'pipeline',
+    });
+
+    // Changing PaddleOCR origin clears ONLY PaddleOCR key; MinerU key stays intact!
+    const originSwapRes = await fetch(`${url}${OCR_API_ROUTES.settings}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        paddleocr: { baseUrl: 'https://paddle-b.example.com' },
+      }),
+    });
+    expect(originSwapRes.status).toBe(200);
+    const swapped = ((await originSwapRes.json()) as OcrSettingsResponse)
+      .settings;
+    expect(swapped.paddleocr.hasApiKey).toBe(false);
+    expect(swapped.paddleocr.apiKeyMasked).toBeNull();
+    expect(swapped.mineru.hasApiKey).toBe(true);
+    expect(swapped.mineru.apiKeyMasked).toBe('****2222');
+
+    // Verify MinerU ciphertext cannot decrypt as PaddleOCR key (AAD isolation).
+    server
+      .getDatabase()!
+      .db.prepare(
+        'UPDATE ocr_settings SET api_key_encrypted = mineru_api_key_encrypted WHERE id = 1',
+      )
+      .run();
+    const crossAadRes = await fetch(`${url}${OCR_API_ROUTES.settings}`);
+    const crossAad = ((await crossAadRes.json()) as OcrSettingsResponse)
+      .settings;
+    expect(crossAad.paddleocr.hasApiKey).toBe(false);
+    expect(crossAad.mineru.hasApiKey).toBe(true);
+  });
+
+  it('exempts ready local_ppocr and local vision OCR from aiEnabled=false and book_not_authorized, while still blocking unexempted cloud OCR', async () => {
+    const dataDir = makeTempDir('qiandu-ocr-privacy-data-');
+    const webDistDir = makeTempDir('qiandu-ocr-privacy-web-');
+    const localEngine: OcrEngine = {
+      kind: 'local_ppocr',
+      isConfigured: () => true,
+      async recognizePage() {
+        throw new Error('not used');
+      },
+      async testConnection() {
+        return {
+          ok: true,
+          engine: 'local_ppocr',
+          model: 'PP-OCRv6-small',
+          latencyMs: 5,
+          message: '本地模型就绪',
+        };
+      },
+    };
+    const visionEngine: OcrEngine = {
+      kind: 'vision',
+      isConfigured: () => true,
+      async recognizePage() {
+        throw new Error('not used');
+      },
+      async testConnection() {
+        return {
+          ok: true,
+          engine: 'vision',
+          model: 'llava',
+          latencyMs: 5,
+          message: '视觉模型就绪',
+        };
+      },
+    };
+
+    const server = createQianduServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir,
+      webDistDir,
+      authMode: 'none',
+      clock: createManualClock('2026-12-29T05:10:00.000Z'),
+      ocrEngines: { local_ppocr: localEngine, vision: visionEngine },
+    });
+    runningServers.push(server);
+    const { url } = await server.start();
+
+    // Upload a private book (allowOutboundContent = false).
+    const form = new FormData();
+    form.append(
+      'file',
+      new Blob(
+        [
+          Uint8Array.from(
+            buildValidPdfFixture({
+              pages: [{ lines: [{ text: 'Private text', y: 720 }] }],
+            }),
+          ),
+        ],
+        {
+          type: 'application/pdf',
+        },
+      ),
+      'private.pdf',
+    );
+    form.append('allowOutboundContent', 'false');
+    const uploadRes = await fetch(`${url}${LIBRARY_API_ROUTES.booksUpload}`, {
+      method: 'POST',
+      body: form,
+    });
+    expect(uploadRes.status).toBe(201);
+    const privateBookId = ((await uploadRes.json()) as UploadBookResponse).book
+      .id;
+
+    // 1. Cloud primary with NO fallback -> blocked on private book and when aiEnabled=false.
+    await fetch(`${url}${OCR_API_ROUTES.settings}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        enabled: true,
+        primaryEngine: 'paddleocr',
+        fallbackEngine: null,
+        paddleocr: {
+          baseUrl: 'https://paddleocr.aistudio-app.com',
+          apiKey: 'secret-key-9999',
+        },
+      }),
+    });
+    const cloudPrivCaps = (await (
+      await fetch(`${url}${API_ROUTES.capabilities}?bookId=${privateBookId}`)
+    ).json()) as CapabilitiesResponse;
+    expect(cloudPrivCaps.features.ocr).toEqual({
+      available: false,
+      reason: 'book_not_authorized',
+    });
+
+    // 2. Cloud primary + ready local_ppocr fallback -> available on private book AND with aiEnabled=false!
+    await fetch(`${url}${OCR_API_ROUTES.settings}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ fallbackEngine: 'local_ppocr' }),
+    });
+    const autoLocalPrivCaps = (await (
+      await fetch(`${url}${API_ROUTES.capabilities}?bookId=${privateBookId}`)
+    ).json()) as CapabilitiesResponse;
+    expect(autoLocalPrivCaps.features.ocr).toEqual({
+      available: true,
+      reason: null,
+    });
+
+    await fetch(`${url}${API_ROUTES.settingsAiEnabled}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ aiEnabled: false }),
+    });
+    const aiOffFallbackCaps = (await (
+      await fetch(`${url}${API_ROUTES.capabilities}`)
+    ).json()) as CapabilitiesResponse;
+    expect(aiOffFallbackCaps.aiEnabled).toBe(false);
+    expect(aiOffFallbackCaps.features.ocr).toEqual({
+      available: true,
+      reason: null,
+    });
+    // Non-OCR AI features still respect ai_off!
+    expect(aiOffFallbackCaps.features.prep).toEqual({
+      available: false,
+      reason: 'ai_off',
+    });
+
+    // 3. Direct local_ppocr primary with aiEnabled=false -> available on private book.
+    await fetch(`${url}${OCR_API_ROUTES.settings}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        primaryEngine: 'local_ppocr',
+        fallbackEngine: null,
+      }),
+    });
+    const directLocalCaps = (await (
+      await fetch(`${url}${API_ROUTES.capabilities}?bookId=${privateBookId}`)
+    ).json()) as CapabilitiesResponse;
+    expect(directLocalCaps.features.ocr).toEqual({
+      available: true,
+      reason: null,
+    });
+
+    // 4. Local Ollama vision model is exempt from privacy gate; cloud vision model is blocked.
+    const db = server.getDatabase()!.db;
+    const now = '2026-12-29T05:10:00.000Z';
+    db.prepare(
+      `INSERT INTO model_providers (id, kind, display_name, default_protocol, base_url, preset, enabled, created_at, updated_at)
+       VALUES ('p_local_ollama', 'http', 'Ollama', 'openai-chat', 'http://127.0.0.1:11434/v1', 'ollama', 1, ?, ?),
+              ('p_cloud_v', 'http', 'CloudV', 'openai-chat', 'https://api.example.com/v1', 'openai', 1, ?, ?)`,
+    ).run(now, now, now, now);
+    db.prepare(
+      `INSERT INTO model_catalog (id, provider_id, model_id, display_name, tier, context_window, max_output, input_modalities_json, reasoning_levels_json, capability_source, enabled, created_at, updated_at)
+       VALUES ('m_local_v', 'p_local_ollama', 'llava', 'LLaVA Local', 'vision', 8192, 2048, '["text","image"]', '[]', 'manual', 1, ?, ?),
+              ('m_cloud_v', 'p_cloud_v', 'gpt-4o-v', 'GPT-4o Cloud', 'vision', 8192, 2048, '["text","image"]', '[]', 'manual', 1, ?, ?)`,
+    ).run(now, now, now, now);
+
+    await fetch(`${url}${OCR_API_ROUTES.settings}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        primaryEngine: 'vision',
+        fallbackEngine: null,
+        vision: { modelId: 'm_local_v' },
+      }),
+    });
+    const localVisionCaps = (await (
+      await fetch(`${url}${API_ROUTES.capabilities}?bookId=${privateBookId}`)
+    ).json()) as CapabilitiesResponse;
+    expect(localVisionCaps.features.ocr).toEqual({
+      available: true,
+      reason: null,
+    });
+
+    await fetch(`${url}${OCR_API_ROUTES.settings}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ vision: { modelId: 'm_cloud_v' } }),
+    });
+    const cloudVisionCaps = (await (
+      await fetch(`${url}${API_ROUTES.capabilities}?bookId=${privateBookId}`)
+    ).json()) as CapabilitiesResponse;
+    expect(cloudVisionCaps.features.ocr).toEqual({
+      available: false,
+      reason: 'ai_off',
+    });
   });
 });

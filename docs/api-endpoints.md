@@ -487,9 +487,9 @@ GET /v1/jobs/:jobId/events
   Success  200 sse:ParseJobSsePayload
   Errors   404 NOT_FOUND, 429 RATE_LIMITED
 POST /v1/jobs/:jobId/retry
-  Request  none
+  Request  RetryJobRequest
   Success  200 JobResponse
-  Errors   403 FORBIDDEN, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 503 MODEL_UNAVAILABLE
+  Errors   400 VALIDATION_ERROR, 403 FORBIDDEN, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 503 MODEL_UNAVAILABLE
 POST /v1/jobs/:jobId/cancel
   Request  none
   Success  200 JobResponse

@@ -502,9 +502,16 @@ export function createLibraryClient(options?: LibraryClientOptions) {
       return requestJson<JobResponse>(buildJobRoute(jobId), { signal });
     },
 
-    retryJob(jobId: string, signal?: AbortSignal): Promise<JobResponse> {
+    retryJob(
+      jobId: string,
+      signal?: AbortSignal,
+      options?: { readonly overrideOcrEngine?: string },
+    ): Promise<JobResponse> {
       return requestJson<JobResponse>(buildJobRetryRoute(jobId), {
         method: 'POST',
+        ...(options?.overrideOcrEngine
+          ? { body: { overrideOcrEngine: options.overrideOcrEngine } }
+          : {}),
         signal,
       });
     },

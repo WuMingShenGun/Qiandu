@@ -10,7 +10,7 @@ import type {
 } from '@qiandu/shared';
 import { modelsClient } from '../../lib/models-client.ts';
 import { EmbeddingSettingsPanel } from '../EmbeddingSettingsPanel.tsx';
-import { OcrSettingsPanel } from '../OcrSettingsPanel.tsx';
+import { OcrSummaryCard } from '../ocr-settings/OcrSummaryCard.tsx';
 import { WebSearchSettingsPanel } from '../WebSearchSettingsPanel.tsx';
 import { AcpProviderSection } from './AcpProviderSection.tsx';
 import { CapabilityCatalogSection } from './CapabilityCatalogSection.tsx';
@@ -35,7 +35,7 @@ export function ModelSettingsPanel() {
       <AiConnectionSettings />
       <EmbeddingSettingsPanel />
       <WebSearchSettingsPanel />
-      <OcrSettingsPanel />
+      <OcrSummaryCard />
     </div>
   );
 }

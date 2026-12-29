@@ -148,7 +148,7 @@ import {
   createOcrConfigService,
   type OcrConfigService,
 } from '../ocr/ocr-config-service.ts';
-import type { OcrEngine } from '../ocr/ocr-engine.ts';
+import type { OcrEngine, OcrEngineRegistry } from '../ocr/ocr-engine.ts';
 import { createPaddleOcrAdapter } from '../ocr/paddleocr-adapter.ts';
 import { createSecretCipher, type SecretCipher } from '../secrets/crypto.ts';
 import {
@@ -227,6 +227,7 @@ export type QianduServerOptions = Pick<
   readonly regionRasterizer?: typeof rasterizePdfPage;
   readonly noteAiDebounceMs?: number;
   readonly ocrEngine?: OcrEngine;
+  readonly ocrEngines?: OcrEngineRegistry;
   readonly purgeSweepIntervalMs?: number;
   readonly acpUsageRefreshIntervalMs?: number;
   readonly gateway?: {
@@ -1252,6 +1253,11 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
           authMode: options.authMode,
           listConfiguredModels: () =>
             catalogService?.listCapabilityModels() ?? [],
+          getOcrEngineStatus: (kind) =>
+            ocrConfigService?.getEngineStatus(kind) ?? {
+              configured: false,
+              isLocal: kind === 'local_ppocr',
+            },
         });
 
         probeService = createProtocolProbeService({
@@ -1328,13 +1334,21 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
           redactor,
         });
 
-        const ocrEngine = options.ocrEngine ?? createPaddleOcrAdapter();
+        const ocrEngines: OcrEngineRegistry = {
+          paddleocr: createPaddleOcrAdapter(),
+          ...(options.ocrEngine
+            ? { [options.ocrEngine.kind]: options.ocrEngine }
+            : {}),
+          ...options.ocrEngines,
+        };
+        const ocrEngine = options.ocrEngine ?? ocrEngines.paddleocr!;
         ocrConfigService = createOcrConfigService({
           db: database.db,
           clock,
           secretCipher,
           redactor,
           ocrEngine,
+          ocrEngines,
         });
         ocrConfigService.registerSavedSecrets();
 
@@ -1519,6 +1533,7 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
           capabilitiesService,
           ocrConfigService,
           ocrEngine,
+          ocrEngines,
           redactor,
           hooks: composedParseQueueHooks,
           epubParseHandler: async ({ jobId, bookId, signal }) => {

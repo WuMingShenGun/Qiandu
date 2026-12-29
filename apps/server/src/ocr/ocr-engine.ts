@@ -1,10 +1,12 @@
-import type {
-  ApiErrorCode,
-  ErrorCategory,
-  OcrEngineKind,
-  OcrModel,
-  OcrWordBox,
-  PdfParagraph,
+import {
+  OCR_ENGINE_LABELS,
+  type ApiErrorCode,
+  type ErrorCategory,
+  type LocalPpocrTier,
+  type OcrEngineKind,
+  type OcrModel,
+  type OcrWordBox,
+  type PdfParagraph,
 } from '@qiandu/shared';
 
 export class OcrEngineError extends Error {
@@ -57,6 +59,14 @@ export interface OcrRuntimeConfig {
   readonly apiKey: string;
   readonly pollIntervalMs: number;
   readonly timeoutMs: number;
+  readonly dpi?: number;
+  readonly modelVersion?: string;
+  readonly batchSize?: number;
+  readonly tier?: LocalPpocrTier;
+  readonly modelDir?: string;
+  readonly mirrorUrl?: string;
+  readonly modelId?: string | null;
+  readonly concurrency?: number;
 }
 
 export interface OcrRecognizePageInput {
@@ -74,14 +84,14 @@ export interface OcrRecognizePageResult {
   readonly wordBoxes: readonly OcrWordBox[];
   readonly pageWidth: number;
   readonly pageHeight: number;
-  readonly model: OcrModel;
+  readonly model: string;
   readonly jobId?: string;
 }
 
 export interface OcrTestConnectionResult {
   readonly ok: boolean;
   readonly engine: OcrEngineKind;
-  readonly model: OcrModel;
+  readonly model: string;
   readonly latencyMs: number;
   readonly message: string;
   readonly errorCategory?: ErrorCategory;
@@ -89,6 +99,8 @@ export interface OcrTestConnectionResult {
 
 export interface OcrEngine {
   readonly kind: OcrEngineKind;
+  /** Optional readiness hook used by local_ppocr / vision adapters. */
+  isConfigured?(config: OcrRuntimeConfig): boolean;
   recognizePage(
     input: OcrRecognizePageInput,
     signal?: AbortSignal,
@@ -97,4 +109,45 @@ export interface OcrEngine {
     config: OcrRuntimeConfig,
     signal?: AbortSignal,
   ): Promise<OcrTestConnectionResult>;
+}
+
+export type OcrEngineRegistry = Partial<Record<OcrEngineKind, OcrEngine>>;
+
+function createUnavailableOcrEngine(kind: OcrEngineKind): OcrEngine {
+  const label = OCR_ENGINE_LABELS[kind];
+  const message = `${label} 引擎适配器尚未就绪，请先在「设置 → OCR 设置」中切换其他已就绪引擎。`;
+  return {
+    kind,
+    isConfigured: () => false,
+    async recognizePage() {
+      throw new OcrEngineError({
+        category: 'model_unavailable',
+        code: 'MODEL_UNAVAILABLE',
+        retryable: false,
+        message,
+      });
+    },
+    async testConnection(config) {
+      return {
+        ok: false,
+        engine: kind,
+        model:
+          config.modelVersion ??
+          config.modelId ??
+          (kind === 'local_ppocr'
+            ? `PP-OCRv6-${config.tier ?? 'small'}`
+            : config.model),
+        latencyMs: 0,
+        errorCategory: 'model_unavailable',
+        message,
+      };
+    },
+  };
+}
+
+export function resolveOcrEngineAdapter(
+  registry: OcrEngineRegistry,
+  kind: OcrEngineKind,
+): OcrEngine {
+  return registry[kind] ?? createUnavailableOcrEngine(kind);
 }

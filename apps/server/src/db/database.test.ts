@@ -74,9 +74,18 @@ describe('versioned sqlite database', () => {
       }
       const current = openDatabase({ dataDir, clock });
       try {
-        expect(current.db.prepare('SELECT * FROM ocr_settings').get()).toEqual({
+        expect(
+          current.db.prepare('SELECT * FROM ocr_settings').get(),
+        ).toMatchObject({
           ...before,
           model: expected,
+          fallback_engine: null,
+          mineru_base_url: 'https://mineru.net',
+          mineru_model_version: 'vlm',
+          mineru_batch_size: 10,
+          local_ppocr_tier: 'small',
+          vision_dpi: 150,
+          vision_concurrency: 2,
         });
         const updateModel = current.db.prepare(
           'UPDATE ocr_settings SET model = ?',
@@ -1282,7 +1291,7 @@ describe('versioned sqlite database', () => {
 
     const handle = openDatabase({ dataDir, clock });
     try {
-      expect(handle.schemaVersion).toBe(22);
+      expect(handle.schemaVersion).toBe(23);
       expect(handle.dbRelativePath).toBe('db/qiandu.sqlite');
       expect(handle.snapshotPaths).toEqual([]);
 
@@ -1401,6 +1410,11 @@ describe('versioned sqlite database', () => {
         {
           version: 22,
           name: 'epub_reflow_page_blocks_and_device_pairing',
+          applied_at: '2026-12-14T08:00:00.000Z',
+        },
+        {
+          version: 23,
+          name: 'multi_ocr_settings_and_async_jobs_ocr_stage',
           applied_at: '2026-12-14T08:00:00.000Z',
         },
       ]);
@@ -2347,11 +2361,11 @@ describe('versioned sqlite database', () => {
 
     const upgraded = openDatabase({ dataDir, clock });
     try {
-      expect(LATEST_SCHEMA_VERSION).toBe(22);
-      expect(upgraded.schemaVersion).toBe(22);
+      expect(LATEST_SCHEMA_VERSION).toBe(23);
+      expect(upgraded.schemaVersion).toBe(23);
       expect(upgraded.snapshotPaths).toHaveLength(1);
       expect(upgraded.db.prepare('PRAGMA user_version').get()).toEqual({
-        user_version: 22,
+        user_version: 23,
       });
       expect(upgraded.db.prepare('PRAGMA foreign_keys').get()).toEqual({
         foreign_keys: 1,
@@ -3221,10 +3235,10 @@ describe('versioned sqlite database', () => {
 
     const upgraded = openDatabase({ dataDir, clock });
     try {
-      expect(LATEST_SCHEMA_VERSION).toBe(22);
-      expect(upgraded.schemaVersion).toBe(22);
+      expect(LATEST_SCHEMA_VERSION).toBe(23);
+      expect(upgraded.schemaVersion).toBe(23);
       expect(upgraded.db.prepare('PRAGMA user_version').get()).toEqual({
-        user_version: 22,
+        user_version: 23,
       });
       expect(upgraded.db.prepare('PRAGMA foreign_keys').get()).toEqual({
         foreign_keys: 1,
@@ -3555,6 +3569,120 @@ describe('versioned sqlite database', () => {
       ).toEqual({ n: 0 });
     } finally {
       handle.close();
+    }
+  });
+
+  it('upgrades v22 to v23 preserving ocr_settings, async_jobs rowids/triggers, and enforcing multi-OCR constraints', () => {
+    const dataDir = initializeDataDir(makeTempDir());
+    const clock = createManualClock('2026-12-29T05:00:00Z');
+    const previous = openDatabase({
+      dataDir,
+      clock,
+      migrations: DEFAULT_MIGRATIONS.slice(0, 22),
+    });
+    try {
+      previous.db
+        .prepare(
+          `INSERT INTO books (
+             id, file_hash, title, original_filename, file_size_bytes,
+             original_pdf_path, reading_mode, allow_outbound_content, page_count,
+             import_status, created_at, updated_at
+           ) VALUES ('b_v23', 'hash_v23', 'Scan Book', 'scan.pdf', 100, 'books/scan.pdf', 'cognitive', 1, 5, 'parsing', 't1', 't1')`,
+        )
+        .run();
+      previous.db
+        .prepare(
+          `INSERT INTO ocr_settings (
+             id, enabled, engine, model, base_url, api_key_encrypted,
+             api_key_masked, dpi, poll_interval_ms, timeout_ms, updated_at
+           ) VALUES (1, 1, 'paddleocr', 'PaddleOCR-VL-1.8', 'https://custom-paddle.example', 'enc-paddle', '****1234', 240, 1500, 90000, 't1')`,
+        )
+        .run();
+      previous.db
+        .prepare(
+          `INSERT INTO async_jobs (
+             rowid, id, job_type, book_id, status, stage, progress_percent,
+             processed_pages, total_pages, attempt, created_at, updated_at
+           ) VALUES (7, 'j_v23', 'pdf_parse', 'b_v23', 'running', 'parse', 40, 2, 5, 1, 't1', 't1')`,
+        )
+        .run();
+      previous.db.exec(`
+        CREATE TABLE job_audit (job_id TEXT NOT NULL, stage TEXT NOT NULL);
+        CREATE TRIGGER trg_async_jobs_audit_v23 AFTER UPDATE OF stage ON async_jobs
+        BEGIN
+          INSERT INTO job_audit (job_id, stage) VALUES (NEW.id, NEW.stage);
+        END;
+      `);
+    } finally {
+      previous.close();
+    }
+
+    const upgraded = openDatabase({ dataDir, clock });
+    try {
+      expect(LATEST_SCHEMA_VERSION).toBe(23);
+      expect(upgraded.schemaVersion).toBe(23);
+      expect(upgraded.db.prepare('PRAGMA foreign_keys').get()).toEqual({
+        foreign_keys: 1,
+      });
+      expect(
+        upgraded.db
+          .prepare(
+            'SELECT rowid, id, stage, ocr_engine, ocr_fallback_from, ocr_engine_override FROM async_jobs WHERE id = ?',
+          )
+          .get('j_v23'),
+      ).toEqual({
+        rowid: 7,
+        id: 'j_v23',
+        stage: 'parse',
+        ocr_engine: null,
+        ocr_fallback_from: null,
+        ocr_engine_override: null,
+      });
+
+      // Stage 'ocr' works and preserved trigger fires.
+      upgraded.db
+        .prepare(
+          "UPDATE async_jobs SET stage = 'ocr', ocr_engine = 'mineru', ocr_fallback_from = 'paddleocr' WHERE id = 'j_v23'",
+        )
+        .run();
+      expect(
+        upgraded.db.prepare('SELECT job_id, stage FROM job_audit').all(),
+      ).toEqual([{ job_id: 'j_v23', stage: 'ocr' }]);
+
+      // Existing PaddleOCR settings & ciphertext preserved verbatim.
+      const settings = upgraded.db
+        .prepare('SELECT * FROM ocr_settings WHERE id = 1')
+        .get() as Record<string, unknown>;
+      expect(settings).toMatchObject({
+        enabled: 1,
+        engine: 'paddleocr',
+        fallback_engine: null,
+        model: 'PaddleOCR-VL-1.8',
+        base_url: 'https://custom-paddle.example',
+        api_key_encrypted: 'enc-paddle',
+        api_key_masked: '****1234',
+        dpi: 240,
+        poll_interval_ms: 1500,
+        timeout_ms: 90000,
+        mineru_base_url: 'https://mineru.net',
+        mineru_api_key_encrypted: null,
+        mineru_model_version: 'vlm',
+        mineru_batch_size: 10,
+        local_ppocr_tier: 'small',
+        vision_dpi: 150,
+        vision_concurrency: 2,
+      });
+
+      // DB CHECK rejects fallback_engine === engine.
+      expect(() =>
+        upgraded.db
+          .prepare(
+            "UPDATE ocr_settings SET fallback_engine = 'paddleocr' WHERE id = 1",
+          )
+          .run(),
+      ).toThrow();
+    } finally {
+      upgraded.close();
     }
   });
 });

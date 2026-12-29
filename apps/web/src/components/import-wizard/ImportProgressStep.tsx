@@ -1,5 +1,13 @@
 import { RotateCcw, XCircle } from 'lucide-react';
-import type { AsyncJobType, ParseJobSummary, ParseStage } from '@qiandu/shared';
+import { useState } from 'react';
+import {
+  OCR_ENGINES,
+  OCR_ENGINE_LABELS,
+  type AsyncJobType,
+  type OcrEngineKind,
+  type ParseJobSummary,
+  type ParseStage,
+} from '@qiandu/shared';
 
 const JOB_TYPE_LABELS: Readonly<Record<AsyncJobType, string>> = {
   pdf_parse: '解析 PDF',
@@ -12,6 +20,7 @@ const JOB_TYPE_LABELS: Readonly<Record<AsyncJobType, string>> = {
 const STAGE_LABELS: Readonly<Record<ParseStage, string>> = {
   upload: '文件校验与建档',
   parse: '逐页提取原生文字层与印刷页码',
+  ocr: '正在识别扫描页文字',
   chapterize: '目录与章节切分',
   prep: '章节备课',
   qc: '质量检查',
@@ -22,6 +31,15 @@ function getStageLabel(job: ParseJobSummary | null): string {
   if (job.jobType === 'epub_parse' && job.stage === 'parse') {
     return '按章节提取重排正文与媒体资源';
   }
+  if (job.stage === 'ocr') {
+    const engineLabel = job.ocrEngine
+      ? OCR_ENGINE_LABELS[job.ocrEngine]
+      : '当前引擎';
+    if (job.ocrFallbackFrom && job.ocrEngine) {
+      return `正在识别扫描页文字（已自动回退至 ${engineLabel}）`;
+    }
+    return `正在识别扫描页文字（当前引擎：${engineLabel}）`;
+  }
   return STAGE_LABELS[job.stage];
 }
 
@@ -30,7 +48,7 @@ interface ImportProgressStepProps {
   readonly job: ParseJobSummary | null;
   readonly busy: boolean;
   readonly onCancel: () => void;
-  readonly onRetry: () => void;
+  readonly onRetry: (overrideOcrEngine?: OcrEngineKind) => void;
   readonly onReset: () => void;
 }
 
@@ -42,6 +60,7 @@ export function ImportProgressStep({
   onRetry,
   onReset,
 }: ImportProgressStepProps) {
+  const [overrideEngine, setOverrideEngine] = useState<OcrEngineKind | ''>('');
   const isActive =
     job !== null &&
     (job.status === 'queued' ||
@@ -91,6 +110,13 @@ export function ImportProgressStep({
         </div>
       </dl>
 
+      {job?.ocrFallbackFrom && job.ocrEngine && (
+        <p className="rounded-lg border border-[var(--qiandu-ok-border)] bg-[var(--qiandu-ok-bg)] p-2.5 text-xs text-[var(--qiandu-ok-text)]">
+          已自动回退：{OCR_ENGINE_LABELS[job.ocrFallbackFrom]} →{' '}
+          {OCR_ENGINE_LABELS[job.ocrEngine]}
+        </p>
+      )}
+
       {job?.errorMessage && (
         <p className="rounded-lg border border-[var(--qiandu-danger-border)] bg-[var(--qiandu-danger-bg)] p-2.5 text-xs text-[var(--qiandu-danger-text)]">
           解析失败：{job.errorMessage}
@@ -119,14 +145,32 @@ export function ImportProgressStep({
             >
               重新选择书籍
             </button>
+            <label className="inline-flex items-center gap-1.5 text-xs text-[var(--qiandu-muted)]">
+              <span>本次临时切换引擎</span>
+              <select
+                value={overrideEngine}
+                disabled={busy}
+                onChange={(e) =>
+                  setOverrideEngine(e.target.value as OcrEngineKind | '')
+                }
+                className="rounded-lg border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] px-2 py-1 text-xs text-[var(--qiandu-ink)] outline-none focus:border-[var(--qiandu-accent)] disabled:opacity-50"
+              >
+                <option value="">保持默认主引擎</option>
+                {OCR_ENGINES.map((kind) => (
+                  <option key={kind} value={kind}>
+                    {OCR_ENGINE_LABELS[kind]}
+                  </option>
+                ))}
+              </select>
+            </label>
             <button
               type="button"
               disabled={busy}
-              onClick={onRetry}
+              onClick={() => onRetry(overrideEngine || undefined)}
               className="inline-flex items-center gap-1 rounded-lg bg-[var(--qiandu-accent)] px-3.5 py-1.5 text-xs font-medium text-[var(--qiandu-contrast)] disabled:opacity-50"
             >
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              从断点继续解析
+              {overrideEngine ? '使用所选引擎从断点继续' : '从断点继续解析'}
             </button>
           </>
         )}
