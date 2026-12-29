@@ -157,6 +157,7 @@ import {
 } from '../ocr/ocr-config-service.ts';
 import type { OcrEngine, OcrEngineRegistry } from '../ocr/ocr-engine.ts';
 import { createPaddleOcrAdapter } from '../ocr/paddleocr-adapter.ts';
+import { createVisionOcrAdapter } from '../ocr/vision-ocr-adapter.ts';
 import { createSecretCipher, type SecretCipher } from '../secrets/crypto.ts';
 import {
   loadOrCreateMasterKey,
@@ -1370,6 +1371,12 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
           local_ppocr: createLocalPpocrAdapter({
             modelManager: localPpocrModelManager,
             tempDir: dataDir.resolveRelative('derived', 'ocr-tmp').absolutePath,
+          }),
+          vision: createVisionOcrAdapter({
+            gateway: gatewayService,
+            catalogService,
+            appRoot,
+            promptsDir: options.promptsDir,
           }),
           ...(options.ocrEngine
             ? { [options.ocrEngine.kind]: options.ocrEngine }

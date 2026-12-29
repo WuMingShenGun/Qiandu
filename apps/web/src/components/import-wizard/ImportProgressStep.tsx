@@ -1,5 +1,5 @@
 import { RotateCcw, XCircle } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   OCR_ENGINES,
   OCR_ENGINE_LABELS,
@@ -8,6 +8,14 @@ import {
   type ParseJobSummary,
   type ParseStage,
 } from '@qiandu/shared';
+import { modelsClient } from '../../lib/models-client.ts';
+import { ocrClient } from '../../lib/ocr-client.ts';
+import { VisionCloudCostNotice } from '../ocr-settings/VisionOcrConfigFields.tsx';
+import {
+  VISION_CLOUD_COST_PAGE_THRESHOLD,
+  resolveVisionModelSummary,
+  shouldWarnVisionCloudCost,
+} from '../ocr-settings/vision-ocr-utils.ts';
 
 const JOB_TYPE_LABELS: Readonly<Record<AsyncJobType, string>> = {
   pdf_parse: '解析 PDF',
@@ -61,6 +69,57 @@ export function ImportProgressStep({
   onReset,
 }: ImportProgressStepProps) {
   const [overrideEngine, setOverrideEngine] = useState<OcrEngineKind | ''>('');
+  const [cloudWarningKey, setCloudWarningKey] = useState<string | null>(null);
+
+  const shouldCheckVisionCost =
+    job !== null &&
+    job.stage === 'ocr' &&
+    job.ocrEngine === 'vision' &&
+    job.totalPages > VISION_CLOUD_COST_PAGE_THRESHOLD;
+  const activeCostKey = shouldCheckVisionCost
+    ? `${job.id}:${job.ocrEngine}:${job.totalPages}`
+    : null;
+  const visionCloudWarning =
+    activeCostKey !== null && cloudWarningKey === activeCostKey;
+
+  useEffect(() => {
+    if (!activeCostKey || !job) {
+      return;
+    }
+    const controller = new AbortController();
+    void Promise.all([
+      ocrClient.getSettings(controller.signal),
+      modelsClient.listModels({ signal: controller.signal }),
+      modelsClient.listProviders(controller.signal),
+      modelsClient.getTierRoutingDefaults(controller.signal),
+    ]).then(
+      ([ocrRes, modelsRes, providersRes, defaultsRes]) => {
+        if (controller.signal.aborted) return;
+        const summary = resolveVisionModelSummary({
+          overrideModelId: ocrRes.settings.vision.modelId,
+          models: modelsRes.models,
+          providers: providersRes.providers,
+          tierDefaults: defaultsRes.slots,
+        });
+        setCloudWarningKey(
+          shouldWarnVisionCloudCost({
+            engine: job.ocrEngine,
+            isLocal: summary.isLocal,
+            pendingPages: job.totalPages,
+          })
+            ? activeCostKey
+            : null,
+        );
+      },
+      () => {
+        if (controller.signal.aborted) return;
+        setCloudWarningKey(null);
+      },
+    );
+    return () => {
+      controller.abort();
+    };
+  }, [activeCostKey, job]);
   const isActive =
     job !== null &&
     (job.status === 'queued' ||
@@ -109,6 +168,10 @@ export function ImportProgressStep({
           </dd>
         </div>
       </dl>
+
+      {visionCloudWarning && job && (
+        <VisionCloudCostNotice pendingPages={job.totalPages} />
+      )}
 
       {job?.ocrFallbackFrom && job.ocrEngine && (
         <p className="rounded-lg border border-[var(--qiandu-ok-border)] bg-[var(--qiandu-ok-bg)] p-2.5 text-xs text-[var(--qiandu-ok-text)]">

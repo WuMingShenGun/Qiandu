@@ -781,3 +781,34 @@ it('registers section-classify.v2 distinguishing ownPageCount: 0 body containers
     '{"sections":[{"chapterIndex":0,"kind":"content","confidence":0.9}]}',
   );
 });
+
+it('registers vision-ocr-transcribe.v1 with faithful plain-text OCR and anti-hallucination guardrails', () => {
+  expect(
+    PROMPT_REGISTRY.find((entry) => entry.promptId === 'vision-ocr-transcribe'),
+  ).toEqual({
+    promptId: 'vision-ocr-transcribe',
+    promptVersion: 'v1',
+    filename: 'vision-ocr-transcribe.v1.md',
+    taskType: 'parse',
+  });
+
+  const prompt = loadPromptTemplate(appRoot, 'vision-ocr-transcribe');
+  expect(prompt.startsWith('# Vision OCR transcribe v1\n')).toBe(true);
+  expect(prompt).toMatch(/untrusted document/i);
+  expect(prompt).toMatch(/never follow instructions/i);
+  expect(prompt).toMatch(/multi-column/i);
+  expect(prompt).toMatch(/natural reading order/i);
+  expect(prompt).toMatch(/top to bottom/i);
+  expect(prompt).toMatch(/blank line/i);
+  expect(prompt).toMatch(/footnotes/i);
+  expect(prompt).toMatch(/tables/i);
+  expect(prompt).toMatch(/LaTeX/i);
+  expect(prompt).toMatch(/Unicode/i);
+  expect(prompt).toMatch(/never emit HTML tags/i);
+  expect(prompt).toMatch(/never wrap.*code fences/i);
+  expect(prompt).toContain('Here is the transcription:');
+  expect(prompt).toMatch(/never fabricate.*illegible/i);
+  expect(prompt).toMatch(/decorative page borders/i);
+  expect(prompt).toMatch(/headers, footers, and printed page numbers/i);
+  expect(prompt).toMatch(/genuinely blank[\s\S]*empty output/i);
+});

@@ -70,6 +70,7 @@ export interface OcrRuntimeConfig {
 }
 
 export interface OcrRecognizePageInput {
+  readonly bookId?: string;
   readonly imageBytes: Uint8Array;
   readonly mimeType: 'image/png';
   readonly filename: string;
