@@ -1,9 +1,12 @@
 import {
   buildCompanionCancelRoute,
+  buildCompanionConfirmRoute,
   buildCompanionThreadRoute,
   buildCompanionThreadsRoute,
   buildCompanionTurnRoute,
   type CompanionCancelResponse,
+  type CompanionConfirmRequest,
+  type CompanionConfirmResponse,
   type CompanionCreateThreadRequest,
   type CompanionDeleteThreadResponse,
   type CompanionStreamEvent,
@@ -59,6 +62,17 @@ function createCompanionClient(options?: LibraryClientOptions) {
       return requestJson<CompanionDeleteThreadResponse>(
         buildCompanionThreadRoute(bookId, threadId),
         { method: 'DELETE', signal },
+      );
+    },
+    confirm(
+      bookId: string,
+      threadId: string,
+      input: CompanionConfirmRequest,
+      signal?: AbortSignal,
+    ) {
+      return requestJson<CompanionConfirmResponse>(
+        buildCompanionConfirmRoute(bookId, threadId),
+        { method: 'POST', body: input, signal },
       );
     },
     cancel(

@@ -11,6 +11,7 @@ import type {
   CompanionMessageRecord,
   CompanionMessageStructuredPayload,
   CompanionModelMeta,
+  CompanionPendingConfirmDraft,
   CompanionStreamEvent,
   CompanionThreadDetail,
   CompanionThreadSummary,
@@ -106,6 +107,7 @@ export interface CursorState {
   readonly tempTrackOverride: 'coach_explain' | null;
   readonly intensity: CompanionIntensity;
   readonly activeHintLevel: HintLevel;
+  readonly pendingConfirmEventId: string | null;
 }
 
 export interface ClusterPosition {
@@ -130,6 +132,7 @@ export interface DraftMessage {
   readonly cursorSnapshot: CompanionCursor;
   readonly requestId: string | null;
   readonly modelMeta: CompanionModelMeta | null;
+  readonly learningEventId?: string | null;
 }
 
 export type TurnResult = Omit<
@@ -144,6 +147,12 @@ export function parseJson<T>(raw: string | null | undefined, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+export function parseAnchorsFromJson(
+  raw: string | null | undefined,
+): QuoteAnchor[] {
+  return parseAnchors(raw);
 }
 
 function parseAnchorValue(item: unknown): QuoteAnchor | null {
@@ -222,6 +231,7 @@ export function stateFromThread(row: ThreadRow): CursorState {
     tempTrackOverride: row.temp_track_override,
     intensity: row.intensity,
     activeHintLevel: row.active_hint_level,
+    pendingConfirmEventId: row.pending_confirm_event_id,
   };
 }
 
@@ -810,7 +820,7 @@ export function insertMessageRow(
        id, thread_id, seq, role, kind, content, thought,
        structured_payload_json, cursor_snapshot_json, learning_event_id,
        request_id, model_meta_json, created_at
-     ) VALUES (?,?,?,?,?,?,?,?,?,NULL,?,?,?)`,
+     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   ).run(
     id,
     threadId,
@@ -821,6 +831,7 @@ export function insertMessageRow(
     draft.thought,
     payload,
     JSON.stringify(draft.cursorSnapshot),
+    draft.learningEventId ?? null,
     draft.requestId,
     draft.modelMeta ? JSON.stringify(draft.modelMeta) : null,
     createdAt,
@@ -898,7 +909,7 @@ export function saveThreadCursor(
   db.prepare(
     `UPDATE companion_threads SET cursor_chapter_id=?, cursor_cluster_id=?,
        cursor_unit_id=?, cursor_phase=?, track_mode=?, temp_track_override=?,
-       intensity=?, active_hint_level=?, updated_at=?
+       intensity=?, active_hint_level=?, pending_confirm_event_id=?, updated_at=?
      WHERE id=? AND book_id=?`,
   ).run(
     state.chapterId,
@@ -909,6 +920,7 @@ export function saveThreadCursor(
     state.tempTrackOverride,
     state.intensity,
     state.activeHintLevel,
+    state.pendingConfirmEventId,
     updatedAt,
     threadId,
     bookId,
@@ -926,10 +938,11 @@ export function deleteThreadRow(
   );
 }
 
-export function loadBeatSourceText(
+export function loadPageRangeSourceText(
   db: DatabaseSync,
   bookId: string,
-  beat: CompanionBeatPlan,
+  startPhysicalPage: number,
+  endPhysicalPage: number,
 ): string {
   const rows = db
     .prepare(
@@ -939,7 +952,7 @@ export function loadBeatSourceText(
          CASE WHEN layer_type='native' AND has_native_text=1 THEN 0
               WHEN layer_type='ocr' THEN 1 ELSE 2 END`,
     )
-    .all(bookId, beat.startPhysicalPage, beat.endPhysicalPage) as Array<{
+    .all(bookId, startPhysicalPage, endPhysicalPage) as Array<{
     physical_page: number;
     layer_type: string;
     canonical_text: string;
@@ -961,6 +974,19 @@ export function loadBeatSourceText(
   return chars.length > 6000 ? chars.slice(0, 6000).join('') : joined;
 }
 
+export function loadBeatSourceText(
+  db: DatabaseSync,
+  bookId: string,
+  beat: CompanionBeatPlan,
+): string {
+  return loadPageRangeSourceText(
+    db,
+    bookId,
+    beat.startPhysicalPage,
+    beat.endPhysicalPage,
+  );
+}
+
 export function threadSummary(
   row: ThreadRow,
   loadPlan: PlanLoader,
@@ -978,11 +1004,16 @@ export function threadSummary(
   };
 }
 
+type PendingConfirmDraftLoader = (
+  row: ThreadRow,
+) => CompanionPendingConfirmDraft | null;
+
 export function detailFor(
   db: DatabaseSync,
   bookId: string,
   threadId: string,
   loadPlan: PlanLoader = createPlanLoader(db, bookId),
+  pendingDraftLoader?: PendingConfirmDraftLoader,
 ): CompanionThreadDetail {
   const row = requireThread(db, bookId, threadId);
   const loaded = loadPlan(row.cursor_chapter_id);
@@ -996,6 +1027,7 @@ export function detailFor(
     needsLessonUpgrade: row.cursor_chapter_id
       ? !hasCompanionLesson(db, row.cursor_chapter_id)
       : false,
+    pendingConfirmDraft: pendingDraftLoader ? pendingDraftLoader(row) : null,
   };
 }
 
@@ -1005,6 +1037,7 @@ export function buildThreadResponse(
   threadId: string,
   newMessages: readonly CompanionMessageRecord[],
   loadPlan: PlanLoader,
+  pendingDraftLoader?: PendingConfirmDraftLoader,
 ): TurnResult {
   const row = requireThread(db, bookId, threadId);
   const loaded = loadPlan(row.cursor_chapter_id);
@@ -1017,6 +1050,7 @@ export function buildThreadResponse(
     needsLessonUpgrade: row.cursor_chapter_id
       ? !hasCompanionLesson(db, row.cursor_chapter_id)
       : false,
+    pendingConfirmDraft: pendingDraftLoader ? pendingDraftLoader(row) : null,
     messages: newMessages,
   };
 }

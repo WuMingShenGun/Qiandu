@@ -405,6 +405,12 @@ const replacements: Replacement[] = [
     'ChatStreamEvent',
     'turn success contract',
   ],
+  [
+    'POST /v1/books/:bookId/companion/threads/:threadId/confirm',
+    'CompanionConfirmResponse',
+    'CompanionThreadResponse',
+    'confirm success contract',
+  ],
 ];
 
 const swaps = [

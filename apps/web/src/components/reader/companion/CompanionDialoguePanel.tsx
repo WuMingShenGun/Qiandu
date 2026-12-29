@@ -12,6 +12,12 @@ import { DialogueUserBubble } from '../../shared/dialogue/DialogueBubblePrimitiv
 import { CompanionMessageCards } from './CompanionMessageCards.tsx';
 import { CompanionSyncBanners } from './CompanionSyncBanners.tsx';
 import { CompanionThreadHeader } from './CompanionThreadHeader.tsx';
+import {
+  hintActionLabel,
+  hintBarVisible,
+  hintProgressLabel,
+  nextHintTier,
+} from './companion-ui-state.ts';
 import { describeError, useCompanionThread } from './useCompanionThread.ts';
 
 interface CompanionDialoguePanelProps {
@@ -36,10 +42,11 @@ export function CompanionDialoguePanel({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
-  const interacting = thread.busy || thread.mutating;
+  const interacting = thread.busy || thread.mutating || thread.confirming;
   const viewportChapter =
     chapters.find((chapter) => chapter.id === viewportChapterId) ?? null;
   const lastMessageId = thread.messages.at(-1)?.id ?? null;
+  const showHintBar = hintBarVisible(thread.cursor?.phase, thread.messages);
 
   function sendText() {
     const text = draft.trim();
@@ -209,7 +216,13 @@ export function CompanionDialoguePanel({
                   cursor={thread.cursor}
                   live={!interacting && message.id === lastMessageId}
                   busy={interacting}
+                  pendingConfirmDraft={
+                    thread.detail?.pendingConfirmDraft ?? null
+                  }
                   onAction={runAction}
+                  onConfirmCard={(options) =>
+                    void thread.confirmPending(options)
+                  }
                   onStartNewThread={(chapterId) =>
                     void thread.createThread(chapterId)
                   }
@@ -249,6 +262,31 @@ export function CompanionDialoguePanel({
             >
               {thread.notice}
             </p>
+          )}
+          {showHintBar && thread.cursor && (
+            <div
+              data-companion-hint-bar="true"
+              className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--qiandu-border)] px-4 py-1.5 text-xs"
+            >
+              <span
+                data-companion-hint-progress="true"
+                className="text-[var(--qiandu-muted)]"
+              >
+                当前{hintProgressLabel(thread.cursor.activeHintLevel)}
+              </span>
+              <button
+                type="button"
+                data-companion-hint-request="true"
+                data-companion-hint-next={nextHintTier(
+                  thread.cursor.activeHintLevel,
+                )}
+                disabled={interacting}
+                className="rounded-full border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-3 py-1.5 text-[var(--qiandu-accent)] disabled:opacity-40"
+                onClick={() => runAction('request_hint')}
+              >
+                {hintActionLabel(thread.cursor.activeHintLevel)}
+              </button>
+            </div>
           )}
           <DialogueInputBar
             value={draft}
