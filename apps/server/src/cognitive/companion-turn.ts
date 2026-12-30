@@ -811,6 +811,7 @@ export class CompanionFlowEngine {
       clusterId: null,
       unitId: null,
       phase: 'cluster_challenge',
+      tempTrackOverride: null,
       activeHintLevel: 'none',
       pendingConfirmEventId: null,
     };
@@ -1084,6 +1085,7 @@ export class CompanionFlowEngine {
     const index = findBeatIndex(beats, currentBeat.unitId);
     const nextBeat = index >= 0 ? beats[index + 1] : undefined;
     if (nextBeat) {
+      this.state = { ...this.state, tempTrackOverride: null };
       await this.enterBeat(loaded, nextBeat, NO_CLUSTER_POSITION);
       return;
     }
@@ -1187,6 +1189,7 @@ export class CompanionFlowEngine {
       if (position.mode === 'cluster') {
         await this.enterBeat(loaded, nextBeat, position.clusterPosition);
       } else {
+        this.state = { ...this.state, tempTrackOverride: null };
         await this.enterBeat(loaded, nextBeat, NO_CLUSTER_POSITION);
       }
       return;

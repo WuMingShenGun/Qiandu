@@ -754,6 +754,7 @@ describe('companion dual-track coach_explain, escape hatches and light mode', ()
     const beatPrompts = hits
       .slice(beatHits)
       .filter((entry) => entry.prompt.includes('# Companion coach v1'));
+    expect(beatPrompts.length).toBeGreaterThan(0);
     expect(
       beatPrompts.every((entry) => entry.input.trackMode === 'coach_explain'),
     ).toBe(true);
@@ -884,9 +885,13 @@ describe('companion dual-track coach_explain, escape hatches and light mode', ()
         reviewLogs: 0,
         confirmed: 0,
       });
-      expect(
-        objectStatuses().every((entry) => entry.endsWith(':candidate')),
-      ).toBe(true);
+      expect(objectStatuses()).toEqual([
+        'o_ch2:candidate',
+        'o_core1:candidate',
+        'o_core2:candidate',
+        'o_low1:candidate',
+        'o_low2:candidate',
+      ]);
     }
 
     const skipDetail = await createThread({ trackMode: 'coach_explain' });
@@ -949,6 +954,140 @@ describe('companion dual-track coach_explain, escape hatches and light mode', ()
       { eventId, requestId: 'confirm-after-escape' },
       409,
     );
+  });
+
+  for (const phrase of [
+    '我先讲一下我的理解：先更新数据库再删除缓存，避免旧值回填。',
+    '我先讲讲我的理解',
+    '书上直接讲了先写库再删缓存',
+    '作者直接讲了这套机制',
+  ]) {
+    it(`grades a genuine answer instead of escaping: ${phrase}`, async () => {
+      const detail = await createThread({ trackMode: 'coach_explain' });
+      const threadId = detail.thread.id;
+      await reachCoachChallenge(threadId);
+      const hitsBefore = hits.length;
+      const graded = await turn(threadId, {
+        action: 'message',
+        text: phrase,
+      });
+      const turnHits = hits.slice(hitsBefore);
+      expect(turnHits.some((entry) => entry.input.escapeReveal === true)).toBe(
+        false,
+      );
+      const gradeHit = turnHits.find((entry) =>
+        entry.prompt.includes('# Companion grade v1'),
+      );
+      expect(gradeHit?.input.answerText).toBe(phrase);
+      expect(gradeHit?.rawBody.tools).toBeUndefined();
+      const draft = graded.done.pendingConfirmDraft;
+      expect(draft).not.toBeNull();
+      expect(draft).toMatchObject({
+        answerMode: 'coach_guided',
+        challenge: { kind: 'cluster', clusterId: 'c_low' },
+      });
+      expect(
+        graded.done.messages.some((message) => message.kind === 'confirm_card'),
+      ).toBe(true);
+      expect(graded.frames.some((frame) => frame.type === 'jump_cards')).toBe(
+        false,
+      );
+      const confirmed = await confirm(threadId, {
+        eventId: draft!.eventId,
+        requestId: `confirm-genuine-${randomUUID()}`,
+      });
+      expect(confirmed.confirmation.idempotentReplay).toBe(false);
+      const event = db
+        .prepare(
+          'SELECT answer_mode, confirmed_at FROM learning_events WHERE id=?',
+        )
+        .get(draft!.eventId) as {
+        answer_mode: string;
+        confirmed_at: string | null;
+      };
+      expect(event.answer_mode).toBe('coach_guided');
+      expect(event.confirmed_at).not.toBeNull();
+      expect(fsrsCounts()).toMatchObject({ reviewItems: 2, reviewLogs: 2 });
+    });
+  }
+
+  it('clears a temporary coach override when a zero-cluster chapter advances units or enters an orphan challenge', async () => {
+    db.prepare(
+      `INSERT INTO book_chapters (id,book_id,chapter_index,title,level,start_physical_page,end_physical_page,start_printed_page,end_printed_page,source,confidence,created_at,section_kind,prep_enabled,prep_start_physical_page,prep_end_physical_page)
+       VALUES ('ch3','book',3,'第三章 孤立要点',1,9,10,'9','10','outline',1,?,'content',1,9,10)`,
+    ).run(NOW);
+    db.prepare(
+      `INSERT INTO chapter_prep_states (chapter_id,book_id,status,prep_mode,pre_reading_map_json,total_clusters,usable_clusters,total_objects,prepared_at,updated_at)
+       VALUES ('ch3','book','ready','full',NULL,0,0,3,?,?)`,
+    ).run(NOW, NOW);
+    db.prepare(
+      `INSERT INTO reading_units (id,book_id,chapter_id,unit_index,start_anchor_json,end_anchor_json,start_physical_page,end_physical_page,char_count,created_at)
+       VALUES ('u_ch3_1','book','ch3',0,?,?,9,9,10,?),
+         ('u_ch3_2','book','ch3',1,?,?,10,10,10,?)`,
+    ).run(
+      JSON.stringify(anchor(9)),
+      JSON.stringify(anchor(9)),
+      NOW,
+      JSON.stringify(anchor(10)),
+      JSON.stringify(anchor(10)),
+      NOW,
+    );
+    const insertObject = db.prepare(
+      `INSERT INTO knowledge_objects (id,book_id,chapter_id,chapter_seq,object_type,statement,anchors_json,status,importance,is_orphaned,state_version,created_at,updated_at)
+       VALUES (?, 'book', 'ch3', ?, 'claim', ?, ?, 'candidate', ?, 0, 1, ?, ?)`,
+    );
+    const objects: Array<[string, number, string, number, number]> = [
+      ['o_ch3_1', 0, '孤立要点一', 4, 9],
+      ['o_ch3_2', 1, '孤立要点二', 4, 9],
+      ['o_ch3_3', 2, '孤立要点三', 3, 10],
+    ];
+    for (const [id, seq, statement, importance, page] of objects)
+      insertObject.run(
+        id,
+        seq,
+        statement,
+        JSON.stringify([anchor(page)]),
+        importance,
+        NOW,
+        NOW,
+      );
+
+    const detail = await createThread({ chapterId: 'ch3' });
+    const threadId = detail.thread.id;
+    await turn(threadId, { action: 'select_stance', stanceKey: 'A' });
+    expect(threadRow(threadId)).toMatchObject({
+      cursor_phase: 'beat_predict',
+      cursor_cluster_id: null,
+    });
+
+    const firstExplain = await turn(threadId, { action: 'temp_coach_explain' });
+    expect(firstExplain.done.cursor).toMatchObject({
+      phase: 'beat_predict',
+      clusterId: null,
+      unitId: 'u_ch3_2',
+      beatIndex: 2,
+      beatTotal: 2,
+      tempTrackOverride: null,
+    });
+    expect(threadRow(threadId).temp_track_override).toBeNull();
+
+    const secondExplain = await turn(threadId, {
+      action: 'temp_coach_explain',
+    });
+    expect(secondExplain.done.cursor).toMatchObject({
+      phase: 'cluster_challenge',
+      clusterId: null,
+      unitId: null,
+      tempTrackOverride: null,
+    });
+    expect(threadRow(threadId).temp_track_override).toBeNull();
+    expect(
+      secondExplain.done.messages.some(
+        (message) =>
+          message.kind === 'challenge' &&
+          message.structuredPayload?.challenge?.kind === 'orphan',
+      ),
+    ).toBe(true);
   });
 
   it('switches intensity via oral commands and trims light mode openings, beats, clusters and closing', async () => {

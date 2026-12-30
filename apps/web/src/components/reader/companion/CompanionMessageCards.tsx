@@ -95,8 +95,8 @@ export function CompanionMessageCards({
     live &&
     !busy &&
     cursor?.phase === 'chapter_opening' &&
-    !stancePrompt &&
-    message.kind === 'opening';
+    message.kind === 'opening' &&
+    (!stancePrompt || cursor.intensity === 'light');
   const showReadingBar =
     live && !busy && cursor?.phase === 'beat_reading' && !!readingTask;
   const showContinuation =

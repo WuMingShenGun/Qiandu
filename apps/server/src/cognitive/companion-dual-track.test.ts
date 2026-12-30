@@ -50,6 +50,8 @@ describe('companion dual-track oral intent rules', () => {
       '跳过',
       '直接揭底',
       '别考我了，直接说答案',
+      '直接讲完就行',
+      '你直接讲吧',
     ])
       expect(looksLikeEscapeReveal(phrase), phrase).toBe(true);
     for (const phrase of [
@@ -57,6 +59,10 @@ describe('companion dual-track oral intent rules', () => {
       '我觉得这段在讲恢复策略',
       '',
       '如果下次遇到缓存脏读，我就先检查写库顺序',
+      '我先讲一下我的理解：先更新数据库再删除缓存，避免旧值回填。',
+      '我先讲讲我的理解',
+      '书上直接讲了先写库再删缓存',
+      '作者直接讲了这套机制',
     ])
       expect(looksLikeEscapeReveal(phrase), phrase).toBe(false);
   });

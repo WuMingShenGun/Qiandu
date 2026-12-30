@@ -459,10 +459,9 @@ describe.skipIf(!hasBrowser())('companion dual-track browser UI', () => {
       temp_track_override: 'coach_explain',
       cursor_phase: 'cluster_challenge',
     });
-    const jumped = await run<boolean>(
-      `one('[data-companion-message-kind="debrief"] a[href*="page="]').click(); return true;`,
+    await run(
+      `one('[data-companion-message-kind="debrief"] a[href*="page="]').click()`,
     );
-    expect(jumped).toBe(true);
     await wait(`location.hash.includes('page=2')`);
 
     await click('[data-companion-track-mode="read_guided"]');
@@ -487,9 +486,14 @@ describe.skipIf(!hasBrowser())('companion dual-track browser UI', () => {
       `one('[data-companion-light-mode]').getAttribute('aria-pressed') === 'true'`,
     );
     await expect.poll(() => threadRow().intensity).toBe('light');
-    expect(await run<string>(`return document.body.innerText`)).toContain(
-      '轻度模式',
+    await wait(
+      `all('[data-companion-message-kind]').at(-1)?.innerText.includes('已经切到轻度模式') === true`,
     );
+    expect(
+      await run<string>(
+        `return all('[data-companion-message-kind]').at(-1)?.innerText ?? ''`,
+      ),
+    ).toContain('已经切到轻度模式');
     await sendComposerText('恢复标准模式');
     await wait(
       `one('[data-companion-light-mode]').getAttribute('aria-pressed') === 'false'`,
@@ -570,5 +574,27 @@ describe.skipIf(!hasBrowser())('companion dual-track browser UI', () => {
       temp_track_override: null,
     });
     browser.assertZeroErrors('companion dual track confirm');
+  }, 90000);
+
+  it('keeps the start-reading action available when switching to light mode at the chapter opening', async () => {
+    await click('[data-companion-create-thread]');
+    await wait(
+      `one('[data-companion-thread-title]')?.innerText === '第一章 旁路缓存' && !!one('[data-companion-message-kind="opening"]')`,
+    );
+    expect(
+      await run<boolean>(`return !!one('[data-companion-start-reading]')`),
+    ).toBe(false);
+    await click('[data-companion-light-mode]');
+    await wait(
+      `one('[data-companion-light-mode]').getAttribute('aria-pressed') === 'true' && !!one('[data-companion-start-reading]')`,
+    );
+    await expect.poll(() => threadRow().intensity).toBe('light');
+    expect(
+      await run<boolean>(`return !!one('[data-companion-stance-prompt]')`),
+    ).toBe(false);
+    await click('[data-companion-start-reading]');
+    await wait(`!!one('[data-companion-message-kind="reading_task"]')`);
+    expect(threadRow().cursor_phase).toBe('beat_reading');
+    browser.assertZeroErrors('companion dual track light opening');
   }, 90000);
 });
