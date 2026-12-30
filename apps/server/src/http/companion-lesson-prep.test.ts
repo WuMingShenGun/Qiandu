@@ -951,6 +951,7 @@ it('keeps the old lesson on questions_only reuse but clears it on clear_history 
   const detail = ((await created.json()) as CompanionThreadResponse).detail;
   expect(detail.needsLessonUpgrade).toBe(true);
   const opening = detail.messages[0]!;
+  expect(opening.structuredPayload?.stancePrompt?.question).toBeTruthy();
   expect(opening.structuredPayload?.stancePrompt?.question ?? '').not.toBe(
     '要记住一段新材料，你平时更常怎么做？',
   );

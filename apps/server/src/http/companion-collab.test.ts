@@ -2059,6 +2059,50 @@ describe('companion interjections, backtracking, and chapter overview', () => {
     }
   }, 60000);
 
+  it('keeps declarative statements with question-like characters and definition nouns on the mainline', async () => {
+    for (const statement of [
+      '哪怕缓存没过期也要先删',
+      '几乎每次并发读都会回填旧值',
+    ]) {
+      const threadId = (await createThread()).thread.id;
+      await turn(threadId, { action: 'select_stance', stanceKey: 'A' });
+      expect(threadRow(threadId).cursor_phase).toBe('beat_predict');
+      const guessed = await turn(threadId, {
+        action: 'message',
+        text: statement,
+      });
+      expect(guessed.done.cursor.phase).toBe('beat_reading');
+      expect(guessed.done.messages.map((message) => message.kind)).toEqual([
+        'coach_turn',
+        'reading_task',
+      ]);
+      expect(
+        messageRows(threadId).filter(
+          (row) =>
+            row.kind === 'interjection_q' || row.kind === 'interjection_a',
+        ),
+      ).toHaveLength(0);
+    }
+
+    const challengeThreadId = (await createThread()).thread.id;
+    await reachClusterChallenge(challengeThreadId);
+    const graded = await turn(challengeThreadId, {
+      action: 'message',
+      text: '这个定义的来源是论文第三章',
+    });
+    expect(graded.done.cursor.phase).toBe('cluster_confirm');
+    expect(graded.done.pendingConfirmDraft).not.toBeNull();
+    expect(graded.done.messages.map((message) => message.kind)).toContain(
+      'confirm_card',
+    );
+    expect(hits.at(-1)!.prompt).toContain('# Companion grade v1');
+    expect(
+      messageRows(challengeThreadId).filter(
+        (row) => row.kind === 'interjection_q' || row.kind === 'interjection_a',
+      ),
+    ).toHaveLength(0);
+  }, 60000);
+
   it('treats question-form oral commands as mainline commands and handles oral light opening and If-Then skip', async () => {
     const lightThreadId = (await createThread()).thread.id;
     const light = await turn(lightThreadId, {

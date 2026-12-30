@@ -80,14 +80,7 @@ function isRescueAwaiting(
 ): boolean {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]!;
-    if (
-      message.role === 'assistant' &&
-      (message.kind === 'hint' ||
-        message.kind === 'interjection_a' ||
-        message.kind === 'interjection_q')
-    )
-      continue;
-    if (message.kind === 'interjection_q') continue;
+    if (NON_MAINLINE_KINDS.has(message.kind)) continue;
     if (message.role === 'user') continue;
     if (
       message.role === 'assistant' &&

@@ -21,7 +21,10 @@ import {
   type HybridRetrievalService,
 } from '../retrieval/hybrid-retrieval.ts';
 import { createCognitiveAiGate } from './cognitive-ai-gate.ts';
-import { shouldSkipClusterChallenge } from './companion-dual-track.ts';
+import {
+  buildCoachExplainJumpCards,
+  shouldSkipClusterChallenge,
+} from './companion-dual-track.ts';
 import { createPendingConfirmDraftLoader } from './companion-assessment.ts';
 import { backtrackCompanionThread } from './companion-backtrack.ts';
 import { createCompanionConfirmer } from './companion-confirm.ts';
@@ -36,7 +39,10 @@ import {
   attachPrerequisiteJumpCards,
   loadOneHopPrerequisites,
 } from './companion-prerequisites.ts';
-import type { CompanionClusterPlan } from './companion-beat-planner.ts';
+import type {
+  CompanionBeatPlan,
+  CompanionClusterPlan,
+} from './companion-beat-planner.ts';
 import {
   buildThreadResponse,
   checkChapterExists,
@@ -82,6 +88,25 @@ import {
 } from './companion-turn.ts';
 import type { PrepRuntime } from './prep-pipeline.ts';
 import { sessionError } from './reading-progress-service.ts';
+
+function lightCoachExplainDebriefContent(
+  cluster: CompanionClusterPlan,
+  beat: CompanionBeatPlan,
+  clusterPosition: {
+    readonly clusterIndex: number | null;
+    readonly clusterTotal: number;
+  },
+): string {
+  const pages =
+    beat.startPhysicalPage === beat.endPhysicalPage
+      ? `第 ${beat.startPhysicalPage} 页`
+      : `第 ${beat.startPhysicalPage}–${beat.endPhysicalPage} 页`;
+  const progress =
+    clusterPosition.clusterIndex !== null && clusterPosition.clusterTotal > 0
+      ? `论点 ${clusterPosition.clusterIndex}/${clusterPosition.clusterTotal} · 第 ${beat.beatIndex}/${beat.beatTotal} 段`
+      : `第 ${beat.beatIndex}/${beat.beatTotal} 段`;
+  return `接下来看「${cluster.claim}」（${progress}）：${pages}。点「下一段」或直接回复，我们继续往下拆讲。`;
+}
 
 export function createCompanionService(
   runtime: PrepRuntime,
@@ -414,8 +439,9 @@ export function createCompanionService(
     }
     const nextTrackMode = trackMode ?? current.track_mode;
     const nextIntensity = intensity ?? current.intensity;
-    const clearPendingConfirm = () => {
-      const pendingId = current.pending_confirm_event_id;
+    const clearPendingConfirm = (
+      pendingId = current.pending_confirm_event_id,
+    ) => {
       if (!pendingId) return;
       db.prepare(
         `UPDATE learning_events SET pending_draft_json=NULL
@@ -606,13 +632,7 @@ export function createCompanionService(
             const pendingId =
               updatedState.pendingConfirmEventId ??
               current.pending_confirm_event_id;
-            if (pendingId) {
-              db.prepare(
-                `UPDATE learning_events SET pending_draft_json=NULL
-                 WHERE id=? AND book_id=? AND event_type='checkpoint' AND confirmed_at IS NULL`,
-              ).run(pendingId, bookId);
-              markConfirmCardsSupersededInTx(db, threadId, pendingId);
-            }
+            clearPendingConfirm(pendingId);
             const nextSeq = maxMessageSeq(db, threadId) + 1;
             const nextCluster = loaded.plan.clusters[index + 1];
             const nextBeat = nextCluster?.beats[0];
@@ -621,47 +641,94 @@ export function createCompanionService(
                 clusterIndex: index + 2,
                 clusterTotal: loaded.plan.clusters.length,
               };
-              const nextState: CursorState = {
-                chapterId: loaded.chapter.id,
-                clusterId: nextCluster.clusterId,
-                unitId: nextBeat.unitId,
-                phase: 'beat_reading',
-                trackMode: updated.track_mode,
-                tempTrackOverride: null,
-                intensity: 'light',
-                activeHintLevel: 'none',
-                pendingConfirmEventId: null,
-              };
-              insertMessageRow(
-                db,
-                threadId,
-                nextSeq,
-                {
-                  role: 'assistant',
-                  kind: 'reading_task',
-                  content: readingTaskMessageContent(nextBeat, clusterPosition),
-                  thought: null,
-                  structuredPayload: {
-                    readingTask: {
-                      startAnchor: nextBeat.startAnchor,
-                      endAnchor: nextBeat.endAnchor,
-                      startPhysicalPage: nextBeat.startPhysicalPage,
-                      endPhysicalPage: nextBeat.endPhysicalPage,
-                      clusterIndex: clusterPosition.clusterIndex,
-                      clusterTotal: clusterPosition.clusterTotal,
-                      beatIndex: nextBeat.beatIndex,
-                      beatTotal: nextBeat.beatTotal,
-                      clusterId: nextCluster.clusterId,
-                      unitId: nextBeat.unitId,
-                    },
+              if (updated.track_mode === 'coach_explain') {
+                const jumpCards = buildCoachExplainJumpCards({
+                  db,
+                  bookId,
+                  bookTitle: book.title,
+                  loaded,
+                  cluster: nextCluster,
+                  beat: nextBeat,
+                });
+                const nextState: CursorState = {
+                  chapterId: loaded.chapter.id,
+                  clusterId: nextCluster.clusterId,
+                  unitId: nextBeat.unitId,
+                  phase: 'beat_debrief',
+                  trackMode: updated.track_mode,
+                  tempTrackOverride: null,
+                  intensity: 'light',
+                  activeHintLevel: 'none',
+                  pendingConfirmEventId: null,
+                };
+                insertMessageRow(
+                  db,
+                  threadId,
+                  nextSeq,
+                  {
+                    role: 'assistant',
+                    kind: 'debrief',
+                    content: lightCoachExplainDebriefContent(
+                      nextCluster,
+                      nextBeat,
+                      clusterPosition,
+                    ),
+                    thought: null,
+                    structuredPayload:
+                      jumpCards.length > 0 ? { jumpCards } : null,
+                    cursorSnapshot: computeCursor(nextState, loaded),
+                    requestId: null,
+                    modelMeta: null,
                   },
-                  cursorSnapshot: computeCursor(nextState, loaded),
-                  requestId: null,
-                  modelMeta: null,
-                },
-                now,
-              );
-              saveThreadCursor(db, threadId, bookId, nextState, now);
+                  now,
+                );
+                saveThreadCursor(db, threadId, bookId, nextState, now);
+              } else {
+                const nextState: CursorState = {
+                  chapterId: loaded.chapter.id,
+                  clusterId: nextCluster.clusterId,
+                  unitId: nextBeat.unitId,
+                  phase: 'beat_reading',
+                  trackMode: updated.track_mode,
+                  tempTrackOverride: null,
+                  intensity: 'light',
+                  activeHintLevel: 'none',
+                  pendingConfirmEventId: null,
+                };
+                insertMessageRow(
+                  db,
+                  threadId,
+                  nextSeq,
+                  {
+                    role: 'assistant',
+                    kind: 'reading_task',
+                    content: readingTaskMessageContent(
+                      nextBeat,
+                      clusterPosition,
+                    ),
+                    thought: null,
+                    structuredPayload: {
+                      readingTask: {
+                        startAnchor: nextBeat.startAnchor,
+                        endAnchor: nextBeat.endAnchor,
+                        startPhysicalPage: nextBeat.startPhysicalPage,
+                        endPhysicalPage: nextBeat.endPhysicalPage,
+                        clusterIndex: clusterPosition.clusterIndex,
+                        clusterTotal: clusterPosition.clusterTotal,
+                        beatIndex: nextBeat.beatIndex,
+                        beatTotal: nextBeat.beatTotal,
+                        clusterId: nextCluster.clusterId,
+                        unitId: nextBeat.unitId,
+                      },
+                    },
+                    cursorSnapshot: computeCursor(nextState, loaded),
+                    requestId: null,
+                    modelMeta: null,
+                  },
+                  now,
+                );
+                saveThreadCursor(db, threadId, bookId, nextState, now);
+              }
             } else {
               const next = nextActiveChapter(db, bookId, loaded.chapter);
               const nextState: CursorState = {

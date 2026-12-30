@@ -375,6 +375,70 @@ describe.skipIf(!hasBrowser())('useCompanionThread async guards', () => {
     browser.assertZeroErrors('stale rename guard');
   }, 60000);
 
+  it('ignores stale settings responses across a concurrent chapter switch and guards settings during a switch', async () => {
+    await mountWithThreads();
+
+    await invoke('updateThreadSettings', { intensity: 'light' });
+    await wait(
+      `window.__companionHook.pendingCount('updateThread') === 1 && window.__companionHook.state().mutating === true`,
+    );
+    await invoke('switchChapter', 'ch2');
+    await wait(`window.__companionHook.pendingCount('updateThread') === 2`);
+
+    await resolveAt(
+      'updateThread',
+      1,
+      withCursor(threadResponse('A', '第一条'), {
+        chapterId: 'ch2',
+        intensity: 'standard',
+        trackMode: 'read_guided',
+      }),
+    );
+    await wait(
+      `window.__companionHook.pendingCount('updateThread') === 1 && window.__companionHook.state().intensity === 'standard'`,
+    );
+    await resolveAt(
+      'updateThread',
+      0,
+      withCursor(threadResponse('A', '第一条'), {
+        chapterId: 'ch1',
+        intensity: 'light',
+        trackMode: 'coach_explain',
+      }),
+    );
+    await wait(`window.__companionHook.state().mutating === false`);
+
+    const current = await state();
+    expect(current.activeThreadId).toBe('A');
+    expect(current.intensity).toBe('standard');
+    expect(current.trackMode).toBe('read_guided');
+    expect(current.error).toBe('');
+    browser.assertZeroErrors('stale cross-channel detail guard');
+
+    const callsBefore = await callCount('updateThread');
+    await invoke('switchChapter', 'ch2');
+    await wait(
+      `window.__companionHook.pendingCount('updateThread') === 1 && window.__companionHook.state().mutating === true`,
+    );
+    await invoke('updateThreadSettings', { intensity: 'light' });
+    await invoke('renameThread', '不应生效');
+    expect(await callCount('updateThread')).toBe(callsBefore + 1);
+    await resolveNext(
+      'updateThread',
+      withCursor(threadResponse('A', '第一条'), {
+        chapterId: 'ch2',
+        intensity: 'standard',
+        trackMode: 'read_guided',
+      }),
+    );
+    await wait(`window.__companionHook.state().mutating === false`);
+    const guarded = await state();
+    expect(guarded.intensity).toBe('standard');
+    expect(guarded.trackMode).toBe('read_guided');
+    expect(guarded.activeThreadTitle).toBe('第一条');
+    browser.assertZeroErrors('mutatingRef guards settings and rename');
+  }, 60000);
+
   it('clears the previous thread detail while switching threads and after a failed load', async () => {
     await mountWithThreads();
 

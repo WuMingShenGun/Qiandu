@@ -86,13 +86,79 @@ const INTERJECTION_LEAD =
   /^(?:顺便问一下|顺便请教|插一句|插个嘴|打断一下|先插话问一下|请问一下|我想问一下|请问)[，,：:\s]?/;
 const INTERJECTION_QUESTION_CUE = /[?？]|吗|呢|什么|怎么|为何|为什么|啥/;
 // Path B: un-cued free-text questions need an explicit interrogative pattern
-// so tentative answers and self-explanations stay on the mainline.
-const STRONG_INTERROGATIVE_PATTERN =
-  /是什么意思|什么意思|怎么理解|怎么解释|怎么回事|为什么|为何|是什么|什么是|有什么区别|区别是什么|哪里|哪一页|哪页|哪段|含义|定义|出处|来源|啥意思|啥是/;
-const GENERAL_INTERROGATIVE_PATTERN =
-  /怎么|如何|是否|是不是|能否|能不能|可不可以|什么|哪|谁|几|多少|咋/;
-const INTERJECTION_QUESTION_PATTERN =
-  /是什么意思|什么意思|怎么理解|怎么解释|怎么回事|为什么|为何|是什么|什么是|有什么区别|区别是什么|哪里|哪一页|哪页|哪段|怎么|如何|是否|是不是|能否|能不能|可不可以|什么|哪|谁|几|多少|咋|含义|定义|出处|来源|啥意思|啥是|(?:吗|呢)[?？]?$/;
+// so tentative answers and self-explanations stay on the mainline. Single
+// characters such as 哪/几 are intentionally expanded into question-word forms
+// so declaratives like 「哪怕」「几乎」 never trigger an interjection.
+const STRONG_QUESTION_TERMS = [
+  '是什么意思',
+  '什么意思',
+  '怎么理解',
+  '怎么解释',
+  '怎么回事',
+  '为什么',
+  '为何',
+  '是什么',
+  '什么是',
+  '有什么区别',
+  '区别是什么',
+  '哪里',
+  '哪一页',
+  '哪页',
+  '哪段',
+  '啥意思',
+  '啥是',
+] as const;
+const DEFINITION_TERMS = ['含义', '定义', '出处', '来源'] as const;
+const GENERAL_INTERROGATIVE_TERMS = [
+  '怎么',
+  '如何',
+  '是否',
+  '是不是',
+  '能否',
+  '能不能',
+  '可不可以',
+  '什么',
+  '谁',
+  '多少',
+  '哪里',
+  '哪儿',
+  '哪个',
+  '哪些',
+  '哪一',
+  '哪页',
+  '哪段',
+  '哪句',
+  '哪本',
+  '哪章',
+  '几个',
+  '几次',
+  '几种',
+  '几页',
+  '几条',
+  '几点',
+  '咋',
+] as const;
+const escapeRegExp = (term: string) =>
+  term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const patternFromTerms = (terms: readonly string[]) =>
+  new RegExp(terms.map(escapeRegExp).join('|'));
+const STRONG_INTERROGATIVE_PATTERN = patternFromTerms([
+  ...STRONG_QUESTION_TERMS,
+  ...DEFINITION_TERMS,
+]);
+const GENERAL_INTERROGATIVE_PATTERN = patternFromTerms(
+  GENERAL_INTERROGATIVE_TERMS,
+);
+// In graded/closing phases, definition/source words only mark a question when
+// the sentence carries a question mark or an explicit interrogative structure.
+const DEFINITION_TERM_PATTERN = patternFromTerms(DEFINITION_TERMS);
+const DEFINITION_QUESTION_PATTERN = patternFromTerms([
+  ...STRONG_QUESTION_TERMS,
+  ...GENERAL_INTERROGATIVE_TERMS,
+  '吗',
+  '呢',
+]);
+const QUESTION_PARTICLE_END = /(?:吗|呢)[?？]?$/;
 const SELF_EXPLANATION_OR_GUESS =
   /用我自己的话|换句话说|也就是说|我的理解|我认为|我觉得|我猜|答案是|就是先|就是把|就是删除|就是指/;
 const CONDITIONAL_IF_THEN =
@@ -129,11 +195,26 @@ export function looksLikeInterjection(
     return true;
   }
 
-  if (!INTERJECTION_QUESTION_PATTERN.test(trimmed)) return false;
+  // A bare trailing question mark is not enough on its own: tentative guesses
+  // and question-shaped answers must carry a real interrogative marker.
+  if (
+    !strongQuestion &&
+    !generalQuestion &&
+    !QUESTION_PARTICLE_END.test(trimmed)
+  )
+    return false;
   if (SELF_EXPLANATION_OR_GUESS.test(trimmed)) return false;
   if (CONDITIONAL_IF_THEN.test(trimmed) && !endsWithQuestionMark) return false;
-  if (gradedOrClosing)
-    return length <= 60 && (endsWithQuestionMark || strongQuestion);
+  if (gradedOrClosing) {
+    if (length > 60) return false;
+    if (
+      DEFINITION_TERM_PATTERN.test(trimmed) &&
+      !endsWithQuestionMark &&
+      !DEFINITION_QUESTION_PATTERN.test(trimmed)
+    )
+      return false;
+    return endsWithQuestionMark || strongQuestion;
+  }
   if (length > 80) return false;
   // Bare declarative guesses ending in 呢/吗 are not questions unless they
   // also carry a question mark or an explicit interrogative marker.

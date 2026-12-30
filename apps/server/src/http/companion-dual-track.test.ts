@@ -1590,4 +1590,91 @@ describe('companion dual-track coach_explain, escape hatches and light mode', ()
     );
     expect(fsrsCounts()).toMatchObject({ reviewItems: 0, reviewLogs: 0 });
   });
+
+  it('advances durable coach_explain light mode to beat_debrief with verified jump cards instead of reading_task', async () => {
+    const challengeThreadId = (
+      await createThread({ trackMode: 'coach_explain' })
+    ).thread.id;
+    await reachCoachChallenge(challengeThreadId);
+    expect(threadRow(challengeThreadId).cursor_phase).toBe('cluster_challenge');
+    const challengePatched = await patchThread(challengeThreadId, {
+      intensity: 'light',
+    });
+    expect(challengePatched.cursor).toMatchObject({
+      intensity: 'light',
+      phase: 'beat_debrief',
+      clusterId: 'c_core',
+      unitId: 'u2',
+      beatIndex: 1,
+      beatTotal: 2,
+      trackMode: 'coach_explain',
+      tempTrackOverride: null,
+    });
+    expect(challengePatched.cursor.phase).not.toBe('beat_reading');
+    expect(threadRow(challengeThreadId)).toMatchObject({
+      track_mode: 'coach_explain',
+      temp_track_override: null,
+      cursor_phase: 'beat_debrief',
+      intensity: 'light',
+    });
+    const challengeLast = challengePatched.messages.at(-1)!;
+    expect(challengeLast.kind).toBe('debrief');
+    expect(
+      challengePatched.messages.some(
+        (message) => message.kind === 'reading_task',
+      ),
+    ).toBe(false);
+    expectJumpCardsVerified(challengeLast.structuredPayload?.jumpCards ?? []);
+    expect(fsrsCounts()).toEqual({
+      reviewItems: 0,
+      reviewLogs: 0,
+      confirmed: 0,
+    });
+
+    const confirmThreadId = (await createThread({ trackMode: 'coach_explain' }))
+      .thread.id;
+    await reachCoachChallenge(confirmThreadId);
+    const graded = await turn(confirmThreadId, {
+      action: 'message',
+      text: '先更新数据库再删除缓存，失败就重试。',
+    });
+    expect(graded.done.cursor.phase).toBe('cluster_confirm');
+    const pendingEventId = graded.done.pendingConfirmDraft!.eventId;
+    const patched = await patchThread(confirmThreadId, {
+      intensity: 'light',
+    });
+    expect(patched.cursor).toMatchObject({
+      intensity: 'light',
+      phase: 'beat_debrief',
+      clusterId: 'c_core',
+      unitId: 'u2',
+      trackMode: 'coach_explain',
+      tempTrackOverride: null,
+    });
+    expect(patched.pendingConfirmDraft).toBeNull();
+    const pendingEvent = db
+      .prepare('SELECT pending_draft_json FROM learning_events WHERE id=?')
+      .get(pendingEventId) as { pending_draft_json: string | null };
+    expect(pendingEvent.pending_draft_json).toBeNull();
+    const oldConfirmCard = patched.messages.find(
+      (message) =>
+        message.kind === 'confirm_card' &&
+        message.structuredPayload?.confirmCard?.eventId === pendingEventId,
+    );
+    expect(oldConfirmCard?.structuredPayload?.confirmCard?.superseded).toBe(
+      true,
+    );
+    const lastMessage = patched.messages.at(-1)!;
+    expect(lastMessage.kind).toBe('debrief');
+    expect(lastMessage.kind).not.toBe('reading_task');
+    expect(
+      patched.messages.some((message) => message.kind === 'reading_task'),
+    ).toBe(false);
+    expectJumpCardsVerified(lastMessage.structuredPayload?.jumpCards ?? []);
+    expect(fsrsCounts()).toEqual({
+      reviewItems: 0,
+      reviewLogs: 0,
+      confirmed: 0,
+    });
+  });
 });

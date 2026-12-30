@@ -61,6 +61,34 @@ describe('companion mainline liveness helper', () => {
     ).toBe(true);
     expect(hintBarVisible('chapter_closing', [rescue])).toBe(true);
   });
+
+  it('keeps the rescue hint bar visible across coach-turn notices and user messages', () => {
+    const rescue = message('rescue', 'assistant', 'challenge', {
+      challenge: {
+        kind: 'rescue',
+        clusterId: null,
+        objectId: null,
+        label: '补救',
+      },
+      closingStage: 'rescue',
+    });
+    expect(
+      hintBarVisible('chapter_closing', [
+        rescue,
+        message('notice', 'assistant', 'coach_turn'),
+        message('q', 'user', 'interjection_q'),
+      ]),
+    ).toBe(true);
+    expect(
+      hintBarVisible('chapter_closing', [
+        rescue,
+        message('notice', 'assistant', 'coach_turn'),
+        message('later', 'assistant', 'closing', {
+          closingStage: 'if_then',
+        }),
+      ]),
+    ).toBe(false);
+  });
 });
 
 describe('jumpCardAnchor', () => {

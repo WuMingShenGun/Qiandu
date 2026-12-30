@@ -100,7 +100,6 @@ export function useCompanionThread({
 
   const mountedRef = useRef(true);
   const detailSeqRef = useRef(0);
-  const settingsSeqRef = useRef(0);
   const settingsPendingRef = useRef(0);
   const mutatingRef = useRef(false);
   const confirmingRef = useRef(false);
@@ -280,8 +279,8 @@ export function useCompanionThread({
   const renameThread = useCallback(
     async (title: string) => {
       const threadId = activeThreadRef.current;
-      if (!threadId) return;
-      const seq = ++settingsSeqRef.current;
+      if (!threadId || busy || mutatingRef.current) return;
+      const seq = ++detailSeqRef.current;
       settingsPendingRef.current += 1;
       setSettingsPending(true);
       setError('');
@@ -289,7 +288,7 @@ export function useCompanionThread({
         const response = await client.updateThread(bookId, threadId, {
           title,
         });
-        if (!mountedRef.current || seq !== settingsSeqRef.current) return;
+        if (!mountedRef.current || seq !== detailSeqRef.current) return;
         setDetail((current) =>
           current && current.thread.id === threadId
             ? { ...current, thread: response.detail.thread }
@@ -301,7 +300,7 @@ export function useCompanionThread({
           ),
         );
       } catch (failure) {
-        if (mountedRef.current && seq === settingsSeqRef.current)
+        if (mountedRef.current && seq === detailSeqRef.current)
           setError(describeError(failure));
       } finally {
         settingsPendingRef.current = Math.max(
@@ -312,7 +311,7 @@ export function useCompanionThread({
           setSettingsPending(false);
       }
     },
-    [bookId, client],
+    [bookId, busy, client],
   );
 
   const deleteThread = useCallback(
@@ -370,14 +369,14 @@ export function useCompanionThread({
       readonly intensity?: CompanionIntensity;
     }) => {
       const threadId = activeThreadRef.current;
-      if (!threadId || busy) return;
-      const seq = ++settingsSeqRef.current;
+      if (!threadId || busy || mutatingRef.current) return;
+      const seq = ++detailSeqRef.current;
       settingsPendingRef.current += 1;
       setSettingsPending(true);
       setError('');
       try {
         const response = await client.updateThread(bookId, threadId, patch);
-        if (!mountedRef.current || seq !== settingsSeqRef.current) return;
+        if (!mountedRef.current || seq !== detailSeqRef.current) return;
         setDetail((current) =>
           current && current.thread.id === threadId ? response.detail : current,
         );
@@ -387,7 +386,7 @@ export function useCompanionThread({
           ),
         );
       } catch (failure) {
-        if (mountedRef.current && seq === settingsSeqRef.current)
+        if (mountedRef.current && seq === detailSeqRef.current)
           setError(describeError(failure));
       } finally {
         settingsPendingRef.current = Math.max(
