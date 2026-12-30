@@ -25,6 +25,7 @@ interface ReaderSelectionToolbarProps {
   readonly isOffline: boolean;
   readonly isRebinding: boolean;
   readonly busy?: boolean;
+  readonly askCompanionBusy?: boolean;
   readonly onHighlight: () => void;
   readonly onAnnotate: (offlineBody?: string) => void;
   readonly onExtend?: () => void;
@@ -33,7 +34,7 @@ interface ReaderSelectionToolbarProps {
     readonly content: string;
     readonly physicalPage: number;
     readonly anchor?: QuoteAnchor;
-  }) => void;
+  }) => boolean;
   readonly onConfirmRebind: () => void;
   readonly onCancelRebind: () => void;
 }
@@ -49,6 +50,7 @@ export function ReaderSelectionToolbar({
   isOffline,
   isRebinding,
   busy = false,
+  askCompanionBusy = false,
   onHighlight,
   onAnnotate,
   onCopy,
@@ -95,13 +97,13 @@ export function ReaderSelectionToolbar({
   };
 
   const askCompanion = () => {
-    if (!first || reason || !onAskCompanion) return;
-    onAskCompanion({
+    if (!first || reason || askCompanionBusy || !onAskCompanion) return;
+    const accepted = onAskCompanion({
       content,
       physicalPage: first.physicalPage,
       anchor: { kind: 'quote', ...first },
     });
-    window.getSelection()?.removeAllRanges();
+    if (accepted) window.getSelection()?.removeAllRanges();
   };
 
   const handleAnnotateClick = () => {
@@ -166,6 +168,7 @@ export function ReaderSelectionToolbar({
         busy={busy}
         isOffline={isOffline}
         queryReason={reason}
+        askCompanionBusy={askCompanionBusy}
         onHighlight={onHighlight}
         onAnnotate={handleAnnotateClick}
         onQuery={query}
@@ -319,9 +322,13 @@ export function ReaderSelectionToolbar({
           {onAskCompanion && (
             <button
               type="button"
-              disabled={busy || !!reason}
+              disabled={busy || askCompanionBusy || !!reason}
               data-toolbar-action="ask_companion"
-              title="把选中原文带入当前伴读对话"
+              title={
+                askCompanionBusy
+                  ? '伴读正在回复中，请稍后再插话'
+                  : '把选中原文带入当前伴读对话'
+              }
               onClick={askCompanion}
               className="rounded-lg px-2 py-1.5 text-[var(--qiandu-accent)] hover:bg-[var(--qiandu-wash)] disabled:opacity-40"
             >

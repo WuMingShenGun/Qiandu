@@ -3,6 +3,7 @@ import {
   useContext,
   useMemo,
   useRef,
+  useState,
   type ReactNode,
 } from 'react';
 import type { QuoteAnchor } from '@qiandu/shared';
@@ -13,18 +14,22 @@ interface CompanionAskPayload {
   readonly anchor?: QuoteAnchor;
 }
 
-type CompanionAskHandler = (payload: CompanionAskPayload) => void;
+type CompanionAskHandler = (payload: CompanionAskPayload) => boolean;
 
 interface CompanionInterjectionBridgeValue {
   readonly mode: 'legacy' | 'dialogue';
+  readonly busy: boolean;
   readonly register: (handler: CompanionAskHandler | null) => void;
+  readonly setBusy: (busy: boolean) => void;
   readonly ask: (payload: CompanionAskPayload) => boolean;
 }
 
 const CompanionInterjectionContext =
   createContext<CompanionInterjectionBridgeValue>({
     mode: 'legacy',
+    busy: false,
     register: () => undefined,
+    setBusy: () => undefined,
     ask: () => false,
   });
 
@@ -36,20 +41,22 @@ export function CompanionInterjectionBridge({
   readonly children: ReactNode;
 }) {
   const handlerRef = useRef<CompanionAskHandler | null>(null);
+  const [busy, setBusy] = useState(false);
   const value = useMemo<CompanionInterjectionBridgeValue>(
     () => ({
       mode,
+      busy,
       register(handler) {
         handlerRef.current = handler;
       },
+      setBusy,
       ask(payload) {
         const handler = handlerRef.current;
-        if (!handler) return false;
-        handler(payload);
-        return true;
+        if (!handler || busy) return false;
+        return handler(payload) === true;
       },
     }),
-    [mode],
+    [busy, mode],
   );
   return (
     <CompanionInterjectionContext.Provider value={value}>

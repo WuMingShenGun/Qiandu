@@ -36,6 +36,43 @@ it('exposes all five touch actions', () => {
     expect(html).toContain(label);
   expect(html.match(/min-h-11/g)).toHaveLength(5);
 });
+it('renders ask-companion and disables it while busy or gated', () => {
+  const base = {
+    onHighlight: vi.fn(),
+    onAnnotate: vi.fn(),
+    onQuery: vi.fn(),
+    onCopy: vi.fn(),
+    onExtend: vi.fn(),
+    onAskCompanion: vi.fn(),
+  };
+  const html = renderToStaticMarkup(createElement(MobileActionDock, base));
+  expect(html).toContain('问伴读');
+  expect(html).toContain('data-toolbar-action="ask_companion"');
+  expect(html).toContain('grid-cols-6');
+  expect(html.match(/min-h-11/g)).toHaveLength(6);
+  expect(html).not.toMatch(
+    /data-toolbar-action="ask_companion"[^>]*\sdisabled=""/,
+  );
+  const busy = renderToStaticMarkup(
+    createElement(MobileActionDock, { ...base, busy: true }),
+  );
+  expect(busy).toMatch(/data-toolbar-action="ask_companion"[^>]*\sdisabled=""/);
+  const companionBusy = renderToStaticMarkup(
+    createElement(MobileActionDock, { ...base, askCompanionBusy: true }),
+  );
+  expect(companionBusy).toMatch(
+    /data-toolbar-action="ask_companion"[^>]*\sdisabled=""/,
+  );
+  expect(companionBusy).not.toMatch(
+    /data-toolbar-action="query"[^>]*\sdisabled=""/,
+  );
+  const gated = renderToStaticMarkup(
+    createElement(MobileActionDock, { ...base, queryReason: '离线只读' }),
+  );
+  expect(gated).toMatch(
+    /data-toolbar-action="ask_companion"[^>]*\sdisabled=""/,
+  );
+});
 it('disables double-tap zoom on sentence spans', () => {
   const piece = {
     renderedStart: 0,

@@ -3,6 +3,7 @@ import type {
   CompanionBacktrackRequest,
   CompanionBacktrackResponse,
   CompanionCursor,
+  CompanionCursorPhase,
 } from '@qiandu/shared';
 import { withImmediateTransaction } from '../db/database.ts';
 import { createPendingConfirmDraftLoader } from './companion-assessment.ts';
@@ -29,23 +30,130 @@ function parseCursorSnapshot(raw: string | null): CompanionCursor | null {
   return parsed;
 }
 
+function restoredPhase(phase: CompanionCursorPhase): CompanionCursorPhase {
+  // A fork clears pending_confirm_event_id (the pending draft belongs to the
+  // source thread), so a cluster_confirm cursor would strand the reader on a
+  // confirm card that can never resolve. Re-open the challenge instead.
+  return phase === 'cluster_confirm' ? 'cluster_challenge' : phase;
+}
+
 function restoredState(
   source: ThreadRow,
   snapshot: CompanionCursor | null,
 ): CursorState {
   const base = stateFromThread(source);
-  if (!snapshot) return { ...base, pendingConfirmEventId: null };
+  if (!snapshot)
+    return {
+      ...base,
+      phase: restoredPhase(base.phase),
+      pendingConfirmEventId: null,
+    };
   return {
     chapterId: snapshot.chapterId,
     clusterId: snapshot.clusterId,
     unitId: snapshot.unitId,
-    phase: snapshot.phase,
+    phase: restoredPhase(snapshot.phase),
     trackMode: snapshot.trackMode,
     tempTrackOverride: snapshot.tempTrackOverride,
     intensity: snapshot.intensity,
     activeHintLevel: snapshot.activeHintLevel,
     pendingConfirmEventId: null,
   };
+}
+
+function supersedeConfirmCardPayload(raw: string | null): string | null {
+  if (!raw) return raw;
+  const payload = parseJson<Record<string, unknown> | null>(raw, null);
+  if (!payload || typeof payload !== 'object') return raw;
+  const card = payload.confirmCard;
+  if (!card || typeof card !== 'object') return raw;
+  const cardRecord = card as Record<string, unknown>;
+  // Confirmed cards keep their settled state; only unconfirmed pending cards
+  // copied into a fork are superseded because the fork has no pending draft.
+  if (cardRecord.confirmed || cardRecord.superseded) return raw;
+  return JSON.stringify({
+    ...payload,
+    confirmCard: { ...cardRecord, superseded: true },
+  });
+}
+
+function completedChapterIdsInHistory(
+  history: readonly MessageRow[],
+): ReadonlySet<string> {
+  const completed = new Set<string>();
+  for (const row of history) {
+    if (row.kind !== 'closing' && row.kind !== 'transition') continue;
+    const snapshot = parseJson<{
+      readonly chapterId?: unknown;
+      readonly phase?: unknown;
+    } | null>(row.cursor_snapshot_json, null);
+    if (!snapshot || typeof snapshot !== 'object') continue;
+    const payload = parseJson<Record<string, unknown> | null>(
+      row.structured_payload_json,
+      null,
+    );
+    const chapterDone =
+      snapshot.phase === 'chapter_done' || payload?.closingStage === 'done';
+    if (!chapterDone) continue;
+    const chapterId =
+      typeof snapshot.chapterId === 'string'
+        ? snapshot.chapterId
+        : typeof payload?.chapterId === 'string'
+          ? payload.chapterId
+          : null;
+    if (chapterId) completed.add(chapterId);
+  }
+  return completed;
+}
+
+function forkMilestoneDigests(
+  runtime: PrepRuntime,
+  bookId: string,
+  source: ThreadRow,
+  history: readonly MessageRow[],
+  target: MessageRow,
+  cursorChapterId: string | null,
+): string {
+  const entries = parseJson<unknown[]>(source.milestone_digests_json, []);
+  if (!Array.isArray(entries) || entries.length === 0) return '[]';
+  const completedChapterIds = completedChapterIdsInHistory(history);
+  const chapterOrders = new Map<string, number>(
+    (
+      runtime.db
+        .prepare('SELECT id, chapter_index FROM book_chapters WHERE book_id=?')
+        .all(bookId) as Array<{ id: string; chapter_index: number }>
+    ).map((row) => [row.id, row.chapter_index]),
+  );
+  const targetTime = Date.parse(target.created_at);
+  const targetOrder = cursorChapterId
+    ? chapterOrders.get(cursorChapterId)
+    : undefined;
+  const kept = entries.filter((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+      return false;
+    const record = entry as Record<string, unknown>;
+    const chapterId =
+      typeof record.chapterId === 'string' ? record.chapterId.trim() : '';
+    if (!chapterId) return false;
+    // A chapter with a completion record in the copied history was finished
+    // before the fork point and is always safe to keep.
+    if (completedChapterIds.has(chapterId)) return true;
+    if (chapterId === cursorChapterId) return false;
+    if (typeof record.completedAt !== 'string') return false;
+    const completedTime = Date.parse(record.completedAt);
+    if (!Number.isFinite(completedTime) || !Number.isFinite(targetTime))
+      return false;
+    if (completedTime > targetTime) return false;
+    const order = chapterOrders.get(chapterId);
+    if (
+      order !== undefined &&
+      targetOrder !== undefined &&
+      order >= targetOrder
+    )
+      return false;
+    return true;
+  });
+  return JSON.stringify(kept);
 }
 
 export function backtrackCompanionThread(
@@ -84,6 +192,14 @@ export function backtrackCompanionThread(
          WHERE thread_id=? AND seq<? ORDER BY seq ASC`,
       )
       .all(threadId, target.seq) as unknown as MessageRow[];
+    const milestoneDigestsJson = forkMilestoneDigests(
+      runtime,
+      bookId,
+      source,
+      history,
+      target,
+      state.chapterId,
+    );
 
     const newThreadId = randomUUID();
     const suffix = '（分叉）';
@@ -96,7 +212,7 @@ export function backtrackCompanionThread(
          cursor_chapter_id, cursor_cluster_id, cursor_unit_id, cursor_phase,
          track_mode, temp_track_override, intensity, active_hint_level,
          milestone_digests_json, pending_confirm_event_id, created_at, updated_at
-       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'[]',NULL,?,?)`,
+       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?)`,
     ).run(
       newThreadId,
       bookId,
@@ -111,6 +227,7 @@ export function backtrackCompanionThread(
       state.tempTrackOverride,
       state.intensity,
       state.activeHintLevel,
+      milestoneDigestsJson,
       now,
       now,
     );
@@ -130,7 +247,9 @@ export function backtrackCompanionThread(
         row.kind,
         row.content,
         row.thought,
-        row.structured_payload_json,
+        row.kind === 'confirm_card'
+          ? supersedeConfirmCardPayload(row.structured_payload_json)
+          : row.structured_payload_json,
         row.cursor_snapshot_json,
         row.learning_event_id,
         row.model_meta_json,

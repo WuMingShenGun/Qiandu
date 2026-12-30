@@ -620,26 +620,35 @@ export function useCompanionThread({
   );
 
   const askInterjection = useCallback(
-    async (payload: CompanionInterjectionPayload): Promise<boolean> => {
-      if (busy || mutatingRef.current || confirmingRef.current) return false;
-      let threadId = activeThreadRef.current;
-      if (!threadId) {
-        const created = await createThread(payload.chapterId);
-        if (!created) return false;
-        threadId = created.thread.id;
-        activeThreadRef.current = threadId;
-      }
-      return sendTurn(
-        {
-          action: 'interjection',
-          ...(payload.text !== undefined ? { text: payload.text } : {}),
-          ...(payload.selectionQuote
-            ? { selectionQuote: payload.selectionQuote }
-            : {}),
-          ...(payload.noteId ? { noteId: payload.noteId } : {}),
-        },
-        { threadId },
-      );
+    (payload: CompanionInterjectionPayload): boolean => {
+      if (
+        busy ||
+        mutatingRef.current ||
+        confirmingRef.current ||
+        turnControllerRef.current !== null
+      )
+        return false;
+      void (async () => {
+        let threadId = activeThreadRef.current;
+        if (!threadId) {
+          const created = await createThread(payload.chapterId);
+          if (!created) return;
+          threadId = created.thread.id;
+          activeThreadRef.current = threadId;
+        }
+        await sendTurn(
+          {
+            action: 'interjection',
+            ...(payload.text !== undefined ? { text: payload.text } : {}),
+            ...(payload.selectionQuote
+              ? { selectionQuote: payload.selectionQuote }
+              : {}),
+            ...(payload.noteId ? { noteId: payload.noteId } : {}),
+          },
+          { threadId },
+        );
+      })();
+      return true;
     },
     [busy, createThread, sendTurn],
   );

@@ -631,7 +631,7 @@ async function turn(
   expected = 200,
 ) {
   const result = await streamTurn(threadId, body);
-  if (expected >= 400 && result.status !== 200) {
+  if (expected >= 400) {
     expect(result.status, result.raw).toBe(expected);
     expect(result.contentType).toContain('application/json');
     expect(result.json).toMatchObject({
@@ -737,6 +737,22 @@ async function reachClusterChallenge(threadId: string) {
   const finished = await turn(threadId, { action: 'read_done' });
   expect(finished.done.cursor.phase).toBe('cluster_challenge');
   return finished.done;
+}
+
+async function reachIfThenClosing(threadId: string) {
+  await reachClusterChallenge(threadId);
+  const nextCluster = await turn(threadId, { action: 'skip' });
+  expect(nextCluster.done.cursor.phase).toBe('beat_predict');
+  const reading = await turn(threadId, { action: 'skip' });
+  expect(reading.done.cursor.phase).toBe('beat_reading');
+  const rescue = await turn(threadId, { action: 'skip' });
+  expect(rescue.done.cursor.phase).toBe('chapter_closing');
+  const ifThen = await turn(threadId, { action: 'skip' });
+  expect(ifThen.done.cursor.phase).toBe('chapter_closing');
+  const last = ifThen.done.messages.at(-1);
+  expect(last?.kind).toBe('closing');
+  expect(last?.structuredPayload?.closingStage).toBe('if_then');
+  return ifThen.done;
 }
 
 describe('companion interjections, backtracking, and chapter overview', () => {
@@ -864,6 +880,18 @@ describe('companion interjections, backtracking, and chapter overview', () => {
     ).toHaveLength(0);
     expect(stateCounts()).toEqual(beforeCounts);
 
+    // A consecutive interjection still summarizes the paused mainline prompt,
+    // not the previous interjection answer.
+    const consecutive = await turn(threadId, {
+      action: 'interjection',
+      text: '再问一句，旁路缓存这个概念怎么理解？',
+    });
+    expect(consecutive.done.cursor.phase).toBe('beat_reading');
+    const consecutiveSummary = String(hits.at(-1)!.input.mainlineSummary ?? '');
+    expect(consecutiveSummary).toContain('现在读这一小段');
+    expect(consecutiveSummary).not.toContain('回到刚才暂停的主线');
+    expect(stateCounts()).toEqual(beforeCounts);
+
     // Explicit interjection during cluster_challenge preserves the challenge cursor.
     await turn(threadId, { action: 'read_done' });
     const secondReading = await turn(threadId, {
@@ -906,6 +934,27 @@ describe('companion interjections, backtracking, and chapter overview', () => {
       noteId: 'n_q2',
       bookId: 'book',
     });
+    expect(threadRow(threadId)).toEqual(rowAtChallenge);
+    expect(stateCounts()).toEqual(beforeCounts);
+
+    // Chapter-anchored notes fall back to the verified chapter start page.
+    const chapterNoteInterjection = await turn(threadId, {
+      action: 'interjection',
+      text: '聊聊这条章节批注：缓存一致性到底靠什么保证？',
+      noteId: 'n_chapter',
+    });
+    const chapterNoteCards =
+      chapterNoteInterjection.done.messages[1]!.structuredPayload?.jumpCards ??
+      [];
+    expect(chapterNoteCards[0]).toMatchObject({
+      marker: '[N1]',
+      kind: 'note',
+      noteId: 'n_chapter',
+      chapterId: 'ch1',
+      bookId: 'book',
+      physicalPage: 2,
+    });
+    expect(chapterNoteCards[0]!.targetHashUrl).toContain('#/books/book');
     expect(threadRow(threadId)).toEqual(rowAtChallenge);
     expect(stateCounts()).toEqual(beforeCounts);
 
@@ -1336,4 +1385,213 @@ describe('companion interjections, backtracking, and chapter overview', () => {
     });
     await api(buildCompanionOverviewRoute('book', 'ch2'), { expected: 200 });
   });
+
+  it('grades genuine answers and chapter If-Then closing replies without hijacking them as interjections', async () => {
+    const detail = await createThread();
+    const threadId = detail.thread.id;
+    await reachClusterChallenge(threadId);
+
+    const firstAnswer = await turn(threadId, {
+      action: 'message',
+      text: '旁路缓存是什么意思呢？用我自己的话讲就是先更新数据库再删除缓存。',
+    });
+    expect(firstAnswer.done.cursor.phase).toBe('cluster_confirm');
+    expect(firstAnswer.done.pendingConfirmDraft).not.toBeNull();
+    expect(
+      firstAnswer.done.messages.map((message) => message.kind),
+    ).not.toEqual(expect.arrayContaining(['interjection_q']));
+    expect(firstAnswer.done.messages.map((message) => message.kind)).toContain(
+      'confirm_card',
+    );
+    expect(hits.at(-1)!.prompt).toContain('# Companion grade v1');
+    expect(hits.at(-1)!.input.scenario).toBe('cluster_challenge');
+
+    const secondAnswerText =
+      '延迟双删怎么理解？就是删除缓存后延迟再删一次兜底。';
+    const secondAnswer = await turn(threadId, {
+      action: 'message',
+      text: secondAnswerText,
+    });
+    expect(secondAnswer.done.cursor.phase).toBe('cluster_confirm');
+    expect(secondAnswer.done.pendingConfirmDraft).not.toBeNull();
+    expect(hits.at(-1)!.prompt).toContain('# Companion grade v1');
+    expect(hits.at(-1)!.input.answerText).toBe(secondAnswerText);
+    expect(
+      messageRows(threadId).filter(
+        (row) => row.kind === 'interjection_q' || row.kind === 'interjection_a',
+      ),
+    ).toHaveLength(0);
+
+    const closingThreadId = (await createThread()).thread.id;
+    await reachIfThenClosing(closingThreadId);
+    const ifThenText =
+      '如果复习时忘了这个概念，我会先想它怎么解释，再翻书确认。';
+    const ifThen = await turn(closingThreadId, {
+      action: 'message',
+      text: ifThenText,
+    });
+    expect(ifThen.done.cursor.phase).toBe('chapter_done');
+    expect(ifThen.done.messages.map((message) => message.kind)).toEqual([
+      'coach_turn',
+      'closing',
+    ]);
+    expect(hits.at(-1)!.prompt).toContain('# Companion grade v1');
+    expect(hits.at(-1)!.input.scenario).toBe('chapter_closing_if_then');
+    expect(
+      messageRows(closingThreadId).filter(
+        (row) => row.kind === 'interjection_q' || row.kind === 'interjection_a',
+      ),
+    ).toHaveLength(0);
+    const takeaway = db
+      .prepare(
+        `SELECT answer_text AS answerText, takeaway_json AS takeawayJson
+         FROM learning_events
+         WHERE book_id='book' AND event_type='post_apply'
+         ORDER BY rowid DESC LIMIT 1`,
+      )
+      .get() as { answerText: string; takeawayJson: string | null } | undefined;
+    expect(takeaway).toBeDefined();
+    expect(takeaway!.answerText).toBe(ifThenText);
+    expect(JSON.parse(takeaway!.takeawayJson ?? 'null')).toMatchObject({
+      kind: 'if_then',
+      title: '缓存排查',
+    });
+  }, 60000);
+
+  it('keeps only completed-chapter milestone digests when forking a multi-chapter thread', async () => {
+    const detail = await createThread();
+    const threadId = detail.thread.id;
+    await reachIfThenClosing(threadId);
+    const completed = await turn(threadId, {
+      action: 'message',
+      text: '如果复习时忘了这个概念，我会先想它怎么解释，再翻书确认。',
+    });
+    expect(completed.done.cursor.phase).toBe('chapter_done');
+    const continuation = await turn(threadId, {
+      action: 'continue_next_chapter',
+    });
+    expect(continuation.done.cursor.chapterId).toBe('ch2');
+
+    const completedAt = clock.toIsoString();
+    const ch1Digest = {
+      chapterId: 'ch1',
+      chapterTitle: '第一章 旁路缓存',
+      completedAt,
+      chapterSummary: '第一章已读完。',
+      readerGoals: ['把主动回忆用到日常学习'],
+      masteredTakeaways: ['先更新数据库再删缓存'],
+      openConfusions: [],
+      ifThenTriggers: [],
+    };
+    const ch2Digest = {
+      chapterId: 'ch2',
+      chapterTitle: '第二章 记忆提取',
+      completedAt,
+      chapterSummary: '分叉点之后才读完的章节。',
+      readerGoals: [],
+      masteredTakeaways: [],
+      openConfusions: [],
+      ifThenTriggers: [],
+    };
+    db.prepare(
+      'UPDATE companion_threads SET milestone_digests_json=? WHERE id=?',
+    ).run(JSON.stringify([ch1Digest, ch2Digest]), threadId);
+
+    const ch2Turn = await turn(threadId, {
+      action: 'message',
+      text: '第二章我准备好了',
+    });
+    expect(ch2Turn.done.cursor.chapterId).toBe('ch2');
+    const target = messageRows(threadId).find(
+      (row) => row.role === 'user' && row.content === '第二章我准备好了',
+    )!;
+    expect(target).toBeDefined();
+    const sourceRowBefore = threadRow(threadId);
+    const forked = await api<CompanionBacktrackResponse>(
+      buildCompanionBacktrackRoute('book', threadId),
+      { body: { beforeMessageId: target.id }, expected: 201 },
+    );
+    const fork = forked.detail;
+    expect(fork.cursor.chapterId).toBe('ch2');
+    expect(
+      JSON.parse(String(threadRow(fork.thread.id).milestone_digests_json)),
+    ).toEqual([ch1Digest]);
+    expect(threadRow(threadId)).toEqual(sourceRowBefore);
+    expect(
+      fork.messages.some(
+        (message) =>
+          message.kind === 'closing' &&
+          message.cursorSnapshot?.chapterId === 'ch1' &&
+          message.cursorSnapshot?.phase === 'chapter_done',
+      ),
+    ).toBe(true);
+  }, 60000);
+
+  it('reopens cluster_challenge and supersedes pending confirm cards when forking during cluster_confirm', async () => {
+    const detail = await createThread();
+    const threadId = detail.thread.id;
+    await reachClusterChallenge(threadId);
+    const graded = await turn(threadId, {
+      action: 'message',
+      text: '先写库再删缓存，避免并发读回填旧值',
+    });
+    expect(graded.done.cursor.phase).toBe('cluster_confirm');
+    expect(graded.done.pendingConfirmDraft).not.toBeNull();
+    const interjection = await turn(threadId, {
+      action: 'interjection',
+      text: '顺便问一下，延迟双删是什么意思？',
+    });
+    expect(interjection.done.cursor.phase).toBe('cluster_confirm');
+    const targetRow = messageRows(threadId).at(-2)!;
+    expect(targetRow.role).toBe('user');
+    expect(JSON.parse(String(targetRow.cursor_snapshot_json)).phase).toBe(
+      'cluster_confirm',
+    );
+    const sourceMessagesBefore = messageRows(threadId);
+    const sourceRowBefore = threadRow(threadId);
+    const sourceDetailBefore = await getThread(threadId);
+
+    const forked = await api<CompanionBacktrackResponse>(
+      buildCompanionBacktrackRoute('book', threadId),
+      { body: { beforeMessageId: targetRow.id }, expected: 201 },
+    );
+    const fork = forked.detail;
+    expect(fork.thread.id).not.toBe(threadId);
+    expect(fork.cursor).toMatchObject({
+      phase: 'cluster_challenge',
+      clusterId: 'c_early',
+      activeHintLevel: 'none',
+    });
+    expect(fork.pendingConfirmDraft).toBeNull();
+    const copiedCards = fork.messages.filter(
+      (message) => message.kind === 'confirm_card',
+    );
+    expect(copiedCards).toHaveLength(1);
+    expect(copiedCards[0]!.structuredPayload?.confirmCard?.superseded).toBe(
+      true,
+    );
+    expect(
+      copiedCards[0]!.structuredPayload?.confirmCard?.confirmed,
+    ).toBeFalsy();
+    // Source thread stays untouched.
+    expect(messageRows(threadId)).toEqual(sourceMessagesBefore);
+    expect(threadRow(threadId)).toEqual(sourceRowBefore);
+    expect(await getThread(threadId)).toEqual(sourceDetailBefore);
+
+    // The fork is immediately answerable and gets a fresh actionable card.
+    const regraded = await turn(fork.thread.id, {
+      action: 'message',
+      text: '重新讲一遍：先更新数据库再删除缓存。',
+    });
+    expect(regraded.done.cursor.phase).toBe('cluster_confirm');
+    const newDraft = regraded.done.pendingConfirmDraft!;
+    expect(newDraft).not.toBeNull();
+    const newCard = regraded.done.messages.find(
+      (message) => message.kind === 'confirm_card',
+    );
+    expect(newCard?.structuredPayload?.confirmCard).toMatchObject({
+      eventId: newDraft.eventId,
+    });
+    expect(newCard?.structuredPayload?.confirmCard?.superseded).toBeUndefined();
+  }, 60000);
 });

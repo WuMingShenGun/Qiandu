@@ -107,6 +107,7 @@ interface Props {
   busy?: boolean;
   isOffline?: boolean;
   queryReason?: string | null;
+  askCompanionBusy?: boolean;
   onHighlight: () => void;
   onAnnotate: () => void;
   onQuery: () => void;
@@ -118,6 +119,7 @@ export function MobileActionDock({
   busy,
   isOffline = false,
   queryReason,
+  askCompanionBusy = false,
   onHighlight,
   onAnnotate,
   onQuery,
@@ -173,7 +175,8 @@ export function MobileActionDock({
             disabled={
               busy ||
               !handler ||
-              ((id === 'query' || id === 'ask_companion') && !!queryReason)
+              ((id === 'query' || id === 'ask_companion') && !!queryReason) ||
+              (id === 'ask_companion' && askCompanionBusy)
             }
             onClick={handler}
             className="flex min-h-11 min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-0.5 active:bg-[var(--qiandu-wash)] disabled:opacity-40"

@@ -29,6 +29,7 @@ interface CompanionDialoguePanelProps {
   readonly viewportChapterId: string | null;
   readonly currentPhysicalPage: number;
   readonly readingMode?: ReadingMode;
+  readonly isOffline?: boolean;
   readonly onJumpToAnchor: (anchor: QuoteAnchor, firstLine?: boolean) => void;
   readonly onJumpToPage?: (physicalPage: number) => void;
 }
@@ -39,6 +40,7 @@ export function CompanionDialoguePanel({
   viewportChapterId,
   currentPhysicalPage,
   readingMode = 'cognitive',
+  isOffline = false,
   onJumpToAnchor,
   onJumpToPage,
 }: CompanionDialoguePanelProps) {
@@ -58,8 +60,9 @@ export function CompanionDialoguePanel({
 
   useEffect(() => {
     bridge.register((payload) => {
+      if (interacting) return false;
       const excerpt = Array.from(payload.content).slice(0, 180).join('');
-      void askInterjection({
+      return askInterjection({
         text: `关于这段原文，我想问一下：「${excerpt}」`,
         selectionQuote: {
           content: payload.content,
@@ -70,7 +73,13 @@ export function CompanionDialoguePanel({
       });
     });
     return () => bridge.register(null);
-  }, [askInterjection, bridge, viewportChapterId]);
+  }, [askInterjection, bridge, interacting, viewportChapterId]);
+
+  const setBridgeBusy = bridge.setBusy;
+  useEffect(() => {
+    setBridgeBusy(interacting);
+    return () => setBridgeBusy(false);
+  }, [interacting, setBridgeBusy]);
 
   function sendText() {
     const text = draft.trim();
@@ -165,11 +174,12 @@ export function CompanionDialoguePanel({
               chapterId={thread.cursor?.chapterId ?? viewportChapterId ?? null}
               chapterTitle={thread.cursor?.chapterTitle ?? null}
               readingMode={readingMode}
+              isOffline={isOffline}
               busy={interacting}
               onClose={() => setOverviewOpen(false)}
               onPullNote={(note) => {
                 setOverviewOpen(false);
-                void thread.askInterjection({
+                thread.askInterjection({
                   noteId: note.noteId,
                   text: `我想聊聊这条${
                     note.category === 'disagree' ? '反对' : '疑问'

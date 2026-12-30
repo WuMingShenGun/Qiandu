@@ -43,13 +43,14 @@ export function ReaderFloatingModals({
         isOffline={offlineMode}
         isRebinding={annotations.rebindingNoteId !== null}
         busy={annotations.busyAction}
+        askCompanionBusy={bridge.busy}
         onHighlight={annotations.handleHighlight}
         onAnnotate={annotations.handleAnnotate}
         onCopy={annotations.handleCopy}
         onAskCompanion={
           canAskCompanion
             ? (payload) => {
-                bridge.ask(payload);
+                return bridge.ask(payload);
               }
             : undefined
         }

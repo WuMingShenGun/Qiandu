@@ -174,6 +174,7 @@ function FixtureContent({
             isOffline={false}
             isRebinding={false}
             busy={false}
+            askCompanionBusy={bridge.busy}
             onHighlight={() => undefined}
             onAnnotate={() => undefined}
             onCopy={() => undefined}

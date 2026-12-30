@@ -1922,7 +1922,10 @@ export async function executeTurn(
   };
   const interjection =
     input.action === 'interjection' ||
-    (input.action === 'message' && looksLikeInterjection(input.text));
+    (input.action === 'message' &&
+      (input.selectionQuote !== null ||
+        input.noteId !== null ||
+        looksLikeInterjection(input.text, thread.cursor_phase)));
   if (interjection) {
     return executeInterjectionTurn(
       runtime,

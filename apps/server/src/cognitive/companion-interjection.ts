@@ -1,5 +1,6 @@
 import {
   buildBookReadHashUrl,
+  type CompanionCursorPhase,
   type CompanionMessageStructuredPayload,
   type CompanionModelMeta,
   type CompanionSelectionQuote,
@@ -77,26 +78,45 @@ type InterjectionEvidence =
       readonly version: string;
     };
 
+// Only unambiguous interjection openers at the start of a short question may
+// auto-route a free-text message. Substring matches over a whole answer (e.g.
+// 「是什么意思」「怎么理解」 inside a self-explanation) bypass grading and
+// chapter If-Then closing, so they are deliberately not used here.
 const INTERJECTION_LEAD =
-  /(顺便|插一句|插个嘴|问一下|想问|我想问|请问|有个疑问|请教)/;
-const INTERJECTION_QUESTION =
-  /(是什么意思|什么意思|啥意思|怎么理解|如何理解|怎么解释|指的是什么|指的是啥|名词解释|难句)/;
+  /^(?:顺便问一下|顺便请教|插一句|插个嘴|打断一下|先插话问一下|请问一下|我想问一下|请问)[，,：:\s]?/;
+const INTERJECTION_QUESTION_CUE = /[?？]|吗|呢|什么|怎么|为何|为什么|啥/;
+const DECLARATIVE_ANSWER =
+  /(?:用我自己的话|我自己的话|换句话说|也就是说|我的理解|我认为|我觉得|我猜|我会|我先|因为|所以|如果[^。！？\n]{1,80}(?:就|那么|则|我会|我先|便))/;
+const ANSWER_OR_CLOSING_PHASES: ReadonlySet<CompanionCursorPhase> = new Set([
+  'cluster_challenge',
+  'cluster_confirm',
+  'chapter_closing',
+]);
 
-export function looksLikeInterjection(text: string): boolean {
+export function looksLikeInterjection(
+  text: string,
+  phase?: CompanionCursorPhase,
+): boolean {
   const trimmed = text.trim();
-  if (!trimmed || trimmed.length > 300) return false;
+  if (!trimmed) return false;
+  const length = Array.from(trimmed).length;
+  if (length > 120) return false;
   if (looksLikeHintRequest(trimmed)) return false;
+  if (!INTERJECTION_LEAD.test(trimmed)) return false;
+  if (!INTERJECTION_QUESTION_CUE.test(trimmed)) return false;
+  if (DECLARATIVE_ANSWER.test(trimmed)) return false;
+  // A single short question sentence only; trailing sentence punctuation is
+  // allowed, but anything with an internal terminator is a multi-sentence
+  // answer rather than an interjection.
+  const body = trimmed.replace(/[?？。！!；;\n]+$/, '');
+  if (/[?？。！!；;\n]/.test(body)) return false;
   if (
-    INTERJECTION_LEAD.test(trimmed) &&
-    /[?？]|吗|呢|什么|怎么|为何|为什么|啥/.test(trimmed)
+    phase &&
+    ANSWER_OR_CLOSING_PHASES.has(phase) &&
+    (length > 60 || !/[?？]\s*$/.test(trimmed))
   )
-    return true;
-  if (INTERJECTION_QUESTION.test(trimmed)) return true;
-  return (
-    /[?？]\s*$/.test(trimmed) &&
-    /(原文|书里|这段|这句|这里|术语|概念|词|为什么|怎么)/.test(trimmed) &&
-    Array.from(trimmed).length <= 120
-  );
+    return false;
+  return true;
 }
 
 function clip(value: string, max: number): string {
@@ -149,7 +169,13 @@ function buildMainlineSummary(
   const claim = cluster?.claim ? `当前论点「${clip(cluster.claim, 120)}」` : '';
   const lastAssistant = [...rows]
     .reverse()
-    .find((row) => row.role === 'assistant' && row.content.trim());
+    .find(
+      (row) =>
+        row.role === 'assistant' &&
+        row.kind !== 'interjection_a' &&
+        row.kind !== 'interjection_q' &&
+        row.content.trim(),
+    );
   const tail = lastAssistant
     ? `上一条主线提示：${clip(lastAssistant.content.trim(), 220)}`
     : '';
@@ -270,6 +296,7 @@ function verifyNoteCard(
          n.printed_page AS printedPage, n.anchor_kind AS anchorKind,
          n.anchor_status AS anchorStatus, n.chapter_id AS chapterId,
          n.updated_at AS updatedAt, ch.title AS chapterTitle,
+         ch.start_physical_page AS chapterStartPage,
          b.title AS bookTitle, b.allow_outbound_content AS allowOutbound,
          b.deleted_at AS deletedAt
        FROM notes n
@@ -289,6 +316,7 @@ function verifyNoteCard(
         readonly chapterId: string | null;
         readonly updatedAt: string;
         readonly chapterTitle: string | null;
+        readonly chapterStartPage: number | null;
         readonly bookTitle: string;
         readonly allowOutbound: number;
         readonly deletedAt: string | null;
@@ -311,7 +339,10 @@ function verifyNoteCard(
   if (currentVersion !== version) return null;
   if (row.anchorKind === 'quote' && row.anchorStatus !== 'anchored')
     return null;
-  if (row.physicalPage === null) return null;
+  // Chapter-anchored notes have no page of their own; fall back to the
+  // DB-verified chapter start page, matching free-chat's lookupCard.
+  const physicalPage = row.physicalPage ?? row.chapterStartPage;
+  if (physicalPage === null || physicalPage === undefined) return null;
   if (hit.bookId !== bookId) return null;
   return {
     id: hit.id,
@@ -321,11 +352,11 @@ function verifyNoteCard(
     bookTitle: row.bookTitle,
     chapterId: row.chapterId,
     chapterTitle: row.chapterTitle,
-    physicalPage: row.physicalPage,
+    physicalPage,
     printedPage: row.printedPage,
     noteId: hit.id,
     excerpt: (row.body || row.quote || '').slice(0, 160),
-    targetHashUrl: buildBookReadHashUrl(hit.bookId, row.physicalPage, hit.id),
+    targetHashUrl: buildBookReadHashUrl(hit.bookId, physicalPage, hit.id),
   };
 }
 

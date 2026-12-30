@@ -101,6 +101,7 @@ interface CompanionOverviewDrawerProps {
   readonly chapterId: string | null;
   readonly chapterTitle: string | null;
   readonly readingMode?: ReadingMode;
+  readonly isOffline?: boolean;
   readonly busy: boolean;
   readonly onClose: () => void;
   readonly onPullNote: (note: CompanionOverviewNote) => void;
@@ -112,6 +113,7 @@ export function CompanionOverviewDrawer({
   chapterId,
   chapterTitle,
   readingMode = 'cognitive',
+  isOffline = false,
   busy,
   onClose,
   onPullNote,
@@ -120,13 +122,21 @@ export function CompanionOverviewDrawer({
   const [overview, setOverview] = useState<CompanionOverviewResponse | null>(
     null,
   );
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!isOffline && !!chapterId);
   const [error, setError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
   const [showSynthesis, setShowSynthesis] = useState(false);
+  const loadKey = `${bookId}:${chapterId ?? ''}:${isOffline ? 'offline' : 'online'}`;
+  const [trackedLoadKey, setTrackedLoadKey] = useState(loadKey);
+  if (trackedLoadKey !== loadKey) {
+    setTrackedLoadKey(loadKey);
+    setOverview(null);
+    setError('');
+    setLoading(!isOffline && !!chapterId);
+  }
 
   useEffect(() => {
-    if (!chapterId) return;
+    if (!chapterId || isOffline) return;
     let active = true;
     const controller = new AbortController();
     void (async () => {
@@ -150,12 +160,15 @@ export function CompanionOverviewDrawer({
       active = false;
       controller.abort();
     };
-  }, [bookId, chapterId, reloadKey]);
+  }, [bookId, chapterId, isOffline, reloadKey]);
 
+  const visibleOverview =
+    !isOffline && overview?.chapterId === chapterId ? overview : null;
   const completedClusters =
-    overview?.clusters.filter((cluster) => cluster.status === 'completed')
-      .length ?? 0;
-  const bookScope = overview?.synthesis.bookScope ?? null;
+    visibleOverview?.clusters.filter(
+      (cluster) => cluster.status === 'completed',
+    ).length ?? 0;
+  const bookScope = visibleOverview?.synthesis.bookScope ?? null;
 
   return (
     <section
@@ -167,7 +180,7 @@ export function CompanionOverviewDrawer({
         <div className="min-w-0">
           <h3 className="font-serif text-sm font-bold">本章总览与沉淀</h3>
           <p className="truncate text-[var(--qiandu-muted)]">
-            {overview?.chapterTitle ?? chapterTitle ?? '当前章节'}
+            {visibleOverview?.chapterTitle ?? chapterTitle ?? '当前章节'}
           </p>
         </div>
         <button
@@ -180,15 +193,24 @@ export function CompanionOverviewDrawer({
         </button>
       </header>
 
-      {!chapterId && (
+      {!chapterId && !isOffline && (
         <p className="text-[var(--qiandu-muted)]">当前暂无可用章节。</p>
       )}
-      {loading && chapterId && (
+      {isOffline && (
+        <p
+          role="status"
+          data-companion-overview-offline="true"
+          className="text-[var(--qiandu-muted)]"
+        >
+          离线状态下暂不可加载本章总览，恢复联网后再试。
+        </p>
+      )}
+      {loading && chapterId && !isOffline && (
         <p role="status" className="text-[var(--qiandu-muted)]">
           正在整理本章总览…
         </p>
       )}
-      {error && (
+      {error && !isOffline && (
         <p role="status" className="text-[var(--qiandu-danger-text)]">
           {error}{' '}
           <button
@@ -204,27 +226,28 @@ export function CompanionOverviewDrawer({
         </p>
       )}
 
-      {overview && (
+      {visibleOverview && (
         <>
           <div data-companion-overview-clusters="true" className="space-y-2">
             <h4 className="font-medium text-[var(--qiandu-ink)]">
-              论点进度 · 已完成 {completedClusters}/{overview.clusters.length}
+              论点进度 · 已完成 {completedClusters}/
+              {visibleOverview.clusters.length}
             </h4>
-            {overview.clusters.length === 0 ? (
+            {visibleOverview.clusters.length === 0 ? (
               <p className="text-[var(--qiandu-muted)]">
                 本章没有划分论点，可按下方知识点逐条回顾。
               </p>
             ) : (
-              overview.clusters.map((cluster) => (
+              visibleOverview.clusters.map((cluster) => (
                 <ClusterSection
                   key={cluster.clusterId}
                   cluster={cluster}
-                  total={overview.clusters.length}
+                  total={visibleOverview.clusters.length}
                 />
               ))
             )}
             {onJumpToAnchor &&
-              overview.clusters.flatMap((cluster) =>
+              visibleOverview.clusters.flatMap((cluster) =>
                 cluster.anchors.slice(0, 1).map((anchor) => (
                   <button
                     key={`${cluster.clusterId}-${anchor.physicalPage}-${anchor.startOffset}`}
@@ -238,13 +261,13 @@ export function CompanionOverviewDrawer({
               )}
           </div>
 
-          {overview.isolatedObjects.length > 0 && (
+          {visibleOverview.isolatedObjects.length > 0 && (
             <div data-companion-overview-isolated="true" className="space-y-2">
               <h4 className="font-medium text-[var(--qiandu-ink)]">
-                未归入论点的知识点 · {overview.isolatedObjects.length}
+                未归入论点的知识点 · {visibleOverview.isolatedObjects.length}
               </h4>
               <ul className="space-y-1.5">
-                {overview.isolatedObjects.map((point) => (
+                {visibleOverview.isolatedObjects.map((point) => (
                   <PointRow key={point.objectId} point={point} />
                 ))}
               </ul>
@@ -253,15 +276,15 @@ export function CompanionOverviewDrawer({
 
           <div data-companion-overview-notes="true" className="space-y-2">
             <h4 className="font-medium text-[var(--qiandu-ink)]">
-              本章疑问 / 反对批注 · {overview.questionNotes.length}
+              本章疑问 / 反对批注 · {visibleOverview.questionNotes.length}
             </h4>
-            {overview.questionNotes.length === 0 ? (
+            {visibleOverview.questionNotes.length === 0 ? (
               <p className="text-[var(--qiandu-muted)]">
                 本章还没有疑问或反对批注。
               </p>
             ) : (
               <ul className="space-y-1.5">
-                {overview.questionNotes.map((note) => (
+                {visibleOverview.questionNotes.map((note) => (
                   <li
                     key={note.noteId}
                     data-companion-overview-note={note.noteId}
@@ -305,53 +328,52 @@ export function CompanionOverviewDrawer({
               </ul>
             )}
           </div>
-
-          <div
-            data-companion-overview-synthesis="true"
-            className="space-y-2 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-2.5"
-          >
-            <h4 className="font-medium text-[var(--qiandu-ink)]">
-              整书收官统合台
-            </h4>
-            {bookScope ? (
-              <p className="text-[var(--qiandu-muted)]">
-                已读完 {bookScope.completedChapterCount}/
-                {bookScope.totalChapterCount} 章 · 已备课{' '}
-                {bookScope.preparedChapterCount}/{bookScope.totalChapterCount}{' '}
-                章 ·{' '}
-                {bookScope.completedSynthesisId
-                  ? '已完成整书统合'
-                  : bookScope.activeSynthesisId
-                    ? '统合进行中'
-                    : bookScope.unlocked || bookScope.canStartManually
-                      ? '可开启整书统合'
-                      : '完成全书阅读后解锁'}
-              </p>
-            ) : (
-              <p className="text-[var(--qiandu-muted)]">
-                暂未获取到全书统合状态。
-              </p>
-            )}
-            <button
-              type="button"
-              data-companion-synthesis-open="true"
-              className="rounded-full border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-2.5 py-1 text-[var(--qiandu-accent)]"
-              onClick={() => setShowSynthesis((value) => !value)}
-            >
-              {showSynthesis ? '收起统合台' : '进入整书收官统合台'}
-            </button>
-            {showSynthesis && (
-              <div data-companion-synthesis-panel="true">
-                <BookSynthesisPanel
-                  bookId={bookId}
-                  readingMode={readingMode}
-                  isOffline={false}
-                />
-              </div>
-            )}
-          </div>
         </>
       )}
+
+      <div
+        data-companion-overview-synthesis="true"
+        className="space-y-2 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-2.5"
+      >
+        <h4 className="font-medium text-[var(--qiandu-ink)]">整书收官统合台</h4>
+        {isOffline ? (
+          <p className="text-[var(--qiandu-muted)]">
+            离线状态下暂不可查看全书统合状态。
+          </p>
+        ) : bookScope ? (
+          <p className="text-[var(--qiandu-muted)]">
+            已读完 {bookScope.completedChapterCount}/
+            {bookScope.totalChapterCount} 章 · 已备课{' '}
+            {bookScope.preparedChapterCount}/{bookScope.totalChapterCount} 章 ·{' '}
+            {bookScope.completedSynthesisId
+              ? '已完成整书统合'
+              : bookScope.activeSynthesisId
+                ? '统合进行中'
+                : bookScope.unlocked || bookScope.canStartManually
+                  ? '可开启整书统合'
+                  : '完成全书阅读后解锁'}
+          </p>
+        ) : (
+          <p className="text-[var(--qiandu-muted)]">暂未获取到全书统合状态。</p>
+        )}
+        <button
+          type="button"
+          data-companion-synthesis-open="true"
+          className="rounded-full border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-2.5 py-1 text-[var(--qiandu-accent)]"
+          onClick={() => setShowSynthesis((value) => !value)}
+        >
+          {showSynthesis ? '收起统合台' : '进入整书收官统合台'}
+        </button>
+        {showSynthesis && (
+          <div data-companion-synthesis-panel="true">
+            <BookSynthesisPanel
+              bookId={bookId}
+              readingMode={readingMode}
+              isOffline={isOffline}
+            />
+          </div>
+        )}
+      </div>
     </section>
   );
 }
