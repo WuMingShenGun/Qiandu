@@ -74,10 +74,51 @@ export const COMPANION_TURN_ACTIONS = [
   'skip',
   'continue_next_chapter',
   'start_chapter',
+  'jump_to_page',
   'request_hint',
   'message',
 ] as const;
 export type CompanionTurnAction = (typeof COMPANION_TURN_ACTIONS)[number];
+
+export type CompanionPrerequisiteState =
+  'unlearned' | 'weak_or_fading' | 'mastered';
+
+export interface CompanionPrerequisiteSummary {
+  readonly kind: 'l2' | 'l1';
+  readonly id: string;
+  readonly label: string;
+  readonly state: CompanionPrerequisiteState;
+  readonly importance: number;
+  readonly chapterId: string | null;
+  readonly chapterTitle: string | null;
+  readonly physicalPage: number | null;
+  readonly relation: string;
+  readonly marker: string | null;
+  readonly masteryScore: number | null;
+  readonly retrievability: number | null;
+}
+
+export interface CompanionJumpInTarget {
+  readonly physicalPage: number;
+  readonly chapterId: string;
+  readonly chapterTitle: string;
+  readonly clusterId: string | null;
+  readonly clusterClaim: string | null;
+  readonly clusterIndex: number | null;
+  readonly clusterTotal: number;
+  readonly unitId: string | null;
+  readonly beatIndex: number | null;
+  readonly beatTotal: number | null;
+  readonly startPhysicalPage: number;
+  readonly endPhysicalPage: number;
+}
+
+export interface CompanionHonestRedirect {
+  readonly chapterId: string | null;
+  readonly chapterTitle: string | null;
+  readonly physicalPage: number | null;
+  readonly action: 'jump' | 'prepare';
+}
 
 export const COMPANION_STANCE_KEYS = ['A', 'B', 'C'] as const;
 export type CompanionStanceKey = PreReadingStanceKey;
@@ -240,6 +281,10 @@ export interface CompanionMessageStructuredPayload {
   readonly action?: CompanionTurnAction;
   readonly stanceKey?: CompanionStanceKey;
   readonly honestNotice?: string;
+  readonly physicalPage?: number;
+  readonly jumpIn?: CompanionJumpInTarget;
+  readonly prerequisites?: readonly CompanionPrerequisiteSummary[];
+  readonly redirect?: CompanionHonestRedirect;
   readonly confirmCard?: CompanionConfirmCardPayload;
   readonly hint?: CompanionHintPayload;
   readonly closingStage?: CompanionClosingStage;
@@ -298,6 +343,7 @@ export interface CompanionThreadsResponse {
 
 export interface CompanionCreateThreadRequest {
   readonly chapterId?: string;
+  readonly physicalPage?: number;
   readonly title?: string;
   readonly trackMode?: CompanionTrackMode;
   readonly intensity?: CompanionIntensity;
@@ -308,6 +354,7 @@ export interface CompanionUpdateThreadRequest {
   readonly trackMode?: CompanionTrackMode;
   readonly intensity?: CompanionIntensity;
   readonly chapterId?: string;
+  readonly physicalPage?: number;
 }
 
 export interface CompanionDeleteThreadResponse {
