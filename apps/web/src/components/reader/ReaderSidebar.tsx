@@ -43,6 +43,7 @@ export interface ReaderSidebarProps extends ReaderNotesTabProps {
   readonly dialogueSection?: (
     onModalOpenChange: (open: boolean) => void,
   ) => ReactNode;
+  readonly shareViewport?: boolean;
   readonly open: boolean;
   readonly onClose: () => void;
   readonly disableEscapeClose?: boolean;
@@ -51,6 +52,7 @@ export interface ReaderSidebarProps extends ReaderNotesTabProps {
 
 export function ReaderSidebar({
   cognitiveSection,
+  shareViewport = false,
   dialogueSection,
   open,
   onClose,
@@ -169,6 +171,7 @@ export function ReaderSidebar({
       if (
         event.key === 'Tab' &&
         isNarrow &&
+        !shareViewport &&
         !dialogueModalOpen &&
         asideRef.current
       ) {
@@ -206,7 +209,14 @@ export function ReaderSidebar({
     return () => {
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [dialogueModalOpen, disableEscapeClose, isNarrow, open, onClose]);
+  }, [
+    dialogueModalOpen,
+    disableEscapeClose,
+    isNarrow,
+    open,
+    onClose,
+    shareViewport,
+  ]);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -276,7 +286,7 @@ export function ReaderSidebar({
 
   return (
     <>
-      {isNarrow && (
+      {isNarrow && !shareViewport && (
         <div
           data-reader-sidebar-backdrop="true"
           data-state={open ? 'open' : 'closed'}
@@ -288,6 +298,7 @@ export function ReaderSidebar({
 
       <MobileThreeSnapDrawer
         asideRef={asideRef}
+        shareViewport={shareViewport}
         open={open}
         desktop={
           isNarrow

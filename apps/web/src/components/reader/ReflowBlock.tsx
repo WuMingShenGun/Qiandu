@@ -116,7 +116,8 @@ function renderRun(
       (m) => m.renderedStart <= start && start < m.renderedEnd,
     );
     const noteId = active.find((m) => m.noteId)?.noteId;
-    const pulse = active.some((m) => !m.noteId);
+    const pulse = active.some((m) => !m.noteId && !m.beat);
+    const beat = active.find((m) => m.beat);
     run.push(
       !piece || piece.renderedStart > start ? (
         <Fragment key={`txt-${start}`}>{value}</Fragment>
@@ -129,6 +130,13 @@ function renderRun(
           data-layer-type={layer}
           data-highlight-note-id={noteId}
           data-reflow-target={pulse || undefined}
+          data-active-beat-reflow={beat ? 'true' : undefined}
+          data-beat-start={
+            (beat?.beat?.start && start === beat.renderedStart) || undefined
+          }
+          data-beat-end={
+            (beat?.beat?.end && end === beat.renderedEnd) || undefined
+          }
           className={
             noteId
               ? 'cursor-pointer bg-[var(--qiandu-tint)] underline decoration-[var(--qiandu-accent)] underline-offset-4'

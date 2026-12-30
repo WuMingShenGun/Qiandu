@@ -6,22 +6,32 @@ import {
   MobileThreeSnapDrawer,
 } from './MobileThreeSnapDrawer.tsx';
 
-it('locks a 500px visible viewport to 280px above the keyboard', () => {
+it('lifts the 45% snap above the keyboard without resizing it', () => {
   const viewport = {
     viewportHeight: 844,
     visualViewportHeight: 500,
     keyboardOpen: true,
   };
+  expect(
+    computeMobileDrawerStyle({
+      viewportHeight: 900,
+      visualViewportHeight: 900,
+      keyboardOpen: false,
+    }).height,
+  ).toBe('405px');
+  expect(
+    computeMobileDrawerStyle({ ...viewport, visualViewportHeight: 844 }).height,
+  ).toBe('380px');
   expect(computeMobileDrawerStyle(viewport)).toMatchObject({
-    height: '280px',
+    height: '380px',
     bottom: '344px',
   });
   expect(
     computeMobileDrawerStyle({ ...viewport, offsetTop: 50, snap: 'full' }),
-  ).toMatchObject({ height: '280px', bottom: '294px' });
+  ).toMatchObject({ height: '380px', bottom: '294px' });
   expect(
     computeMobileDrawerStyle({ ...viewport, keyboardOpen: false }).height,
-  ).toBe('280px');
+  ).toBe('380px');
 });
 it('keeps the message scroller independent of the fixed drawer size', () => {
   for (const length of [10, 2000]) {
@@ -39,7 +49,7 @@ it('keeps the message scroller independent of the fixed drawer size', () => {
         createElement('textarea', { defaultValue: '字'.repeat(length) }),
       ),
     );
-    expect(html).toContain('height:280px');
+    expect(html).toContain('height:380px');
     expect(html).toContain('overflow-anchor:none');
     expect(html).toContain('16px');
     for (const label of ['收起', '半屏', '全屏']) expect(html).toContain(label);

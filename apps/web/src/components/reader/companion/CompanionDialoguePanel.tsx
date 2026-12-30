@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
+import type { ActiveReadingBeat } from './active-beat.ts';
 import type {
   BookChapterSummary,
   CompanionStanceKey,
   CompanionTurnAction,
+  JumpCard,
   QuoteAnchor,
   ReadingMode,
 } from '@qiandu/shared';
@@ -10,6 +12,7 @@ import { ConfirmDeleteThreadDialog } from '../../shared/dialogue/ConfirmDeleteTh
 import { DialogueInputBar } from '../../shared/dialogue/DialogueInputBar.tsx';
 import { DialogueScrollList } from '../../shared/dialogue/DialogueScrollList.tsx';
 import { DialogueUserBubble } from '../../shared/dialogue/DialogueBubblePrimitives.tsx';
+import { jumpToCardTarget } from '../../shared/dialogue/JumpCardList.tsx';
 import { CompanionMessageCards } from './CompanionMessageCards.tsx';
 import { CompanionOverviewDrawer } from './CompanionOverviewDrawer.tsx';
 import { CompanionSyncBanners } from './CompanionSyncBanners.tsx';
@@ -31,6 +34,7 @@ interface CompanionDialoguePanelProps {
   readonly readingMode?: ReadingMode;
   readonly isOffline?: boolean;
   readonly onJumpToAnchor: (anchor: QuoteAnchor, firstLine?: boolean) => void;
+  readonly onActiveBeatChange?: (beat: ActiveReadingBeat | null) => void;
   readonly onJumpToPage?: (physicalPage: number) => void;
 }
 
@@ -43,6 +47,7 @@ export function CompanionDialoguePanel({
   isOffline = false,
   onJumpToAnchor,
   onJumpToPage,
+  onActiveBeatChange,
 }: CompanionDialoguePanelProps) {
   const thread = useCompanionThread({ bookId, currentPhysicalPage });
   const bridge = useCompanionInterjectionBridge();
@@ -53,6 +58,34 @@ export function CompanionDialoguePanel({
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const interacting = thread.busy || thread.mutating || thread.confirming;
+  const { activeThreadId, activeBeatSpan, cursor, sendTurn, detail } = thread;
+  // Prediction and debrief can carry the same source span as a reading task.
+  const reading =
+    cursor?.phase === 'beat_reading' && detail?.thread.id === activeThreadId;
+  useLayoutEffect(() => {
+    if (!onActiveBeatChange) return;
+    onActiveBeatChange(
+      reading && activeThreadId && activeBeatSpan
+        ? {
+            threadId: activeThreadId,
+            chapterId: cursor.chapterId,
+            span: activeBeatSpan,
+            onMarkActiveBeatReadDone: interacting
+              ? undefined
+              : () => void sendTurn({ action: 'read_done' }),
+          }
+        : null,
+    );
+    return () => onActiveBeatChange(null);
+  }, [
+    reading,
+    cursor,
+    activeThreadId,
+    activeBeatSpan,
+    interacting,
+    sendTurn,
+    onActiveBeatChange,
+  ]);
   const viewportChapter =
     chapters.find((chapter) => chapter.id === viewportChapterId) ?? null;
   const lastMessageId = thread.messages.at(-1)?.id ?? null;
@@ -117,6 +150,17 @@ export function CompanionDialoguePanel({
     }
   }
 
+  function jumpToCurrentPage() {
+    if (thread.busy || thread.mutating) return;
+    void thread.sendTurn({ action: 'jump_to_page' });
+  }
+
+  function jumpToCard(card: JumpCard) {
+    if (card.physicalPage !== null && onJumpToPage)
+      onJumpToPage(card.physicalPage);
+    else jumpToCardTarget(card);
+  }
+
   if (thread.loading && !thread.activeThread) {
     return (
       <section data-companion-dialogue="true">
@@ -135,11 +179,13 @@ export function CompanionDialoguePanel({
             threads={thread.threads}
             activeThread={thread.activeThread}
             cursor={thread.cursor}
+            currentPhysicalPage={currentPhysicalPage}
             busy={interacting}
             onSelectThread={(id) => void thread.selectThread(id)}
             onCreateThread={() =>
               void thread.createThread(viewportChapterId ?? undefined)
             }
+            onJumpToCurrentPage={jumpToCurrentPage}
             onRenameThread={(title) => void thread.renameThread(title)}
             onRequestDelete={() => {
               setDeleteError('');
@@ -166,6 +212,7 @@ export function CompanionDialoguePanel({
             onNewThreadHere={() => {
               if (viewportChapter) void thread.createThread(viewportChapter.id);
             }}
+            onJumpToCurrentPage={jumpToCurrentPage}
             onJumpToPausedPage={onJumpToPage}
           />
           {overviewOpen && (
@@ -240,6 +287,15 @@ export function CompanionDialoguePanel({
           >
             新建伴读对话
           </button>
+          <button
+            type="button"
+            data-companion-create-at-page="true"
+            disabled={thread.mutating}
+            className="rounded-lg border border-[var(--qiandu-accent)] px-3 py-2 text-xs text-[var(--qiandu-accent)] disabled:opacity-40"
+            onClick={() => void thread.createThreadAtPage(currentPhysicalPage)}
+          >
+            从当前页开始伴读（第 {currentPhysicalPage} 页）
+          </button>
         </div>
       )}
       {thread.activeThread && (
@@ -254,7 +310,7 @@ export function CompanionDialoguePanel({
           )}
           <div
             data-dialogue-scroll="true"
-            className="max-h-[52vh] min-h-40 overflow-y-auto overscroll-contain"
+            className="max-h-[52vh] min-h-40 overflow-y-auto overscroll-contain max-md:max-h-[18dvh] max-md:min-h-24"
           >
             <DialogueScrollList
               items={thread.messages}
@@ -283,7 +339,9 @@ export function CompanionDialoguePanel({
                   onStartNewThread={(chapterId) =>
                     void thread.createThread(chapterId)
                   }
-                  onJumpToAnchor={(anchor) => onJumpToAnchor(anchor, false)}
+                  onJumpToAnchor={(anchor) => onJumpToAnchor(anchor, true)}
+                  onJumpToPage={onJumpToPage}
+                  onJumpCard={jumpToCard}
                   onBacktrackMessage={(messageId) =>
                     void thread.backtrack(messageId)
                   }
@@ -354,7 +412,7 @@ export function CompanionDialoguePanel({
             onSend={sendText}
             onCancel={thread.cancel}
             busy={interacting}
-            sending={interacting}
+            sending={thread.busy}
             error={thread.error}
             ariaLabel="伴读输入"
             placeholder="写下你的直觉、回答或问题…（可直接粘贴原文或笔记）"

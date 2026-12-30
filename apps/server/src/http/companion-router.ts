@@ -69,11 +69,20 @@ function optionalString(body: Record<string, unknown>, key: string) {
   return value;
 }
 
+function optionalPage(body: Record<string, unknown>, key: string) {
+  const value = body[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1)
+    invalid('页码无效。');
+  return value;
+}
+
 function parseCreate(
   body: Record<string, unknown>,
 ): CompanionCreateThreadRequest {
-  only(body, ['chapterId', 'title', 'trackMode', 'intensity']);
+  only(body, ['chapterId', 'physicalPage', 'title', 'trackMode', 'intensity']);
   const chapterId = optionalId(body, 'chapterId');
+  const physicalPage = optionalPage(body, 'physicalPage');
   const title = optionalString(body, 'title');
   const trackMode = optionalString(body, 'trackMode');
   if (
@@ -89,6 +98,7 @@ function parseCreate(
     invalid('intensity 无效。');
   return {
     ...(chapterId !== undefined ? { chapterId } : {}),
+    ...(physicalPage !== undefined ? { physicalPage } : {}),
     ...(title !== undefined ? { title } : {}),
     ...(trackMode !== undefined
       ? { trackMode: trackMode as CompanionCreateThreadRequest['trackMode'] }
@@ -102,9 +112,10 @@ function parseCreate(
 function parseUpdate(
   body: Record<string, unknown>,
 ): CompanionUpdateThreadRequest {
-  only(body, ['title', 'trackMode', 'intensity', 'chapterId']);
+  only(body, ['title', 'trackMode', 'intensity', 'chapterId', 'physicalPage']);
   if (Object.keys(body).length === 0) invalid('至少提供一个更新字段。');
   const chapterId = optionalId(body, 'chapterId');
+  const physicalPage = optionalPage(body, 'physicalPage');
   const title = optionalString(body, 'title');
   if (title !== undefined && !title.trim()) invalid('title 不能为空。');
   const trackMode = optionalString(body, 'trackMode');
@@ -121,6 +132,7 @@ function parseUpdate(
     invalid('intensity 无效。');
   return {
     ...(chapterId !== undefined ? { chapterId } : {}),
+    ...(physicalPage !== undefined ? { physicalPage } : {}),
     ...(title !== undefined ? { title } : {}),
     ...(trackMode !== undefined
       ? { trackMode: trackMode as CompanionUpdateThreadRequest['trackMode'] }

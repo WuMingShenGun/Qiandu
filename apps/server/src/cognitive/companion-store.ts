@@ -202,11 +202,6 @@ function parseStringArray(raw: string | null | undefined): string[] {
     : [];
 }
 
-export function parseMilestones(raw: string): readonly unknown[] {
-  const parsed = parseJson<unknown>(raw, []);
-  return Array.isArray(parsed) ? parsed : [];
-}
-
 function isActiveChapter(chapter: ChapterRow): boolean {
   return chapter.section_kind === 'content' && chapter.prep_enabled === 1;
 }
@@ -882,16 +877,19 @@ export function updateThreadRowSettings(
     readonly bookId: string;
     readonly title: string;
     readonly trackMode: CompanionTrackMode;
+    readonly tempTrackOverride: 'coach_explain' | null;
     readonly intensity: CompanionIntensity;
     readonly updatedAt: string;
   },
 ): void {
   db.prepare(
-    `UPDATE companion_threads SET title=?, track_mode=?, intensity=?, updated_at=?
+    `UPDATE companion_threads
+       SET title=?, track_mode=?, temp_track_override=?, intensity=?, updated_at=?
      WHERE id=? AND book_id=?`,
   ).run(
     input.title,
     input.trackMode,
+    input.tempTrackOverride,
     input.intensity,
     input.updatedAt,
     input.threadId,
@@ -925,6 +923,19 @@ export function saveThreadCursor(
     threadId,
     bookId,
   );
+}
+
+export function saveThreadMilestones(
+  db: DatabaseSync,
+  threadId: string,
+  bookId: string,
+  milestoneDigestsJson: string,
+  updatedAt: string,
+): void {
+  db.prepare(
+    `UPDATE companion_threads SET milestone_digests_json=?, updated_at=?
+     WHERE id=? AND book_id=?`,
+  ).run(milestoneDigestsJson, updatedAt, threadId, bookId);
 }
 
 export function deleteThreadRow(

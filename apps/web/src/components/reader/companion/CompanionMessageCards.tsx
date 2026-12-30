@@ -2,8 +2,10 @@ import type {
   CompanionCursor,
   CompanionMessageRecord,
   CompanionPendingConfirmDraft,
+  CompanionPrerequisiteState,
   CompanionStanceKey,
   CompanionTurnAction,
+  JumpCard,
   PointAdjustmentAction,
   QuoteAnchor,
 } from '@qiandu/shared';
@@ -36,12 +38,21 @@ interface CompanionMessageCardsProps {
   readonly onStartNewThread: (chapterId: string) => void;
   readonly onJumpToAnchor: (anchor: QuoteAnchor) => void;
   readonly onBacktrackMessage: (messageId: string) => void;
+  readonly onJumpToPage?: (physicalPage: number) => void;
+  readonly onJumpCard?: (card: JumpCard) => void;
 }
 
 const actionButton =
   'rounded-full border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-3 py-1.5 text-xs text-[var(--qiandu-ink)] disabled:opacity-40';
 const primaryButton =
   'rounded-full bg-[var(--qiandu-accent)] px-3 py-1.5 text-xs text-[var(--qiandu-contrast)] disabled:opacity-40';
+const prerequisiteStateLabel: Readonly<
+  Record<CompanionPrerequisiteState, string>
+> = {
+  unlearned: '未学过 · 先铺垫',
+  weak_or_fading: '印象薄弱 · 轻温习',
+  mastered: '已掌握 · 直接唤醒',
+};
 
 export function CompanionMessageCards({
   message,
@@ -54,6 +65,8 @@ export function CompanionMessageCards({
   onStartNewThread,
   onJumpToAnchor,
   onBacktrackMessage,
+  onJumpToPage,
+  onJumpCard,
 }: CompanionMessageCardsProps) {
   if (message.role === 'user') {
     return (
@@ -101,18 +114,30 @@ export function CompanionMessageCards({
   const stancePrompt = payload?.stancePrompt;
   const readingTask = payload?.readingTask;
   const continuation = payload?.chapterContinuation;
+  const effectiveTrack =
+    cursor?.tempTrackOverride ?? cursor?.trackMode ?? 'read_guided';
   const showStance =
-    live && !busy && cursor?.phase === 'chapter_opening' && !!stancePrompt;
+    live &&
+    !busy &&
+    cursor?.phase === 'chapter_opening' &&
+    cursor.intensity !== 'light' &&
+    !!stancePrompt;
   const showLightStart =
     live &&
     !busy &&
     cursor?.phase === 'chapter_opening' &&
-    !stancePrompt &&
-    message.kind === 'opening';
+    message.kind === 'opening' &&
+    (!stancePrompt || cursor.intensity === 'light');
   const showReadingBar =
     live && !busy && cursor?.phase === 'beat_reading' && !!readingTask;
   const showContinuation =
     live && !busy && cursor?.phase === 'chapter_done' && !!continuation;
+  const showJumpBegin =
+    live &&
+    !busy &&
+    cursor?.phase === 'jump_in_intro' &&
+    message.kind === 'jump_in' &&
+    !payload?.honestNotice;
   return (
     <DialogueMessage>
       <div data-companion-message-kind={message.kind}>
@@ -184,6 +209,39 @@ export function CompanionMessageCards({
           )}
           {live &&
             !busy &&
+            cursor?.phase === 'beat_debrief' &&
+            message.kind === 'debrief' && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-companion-next-beat="true"
+                  disabled={busy}
+                  className={primaryButton}
+                  onClick={() => onAction('read_done')}
+                >
+                  下一段
+                </button>
+              </div>
+            )}
+          {live &&
+            !busy &&
+            cursor?.phase === 'cluster_challenge' &&
+            message.kind === 'challenge' &&
+            payload?.challenge?.kind !== 'rescue' && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-companion-escape-reveal="true"
+                  disabled={busy}
+                  className={actionButton}
+                  onClick={() => onAction('escape_reveal')}
+                >
+                  直接揭底
+                </button>
+              </div>
+            )}
+          {live &&
+            !busy &&
             cursor?.phase === 'chapter_closing' &&
             message.kind === 'challenge' &&
             payload?.challenge?.kind === 'rescue' && (
@@ -222,6 +280,74 @@ export function CompanionMessageCards({
             >
               {payload.honestNotice}
             </p>
+          )}
+          {payload?.redirect &&
+            payload.redirect.physicalPage !== null &&
+            onJumpToPage && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-companion-suggested-jump="true"
+                  disabled={busy}
+                  className={primaryButton}
+                  onClick={() => onJumpToPage(payload.redirect!.physicalPage!)}
+                >
+                  去《{payload.redirect.chapterTitle ?? '最近已备课正文'}》第{' '}
+                  {payload.redirect.physicalPage} 页开始伴读 ↗
+                </button>
+              </div>
+            )}
+          {(payload?.prerequisites?.length ?? 0) > 0 && (
+            <div
+              data-companion-prerequisites="true"
+              className="space-y-1 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-2.5 text-xs leading-relaxed"
+            >
+              <p className="text-[var(--qiandu-muted)]">前文知识点速览</p>
+              <ul className="space-y-1">
+                {payload!.prerequisites!.map((item) => (
+                  <li
+                    key={`${item.kind}:${item.id}`}
+                    data-companion-prerequisite-state={item.state}
+                    className="flex gap-1.5"
+                  >
+                    <span className="shrink-0 rounded-full bg-[var(--qiandu-wash)] px-1.5 py-0.5">
+                      {prerequisiteStateLabel[item.state]}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      {item.label}
+                      {item.chapterTitle && (
+                        <span className="text-[var(--qiandu-muted)]">
+                          {' '}
+                          · {item.chapterTitle}
+                          {item.physicalPage !== null
+                            ? ` 第 ${item.physicalPage} 页`
+                            : ''}
+                        </span>
+                      )}
+                      {item.marker && (
+                        <span className="text-[var(--qiandu-accent)]">
+                          {' '}
+                          {item.marker}
+                        </span>
+                      )}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {showJumpBegin && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-companion-jump-begin="true"
+                disabled={busy}
+                className={primaryButton}
+                onClick={() => onAction('message', { text: '开始这一段' })}
+              >
+                开始这一段
+              </button>
+            </div>
           )}
           {showStance && stancePrompt && (
             <div
@@ -288,6 +414,17 @@ export function CompanionMessageCards({
               >
                 我读完了
               </button>
+              {effectiveTrack === 'read_guided' && (
+                <button
+                  type="button"
+                  data-companion-temp-coach-explain="true"
+                  disabled={busy}
+                  className={actionButton}
+                  onClick={() => onAction('temp_coach_explain')}
+                >
+                  这段你直接讲
+                </button>
+              )}
               <button
                 type="button"
                 data-companion-read-skip="true"
@@ -335,7 +472,10 @@ export function CompanionMessageCards({
             </div>
           )}
           {(payload?.jumpCards?.length ?? 0) > 0 && (
-            <JumpCardList jumpCards={payload!.jumpCards!} />
+            <JumpCardList
+              jumpCards={payload!.jumpCards!}
+              onJumpCard={onJumpCard}
+            />
           )}
         </DialogueAssistantBubble>
       </div>

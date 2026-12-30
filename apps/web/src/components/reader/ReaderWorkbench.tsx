@@ -1,4 +1,10 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
+import type { QuoteAnchor } from '@qiandu/shared';
+import {
+  useBeatTracks,
+  type ActiveReadingBeat,
+} from './companion/active-beat.ts';
+import { ClusterTrackContext } from './OuterClusterTrack.tsx';
 import { ChapterSyncBanner } from './ChapterSyncBanner.tsx';
 import { CompanionTabPanel } from './CompanionTabPanel.tsx';
 import { ReaderMainViewportPane } from './ReaderMainViewportPane.tsx';
@@ -43,6 +49,19 @@ export function ReaderWorkbench(props: ReaderWorkbenchControllerProps) {
     loading,
   } = controller;
   const readingMode = bookMeta?.readingMode ?? 'cognitive';
+  const dialogue =
+    companionMode === 'dialogue' && readingMode === 'cognitive' && !offlineMode;
+  const [beat, setBeat] = useState<ActiveReadingBeat | null>(null);
+  const { begin } = inspection;
+  const { jumpToAnchor } = navigation;
+  const jumpToBeat = useCallback(
+    (anchor: QuoteAnchor) => {
+      begin();
+      jumpToAnchor(anchor, true);
+    },
+    [begin, jumpToAnchor],
+  );
+  const beatTracks = useBeatTracks(dialogue ? beat : null, jumpToBeat);
   return (
     <CompanionInterjectionBridge mode={companionMode}>
       <ReaderCanvas
@@ -54,14 +73,23 @@ export function ReaderWorkbench(props: ReaderWorkbenchControllerProps) {
           controller.readerDocument.missingText
         }
       >
-        <div className="flex min-h-0 min-w-0 flex-1 items-stretch overflow-x-clip">
-          <ReaderMainViewportPane controller={controller} />
+        <div className="flex min-h-0 min-w-0 flex-1 items-stretch overflow-x-clip max-md:flex-col">
+          <ClusterTrackContext.Provider
+            value={dialogue ? beatTracks : cluster.tracks}
+          >
+            <ReaderMainViewportPane
+              controller={controller}
+              dialogue={dialogue}
+              beat={dialogue ? beat : null}
+            />
+          </ClusterTrackContext.Provider>
           <ReaderSidebar
             capability={capabilities?.features.prep}
             bookId={bookId}
             activeTab={effectiveTab}
             onChangeTab={panels.setActiveTab}
-            hasTodo={!cluster.reason && checkpoints.hasTodo}
+            shareViewport={dialogue && effectiveTab === 'companion'}
+            hasTodo={!dialogue && !cluster.reason && checkpoints.hasTodo}
             cognitiveSection={
               <div className="contents" ref={panelRef}>
                 {companionMode === 'legacy' && (
@@ -85,14 +113,12 @@ export function ReaderWorkbench(props: ReaderWorkbenchControllerProps) {
                   }}
                   companionMode={companionMode}
                   onCompanionModeChange={setCompanionMode}
+                  onActiveBeatChange={setBeat}
                   chapters={chapters}
                   viewportChapterId={session.chapter?.id ?? null}
                   currentPhysicalPage={currentPage}
                   onJumpToPage={viewport.jumpToPhysicalPage}
-                  onJumpToAnchor={(anchor, firstLine) => {
-                    inspection.begin();
-                    navigation.jumpToAnchor(anchor, firstLine);
-                  }}
+                  onJumpToAnchor={jumpToBeat}
                 />
               </div>
             }

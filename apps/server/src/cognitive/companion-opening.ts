@@ -5,6 +5,7 @@ import type {
   QuoteAnchor,
 } from '@qiandu/shared';
 import { compareAnchorStart } from './anchor-order.ts';
+import { lightOpeningContent } from './companion-dual-track.ts';
 import {
   hasPlayableContent,
   type BookRow,
@@ -99,6 +100,13 @@ export function buildOpeningView(
   const chapter = loaded!;
   const plan = chapter.plan;
   const contradictionMap = buildContradictionMap(chapter);
+  if (intensity === 'light') {
+    return {
+      phase: 'chapter_opening',
+      content: lightOpeningContent(contradictionMap),
+      structuredPayload: { contradictionMap },
+    };
+  }
   const teasers = plan.clusters
     .map((cluster, order) => {
       const earliest = earliestAnchor(cluster.anchors);
@@ -128,10 +136,10 @@ export function buildOpeningView(
       claim,
       physicalPage,
     }));
-  const stancePrompt =
-    intensity === 'light'
-      ? null
-      : buildStancePrompt(chapter, contradictionMap.coreQuestion);
+  const stancePrompt = buildStancePrompt(
+    chapter,
+    contradictionMap.coreQuestion,
+  );
   const lines: string[] = [
     `**本章核心问题**：${contradictionMap.coreQuestion}`,
     `**先留意这个旧直觉**：${contradictionMap.targetMisconception}`,
@@ -150,20 +158,14 @@ export function buildOpeningView(
   } else {
     lines.push('这一章没有成组的论点，我们会按原文顺序一小段一小段读过去。');
   }
-  if (intensity === 'light') {
-    lines.push(
-      '今天用轻度模式，省去预测追问，我们直接顺着正文一小段一小段推进。',
-    );
-  } else if (stancePrompt) {
-    lines.push(`**先说说你的直觉**：${stancePrompt.question}`);
-  }
+  lines.push(`**先说说你的直觉**：${stancePrompt.question}`);
   return {
     phase: 'chapter_opening',
     content: lines.join('\n\n'),
     structuredPayload: {
       contradictionMap,
       argumentTeasers: teasers,
-      ...(stancePrompt ? { stancePrompt } : {}),
+      stancePrompt,
     },
   };
 }

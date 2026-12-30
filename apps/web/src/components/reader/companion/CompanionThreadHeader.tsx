@@ -20,9 +20,11 @@ interface CompanionThreadHeaderProps {
   readonly threads: readonly CompanionThreadSummary[];
   readonly activeThread: CompanionThreadSummary | null;
   readonly cursor: CompanionCursor | null;
+  readonly currentPhysicalPage: number;
   readonly busy: boolean;
   readonly onSelectThread: (threadId: string) => void;
   readonly onCreateThread: () => void;
+  readonly onJumpToCurrentPage: () => void;
   readonly onRenameThread: (title: string) => void;
   readonly onRequestDelete: () => void;
   readonly onTrackModeChange: (mode: 'read_guided' | 'coach_explain') => void;
@@ -35,9 +37,11 @@ export function CompanionThreadHeader({
   threads,
   activeThread,
   cursor,
+  currentPhysicalPage,
   busy,
   onSelectThread,
   onCreateThread,
+  onJumpToCurrentPage,
   onRenameThread,
   onRequestDelete,
   onTrackModeChange,
@@ -167,6 +171,15 @@ export function CompanionThreadHeader({
             {progress}
           </span>
         )}
+        <button
+          type="button"
+          data-companion-jump-current-page="true"
+          disabled={busy}
+          className="rounded-full border border-[var(--qiandu-accent)] px-2.5 py-1 text-xs text-[var(--qiandu-accent)] disabled:opacity-40"
+          onClick={onJumpToCurrentPage}
+        >
+          从当前页开始伴读（第 {currentPhysicalPage} 页）
+        </button>
         <div className="flex items-center gap-1">
           <button
             type="button"

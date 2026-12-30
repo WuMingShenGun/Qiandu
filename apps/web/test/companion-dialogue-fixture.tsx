@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { BookChapterSummary, QuoteAnchor } from '@qiandu/shared';
 import '../src/styles/index.css';
+import { ActiveBeatFixture } from './active-beat-fixture.tsx';
 import { CompanionTabPanel } from '../src/components/reader/CompanionTabPanel.tsx';
 import type { useCompanionLearning } from '../src/components/reader/useCognitiveSession.ts';
 import type { ChapterCheckpoints } from '../src/components/reader/useChapterCheckpoints.ts';
@@ -165,4 +166,10 @@ function CompanionFixture() {
 }
 
 window.__companionJumps = [];
-createRoot(document.getElementById('root')!).render(<CompanionFixture />);
+createRoot(document.getElementById('root')!).render(
+  params.has('reader') ? (
+    <ActiveBeatFixture bookId={bookId} />
+  ) : (
+    <CompanionFixture />
+  ),
+);

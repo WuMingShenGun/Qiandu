@@ -1,4 +1,5 @@
 import {
+  DEFAULT_DRAWER_HEIGHT_DVH,
   readDrawerHeight,
   writeDrawerHeight,
 } from '../reader-sidebar-resize.ts';
@@ -11,7 +12,7 @@ import {
   type Ref,
 } from 'react';
 
-const snapHeight = { half: 52, full: 90 };
+const snapHeight = { half: DEFAULT_DRAWER_HEIGHT_DVH, full: 90 };
 const snaps = ['collapsed', 'half', 'full'] as const;
 type Snap = (typeof snaps)[number];
 const labels = { collapsed: '收起', half: '半屏', full: '全屏' };
@@ -32,10 +33,13 @@ export function computeMobileDrawerStyle({
   const shrink = viewportHeight - visualViewportHeight;
   const locked = keyboardOpen || shrink > 120;
   const height = locked
-    ? Math.round(visualViewportHeight * 0.56)
+    ? Math.min(
+        Math.round((viewportHeight * snapHeight.half) / 100),
+        visualViewportHeight,
+      )
     : snap === 'collapsed'
       ? 48
-      : Math.round((visualViewportHeight * snapHeight[snap]) / 100);
+      : Math.round((viewportHeight * snapHeight[snap]) / 100);
   return {
     height: height + 'px',
     bottom: Math.max(0, shrink - offsetTop) + 'px',
@@ -60,6 +64,7 @@ function measure(): Viewport {
 interface Props {
   open: boolean;
   asideRef?: Ref<HTMLElement>;
+  shareViewport?: boolean;
   children?: ReactNode;
   viewport?: Viewport;
   // Keep the same panel subtree mounted when a split window crosses the breakpoint.
@@ -69,6 +74,7 @@ interface Props {
 export function MobileThreeSnapDrawer({
   open,
   asideRef,
+  shareViewport = false,
   desktop,
   children,
   viewport,
@@ -111,11 +117,13 @@ export function MobileThreeSnapDrawer({
   function step(delta: number) {
     selectSnap(snaps[Math.max(0, Math.min(2, index + delta))]!);
   }
-  return (
+  const drawerStyle =
+    bounds && computeMobileDrawerStyle({ ...bounds, snap: current });
+  const drawer = (
     <aside
       ref={asideRef}
-      role={mobile ? 'dialog' : undefined}
-      aria-modal={mobile && open ? true : undefined}
+      role={mobile && !shareViewport ? 'dialog' : undefined}
+      aria-modal={mobile && open && !shareViewport ? true : undefined}
       aria-label="阅读侧栏"
       aria-hidden={!open}
       inert={!open}
@@ -126,7 +134,7 @@ export function MobileThreeSnapDrawer({
       data-mobile-three-snap-drawer={mobile ? current : undefined}
       style={
         desktop?.style ?? {
-          ...(bounds && computeMobileDrawerStyle({ ...bounds, snap: current })),
+          ...drawerStyle,
           overflowAnchor: 'none',
         }
       }
@@ -194,5 +202,19 @@ export function MobileThreeSnapDrawer({
         {children}
       </div>
     </aside>
+  );
+  return (
+    <>
+      {mobile && shareViewport && open && drawerStyle && (
+        <div
+          aria-hidden
+          className="shrink-0 motion-safe:transition-[height]"
+          style={{
+            height: `calc(${drawerStyle.height} + ${drawerStyle.bottom})`,
+          }}
+        />
+      )}
+      {drawer}
+    </>
   );
 }

@@ -1458,8 +1458,15 @@ describe('companion interjections, backtracking, and chapter overview', () => {
       'coach_turn',
       'closing',
     ]);
-    expect(hits.at(-1)!.prompt).toContain('# Companion grade v1');
-    expect(hits.at(-1)!.input.scenario).toBe('chapter_closing_if_then');
+    // Reaching chapter_done also triggers the chapter milestone digest call.
+    const ifThenGrade = [...hits]
+      .reverse()
+      .find((hit) => hit.prompt.startsWith('# Companion grade v1'));
+    expect(ifThenGrade).toBeDefined();
+    expect(ifThenGrade!.input.scenario).toBe('chapter_closing_if_then');
+    expect(
+      hits.some((hit) => hit.prompt.startsWith('# Companion milestone v1')),
+    ).toBe(true);
     expect(
       messageRows(closingThreadId).filter(
         (row) => row.kind === 'interjection_q' || row.kind === 'interjection_a',
