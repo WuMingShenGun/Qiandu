@@ -4,17 +4,29 @@ import type {
   CompanionConfirmResponse,
   CompanionCreateThreadRequest,
   CompanionDeleteThreadResponse,
+  CompanionPrerequisiteSummary,
   CompanionStreamEvent,
   CompanionThreadResponse,
   CompanionThreadsResponse,
   CompanionTurnRequest,
   CompanionUpdateThreadRequest,
+  JumpCard,
 } from '@qiandu/shared';
 import { withImmediateTransaction } from '../db/database.ts';
 import { createCognitiveAiGate } from './cognitive-ai-gate.ts';
 import { createPendingConfirmDraftLoader } from './companion-assessment.ts';
 import { createCompanionConfirmer } from './companion-confirm.ts';
 import { buildOpeningView } from './companion-opening.ts';
+import {
+  buildDeterministicJumpInView,
+  locateJumpTarget,
+  type JumpTargetReady,
+} from './companion-jump-in.ts';
+import {
+  attachPrerequisiteJumpCards,
+  loadOneHopPrerequisites,
+} from './companion-prerequisites.ts';
+import type { CompanionClusterPlan } from './companion-beat-planner.ts';
 import {
   buildThreadResponse,
   checkChapterExists,
@@ -33,6 +45,7 @@ import {
   requireBook,
   requireThread,
   saveThreadCursor,
+  stateFromThread,
   threadSummary,
   toMessage,
   updateThreadRowSettings,
@@ -87,6 +100,53 @@ export function createCompanionService(runtime: PrepRuntime) {
       sessionError(400, '页码超出当前书范围。');
   }
 
+  function assertPhysicalPageValue(value: unknown): number {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1)
+      sessionError(400, '页码无效。');
+    return value;
+  }
+
+  function targetPrerequisiteBundle(
+    bookId: string,
+    target: JumpTargetReady,
+  ): {
+    readonly summaries: readonly CompanionPrerequisiteSummary[];
+    readonly jumpCards: readonly JumpCard[];
+  } {
+    const cluster: CompanionClusterPlan | null = target.selection.cluster;
+    if (!cluster) return { summaries: [], jumpCards: [] };
+    const retentionRow = db
+      .prepare(
+        'SELECT target_retention AS targetRetention FROM runtime_settings WHERE id=1',
+      )
+      .get() as { readonly targetRetention?: number } | undefined;
+    const retentionValue = Number(retentionRow?.targetRetention ?? 0.8);
+    const targetRetention =
+      Number.isFinite(retentionValue) &&
+      retentionValue >= 0.75 &&
+      retentionValue <= 0.9
+        ? retentionValue
+        : 0.8;
+    const pages: number[] = cluster.beats.flatMap((beat) => [
+      beat.startPhysicalPage,
+      beat.endPhysicalPage,
+    ]);
+    for (const anchor of cluster.anchors) pages.push(anchor.physicalPage);
+    const clusterPage = pages.length > 0 ? Math.min(...pages) : null;
+    const raw = loadOneHopPrerequisites(db, {
+      bookId,
+      clusterId: cluster.clusterId,
+      chapterId: target.chapter.id,
+      chapterIndex: target.chapter.chapter_index,
+      clusterPage,
+      objectIds: cluster.objectIds,
+      nowIso: clock.toIsoString(),
+      targetRetention,
+    });
+    const attached = attachPrerequisiteJumpCards(db, bookId, raw);
+    return { summaries: attached.summaries, jumpCards: attached.jumpCards };
+  }
+
   function listThreads(bookId: string): CompanionThreadsResponse {
     requireBook(db, bookId);
     const loadPlan = createPlanLoader(db, bookId);
@@ -112,13 +172,6 @@ export function createCompanionService(runtime: PrepRuntime) {
   ): CompanionThreadResponse {
     const book = requireBook(db, bookId);
     const now = clock.toIsoString();
-    const explicitChapterId =
-      request.chapterId === undefined
-        ? null
-        : assertOptionalChapterId(request.chapterId);
-    const chapter = explicitChapterId
-      ? checkChapterExists(db, bookId, explicitChapterId)
-      : defaultChapterForBook(db, bookId);
     const trackMode =
       request.trackMode === undefined
         ? 'read_guided'
@@ -127,11 +180,135 @@ export function createCompanionService(runtime: PrepRuntime) {
       request.intensity === undefined
         ? 'standard'
         : assertIntensity(request.intensity);
+    const loadPlan = createPlanLoader(db, bookId);
+    const threadId = randomUUID();
+    const persistThread = (
+      title: string,
+      state: CursorState,
+      draft: DraftMessage,
+    ): CompanionThreadResponse => ({
+      detail: withImmediateTransaction(db, () => {
+        insertThreadRow(db, {
+          id: threadId,
+          bookId,
+          title,
+          state,
+          createdAt: now,
+        });
+        insertMessageRow(db, threadId, 1, draft, now);
+        return detailFor(db, bookId, threadId, loadPlan);
+      }),
+    });
+    if (request.physicalPage !== undefined) {
+      if (request.chapterId !== undefined)
+        sessionError(400, '不能同时指定 chapterId 与 physicalPage。');
+      const physicalPage = assertPhysicalPageValue(request.physicalPage);
+      checkPhysicalPage(book, physicalPage);
+      const target = locateJumpTarget(db, bookId, book, physicalPage);
+      if (target.kind === 'unavailable') {
+        const loaded = loadPlan(target.chapter?.id ?? null);
+        const state: CursorState = {
+          chapterId: target.chapter?.id ?? null,
+          clusterId: null,
+          unitId: null,
+          phase: 'chapter_done',
+          trackMode,
+          tempTrackOverride: null,
+          intensity,
+          activeHintLevel: 'none',
+          pendingConfirmEventId: null,
+        };
+        const title =
+          request.title === undefined
+            ? target.chapter?.title?.trim() || '伴读对话'
+            : assertTitle(request.title);
+        return persistThread(title, state, {
+          role: 'assistant',
+          kind: 'jump_in',
+          content: target.honestNotice,
+          thought: null,
+          structuredPayload: {
+            honestNotice: target.honestNotice,
+            ...(target.redirect ? { redirect: target.redirect } : {}),
+          },
+          cursorSnapshot: computeCursor(state, loaded),
+          requestId: null,
+          modelMeta: null,
+        });
+      }
+      if (target.selection.isChapterStart) {
+        const next = nextActiveChapter(db, bookId, target.chapter);
+        const opening = buildOpeningView(book, target.loaded, intensity, next);
+        const state: CursorState = {
+          chapterId: target.chapter.id,
+          clusterId: null,
+          unitId: null,
+          phase: opening.phase,
+          trackMode,
+          tempTrackOverride: null,
+          intensity,
+          activeHintLevel: 'none',
+          pendingConfirmEventId: null,
+        };
+        const title =
+          request.title === undefined
+            ? target.chapter.title.trim() || '伴读对话'
+            : assertTitle(request.title);
+        return persistThread(title, state, {
+          role: 'assistant',
+          kind: 'opening',
+          content: opening.content,
+          thought: null,
+          structuredPayload: opening.structuredPayload,
+          cursorSnapshot: computeCursor(state, target.loaded),
+          requestId: null,
+          modelMeta: null,
+        });
+      }
+      const prerequisites = targetPrerequisiteBundle(bookId, target);
+      const view = buildDeterministicJumpInView({
+        target,
+        intensity,
+        prerequisites: prerequisites.summaries,
+        jumpCards: prerequisites.jumpCards,
+      });
+      const state: CursorState = {
+        chapterId: target.chapter.id,
+        clusterId: view.clusterId,
+        unitId: view.unitId,
+        phase: view.phase,
+        trackMode,
+        tempTrackOverride: null,
+        intensity,
+        activeHintLevel: 'none',
+        pendingConfirmEventId: null,
+      };
+      const title =
+        request.title === undefined
+          ? target.chapter.title.trim() || '伴读对话'
+          : assertTitle(request.title);
+      return persistThread(title, state, {
+        role: 'assistant',
+        kind: 'jump_in',
+        content: view.content,
+        thought: null,
+        structuredPayload: view.structuredPayload,
+        cursorSnapshot: computeCursor(state, target.loaded),
+        requestId: null,
+        modelMeta: null,
+      });
+    }
+    const explicitChapterId =
+      request.chapterId === undefined
+        ? null
+        : assertOptionalChapterId(request.chapterId);
+    const chapter = explicitChapterId
+      ? checkChapterExists(db, bookId, explicitChapterId)
+      : defaultChapterForBook(db, bookId);
     const title =
       request.title === undefined
         ? chapter?.title?.trim() || '伴读对话'
         : assertTitle(request.title);
-    const loadPlan = createPlanLoader(db, bookId);
     const loaded = loadPlan(chapter?.id ?? null);
     const next = nextActiveChapter(db, bookId, chapter);
     const opening = buildOpeningView(book, loaded, intensity, next);
@@ -147,7 +324,6 @@ export function createCompanionService(runtime: PrepRuntime) {
       pendingConfirmEventId: null,
     };
     const cursor = computeCursor(state, loaded);
-    const threadId = randomUUID();
     const openingDraft: DraftMessage = {
       role: 'assistant',
       kind: 'opening',
@@ -199,49 +375,150 @@ export function createCompanionService(runtime: PrepRuntime) {
         : assertOptionalChapterId(request.chapterId);
     if (chapterId !== undefined && !chapterId)
       sessionError(400, 'chapterId 无效。');
+    const physicalPage =
+      request.physicalPage === undefined
+        ? undefined
+        : assertPhysicalPageValue(request.physicalPage);
+    if (physicalPage !== undefined) {
+      checkPhysicalPage(book, physicalPage);
+      if (chapterId !== undefined)
+        sessionError(400, '不能同时指定 chapterId 与 physicalPage。');
+    }
+    const nextTrackMode = trackMode ?? current.track_mode;
+    const nextIntensity = intensity ?? current.intensity;
+    const clearPendingConfirm = () => {
+      const pendingId = current.pending_confirm_event_id;
+      if (!pendingId) return;
+      db.prepare(
+        `UPDATE learning_events SET pending_draft_json=NULL
+         WHERE id=? AND book_id=? AND event_type='checkpoint' AND confirmed_at IS NULL`,
+      ).run(pendingId, bookId);
+      markConfirmCardsSupersededInTx(db, threadId, pendingId);
+    };
     withImmediateTransaction(db, () => {
       updateThreadRowSettings(db, {
         threadId,
         bookId,
         title: title ?? current.title,
-        trackMode: trackMode ?? current.track_mode,
+        trackMode: nextTrackMode,
         tempTrackOverride:
           trackMode === undefined ? current.temp_track_override : null,
-        intensity: intensity ?? current.intensity,
+        intensity: nextIntensity,
         updatedAt: now,
       });
+      if (physicalPage !== undefined) {
+        const target = locateJumpTarget(db, bookId, book, physicalPage);
+        const nextSeq = maxMessageSeq(db, threadId) + 1;
+        const insertDraft = (
+          kind: DraftMessage['kind'],
+          content: string,
+          structuredPayload: DraftMessage['structuredPayload'],
+          cursorSnapshot: DraftMessage['cursorSnapshot'],
+        ) =>
+          insertMessageRow(
+            db,
+            threadId,
+            nextSeq,
+            {
+              role: 'assistant',
+              kind,
+              content,
+              thought: null,
+              structuredPayload,
+              cursorSnapshot,
+              requestId: null,
+              modelMeta: null,
+            },
+            now,
+          );
+        if (target.kind === 'unavailable') {
+          const currentLoaded = loadPlan(current.cursor_chapter_id);
+          insertDraft(
+            'jump_in',
+            target.honestNotice,
+            {
+              honestNotice: target.honestNotice,
+              ...(target.redirect ? { redirect: target.redirect } : {}),
+            },
+            computeCursor(stateFromThread(current), currentLoaded),
+          );
+          return;
+        }
+        if (target.selection.isChapterStart) {
+          const next = nextActiveChapter(db, bookId, target.chapter);
+          const opening = buildOpeningView(
+            book,
+            target.loaded,
+            nextIntensity,
+            next,
+          );
+          const state: CursorState = {
+            chapterId: target.chapter.id,
+            clusterId: null,
+            unitId: null,
+            phase: opening.phase,
+            trackMode: nextTrackMode,
+            tempTrackOverride: null,
+            intensity: nextIntensity,
+            activeHintLevel: 'none',
+            pendingConfirmEventId: null,
+          };
+          clearPendingConfirm();
+          insertDraft(
+            'opening',
+            `（已把这条对话切到《${target.chapter.title}》。）\n\n${opening.content}`,
+            opening.structuredPayload,
+            computeCursor(state, target.loaded),
+          );
+          saveThreadCursor(db, threadId, bookId, state, now);
+          return;
+        }
+        const prerequisites = targetPrerequisiteBundle(bookId, target);
+        const view = buildDeterministicJumpInView({
+          target,
+          intensity: nextIntensity,
+          prerequisites: prerequisites.summaries,
+          jumpCards: prerequisites.jumpCards,
+          prefix: `（已把这条对话空降到《${target.chapter.title}》第 ${physicalPage} 页。）`,
+        });
+        const state: CursorState = {
+          chapterId: target.chapter.id,
+          clusterId: view.clusterId,
+          unitId: view.unitId,
+          phase: view.phase,
+          trackMode: nextTrackMode,
+          tempTrackOverride: null,
+          intensity: nextIntensity,
+          activeHintLevel: 'none',
+          pendingConfirmEventId: null,
+        };
+        clearPendingConfirm();
+        insertDraft(
+          'jump_in',
+          view.content,
+          view.structuredPayload,
+          computeCursor(state, target.loaded),
+        );
+        saveThreadCursor(db, threadId, bookId, state, now);
+        return;
+      }
       if (chapterId) {
         const chapter = checkChapterExists(db, bookId, chapterId);
         const loaded = loadPlan(chapter.id);
         const next = nextActiveChapter(db, bookId, chapter);
-        const opening = buildOpeningView(
-          book,
-          loaded,
-          intensity ?? current.intensity,
-          next,
-        );
+        const opening = buildOpeningView(book, loaded, nextIntensity, next);
         const state: CursorState = {
           chapterId: chapter.id,
           clusterId: null,
           unitId: null,
           phase: opening.phase,
-          trackMode: trackMode ?? current.track_mode,
+          trackMode: nextTrackMode,
           tempTrackOverride: null,
-          intensity: intensity ?? current.intensity,
+          intensity: nextIntensity,
           activeHintLevel: 'none',
           pendingConfirmEventId: null,
         };
-        if (current.pending_confirm_event_id) {
-          db.prepare(
-            `UPDATE learning_events SET pending_draft_json=NULL
-             WHERE id=? AND book_id=? AND event_type='checkpoint' AND confirmed_at IS NULL`,
-          ).run(current.pending_confirm_event_id, bookId);
-          markConfirmCardsSupersededInTx(
-            db,
-            threadId,
-            current.pending_confirm_event_id,
-          );
-        }
+        clearPendingConfirm();
         const cursor = computeCursor(state, loaded);
         const content = `（已把这条对话切到《${chapter.title}》。）\n\n${opening.content}`;
         const nextSeq = maxMessageSeq(db, threadId) + 1;

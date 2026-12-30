@@ -462,7 +462,9 @@ describe.skipIf(!hasBrowser())('companion dual-track browser UI', () => {
     await run(
       `one('[data-companion-message-kind="debrief"] a[href*="page="]').click()`,
     );
-    await wait(`location.hash.includes('page=2')`);
+    await wait(
+      `window.__companionDualTrackJumps.length === 1 && window.__companionDualTrackJumps[0].page === 2`,
+    );
 
     await click('[data-companion-track-mode="read_guided"]');
     await expect.poll(() => threadRow().temp_track_override).toBeNull();

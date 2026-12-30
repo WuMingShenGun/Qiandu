@@ -4,8 +4,15 @@ import type { BookChapterSummary } from '@qiandu/shared';
 import '../src/styles/index.css';
 import { CompanionDialoguePanel } from '../src/components/reader/companion/CompanionDialoguePanel.tsx';
 
+declare global {
+  interface Window {
+    __companionDualTrackJumps?: Array<{ page: number }>;
+  }
+}
+
 const params = new URLSearchParams(location.search);
 const bookId = params.get('bookId') ?? 'book-ui';
+window.__companionDualTrackJumps = [];
 
 function chapterSummary(
   id: string,
@@ -59,7 +66,10 @@ function Fixture() {
           viewportChapterId="ch1"
           currentPhysicalPage={page}
           onJumpToAnchor={(anchor) => setPage(anchor.physicalPage)}
-          onJumpToPage={(next) => setPage(next)}
+          onJumpToPage={(next) => {
+            window.__companionDualTrackJumps!.push({ page: next });
+            setPage(next);
+          }}
         />
       </aside>
     </main>
