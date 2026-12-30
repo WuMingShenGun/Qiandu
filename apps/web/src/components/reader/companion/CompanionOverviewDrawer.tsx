@@ -103,6 +103,7 @@ interface CompanionOverviewDrawerProps {
   readonly readingMode?: ReadingMode;
   readonly isOffline?: boolean;
   readonly busy: boolean;
+  readonly readOnly?: boolean;
   readonly onClose: () => void;
   readonly onPullNote: (note: CompanionOverviewNote) => void;
   readonly onJumpToAnchor?: (anchor: QuoteAnchor) => void;
@@ -115,6 +116,7 @@ export function CompanionOverviewDrawer({
   readingMode = 'cognitive',
   isOffline = false,
   busy,
+  readOnly = false,
   onClose,
   onPullNote,
   onJumpToAnchor,
@@ -317,7 +319,7 @@ export function CompanionOverviewDrawer({
                     <button
                       type="button"
                       data-companion-pull-note={note.noteId}
-                      disabled={busy}
+                      disabled={busy || readOnly}
                       className="rounded-full bg-[var(--qiandu-accent)] px-2.5 py-1 text-[var(--qiandu-contrast)] disabled:opacity-40"
                       onClick={() => onPullNote(note)}
                     >
@@ -359,12 +361,13 @@ export function CompanionOverviewDrawer({
         <button
           type="button"
           data-companion-synthesis-open="true"
-          className="rounded-full border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-2.5 py-1 text-[var(--qiandu-accent)]"
+          disabled={readOnly}
+          className="rounded-full border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-2.5 py-1 text-[var(--qiandu-accent)] disabled:opacity-40"
           onClick={() => setShowSynthesis((value) => !value)}
         >
           {showSynthesis ? '收起统合台' : '进入整书收官统合台'}
         </button>
-        {showSynthesis && (
+        {showSynthesis && !readOnly && (
           <div data-companion-synthesis-panel="true">
             <BookSynthesisPanel
               bookId={bookId}

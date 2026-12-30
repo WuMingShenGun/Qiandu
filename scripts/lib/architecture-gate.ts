@@ -155,7 +155,6 @@ const LEGACY_INLINE_JSX_FIXTURE_ALLOWLIST = new Set([
   'apps/web/test/acp-account-pool.test.ts',
   'apps/web/test/cognitive-settings.test.ts',
   'apps/web/test/dialogue-sidebar.test.ts',
-  'apps/web/test/model-selector-focus.test.ts',
   'apps/web/test/reader-notes-recovery.test.ts',
   'apps/web/test/retrieval-panels.test.ts',
   'apps/web/test/sidebar-font-size.test.ts',

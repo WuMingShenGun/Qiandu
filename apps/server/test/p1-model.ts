@@ -43,16 +43,16 @@ const tasks = {
   'companion-grade': '# Companion grade v1',
   'companion-interjection': '# Companion interjection v1',
   'companion-milestone': '# Companion milestone v1',
-  'prep-extract': 'Task prep-extract',
-  'prep-structure': 'Task prep-structure',
-  'prep-questions': 'Task prep-questions',
-  'prep-qc': 'Task prep-qc',
-  'learn-checkpoint-hint': 'Learn checkpoint hint',
-  'learn-checkpoint-grade': 'Learn checkpoint grade',
-  'learn-checkpoint-rescue': 'Learn checkpoint rescue',
-  'post-free-recall-grade': 'Post free recall grade',
-  'post-explain-followup': 'Post explain followup',
-  'post-apply-scenario': 'Post apply scenario',
+  'prep-extract': 'Task prep-extract-chapter.v3',
+  'prep-structure': 'Task prep-structure.v4',
+  'prep-questions': 'Task prep-questions.v5',
+  'prep-qc': 'Task prep-qc-chapter.v3',
+  'learn-checkpoint-hint': '# Learn checkpoint hint v1',
+  'learn-checkpoint-grade': '# Learn checkpoint grade v2',
+  'learn-checkpoint-rescue': '# Learn checkpoint rescue v1',
+  'post-free-recall-grade': '# Post free recall grade v2',
+  'post-explain-followup': '# Post explain followup v2',
+  'post-apply-scenario': '# Post apply scenario v3',
 };
 type Task = keyof typeof tasks;
 type Point = { objectId: string };
@@ -63,8 +63,9 @@ export function cognitiveModel() {
   const prompts: string[] = [];
   const options = { shifted: false, rejectSecond: false };
   function answer(prompt: string) {
+    const promptLines = new Set(prompt.split('\n').map((line) => line.trim()));
     const task = (Object.keys(tasks) as Task[]).find((key) =>
-      prompt.includes(tasks[key]),
+      promptLines.has(tasks[key]),
     );
     if (!task) return 'pong';
     hits[task]++;
@@ -104,9 +105,9 @@ export function cognitiveModel() {
       chapter?: { title?: string } | null;
       challengeTarget?: { label?: string; kind?: string } | null;
       closingStage?: string | null;
+      hintRequest?: boolean;
       scenario?: string | null;
       answerText?: string;
-      hintLevel?: string;
       evidenceText?: string;
       data: { round: number };
     };
@@ -369,6 +370,8 @@ export function cognitiveModel() {
       const cluster = input.cluster as { claim?: string } | null;
       const chapter = input.chapter as { title?: string } | null;
       const challenge = input.challengeTarget as { label?: string } | null;
+      if (input.hintRequest)
+        return `提示：先回想这一段的要点：${challenge?.label ?? '核心概念'}。`;
       switch (input.cursorPhase) {
         case 'jump_in_intro':
           return `从当前位置切入《${chapter?.title ?? '当前章节'}》这一小段。`;
@@ -379,7 +382,7 @@ export function cognitiveModel() {
         case 'cluster_challenge':
           return `请用自己的话讲清：${challenge?.label ?? cluster?.claim ?? ''}`;
         case 'chapter_closing':
-          if (input.closingStage === 'rescue')
+          if (input.closingStage === 'rescue_recall')
             return `补救回忆：${challenge?.label ?? '核心要点'}`;
           if (input.closingStage === 'if_then')
             return '把这一章用进你的日常：写一条如果……我就……的行动触发器。';

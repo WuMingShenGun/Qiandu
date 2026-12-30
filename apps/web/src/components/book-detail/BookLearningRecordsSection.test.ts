@@ -96,6 +96,23 @@ it('shows archived legacy checkpoint threads read-only when only archived histor
   expect(html).not.toMatch(/<(?:input|textarea|select|button)\b/);
 });
 
+it('renders the missing stems fallback for archived legacy checkpoint threads', () => {
+  const html = renderToStaticMarkup(
+    createElement(BookLearningRecordsBody, {
+      records: records([
+        {
+          ...archivedThread,
+          threadId: 'legacy-thread-missing-stem',
+          questionStem: null,
+        },
+      ]),
+      link: () => null,
+    }),
+  );
+  expect(html).toContain('原题：题干未保留');
+  expect(html).toContain('legacy-thread-missing-stem');
+});
+
 it('keeps the empty learning-records message when neither history nor archive exists', () => {
   const empty = records([]);
   expect(hasLearningRecords(empty)).toBe(false);

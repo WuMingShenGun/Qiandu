@@ -3870,26 +3870,61 @@ it('returns archived legacy checkpoint threads read-only in learning records ord
   const { db, upload, request, finish, model } = await setup();
   await model();
   const bookId = await upload(
-    1,
+    2,
     'readingMode=cognitive&prepStrategy=full_book&allowOutboundContent=true',
   );
   await finish(bookId);
-  const chapter = db
-    .prepare('SELECT id,title FROM book_chapters WHERE book_id=? LIMIT 1')
-    .get(bookId) as { id: string; title: string };
+  const chapters = db
+    .prepare(
+      'SELECT id,title FROM book_chapters WHERE book_id=? ORDER BY chapter_index ASC',
+    )
+    .all(bookId) as Array<{ id: string; title: string }>;
+  expect(chapters).toHaveLength(2);
+  const firstChapter = chapters[0]!;
+  const secondChapter = chapters[1]!;
   const question = db
     .prepare(
       'SELECT id,stem FROM questions WHERE book_id=? AND chapter_id=? LIMIT 1',
     )
-    .get(bookId, chapter.id) as { id: string; stem: string };
+    .get(bookId, firstChapter.id) as { id: string; stem: string };
+  const secondQuestion = db
+    .prepare(
+      'SELECT id,stem FROM questions WHERE book_id=? AND chapter_id=? LIMIT 1',
+    )
+    .get(bookId, secondChapter.id) as { id: string; stem: string };
   const insertThread = db.prepare(
     `INSERT INTO checkpoint_threads (id,book_id,chapter_id,question_id,seq,title,is_confirmed,created_at,updated_at)
      VALUES (?,?,?,?,?,?,?,?,?)`,
   );
+  // Insert the later chapter first and with a smaller seq than the earlier
+  // chapter's threads so the response order can only come from
+  // chapter_index ASC, seq ASC (not insertion order or seq alone).
+  insertThread.run(
+    'legacy-thread-3',
+    bookId,
+    secondChapter.id,
+    'legacy-question-missing',
+    1,
+    '旧版回顾 · 第二章第一次',
+    0,
+    '2026-12-03T00:00:00.000Z',
+    '2026-12-03T00:00:00.000Z',
+  );
+  insertThread.run(
+    'legacy-thread-4',
+    bookId,
+    secondChapter.id,
+    secondQuestion.id,
+    2,
+    '旧版回顾 · 第二章第二次',
+    1,
+    '2026-12-04T00:00:00.000Z',
+    '2026-12-04T00:00:00.000Z',
+  );
   insertThread.run(
     'legacy-thread-2',
     bookId,
-    chapter.id,
+    firstChapter.id,
     question.id,
     2,
     '旧版回顾 · 第二次',
@@ -3900,7 +3935,7 @@ it('returns archived legacy checkpoint threads read-only in learning records ord
   insertThread.run(
     'legacy-thread-1',
     bookId,
-    chapter.id,
+    firstChapter.id,
     question.id,
     1,
     '旧版回顾 · 第一次',
@@ -3954,15 +3989,17 @@ it('returns archived legacy checkpoint threads read-only in learning records ord
   const response = await request(`/v1/books/${bookId}/learning-records`);
   expect(response.status).toBe(200);
   const records = (await response.json()) as BookLearningRecordsResponse;
-  expect(records.archivedCheckpoints).toHaveLength(2);
+  expect(records.archivedCheckpoints).toHaveLength(4);
   expect(records.archivedCheckpoints.map((thread) => thread.threadId)).toEqual([
     'legacy-thread-1',
     'legacy-thread-2',
+    'legacy-thread-3',
+    'legacy-thread-4',
   ]);
   expect(records.archivedCheckpoints[0]).toMatchObject({
     threadId: 'legacy-thread-1',
-    chapterId: chapter.id,
-    chapterTitle: chapter.title,
+    chapterId: firstChapter.id,
+    chapterTitle: firstChapter.title,
     questionId: question.id,
     questionStem: question.stem,
     title: '旧版回顾 · 第一次',
@@ -3991,8 +4028,30 @@ it('returns archived legacy checkpoint threads read-only in learning records ord
   });
   expect(records.archivedCheckpoints[1]).toMatchObject({
     threadId: 'legacy-thread-2',
+    chapterId: firstChapter.id,
+    questionStem: question.stem,
     seq: 2,
     isConfirmed: false,
+    messages: [],
+  });
+  expect(records.archivedCheckpoints[2]).toMatchObject({
+    threadId: 'legacy-thread-3',
+    chapterId: secondChapter.id,
+    chapterTitle: secondChapter.title,
+    questionId: 'legacy-question-missing',
+    questionStem: null,
+    title: '旧版回顾 · 第二章第一次',
+    seq: 1,
+    isConfirmed: false,
+    messages: [],
+  });
+  expect(records.archivedCheckpoints[3]).toMatchObject({
+    threadId: 'legacy-thread-4',
+    chapterId: secondChapter.id,
+    questionId: secondQuestion.id,
+    questionStem: secondQuestion.stem,
+    seq: 2,
+    isConfirmed: true,
     messages: [],
   });
   expect(

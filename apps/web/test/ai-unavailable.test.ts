@@ -124,6 +124,7 @@ describe.skipIf(!hasBrowser())('AI setup guidance', () => {
     await wait(`document.body.innerText.includes('连接 AI 后可用')`);
     const companion = await textIn('aside');
     expect(companion).toContain('连接 AI 后可用');
+    expect(companion).not.toContain('model_unavailable');
     expect(companion).not.toContain('进入本章读后回顾');
     expect(companion).not.toContain('经典表单');
 
@@ -135,6 +136,81 @@ describe.skipIf(!hasBrowser())('AI setup guidance', () => {
     expect(offline).not.toContain('连接 AI 后可用');
     expect(offline).not.toContain('生成运用情境');
   });
+
+  it.each(['ai_off', 'book_not_authorized'] as const)(
+    'keeps companion history and overview readable while disabling writes when %s',
+    async (reason) => {
+      await browser.evaluate(`openReader(${JSON.stringify(reason)})`);
+      await wait(
+        `!!document.querySelector('[data-companion-quiet-notice="true"]') && !!document.querySelector('[data-companion-message-kind="closing"]')`,
+      );
+      const companion = await textIn('aside');
+      expect(companion).toContain('安静阅读');
+      expect(companion).toContain(
+        reason === 'ai_off' ? '全局 AI 已关闭' : '本书未授权原文外发',
+      );
+      expect(companion).toContain('仍可阅读原文和记录笔记');
+      expect(companion).toContain('历史伴读收束消息：把这一章用进你的日常。');
+      expect(companion).not.toContain(reason);
+      expect(
+        await browser.evaluate(
+          `!!document.querySelector('[data-companion-lesson-upgrade]')`,
+        ),
+      ).toBe(false);
+      expect(
+        await browser.evaluate(
+          `document.querySelector('[aria-label="伴读输入"]').disabled`,
+        ),
+      ).toBe(true);
+      expect(
+        await browser.evaluate(
+          `document.querySelector('[data-companion-new-thread]').disabled`,
+        ),
+      ).toBe(true);
+      expect(
+        await browser.evaluate(
+          `(() => { const buttons = [...document.querySelectorAll('[data-companion-backtrack]')]; return buttons.length > 0 && buttons.every((button) => button.disabled); })()`,
+        ),
+      ).toBe(true);
+      expect(
+        await browser.evaluate(
+          `document.querySelector('[data-companion-confirm-primary]').disabled`,
+        ),
+      ).toBe(true);
+      expect(
+        await browser.evaluate(
+          `!document.querySelector('[data-companion-stance-prompt]') && !document.querySelector('[data-companion-continuation-bar]')`,
+        ),
+      ).toBe(true);
+      await browser.evaluate(
+        `document.querySelector('[data-companion-overview-toggle]').click()`,
+      );
+      await wait(
+        `!!document.querySelector('[data-companion-overview-drawer="true"]') && !!document.querySelector('[data-companion-overview-cluster="cluster-1"]') && !!document.querySelector('[data-companion-overview-note="note-1"]')`,
+      );
+      const overview = await textIn('[data-companion-overview-drawer="true"]');
+      expect(overview).toContain('本章总览与沉淀');
+      expect(overview).toContain('主动回忆能巩固记忆。');
+      expect(overview).toContain('这里的机制是什么？');
+      expect(
+        await browser.evaluate(
+          `document.querySelector('[data-companion-pull-note="note-1"]').disabled && document.querySelector('[data-companion-synthesis-open]').disabled`,
+        ),
+      ).toBe(true);
+      await browser.evaluate(`
+        document.querySelector('[data-companion-new-thread]')?.click();
+        document.querySelector('[data-companion-rename-start]')?.click();
+        document.querySelector('[data-companion-delete-thread]')?.click();
+        [...document.querySelectorAll('[data-companion-backtrack]')].forEach((button) => button.click());
+        document.querySelector('[data-companion-confirm-primary]')?.click();
+        document.querySelector('[data-companion-pull-note="note-1"]')?.click();
+        document.querySelector('[data-companion-synthesis-open]')?.click();
+      `);
+      expect(
+        await browser.evaluate<number>(`window.companionWrites.length`),
+      ).toBe(0);
+    },
+  );
 
   it('replaces book preparation and structure generation actions with reason-specific guidance', async () => {
     await browser.evaluate(`openDetails('provider_not_configured')`);

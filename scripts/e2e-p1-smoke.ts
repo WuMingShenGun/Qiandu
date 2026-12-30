@@ -454,9 +454,94 @@ await withSmokeServer('browser', async (server, url, resources) => {
   await wait(
     `!!one('[data-book-takeaways-section]') && one('[data-book-takeaways-section]').innerText.includes(${json(intention)}) && one('[data-book-takeaways-section]').innerText.includes('行动意图（if-then）')`,
   );
+  const verifyLearningRecords = () =>
+    wait(
+      `!!section('学习记录') && section('学习记录').innerText.includes(${json(intention)}) && !section('学习记录').querySelector('input,textarea')`,
+    );
+  await verifyLearningRecords();
+
+  const preservationSnapshot = (includeClusters: boolean) => ({
+    events: db
+      .prepare('SELECT * FROM learning_events WHERE book_id=? ORDER BY id')
+      .all(bookId),
+    knowledgeObjects: db
+      .prepare(
+        "SELECT id,status,statement FROM knowledge_objects WHERE book_id=? AND id<>'e2e-prereq-object' ORDER BY id",
+      )
+      .all(bookId),
+    reviewItems: db
+      .prepare('SELECT * FROM review_items WHERE book_id=? ORDER BY id')
+      .all(bookId),
+    reviewLogs: db
+      .prepare('SELECT * FROM review_logs WHERE book_id=? ORDER BY id')
+      .all(bookId),
+    ...(includeClusters
+      ? {
+          clusters: db
+            .prepare(
+              'SELECT id,claim FROM argument_clusters WHERE book_id=? ORDER BY id',
+            )
+            .all(bookId),
+        }
+      : {}),
+  });
+  const beforeKeepHistory = preservationSnapshot(false);
+  assert(beforeKeepHistory.events.length >= 3);
+  const hitsBeforeKeepHistory = {
+    extract: model.hits['prep-extract'],
+    questions: model.hits['prep-questions'],
+    qc: model.hits['prep-qc'],
+  };
+  await press('重跑备课');
+  await text('仅重新出题');
+  await text('只重跑结构与出题');
+  await text('保留学习历史重跑');
+  await text('清空历史重跑');
+  await select('input[name=strategy][value=keep_history]');
+  await press('保留并重跑');
   await wait(
-    `!!section('学习记录') && section('学习记录').innerText.includes(${json(intention)}) && !section('学习记录').querySelector('input,textarea')`,
+    `(await api('${book}/prep')).latestPrepJob.id!=='${prepJob}' && (await api('${book}/prep')).prepStatus==='completed'`,
   );
+  await text('已备课');
+  assert.equal(model.hits['prep-extract'], hitsBeforeKeepHistory.extract + 1);
+  assert.equal(
+    model.hits['prep-questions'],
+    hitsBeforeKeepHistory.questions + 1,
+  );
+  assert.equal(model.hits['prep-qc'], hitsBeforeKeepHistory.qc + 1);
+  assert.deepEqual(preservationSnapshot(false), beforeKeepHistory);
+  await browser.reload();
+  await verifyLearningRecords();
+  step('Prep rerun keep_history preserves learning history');
+
+  const beforeQuestionsOnly = preservationSnapshot(true);
+  const hitsBeforeQuestionsOnly = {
+    extract: model.hits['prep-extract'],
+    structure: model.hits['prep-structure'],
+    questions: model.hits['prep-questions'],
+    qc: model.hits['prep-qc'],
+  };
+  const previousJobId = await evaluate<string>(
+    `return (await api('${book}/prep')).latestPrepJob.id`,
+  );
+  await press('重跑备课');
+  await text('仅重新出题');
+  await text('保留学习历史重跑');
+  await select('input[name=strategy][value=questions_only]');
+  await press('仅重新出题');
+  await wait(
+    `(await api('${book}/prep')).latestPrepJob.id!=='${previousJobId}' && (await api('${book}/prep')).prepStatus==='completed'`,
+  );
+  await text('已备课');
+  assert.equal(model.hits['prep-extract'], hitsBeforeQuestionsOnly.extract);
+  assert.equal(model.hits['prep-structure'], hitsBeforeQuestionsOnly.structure);
+  assert(model.hits['prep-questions'] > hitsBeforeQuestionsOnly.questions);
+  assert(model.hits['prep-qc'] > hitsBeforeQuestionsOnly.qc);
+  assert.deepEqual(preservationSnapshot(true), beforeQuestionsOnly);
+  await browser.reload();
+  await verifyLearningRecords();
+  step('Prep rerun questions_only through PrepRerunDialog');
+
   await go('#/review');
   await wait(
     `has('近期复习计划') && all('[data-upcoming-status="judged"]').length === 6 && !!one('[aria-label="未来 7 天"]') && has('预计复习') && document.documentElement.scrollWidth <= innerWidth`,
@@ -466,12 +551,58 @@ await withSmokeServer('browser', async (server, url, resources) => {
   await go('#/settings/access');
   await press('AI 已开启（点击关闭）');
   await text('AI 已关闭（点击开启）');
+  const chatRequestsBeforeReadOnly = stub.getChatRequestCount();
+  const companionMessagesBeforeReadOnly = (
+    db
+      .prepare(
+        'SELECT count(*) AS n FROM companion_messages m JOIN companion_threads t ON t.id=m.thread_id WHERE t.book_id=?',
+      )
+      .get(bookId) as { n: number }
+  ).n;
+  const threadRowsBeforeReadOnly = db
+    .prepare('SELECT * FROM companion_threads WHERE book_id=? ORDER BY id')
+    .all(bookId);
   await go(`#/${book}/read`);
   await wait(`!!one('.qiandu-zen-workbench')`);
   await browser.reload();
   await openCompanion();
   await wait(
-    `has('安静阅读') && has('ai_off') && has('仍可阅读原文和记录笔记') && !!one('.textLayer span')`,
+    `has('安静阅读') && has('全局 AI 已关闭') && !has('ai_off') && !has('book_not_authorized') && has('仍可阅读原文和记录笔记') && !!one('.textLayer span') && !!one('[data-companion-thread-title]') && has('把这一章用进你的日常') && one('[aria-label="伴读输入"]')?.disabled === true && one('[data-companion-new-thread]')?.disabled === true`,
+  );
+  const readOnlyControls = await evaluate<{
+    backtrack: boolean;
+    rename: boolean;
+    remove: boolean;
+    input: boolean;
+  }>(
+    `return { backtrack: all('[data-companion-backtrack]').length > 0 && all('[data-companion-backtrack]').every((button) => button.disabled), rename: one('[data-companion-rename-start]')?.disabled === true, remove: one('[data-companion-delete-thread]')?.disabled === true, input: one('[aria-label="伴读输入"]')?.disabled === true };`,
+  );
+  assert.deepEqual(readOnlyControls, {
+    backtrack: true,
+    rename: true,
+    remove: true,
+    input: true,
+  });
+  await select('[data-companion-overview-toggle]');
+  await wait(
+    `!!one('[data-companion-overview-drawer="true"]') && !!one('[data-companion-overview-clusters="true"]') && has('论点进度') && one('[data-companion-synthesis-open]')?.disabled === true`,
+  );
+  assert.equal(stub.getChatRequestCount(), chatRequestsBeforeReadOnly);
+  assert.equal(
+    (
+      db
+        .prepare(
+          'SELECT count(*) AS n FROM companion_messages m JOIN companion_threads t ON t.id=m.thread_id WHERE t.book_id=?',
+        )
+        .get(bookId) as { n: number }
+    ).n,
+    companionMessagesBeforeReadOnly,
+  );
+  assert.deepEqual(
+    db
+      .prepare('SELECT * FROM companion_threads WHERE book_id=? ORDER BY id')
+      .all(bookId),
+    threadRowsBeforeReadOnly,
   );
   await press('笔记', `one('[aria-label="阅读侧栏内容"]')`);
   await wait(`!one('[data-cluster-bracket]') && !one('[data-cluster-edge]')`);

@@ -50,30 +50,28 @@ export function CompanionTabPanel({
       </section>
     );
   }
-  if (quietReason) {
-    return (
-      <section
-        data-companion-quiet={quietReason}
-        className="space-y-2 rounded-xl bg-[var(--qiandu-wash)] p-4 leading-relaxed"
-      >
-        {needsModelSetup(quietReason) ? (
-          <AiUnavailableInlineCard />
-        ) : (
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="font-serif text-base">安静阅读</h3>
-            <code className="rounded-full border border-[var(--qiandu-border)] px-2 py-0.5 text-xs text-[var(--qiandu-muted)]">
-              {quietReason}
-            </code>
-          </div>
-        )}
-        <p className="text-xs text-[var(--qiandu-muted)]">
-          {reasonText[quietReason]}，仍可阅读原文和记录笔记。
-        </p>
-      </section>
-    );
-  }
   return (
-    <section data-companion-mode="dialogue" className="contents">
+    <section
+      data-companion-mode="dialogue"
+      data-companion-quiet={quietReason ?? undefined}
+      className={quietReason ? 'space-y-3' : 'contents'}
+    >
+      {quietReason && (
+        <section
+          data-companion-quiet-notice="true"
+          className="space-y-2 rounded-xl bg-[var(--qiandu-wash)] p-4 leading-relaxed"
+        >
+          {needsModelSetup(quietReason) ? (
+            <AiUnavailableInlineCard />
+          ) : (
+            <h3 className="font-serif text-base">安静阅读</h3>
+          )}
+          <p className="text-xs text-[var(--qiandu-muted)]">
+            {reasonText[quietReason]}
+            ，仍可阅读原文和记录笔记，也可在下方只读回看既有伴读对话与本章总览。
+          </p>
+        </section>
+      )}
       <CompanionDialoguePanel
         bookId={bookId}
         chapters={chapters}
@@ -81,6 +79,7 @@ export function CompanionTabPanel({
         currentPhysicalPage={currentPhysicalPage}
         readingMode={readingMode}
         isOffline={isOffline}
+        quietReason={quietReason}
         onJumpToAnchor={onJumpToAnchor}
         onJumpToPage={onJumpToPage}
         onActiveBeatChange={onActiveBeatChange}

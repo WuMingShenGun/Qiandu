@@ -22,6 +22,7 @@ interface CompanionThreadHeaderProps {
   readonly cursor: CompanionCursor | null;
   readonly currentPhysicalPage: number;
   readonly busy: boolean;
+  readonly readOnly?: boolean;
   readonly onSelectThread: (threadId: string) => void;
   readonly onCreateThread: () => void;
   readonly onJumpToCurrentPage: () => void;
@@ -39,6 +40,7 @@ export function CompanionThreadHeader({
   cursor,
   currentPhysicalPage,
   busy,
+  readOnly = false,
   onSelectThread,
   onCreateThread,
   onJumpToCurrentPage,
@@ -59,6 +61,7 @@ export function CompanionThreadHeader({
   }
   const trackMode = cursor?.trackMode ?? 'read_guided';
   const intensity = cursor?.intensity ?? 'standard';
+  const writeDisabled = busy || readOnly;
   const progress = companionProgressLabel(cursor);
   if (!activeThread) return null;
   return (
@@ -89,7 +92,7 @@ export function CompanionThreadHeader({
             <button
               type="submit"
               data-companion-rename-save="true"
-              disabled={busy || !titleDraft.trim()}
+              disabled={writeDisabled || !titleDraft.trim()}
               className="rounded-lg bg-[var(--qiandu-accent)] px-2.5 py-1 text-xs text-[var(--qiandu-contrast)] disabled:opacity-40"
             >
               保存
@@ -116,7 +119,7 @@ export function CompanionThreadHeader({
             <button
               type="button"
               data-companion-rename-start="true"
-              disabled={busy}
+              disabled={writeDisabled}
               className="text-xs text-[var(--qiandu-accent)] underline disabled:opacity-40"
               onClick={() => {
                 setTitleDraft(activeThread.title);
@@ -128,7 +131,7 @@ export function CompanionThreadHeader({
             <button
               type="button"
               data-companion-delete-thread="true"
-              disabled={busy}
+              disabled={writeDisabled}
               className="text-xs text-[var(--qiandu-danger-text)] underline disabled:opacity-40"
               onClick={onRequestDelete}
             >
@@ -155,7 +158,7 @@ export function CompanionThreadHeader({
         <button
           type="button"
           data-companion-new-thread="true"
-          disabled={busy}
+          disabled={writeDisabled}
           className="shrink-0 rounded-lg border border-[var(--qiandu-border)] px-2.5 py-1 text-xs text-[var(--qiandu-accent)] disabled:opacity-40"
           onClick={onCreateThread}
         >
@@ -174,7 +177,7 @@ export function CompanionThreadHeader({
         <button
           type="button"
           data-companion-jump-current-page="true"
-          disabled={busy}
+          disabled={writeDisabled}
           className="rounded-full border border-[var(--qiandu-accent)] px-2.5 py-1 text-xs text-[var(--qiandu-accent)] disabled:opacity-40"
           onClick={onJumpToCurrentPage}
         >
@@ -185,7 +188,7 @@ export function CompanionThreadHeader({
             type="button"
             data-companion-track-mode="read_guided"
             aria-pressed={trackMode === 'read_guided'}
-            disabled={busy}
+            disabled={writeDisabled}
             className={pill}
             onClick={() => onTrackModeChange('read_guided')}
           >
@@ -195,7 +198,7 @@ export function CompanionThreadHeader({
             type="button"
             data-companion-track-mode="coach_explain"
             aria-pressed={trackMode === 'coach_explain'}
-            disabled={busy}
+            disabled={writeDisabled}
             className={pill}
             onClick={() => onTrackModeChange('coach_explain')}
           >
@@ -206,7 +209,7 @@ export function CompanionThreadHeader({
           type="button"
           data-companion-light-mode="true"
           aria-pressed={intensity === 'light'}
-          disabled={busy}
+          disabled={writeDisabled}
           className={pill}
           onClick={() =>
             onIntensityChange(intensity === 'light' ? 'standard' : 'light')
