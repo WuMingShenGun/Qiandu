@@ -6,7 +6,12 @@ import { CompanionDialoguePanel } from '../src/components/reader/companion/Compa
 
 declare global {
   interface Window {
-    __companionDualTrackJumps?: Array<{ page: number }>;
+    __companionDualTrackJumps?: Array<{
+      page: number;
+      startOffset?: number;
+      endOffset?: number;
+      layerType?: string;
+    }>;
   }
 }
 
@@ -65,7 +70,15 @@ function Fixture() {
           chapters={chapters}
           viewportChapterId="ch1"
           currentPhysicalPage={page}
-          onJumpToAnchor={(anchor) => setPage(anchor.physicalPage)}
+          onJumpToAnchor={(anchor) => {
+            window.__companionDualTrackJumps!.push({
+              page: anchor.physicalPage,
+              startOffset: anchor.startOffset,
+              endOffset: anchor.endOffset,
+              layerType: anchor.layerType,
+            });
+            setPage(anchor.physicalPage);
+          }}
           onJumpToPage={(next) => {
             window.__companionDualTrackJumps!.push({ page: next });
             setPage(next);

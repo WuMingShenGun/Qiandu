@@ -1129,6 +1129,7 @@ describe('companion arbitrary-page jump-in, 1-hop prerequisites and milestone co
     const recent = boundedHit!.input.recentMessages as Array<
       Record<string, string>
     >;
+    expect(recent.length).toBeGreaterThan(0);
     expect(recent.length).toBeLessThanOrEqual(8);
     expect(JSON.stringify(recent).length).toBeLessThanOrEqual(2000);
     expect(
@@ -1327,5 +1328,171 @@ describe('companion arbitrary-page jump-in, 1-hop prerequisites and milestone co
       clusterId: 'c2b',
       phase: 'beat_predict',
     });
+  });
+
+  it('never emits reading_task for coach_explain jump-in creation, PATCH, or jump_in_intro skip', async () => {
+    const created = await createThread({
+      physicalPage: 10,
+      trackMode: 'coach_explain',
+      intensity: 'light',
+    });
+    expect(created.cursor.phase).toBe('jump_in_intro');
+    expect(created.messages[0]!.kind).toBe('jump_in');
+    expect(created.messages[0]!.structuredPayload?.readingTask).toBeUndefined();
+    expect(created.messages[0]!.content).not.toContain('我读完了');
+    const skipped = await turn(created.thread.id, { action: 'skip' });
+    expect(skipped.messages.some((m) => m.kind === 'reading_task')).toBe(false);
+    expect(skipped.cursor.phase).toBe('beat_debrief');
+    expect(skipped.messages.map((m) => m.kind)).toEqual([
+      'coach_turn',
+      'debrief',
+    ]);
+
+    const patched = await api<CompanionThreadResponse>(
+      buildCompanionThreadRoute('book', created.thread.id),
+      {
+        method: 'PATCH',
+        body: {
+          physicalPage: 10,
+          trackMode: 'coach_explain',
+          intensity: 'light',
+        },
+      },
+    );
+    expect(patched.detail.cursor.phase).toBe('jump_in_intro');
+    const patchedJump = patched.detail.messages.at(-1)!;
+    expect(patchedJump.kind).toBe('jump_in');
+    expect(patchedJump.structuredPayload?.readingTask).toBeUndefined();
+
+    const createdStandard = await createThread({
+      physicalPage: 10,
+      trackMode: 'coach_explain',
+    });
+    expect(createdStandard.cursor.phase).toBe('jump_in_intro');
+    const skipStandard = await turn(createdStandard.thread.id, {
+      action: 'skip',
+    });
+    expect(skipStandard.messages.some((m) => m.kind === 'reading_task')).toBe(
+      false,
+    );
+    expect(skipStandard.cursor.phase).toBe('beat_predict');
+    expect(skipStandard.messages.map((m) => m.kind)).toEqual([
+      'coach_turn',
+      'prediction',
+    ]);
+  });
+
+  it('writes updated settings into unavailable-page PATCH cursor snapshots', async () => {
+    const thread = await createThread();
+    const patched = await api<CompanionThreadResponse>(
+      buildCompanionThreadRoute('book', thread.thread.id),
+      {
+        method: 'PATCH',
+        body: {
+          physicalPage: 1,
+          trackMode: 'coach_explain',
+          intensity: 'light',
+        },
+      },
+    );
+    expect(patched.detail.cursor).toMatchObject({
+      trackMode: 'coach_explain',
+      intensity: 'light',
+    });
+    const unavailable = patched.detail.messages.at(-1)!;
+    expect(unavailable.kind).toBe('jump_in');
+    expect(unavailable.structuredPayload?.honestNotice).toContain('前置辅文');
+    expect(unavailable.cursorSnapshot).toMatchObject({
+      trackMode: 'coach_explain',
+      intensity: 'light',
+      phase: thread.cursor.phase,
+      chapterId: thread.cursor.chapterId,
+    });
+  });
+
+  it('injects one-hop prerequisites for zero-cluster chapter sequential and deterministic jump-in entries', async () => {
+    db.prepare(
+      `UPDATE book_chapters SET end_physical_page=13, prep_end_physical_page=13 WHERE id='ch3' AND book_id='book'`,
+    ).run();
+    db.prepare(
+      `INSERT INTO chapter_prep_states (chapter_id,book_id,status,prep_mode,pre_reading_map_json,total_clusters,usable_clusters,total_objects,prepared_at,updated_at)
+       VALUES ('ch3','book','ready','full',NULL,0,0,2,?,?)`,
+    ).run(NOW, NOW);
+    db.prepare(
+      `INSERT INTO reading_units (id,book_id,chapter_id,unit_index,start_anchor_json,end_anchor_json,start_physical_page,end_physical_page,char_count,created_at)
+       VALUES ('u3','book','ch3',0,?,?,12,12,10,?),
+         ('u4','book','ch3',1,?,?,13,13,10,?)`,
+    ).run(
+      JSON.stringify(anchor(12)),
+      JSON.stringify(anchor(12)),
+      NOW,
+      JSON.stringify(anchor(13)),
+      JSON.stringify(anchor(13)),
+      NOW,
+    );
+    const insertObject = db.prepare(
+      `INSERT INTO knowledge_objects (id,book_id,chapter_id,chapter_seq,object_type,statement,anchors_json,status,importance,is_orphaned,state_version,created_at,updated_at)
+       VALUES (?,'book','ch3',?,'claim',?,?,'candidate',4,0,1,?,?)`,
+    );
+    insertObject.run(
+      'o7',
+      0,
+      '零簇章孤立知识点一',
+      JSON.stringify([anchor(12)]),
+      NOW,
+      NOW,
+    );
+    insertObject.run(
+      'o8',
+      1,
+      '零簇章孤立知识点二',
+      JSON.stringify([anchor(13)]),
+      NOW,
+      NOW,
+    );
+    db.prepare(
+      `INSERT INTO knowledge_edges (id,book_id,layer,source_id,target_id,edge_type,evidence_anchor_json,created_at)
+       VALUES ('e_zero','book','l2','o4','o7','dependency',?,?)`,
+    ).run(JSON.stringify(anchor(7)), NOW);
+
+    const sequential = await createThread({ chapterId: 'ch3' });
+    expect(sequential.cursor.clusterId).toBeNull();
+    const started = await turn(sequential.thread.id, {
+      action: 'select_stance',
+      stanceKey: 'A',
+    });
+    expect(started.cursor).toMatchObject({
+      phase: 'beat_predict',
+      clusterId: null,
+    });
+    const predictHit = hits.at(-1)!;
+    expect(predictHit.input.cursorPhase).toBe('beat_predict');
+    expect(predictHit.input.prerequisites).toEqual([
+      expect.objectContaining({
+        kind: 'l2',
+        id: 'o4',
+        state: 'unlearned',
+        relation: 'dependency',
+        marker: '[B1]',
+      }),
+    ]);
+
+    const jumped = await createThread({ physicalPage: 13 });
+    expect(jumped.cursor).toMatchObject({
+      chapterId: 'ch3',
+      clusterId: null,
+      phase: 'jump_in_intro',
+    });
+    const jumpMessage = jumped.messages[0]!;
+    expect(jumpMessage.kind).toBe('jump_in');
+    expect(jumpMessage.structuredPayload?.prerequisites).toEqual([
+      expect.objectContaining({
+        kind: 'l2',
+        id: 'o4',
+        state: 'unlearned',
+        relation: 'dependency',
+      }),
+    ]);
+    expect(jumpMessage.structuredPayload?.jumpCards).toHaveLength(1);
   });
 });

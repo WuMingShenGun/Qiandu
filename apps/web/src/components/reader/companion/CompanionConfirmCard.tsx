@@ -143,7 +143,7 @@ export function CompanionConfirmCard({
         <button
           type="button"
           data-companion-confirm-primary="true"
-          disabled={busy}
+          disabled={busy || !!blockedReason}
           className="rounded-full bg-[var(--qiandu-accent)] px-3 py-1.5 text-[var(--qiandu-contrast)] disabled:opacity-40"
           onClick={() =>
             onConfirm({

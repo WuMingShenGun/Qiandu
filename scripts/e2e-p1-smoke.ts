@@ -367,7 +367,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
   await wait(`!!one('form[title*="物理页 3 /"]')`);
   await select('[data-companion-jump-current-page]');
   await wait(
-    `!!one('[data-companion-message-kind="jump_in"]') && !!one('[data-companion-prerequisites]') && one('[data-companion-prerequisite-state="unlearned"]')?.innerText.includes('先修知识点') && !!one('[data-companion-message-kind="jump_in"] a[href*="#/books/${bookId}/read?page=1"]') && has('前文知识点速览') && has('未学过 · 先铺垫') && has('从当前位置切入')`,
+    `!!one('[data-companion-message-kind="jump_in"]') && !!one('[data-companion-prerequisites]') && one('[data-companion-prerequisite-state="unlearned"]')?.innerText.includes('先修知识点') && !!one('[data-companion-message-kind="jump_in"] a[href*="#/books/${bookId}/read?page=1"]') && has('前文要点速览') && has('未学过 · 先铺垫') && has('从当前位置切入')`,
   );
   const prereqText = await evaluate<string>(
     `return one('[data-companion-prerequisites]').innerText`,
@@ -389,7 +389,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
   await answer('伴读输入', '请直接讲这一段');
   await press('发送');
   await wait(
-    `!!one('[data-companion-message-kind="debrief"] a[href="#/books/${bookId}/read?page=3"]') && all('[data-companion-message-kind="challenge"]').length === 2 && has('对撞揭底')`,
+    `!!one('[data-companion-message-kind="debrief"] a[href*="#/books/${bookId}/read?page=3"]') && all('[data-companion-message-kind="challenge"]').length === 2 && has('对撞揭底')`,
   );
   await answer('伴读输入', '提取后的反馈能帮助纠正错误。');
   await press('发送');

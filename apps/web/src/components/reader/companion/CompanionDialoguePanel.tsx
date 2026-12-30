@@ -24,6 +24,8 @@ import {
   hintActionLabel,
   hintBarVisible,
   hintProgressLabel,
+  jumpCardAnchor,
+  lastMainlineAssistantId,
   nextHintTier,
 } from './companion-ui-state.ts';
 import { describeError, useCompanionThread } from './useCompanionThread.ts';
@@ -101,7 +103,7 @@ export function CompanionDialoguePanel({
   ]);
   const viewportChapter =
     chapters.find((chapter) => chapter.id === viewportChapterId) ?? null;
-  const lastMessageId = thread.messages.at(-1)?.id ?? null;
+  const lastMainlineId = lastMainlineAssistantId(thread.messages);
   const showHintBar = hintBarVisible(thread.cursor?.phase, thread.messages);
 
   useEffect(() => {
@@ -175,6 +177,11 @@ export function CompanionDialoguePanel({
   }
 
   function jumpToCard(card: JumpCard) {
+    const anchor = jumpCardAnchor(card);
+    if (anchor) {
+      onJumpToAnchor(anchor, false);
+      return;
+    }
     if (card.physicalPage !== null && onJumpToPage)
       onJumpToPage(card.physicalPage);
     else jumpToCardTarget(card);
@@ -239,6 +246,7 @@ export function CompanionDialoguePanel({
           <CompanionSyncBanners
             viewportChapter={viewportChapter}
             cursor={thread.cursor}
+            activeBeatSpan={thread.activeBeatSpan}
             currentPhysicalPage={currentPhysicalPage}
             busy={interacting}
             readOnly={readOnly}
@@ -364,7 +372,7 @@ export function CompanionDialoguePanel({
                 <CompanionMessageCards
                   message={message}
                   cursor={thread.cursor}
-                  live={!interacting && message.id === lastMessageId}
+                  live={!interacting && message.id === lastMainlineId}
                   busy={writeBlocked}
                   pendingConfirmDraft={
                     thread.detail?.pendingConfirmDraft ?? null

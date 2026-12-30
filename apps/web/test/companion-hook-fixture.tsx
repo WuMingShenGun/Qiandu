@@ -66,8 +66,11 @@ let lastCall: { ok: boolean; error?: string } | null = null;
 interface Snapshot {
   readonly activeThreadId: string | null;
   readonly activeThreadKey: string | null;
+  readonly activeThreadTitle: string | null;
   readonly detailThreadId: string | null;
   readonly threadIds: readonly string[];
+  readonly trackMode: string | null;
+  readonly intensity: string | null;
   readonly loading: boolean;
   readonly detailLoading: boolean;
   readonly busy: boolean;
@@ -82,8 +85,11 @@ function snapshot(): Snapshot | null {
   return {
     activeThreadId: latest.activeThreadId,
     activeThreadKey: latest.activeThread?.id ?? null,
+    activeThreadTitle: latest.activeThread?.title ?? null,
     detailThreadId: latest.detail?.thread.id ?? null,
     threadIds: latest.threads.map((thread) => thread.id),
+    trackMode: latest.detail?.cursor.trackMode ?? null,
+    intensity: latest.detail?.cursor.intensity ?? null,
     loading: latest.loading,
     detailLoading: latest.detailLoading,
     busy: latest.busy,
@@ -99,6 +105,7 @@ declare global {
     __companionHook?: {
       pendingCount(method: string): number;
       resolveNext(method: string, value: unknown): void;
+      resolveAt(method: string, index: number, value: unknown): void;
       rejectNext(method: string, message: string): void;
       callCount(method: string): number;
       invoke(method: string, ...args: unknown[]): boolean;
@@ -117,6 +124,13 @@ window.__companionHook = {
   resolveNext(method, value) {
     const entry = pending[method as DeferredMethod]?.shift();
     if (!entry) throw new Error(`no pending ${method} request`);
+    entry.resolve(value);
+  },
+  resolveAt(method, index, value) {
+    const queue = pending[method as DeferredMethod];
+    if (!queue) throw new Error(`unknown method ${method}`);
+    const [entry] = queue.splice(index, 1);
+    if (!entry) throw new Error(`no pending ${method} request at ${index}`);
     entry.resolve(value);
   },
   rejectNext(method, message) {

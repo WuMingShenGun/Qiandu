@@ -86,6 +86,37 @@ function shiftJsonNode(
     }
   }
 
+  if (matchesBook) {
+    for (const key of ['startPhysicalPage', 'endPhysicalPage', 'anchorPage']) {
+      const value = record[key];
+      if (
+        typeof value === 'number' &&
+        Number.isInteger(value) &&
+        value >= afterPage
+      ) {
+        const nextPage = Math.max(1, value + delta);
+        if (nextPage !== value) {
+          record[key] = nextPage;
+          changed = true;
+        }
+      }
+    }
+    if (typeof record['targetHashUrl'] === 'string') {
+      const nextUrl = record['targetHashUrl'].replace(
+        /([?&]page=)(\d+)/g,
+        (match, prefix: string, rawPage: string) => {
+          const page = Number(rawPage);
+          if (!Number.isInteger(page) || page < afterPage) return match;
+          return `${prefix}${Math.max(1, page + delta)}`;
+        },
+      );
+      if (nextUrl !== record['targetHashUrl']) {
+        record['targetHashUrl'] = nextUrl;
+        changed = true;
+      }
+    }
+  }
+
   for (const value of Object.values(record)) {
     if (value !== null && typeof value === 'object') {
       if (shiftJsonNode(value, afterPage, delta, targetBookId)) {
@@ -923,6 +954,26 @@ export function reparseEpubSpine(
           idCol: 'chapter_id',
           jsonCol: 'companion_lesson_json',
           whereSql: 'book_id = ? AND companion_lesson_json IS NOT NULL',
+          params: [bookId],
+          afterPage,
+          delta,
+        });
+        shiftJsonColumn(db, {
+          table: 'companion_messages',
+          idCol: 'id',
+          jsonCol: 'structured_payload_json',
+          whereSql:
+            'thread_id IN (SELECT id FROM companion_threads WHERE book_id = ?)',
+          params: [bookId],
+          afterPage,
+          delta,
+        });
+        shiftJsonColumn(db, {
+          table: 'companion_messages',
+          idCol: 'id',
+          jsonCol: 'cursor_snapshot_json',
+          whereSql:
+            'thread_id IN (SELECT id FROM companion_threads WHERE book_id = ?)',
           params: [bookId],
           afterPage,
           delta,

@@ -23,7 +23,7 @@ export function CompanionEmptyState({
       </h3>
       <p className="text-xs leading-relaxed text-[var(--qiandu-muted)]">
         {readOnly
-          ? '安静阅读模式下仅可回看既有伴读记录，恢复 AI 后可新建伴读对话。'
+          ? '安静阅读模式下仅可回看既有伴读记录，当前暂不可新建伴读对话。'
           : '新建一条对话流，从当前章节的论点悬念出发，一小段一小段带你读过去。'}
       </p>
       {!readOnly && (

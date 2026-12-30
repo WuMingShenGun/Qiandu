@@ -118,9 +118,60 @@ describe('companion milestone digests', () => {
       expect(serialized).toContain(confusion);
     // Older chapters drop non-essential detail before the newest one does.
     const oldest = bounded.find((item) => item.chapterId === 'ch1');
-    if (oldest) {
-      expect(oldest.masteredTakeaways).toEqual([]);
-      expect(oldest.ifThenTriggers).toEqual([]);
+    expect(oldest).toBeDefined();
+    expect(oldest!.masteredTakeaways).toEqual([]);
+    expect(oldest!.ifThenTriggers).toEqual([]);
+  });
+
+  it('hard-bounds realistic 12/20/40-chapter threads without fragmenting goals or confusions', () => {
+    for (const count of [12, 20, 40]) {
+      const digests = Array.from({ length: count }, (_, index) =>
+        digest(`ch${index + 1}`, {
+          chapterSummary: `第 ${index + 1} 章梳理了缓存一致性与主动回忆之间的张力，并落到一个可执行的小结。`,
+          readerGoals: [
+            `想把第 ${index + 1} 章的要点用到自己的工作复盘里，避免只停留在划线收藏`,
+            `希望第 ${index + 1} 章的方法真正迁移到日常学习与项目排查中`,
+          ],
+          openConfusions: [
+            `第 ${index + 1} 章里并发回填的边界条件还没完全想通`,
+          ],
+          masteredTakeaways: [
+            `第 ${index + 1} 章核心收获：先更新数据库再删除缓存`,
+          ],
+          ifThenTriggers: [
+            `如果第 ${index + 1} 章遇到缓存不一致，我就先检查写库顺序`,
+          ],
+        }),
+      );
+      const bounded = boundMilestoneDigests(
+        digests,
+        MILESTONE_TOTAL_CHAR_BUDGET,
+      );
+      const serialized = JSON.stringify(bounded);
+      expect(serialized.length).toBeLessThanOrEqual(
+        MILESTONE_TOTAL_CHAR_BUDGET,
+      );
+      const newest = bounded.at(-1)!;
+      expect(newest.chapterId).toBe(`ch${count}`);
+      expect(newest.chapterSummary).toBe(digests.at(-1)!.chapterSummary);
+      const newestDigest = digests.at(-1)!;
+      expect(
+        newest.readerGoals.slice(0, newestDigest.readerGoals.length),
+      ).toEqual(newestDigest.readerGoals);
+      expect(
+        newest.openConfusions.slice(0, newestDigest.openConfusions.length),
+      ).toEqual(newestDigest.openConfusions);
+      const originalItems = new Set(
+        digests.flatMap((item) => [
+          ...item.readerGoals,
+          ...item.openConfusions,
+        ]),
+      );
+      for (const item of bounded) {
+        for (const value of [...item.readerGoals, ...item.openConfusions]) {
+          expect(originalItems.has(value)).toBe(true);
+        }
+      }
     }
   });
 

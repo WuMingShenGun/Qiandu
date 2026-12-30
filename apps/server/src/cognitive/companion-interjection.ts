@@ -87,8 +87,12 @@ const INTERJECTION_LEAD =
 const INTERJECTION_QUESTION_CUE = /[?？]|吗|呢|什么|怎么|为何|为什么|啥/;
 // Path B: un-cued free-text questions need an explicit interrogative pattern
 // so tentative answers and self-explanations stay on the mainline.
+const STRONG_INTERROGATIVE_PATTERN =
+  /是什么意思|什么意思|怎么理解|怎么解释|怎么回事|为什么|为何|是什么|什么是|有什么区别|区别是什么|哪里|哪一页|哪页|哪段|含义|定义|出处|来源|啥意思|啥是/;
+const GENERAL_INTERROGATIVE_PATTERN =
+  /怎么|如何|是否|是不是|能否|能不能|可不可以|什么|哪|谁|几|多少|咋/;
 const INTERJECTION_QUESTION_PATTERN =
-  /是什么意思|什么意思|怎么理解|怎么回事|为什么|为何|是什么|什么是|有什么区别|区别是什么|哪里|哪一页|哪页|哪段|怎么[算做用读看]|含义|定义|出处|来源|啥意思|啥是|(?:吗|呢)[?？]?$/;
+  /是什么意思|什么意思|怎么理解|怎么解释|怎么回事|为什么|为何|是什么|什么是|有什么区别|区别是什么|哪里|哪一页|哪页|哪段|怎么|如何|是否|是不是|能否|能不能|可不可以|什么|哪|谁|几|多少|咋|含义|定义|出处|来源|啥意思|啥是|(?:吗|呢)[?？]?$/;
 const SELF_EXPLANATION_OR_GUESS =
   /用我自己的话|换句话说|也就是说|我的理解|我认为|我觉得|我猜|答案是|就是先|就是把|就是删除|就是指/;
 const CONDITIONAL_IF_THEN =
@@ -113,7 +117,9 @@ export function looksLikeInterjection(
   // than an interjection.
   const body = trimmed.replace(/[?？。！!；;\n]+$/, '');
   if (/[?？。！!；;\n]/.test(body)) return false;
-  const endsWithQuestionMark = /[?？]$/.test(trimmed);
+  const endsWithQuestionMark = /[?？][！!]*$/.test(trimmed);
+  const strongQuestion = STRONG_INTERROGATIVE_PATTERN.test(trimmed);
+  const generalQuestion = GENERAL_INTERROGATIVE_PATTERN.test(trimmed);
   const gradedOrClosing =
     phase !== undefined && ANSWER_OR_CLOSING_PHASES.has(phase);
 
@@ -126,8 +132,12 @@ export function looksLikeInterjection(
   if (!INTERJECTION_QUESTION_PATTERN.test(trimmed)) return false;
   if (SELF_EXPLANATION_OR_GUESS.test(trimmed)) return false;
   if (CONDITIONAL_IF_THEN.test(trimmed) && !endsWithQuestionMark) return false;
-  if (gradedOrClosing) return length <= 60 && endsWithQuestionMark;
-  return length <= 80 && (endsWithQuestionMark || /(?:吗|呢)$/.test(body));
+  if (gradedOrClosing)
+    return length <= 60 && (endsWithQuestionMark || strongQuestion);
+  if (length > 80) return false;
+  // Bare declarative guesses ending in 呢/吗 are not questions unless they
+  // also carry a question mark or an explicit interrogative marker.
+  return endsWithQuestionMark || strongQuestion || generalQuestion;
 }
 
 function clip(value: string, max: number): string {
@@ -192,6 +202,8 @@ function buildMainlineSummary(
     : '';
   const phaseText = (() => {
     switch (state.phase) {
+      case 'jump_in_intro':
+        return `正在做空降定位开场${claim ? `（${claim}）` : ''}`;
       case 'beat_predict':
         return `正在做读前直觉预测${claim ? `（${claim}）` : ''}`;
       case 'beat_reading':

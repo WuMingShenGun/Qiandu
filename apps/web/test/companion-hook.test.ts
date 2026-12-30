@@ -64,8 +64,11 @@ function threadResponse(id: string, title: string) {
 interface HookState {
   readonly activeThreadId: string | null;
   readonly activeThreadKey: string | null;
+  readonly activeThreadTitle: string | null;
   readonly detailThreadId: string | null;
   readonly threadIds: readonly string[];
+  readonly trackMode: string | null;
+  readonly intensity: string | null;
   readonly loading: boolean;
   readonly detailLoading: boolean;
   readonly busy: boolean;
@@ -92,6 +95,19 @@ describe.skipIf(!hasBrowser())('useCompanionThread async guards', () => {
     browser.evaluate<void>(
       `window.__companionHook.resolveNext(${JSON.stringify(method)}, ${JSON.stringify(value)})`,
     );
+  const resolveAt = (method: string, index: number, value: unknown) =>
+    browser.evaluate<void>(
+      `window.__companionHook.resolveAt(${JSON.stringify(method)}, ${index}, ${JSON.stringify(value)})`,
+    );
+  const withCursor = (
+    response: ReturnType<typeof threadResponse>,
+    overrides: Record<string, unknown>,
+  ) => ({
+    detail: {
+      ...response.detail,
+      cursor: { ...response.detail.cursor, ...overrides },
+    },
+  });
   const rejectNext = (method: string, message: string) =>
     browser.evaluate<void>(
       `window.__companionHook.rejectNext(${JSON.stringify(method)}, ${JSON.stringify(message)})`,
@@ -295,5 +311,90 @@ describe.skipIf(!hasBrowser())('useCompanionThread async guards', () => {
     );
     expect(await callCount('deleteThread')).toBe(1);
     browser.assertZeroErrors('delete refresh recovery');
+  }, 60000);
+
+  it('ignores a stale settings PATCH response that resolves after a newer settings PATCH', async () => {
+    await mountWithThreads();
+
+    await invoke('updateThreadSettings', { trackMode: 'coach_explain' });
+    await wait(
+      `window.__companionHook.pendingCount('updateThread') === 1 && window.__companionHook.state().mutating === true`,
+    );
+    await invoke('updateThreadSettings', { intensity: 'light' });
+    await wait(`window.__companionHook.pendingCount('updateThread') === 2`);
+
+    await resolveAt(
+      'updateThread',
+      1,
+      withCursor(threadResponse('A', '第一条'), {
+        trackMode: 'coach_explain',
+        intensity: 'light',
+      }),
+    );
+    await wait(
+      `window.__companionHook.pendingCount('updateThread') === 1 && window.__companionHook.state().intensity === 'light' && window.__companionHook.state().mutating === true`,
+    );
+    await resolveAt(
+      'updateThread',
+      0,
+      withCursor(threadResponse('A', '第一条'), {
+        trackMode: 'coach_explain',
+        intensity: 'standard',
+      }),
+    );
+    await wait(`window.__companionHook.state().mutating === false`);
+
+    const current = await state();
+    expect(current.activeThreadId).toBe('A');
+    expect(current.trackMode).toBe('coach_explain');
+    expect(current.intensity).toBe('light');
+    expect(current.error).toBe('');
+    browser.assertZeroErrors('stale settings PATCH guard');
+  }, 60000);
+
+  it('ignores a stale rename response that resolves after a newer rename', async () => {
+    await mountWithThreads();
+
+    await invoke('renameThread', '旧名字');
+    await wait(
+      `window.__companionHook.pendingCount('updateThread') === 1 && window.__companionHook.state().mutating === true`,
+    );
+    await invoke('renameThread', '新名字');
+    await wait(`window.__companionHook.pendingCount('updateThread') === 2`);
+
+    await resolveAt('updateThread', 1, threadResponse('A', '新名字'));
+    await wait(
+      `window.__companionHook.state().activeThreadTitle === '新名字' && window.__companionHook.state().mutating === true`,
+    );
+    await resolveAt('updateThread', 0, threadResponse('A', '旧名字'));
+    await wait(`window.__companionHook.state().mutating === false`);
+
+    const current = await state();
+    expect(current.activeThreadTitle).toBe('新名字');
+    expect(current.error).toBe('');
+    browser.assertZeroErrors('stale rename guard');
+  }, 60000);
+
+  it('clears the previous thread detail while switching threads and after a failed load', async () => {
+    await mountWithThreads();
+
+    await invoke('selectThread', 'B');
+    await wait(`window.__companionHook.pendingCount('getThread') === 1`);
+    const loading = await state();
+    expect(loading.activeThreadId).toBe('B');
+    expect(loading.activeThreadKey).toBe('B');
+    expect(loading.detailThreadId).toBeNull();
+    expect(loading.intensity).toBeNull();
+
+    await rejectNext('getThread', 'Failed to fetch');
+    await wait(
+      `window.__companionHook.state().loadError !== '' && window.__companionHook.state().detailLoading === false`,
+    );
+    const failed = await state();
+    expect(failed.activeThreadId).toBe('B');
+    expect(failed.activeThreadKey).toBe('B');
+    expect(failed.detailThreadId).toBeNull();
+    expect(failed.loadError).not.toMatch(/Failed to fetch|TypeError/);
+    browser.assertZeroErrors('thread switch stale detail guard');
   }, 60000);
 });

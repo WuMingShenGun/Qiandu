@@ -882,3 +882,76 @@ it('opens legacy books with fallback and losslessly upgrades the lesson via ques
   expect(lessonContext.boundaryStressTests.length).toBeGreaterThan(0);
   expect(lessonContext.unitBeatGuides.length).toBeGreaterThan(0);
 });
+
+it('does not offer the lesson upgrade banner for an unprepared chapter', async () => {
+  const { db, request } = await setup();
+  const seeded = seedOldCognitiveBook(db);
+  db.prepare(
+    `INSERT INTO book_chapters (id,book_id,chapter_index,title,level,start_physical_page,end_physical_page,start_printed_page,end_printed_page,source,confidence,created_at,section_kind,prep_enabled,prep_start_physical_page,prep_end_physical_page)
+     VALUES ('old-unprepared', ?, 2, '未备课章节', 1, 1, 1, '1', '1', 'outline', 1, ?, 'content', 1, 1, 1)`,
+  ).run(seeded.bookId, NOW);
+  const created = await request(
+    buildCompanionThreadsRoute(seeded.bookId),
+    'POST',
+    { chapterId: 'old-unprepared' },
+  );
+  expect(created.status).toBe(201);
+  const detail = ((await created.json()) as CompanionThreadResponse).detail;
+  expect(detail.needsLessonUpgrade).toBe(false);
+});
+
+it('keeps the old lesson on questions_only reuse but clears it on clear_history when regeneration fails', async () => {
+  const { db, request, stubModel, upload, finishPrep, waitJob } = await setup();
+  let lessonMode: 'valid' | 'invalid' = 'valid';
+  await stubModel((prompt) => {
+    if (prompt.includes('Task prep-qc-companion-lesson'))
+      return qcOutputFor(inputOf(prompt));
+    if (prompt.includes('Task prep-companion-lesson')) {
+      if (lessonMode === 'invalid') return '不是合法的教案 JSON';
+      return lessonDraftFor(inputOf(prompt));
+    }
+    return prepAnswer(prompt);
+  });
+  const bookId = await upload();
+  const prep = await finishPrep(bookId);
+  const chapterId = prep.chapters[0]!.chapterId;
+  const readLesson = () =>
+    (
+      db
+        .prepare(
+          'SELECT companion_lesson_json FROM chapter_prep_states WHERE chapter_id=?',
+        )
+        .get(chapterId) as { companion_lesson_json: string | null }
+    ).companion_lesson_json;
+  const oldLesson = readLesson();
+  expect(oldLesson).toBeTruthy();
+
+  lessonMode = 'invalid';
+  const reuse = await request(
+    `/v1/books/${bookId}/chapters/${chapterId}/prep/rerun`,
+    'POST',
+    { strategy: 'questions_only' },
+  );
+  expect(reuse.status).toBe(202);
+  await waitJob(((await reuse.json()) as { job: { id: string } }).job.id);
+  expect(readLesson()).toBe(oldLesson);
+
+  const fresh = await request(
+    `/v1/books/${bookId}/chapters/${chapterId}/prep/rerun`,
+    'POST',
+    { strategy: 'clear_history' },
+  );
+  expect(fresh.status).toBe(202);
+  await waitJob(((await fresh.json()) as { job: { id: string } }).job.id);
+  expect(readLesson()).toBeNull();
+  const created = await request(buildCompanionThreadsRoute(bookId), 'POST', {
+    chapterId,
+  });
+  expect(created.status).toBe(201);
+  const detail = ((await created.json()) as CompanionThreadResponse).detail;
+  expect(detail.needsLessonUpgrade).toBe(true);
+  const opening = detail.messages[0]!;
+  expect(opening.structuredPayload?.stancePrompt?.question ?? '').not.toBe(
+    '要记住一段新材料，你平时更常怎么做？',
+  );
+});

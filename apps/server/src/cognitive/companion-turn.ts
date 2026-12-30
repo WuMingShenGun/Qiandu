@@ -56,6 +56,7 @@ import {
   intensitySwitchNotice,
   isCoachExplainTrack as isCoachExplainState,
   looksLikeEscapeReveal,
+  looksLikeIfThenSkip,
   shouldSkipBeatPrediction,
   shouldSkipClusterChallenge,
   shouldSkipRescue,
@@ -104,6 +105,7 @@ import {
   hasPlayableContent,
   insertMessageRow,
   listMessageRows,
+  loadChapterObjectIds,
   loadThreadRow,
   maxMessageSeq,
   nextActiveChapter,
@@ -375,6 +377,21 @@ const NO_CLUSTER_POSITION: ClusterPosition = {
   clusterTotal: 0,
 };
 
+export function readingTaskMessageContent(
+  beat: CompanionBeatPlan,
+  clusterPosition: ClusterPosition,
+): string {
+  const pages =
+    beat.startPhysicalPage === beat.endPhysicalPage
+      ? `PDF 第 ${beat.startPhysicalPage} 页`
+      : `PDF 第 ${beat.startPhysicalPage}–${beat.endPhysicalPage} 页`;
+  const progress =
+    clusterPosition.clusterIndex !== null && clusterPosition.clusterTotal > 0
+      ? `论点 ${clusterPosition.clusterIndex}/${clusterPosition.clusterTotal} · 第 ${beat.beatIndex}/${beat.beatTotal} 段`
+      : `第 ${beat.beatIndex}/${beat.beatTotal} 段`;
+  return `现在读这一小段（${progress}）：${pages}。读完后点「我读完了」；如果暂时读不下去，也可以点「跳过」。`;
+}
+
 interface PendingDraftEvent {
   readonly eventId: string;
   readonly verdict: PendingCheckpointVerdict;
@@ -454,7 +471,7 @@ export class CompanionFlowEngine {
   private callCounter = 0;
   private gradeCounter = 0;
   milestoneDigestsJson: string;
-  private jumpIntroInjectedClusterId: string | null = null;
+  private prerequisiteInjectedKey: string | null = null;
 
   constructor(options: CompanionFlowEngineOptions) {
     this.runtime = options.runtime;
@@ -644,20 +661,27 @@ export class CompanionFlowEngine {
     return false;
   }
 
-  private prerequisiteBundleForCluster(
+  private prerequisiteBundle(
     loaded: LoadedChapter,
-    cluster: CompanionClusterPlan,
+    cluster: CompanionClusterPlan | null,
+    beat: CompanionBeatPlan | null,
   ): {
     readonly summaries: readonly CompanionPrerequisiteSummary[];
     readonly jumpCards: readonly JumpCard[];
   } {
+    const objectIds = cluster
+      ? cluster.objectIds
+      : loadChapterObjectIds(this.db, this.book.id, loaded.chapter.id);
+    if (objectIds.length === 0) return { summaries: [], jumpCards: [] };
     const raw = loadOneHopPrerequisites(this.db, {
       bookId: this.book.id,
-      clusterId: cluster.clusterId,
+      clusterId: cluster?.clusterId ?? null,
       chapterId: loaded.chapter.id,
       chapterIndex: loaded.chapter.chapter_index,
-      clusterPage: this.clusterEarliestPage(cluster),
-      objectIds: cluster.objectIds,
+      clusterPage: cluster
+        ? this.clusterEarliestPage(cluster)
+        : (beat?.startPhysicalPage ?? null),
+      objectIds,
       nowIso: this.runtime.clock.toIsoString(),
       targetRetention: this.currentTargetRetention(),
     });
@@ -699,21 +723,34 @@ export class CompanionFlowEngine {
     const position = beatPosition(loaded, this.state);
     const cluster = position?.cluster ?? null;
     const beat = position?.beat ?? null;
+    const scopeKey =
+      cluster !== null
+        ? `cluster:${cluster.clusterId}`
+        : beat !== null
+          ? `unit:${beat.unitId ?? `beat-${beat.beatIndex}`}`
+          : null;
     const includePrerequisites =
-      cluster !== null &&
-      this.jumpIntroInjectedClusterId !== cluster.clusterId &&
+      loaded !== null &&
+      scopeKey !== null &&
+      this.prerequisiteInjectedKey !== scopeKey &&
       (promptPhase === 'jump_in_intro' ||
-        ((promptPhase === 'beat_predict' || promptPhase === 'beat_reading') &&
-          beat !== null &&
-          beat.beatIndex === 1) ||
-        this.lastAssistantWasJumpInFor(cluster.clusterId));
+        (beat !== null &&
+          beat.beatIndex === 1 &&
+          (promptPhase === 'beat_predict' ||
+            promptPhase === 'beat_reading' ||
+            (promptPhase === 'beat_debrief' &&
+              shouldSkipBeatPrediction(this.state.intensity)))) ||
+        (cluster !== null &&
+          this.lastAssistantWasJumpInFor(cluster.clusterId)));
     const prereqBundle =
-      includePrerequisites && loaded && cluster
-        ? this.prerequisiteBundleForCluster(loaded, cluster)
+      includePrerequisites && loaded && scopeKey !== null
+        ? this.prerequisiteBundle(loaded, cluster, beat)
         : {
             summaries: [] as CompanionPrerequisiteSummary[],
             jumpCards: [] as JumpCard[],
           };
+    if (includePrerequisites && scopeKey !== null)
+      this.prerequisiteInjectedKey = scopeKey;
     const modelRequestId = `${this.options.requestIdSeed}#c${this.callCounter++}`;
     const result = await invokeCompanionCoach({
       runtime: this.runtime,
@@ -780,15 +817,7 @@ export class CompanionFlowEngine {
     beat: CompanionBeatPlan,
     clusterPosition: ClusterPosition,
   ): string {
-    const pages =
-      beat.startPhysicalPage === beat.endPhysicalPage
-        ? `PDF 第 ${beat.startPhysicalPage} 页`
-        : `PDF 第 ${beat.startPhysicalPage}–${beat.endPhysicalPage} 页`;
-    const progress =
-      clusterPosition.clusterIndex !== null && clusterPosition.clusterTotal > 0
-        ? `论点 ${clusterPosition.clusterIndex}/${clusterPosition.clusterTotal} · 第 ${beat.beatIndex}/${beat.beatTotal} 段`
-        : `第 ${beat.beatIndex}/${beat.beatTotal} 段`;
-    return `现在读这一小段（${progress}）：${pages}。读完后点「我读完了」；如果暂时读不下去，也可以点「跳过」。`;
+    return readingTaskMessageContent(beat, clusterPosition);
   }
 
   enterBeatReading(
@@ -991,6 +1020,54 @@ export class CompanionFlowEngine {
     );
   }
 
+  /**
+   * Completes an oral/button switch to light mode: trims an existing standard
+   * chapter opening to the compact 3-sentence map, and retracts an already
+   * asked non-core cluster challenge by discarding its pending draft and
+   * advancing to the next argument.
+   */
+  async applyLightModeEntry(loaded: LoadedChapter): Promise<void> {
+    if (this.state.phase === 'chapter_opening') {
+      const next = nextActiveChapter(this.db, this.book.id, loaded.chapter);
+      const opening = buildOpeningView(this.book, loaded, 'light', next);
+      this.pushAssistantMessage(
+        'opening',
+        opening.content,
+        opening.structuredPayload,
+        null,
+        null,
+      );
+      return;
+    }
+    if (
+      this.state.phase !== 'cluster_challenge' &&
+      this.state.phase !== 'cluster_confirm'
+    )
+      return;
+    const found = this.state.clusterId
+      ? this.clusterById(loaded, this.state.clusterId)
+      : null;
+    if (!found) return;
+    if (
+      !shouldSkipClusterChallenge(
+        'light',
+        found.cluster.importance,
+        loaded.plan.clusters.map((cluster) => cluster.importance),
+      )
+    )
+      return;
+    const pendingId =
+      this.state.pendingConfirmEventId ?? this.thread.pending_confirm_event_id;
+    if (pendingId) this.discardedPendingEventId = pendingId;
+    this.state = {
+      ...this.state,
+      pendingConfirmEventId: null,
+      activeHintLevel: 'none',
+    };
+    await this.advanceAfterCluster(loaded, found.index);
+    this.publishCursor();
+  }
+
   async enterBeat(
     loaded: LoadedChapter,
     beat: CompanionBeatPlan,
@@ -1136,7 +1213,13 @@ export class CompanionFlowEngine {
     for (let index = all.length - 1; index >= 0; index--) {
       const message = all[index]!;
       if (message.snapshot?.chapterId !== chapterId) continue;
-      if (message.role === 'assistant' && message.kind === 'hint') continue;
+      if (
+        message.role === 'assistant' &&
+        (message.kind === 'hint' ||
+          message.kind === 'interjection_a' ||
+          message.kind === 'coach_turn')
+      )
+        continue;
       if (message.role === 'user') continue;
       if (
         message.role === 'assistant' &&
@@ -1690,7 +1773,6 @@ export class CompanionFlowEngine {
     this.publishCursor();
     const info: CompanionJumpInTarget = jumpInTargetInfo(target);
     const result = await this.callCoach('jump_in_intro', { jumpIn: info });
-    this.jumpIntroInjectedClusterId = selection.cluster?.clusterId ?? null;
     this.pushAssistantMessage(
       'jump_in',
       result.text,
@@ -2468,6 +2550,10 @@ export class CompanionFlowEngine {
       return;
     }
     if (effectiveAction === 'message') {
+      if (looksLikeIfThenSkip(text)) {
+        await this.finishChapterWithoutTakeaway(loaded);
+        return;
+      }
       await this.handleIfThenReply(loaded, text);
       return;
     }
@@ -2552,12 +2638,20 @@ export async function executeTurn(
     if (signal.aborted) return;
     onEvent?.(event);
   };
-  const interjection =
+  const explicitInterjection =
     input.action === 'interjection' ||
+    input.selectionQuote !== null ||
+    input.noteId !== null;
+  const oralMainlineCommand =
+    input.action === 'message' &&
+    (detectIntensityCommand(input.text) !== null ||
+      looksLikeEscapeReveal(input.text) ||
+      detectJumpInIntent(input.text).matched);
+  const interjection =
+    explicitInterjection ||
     (input.action === 'message' &&
-      (input.selectionQuote !== null ||
-        input.noteId !== null ||
-        looksLikeInterjection(input.text, thread.cursor_phase)));
+      !oralMainlineCommand &&
+      looksLikeInterjection(input.text, thread.cursor_phase));
   if (interjection) {
     return executeInterjectionTurn(
       runtime,
@@ -2720,6 +2814,8 @@ export async function executeTurn(
     await engine.runJumpTurn(resolvedJumpPage);
   } else if (intensityCommand) {
     engine.applyIntensityCommand(intensityCommand);
+    if (intensityCommand === 'light' && currentLoaded)
+      await engine.applyLightModeEntry(currentLoaded);
   } else if (effectiveAction === 'temp_coach_explain') {
     const loaded = currentLoaded;
     const position = beatPosition(loaded, engine.state);
@@ -2767,7 +2863,15 @@ export async function executeTurn(
     const position = beatPosition(loaded, engine.state);
     if (!loaded || !position) sessionError(409, '当前空降位置已失效。');
     if (effectiveAction === 'skip') {
-      engine.enterBeatReading(loaded, position.beat, position.clusterPosition);
+      if (engine.isCoachExplainTrack()) {
+        await engine.enterBeat(loaded, position.beat, position.clusterPosition);
+      } else {
+        engine.enterBeatReading(
+          loaded,
+          position.beat,
+          position.clusterPosition,
+        );
+      }
     } else if (
       effectiveAction === 'message' ||
       effectiveAction === 'read_done'

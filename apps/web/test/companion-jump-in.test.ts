@@ -540,7 +540,9 @@ describe.skipIf(!hasBrowser())('companion jump-in browser UI', () => {
     expect(
       await run<boolean>(`return !!one('[data-companion-jump-begin]')`),
     ).toBe(true);
-    expect(await run<number>(`return window.__companionJumps.length`)).toBe(0);
+    expect(
+      await run<number>(`return window.__companionJumpInJumps.length`),
+    ).toBe(0);
     expect(
       await run<string>(`return one('[data-fixture-viewport]').innerText`),
     ).toBe('ch2 · P.10');
@@ -550,7 +552,7 @@ describe.skipIf(!hasBrowser())('companion jump-in browser UI', () => {
       `one('[data-companion-message-kind="jump_in"] a[href*="page=2"]').click()`,
     );
     await wait(
-      `window.__companionJumps.some((jump) => jump.page === 2) && one('[data-fixture-viewport]').innerText === 'ch1 · P.2'`,
+      `window.__companionJumpInJumps.some((jump) => jump.anchorPage === 2 && jump.startOffset !== undefined && jump.endOffset !== undefined && jump.layerType === 'native') && one('[data-fixture-viewport]').innerText === 'ch1 · P.2'`,
     );
 
     // Continuing into the first beat injects prerequisites into the coach prompt.
@@ -558,7 +560,9 @@ describe.skipIf(!hasBrowser())('companion jump-in browser UI', () => {
     await wait(
       `all('[data-companion-message-kind="prediction"]').length === 1`,
     );
-    expect(await run<number>(`return window.__companionJumps.length`)).toBe(1);
+    expect(
+      await run<number>(`return window.__companionJumpInJumps.length`),
+    ).toBe(1);
     expect(
       await run<boolean>(
         `return !!one('[data-companion-message-kind="prediction"] [data-companion-prerequisites]') && !!one('[data-companion-message-kind="prediction"] a[href*="page=2"]')`,
@@ -619,7 +623,9 @@ describe.skipIf(!hasBrowser())('companion jump-in browser UI', () => {
     await wait(`!!one('[data-companion-sync-banner]')`);
     const unchanged = await getThreadViaApi(firstThread!.id);
     expect(unchanged.cursor.chapterId).toBe('ch1');
-    expect(await run<number>(`return window.__companionJumps.length`)).toBe(0);
+    expect(
+      await run<number>(`return window.__companionJumpInJumps.length`),
+    ).toBe(0);
 
     await click('[data-companion-jump-current-page]');
     await wait(
@@ -628,7 +634,9 @@ describe.skipIf(!hasBrowser())('companion jump-in browser UI', () => {
     expect(
       await run<string>(`return one('[data-companion-progress]').innerText`),
     ).toBe('论点 2/2 · 第 1/2 段');
-    expect(await run<number>(`return window.__companionJumps.length`)).toBe(0);
+    expect(
+      await run<number>(`return window.__companionJumpInJumps.length`),
+    ).toBe(0);
     expect(
       await run<string>(`return one('[data-fixture-viewport]').innerText`),
     ).toBe('ch2 · P.10');
@@ -659,10 +667,10 @@ describe.skipIf(!hasBrowser())('companion jump-in browser UI', () => {
       `one('[data-companion-message-kind="jump_in"] a[href*="page=2"]').click()`,
     );
     await wait(
-      `window.__companionJumps.some((jump) => jump.page === 2) && one('[data-fixture-viewport]').innerText === 'ch1 · P.2'`,
+      `window.__companionJumpInJumps.some((jump) => jump.anchorPage === 2 && jump.startOffset !== undefined && jump.endOffset !== undefined && jump.layerType === 'native') && one('[data-fixture-viewport]').innerText === 'ch1 · P.2'`,
     );
 
-    await run(`window.__companionJumps = []`);
+    await run(`window.__companionJumpInJumps = []`);
     await run(
       `window.__companionJumpFixture.setViewport({ chapterId: 'ch2', page: 10 })`,
     );
@@ -671,7 +679,9 @@ describe.skipIf(!hasBrowser())('companion jump-in browser UI', () => {
     await wait(
       `all('[data-companion-message-kind="jump_in"]').length === 2 && all('[data-companion-message-kind="prediction"]').length === 2 && all('[data-companion-message-kind="jump_in"]').at(-1).innerText.includes('空降定位')`,
     );
-    expect(await run<number>(`return window.__companionJumps.length`)).toBe(0);
+    expect(
+      await run<number>(`return window.__companionJumpInJumps.length`),
+    ).toBe(0);
     expect(
       await run<string>(`return one('[data-fixture-viewport]').innerText`),
     ).toBe('ch2 · P.10');
@@ -715,13 +725,15 @@ describe.skipIf(!hasBrowser())('companion jump-in browser UI', () => {
         `return one('[data-companion-suggested-jump]').innerText`,
       ),
     ).toContain('第 2 页');
-    expect(await run<number>(`return window.__companionJumps.length`)).toBe(0);
+    expect(
+      await run<number>(`return window.__companionJumpInJumps.length`),
+    ).toBe(0);
     expect(
       await run<string>(`return one('[data-fixture-viewport]').innerText`),
     ).toBe('front · P.1');
     await click('[data-companion-suggested-jump]');
     await wait(
-      `window.__companionJumps.some((jump) => jump.page === 2) && one('[data-fixture-viewport]').innerText === 'ch1 · P.2'`,
+      `window.__companionJumpInJumps.some((jump) => jump.page === 2) && one('[data-fixture-viewport]').innerText === 'ch1 · P.2'`,
     );
     const threads = await getThreadsViaApi();
     const detail = await getThreadViaApi(threads[0]!.id);

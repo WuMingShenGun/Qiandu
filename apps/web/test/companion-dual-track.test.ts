@@ -465,6 +465,16 @@ describe.skipIf(!hasBrowser())('companion dual-track browser UI', () => {
     await wait(
       `window.__companionDualTrackJumps.length === 1 && window.__companionDualTrackJumps[0].page === 2`,
     );
+    expect(
+      await run<Record<string, unknown>>(
+        `return window.__companionDualTrackJumps[0]`,
+      ),
+    ).toMatchObject({
+      page: 2,
+      startOffset: 0,
+      endOffset: pageText(2).length,
+      layerType: 'native',
+    });
 
     await click('[data-companion-track-mode="read_guided"]');
     await expect.poll(() => threadRow().temp_track_override).toBeNull();
@@ -485,17 +495,19 @@ describe.skipIf(!hasBrowser())('companion dual-track browser UI', () => {
 
     await sendComposerText('今天累了');
     await wait(
-      `one('[data-companion-light-mode]').getAttribute('aria-pressed') === 'true'`,
+      `one('[data-companion-light-mode]').getAttribute('aria-pressed') === 'true' && one('[data-companion-progress]')?.innerText.includes('论点 2/2') === true`,
     );
     await expect.poll(() => threadRow().intensity).toBe('light');
-    await wait(
-      `all('[data-companion-message-kind]').at(-1)?.innerText.includes('已经切到轻度模式') === true`,
-    );
+    expect(
+      await run<boolean>(
+        `return all('[data-companion-message-kind]').some((el) => el.innerText.includes('已经切到轻度模式'))`,
+      ),
+    ).toBe(true);
     expect(
       await run<string>(
-        `return all('[data-companion-message-kind]').at(-1)?.innerText ?? ''`,
+        `return all('[data-companion-message-kind]').at(-1)?.getAttribute('data-companion-message-kind') ?? ''`,
       ),
-    ).toContain('已经切到轻度模式');
+    ).toBe('reading_task');
     await sendComposerText('恢复标准模式');
     await wait(
       `one('[data-companion-light-mode]').getAttribute('aria-pressed') === 'false'`,
@@ -598,5 +610,30 @@ describe.skipIf(!hasBrowser())('companion dual-track browser UI', () => {
     await wait(`!!one('[data-companion-message-kind="reading_task"]')`);
     expect(threadRow().cursor_phase).toBe('beat_reading');
     browser.assertZeroErrors('companion dual track light opening');
+  }, 90000);
+
+  it('trims the opening on an oral light command and keeps the start-reading action available', async () => {
+    await click('[data-companion-create-thread]');
+    await wait(
+      `one('[data-companion-thread-title]')?.innerText === '第一章 旁路缓存' && !!one('[data-companion-message-kind="opening"]')`,
+    );
+    await sendComposerText('今天累了');
+    await wait(
+      `one('[data-companion-light-mode]').getAttribute('aria-pressed') === 'true' && !!one('[data-companion-start-reading]') && all('[data-companion-message-kind="opening"]').at(-1)?.innerText.includes('轻度模式') === true`,
+      30000,
+    );
+    expect(
+      await run<boolean>(
+        `return all('[data-companion-message-kind="opening"]').at(-1).innerText.includes('这一章会依次经过') === false && !one('[data-companion-stance-prompt]')`,
+      ),
+    ).toBe(true);
+    expect(threadRow()).toMatchObject({
+      intensity: 'light',
+      cursor_phase: 'chapter_opening',
+    });
+    await click('[data-companion-start-reading]');
+    await wait(`!!one('[data-companion-message-kind="reading_task"]')`);
+    expect(threadRow().cursor_phase).toBe('beat_reading');
+    browser.assertZeroErrors('oral light opening');
   }, 90000);
 });

@@ -400,6 +400,47 @@ function setupBookFixture(initialEpubBytes: Buffer) {
     nowIso,
   );
 
+  // Seed companion_threads & companion_messages with page-bearing JSON payloads
+  db.prepare(
+    `INSERT INTO companion_threads (
+       id, book_id, title, cursor_chapter_id, cursor_cluster_id, cursor_unit_id,
+       cursor_phase, track_mode, temp_track_override, intensity,
+       active_hint_level, milestone_digests_json, pending_confirm_event_id,
+       created_at, updated_at
+     ) VALUES ('ct_1', ?, '伴读对话', ?, 'cl_2', 'u_2', 'beat_reading',
+       'read_guided', NULL, 'standard', 'none', '[]', NULL, ?, ?)`,
+  ).run(bookId, ch2.id, nowIso, nowIso);
+  db.prepare(
+    `INSERT INTO companion_messages (
+       id, thread_id, seq, role, kind, content, structured_payload_json,
+       cursor_snapshot_json, created_at
+     ) VALUES ('cmx_1', 'ct_1', 1, 'assistant', 'reading_task', '读这一小段', ?, ?, ?)`,
+  ).run(
+    JSON.stringify({
+      readingTask: {
+        startAnchor: { physicalPage: 3, printedPage: '3', quote: '起点' },
+        endAnchor: { physicalPage: 4, printedPage: '4', quote: '终点' },
+        startPhysicalPage: 3,
+        endPhysicalPage: 4,
+      },
+      jumpCards: [
+        {
+          bookId,
+          physicalPage: 3,
+          printedPage: '3',
+          targetHashUrl: `#/books/${bookId}/read?page=3&startOffset=1&endOffset=5&layerType=native`,
+        },
+      ],
+      takeaway: { anchorPage: 3, title: '触发器' },
+    }),
+    JSON.stringify({
+      chapterId: ch2.id,
+      phase: 'beat_reading',
+      physicalPage: 3,
+    }),
+    nowIso,
+  );
+
   // Seed checkpoint_threads & checkpoint_messages
   db.prepare(
     `INSERT INTO checkpoint_threads (id, book_id, chapter_id, question_id, seq, title, created_at, updated_at)
@@ -715,6 +756,35 @@ describe('reparseEpubSpine two-phase large-offset transactional shift', () => {
       { bookId, physicalPage: 5, printedPage: '5', label: 'p.4' },
     ]);
 
+    const companionMessage = db
+      .prepare(
+        `SELECT structured_payload_json, cursor_snapshot_json
+         FROM companion_messages WHERE id = 'cmx_1'`,
+      )
+      .get() as {
+      structured_payload_json: string;
+      cursor_snapshot_json: string;
+    };
+    expect(JSON.parse(companionMessage.structured_payload_json)).toMatchObject({
+      readingTask: {
+        startPhysicalPage: 4,
+        endPhysicalPage: 5,
+        startAnchor: { physicalPage: 4, printedPage: '4' },
+        endAnchor: { physicalPage: 5, printedPage: '5' },
+      },
+      jumpCards: [
+        {
+          physicalPage: 4,
+          printedPage: '4',
+          targetHashUrl: `#/books/${bookId}/read?page=4&startOffset=1&endOffset=5&layerType=native`,
+        },
+      ],
+      takeaway: { anchorPage: 4 },
+    });
+    expect(JSON.parse(companionMessage.cursor_snapshot_json)).toMatchObject({
+      physicalPage: 4,
+    });
+
     // Library-scoped thread must shift ONLY targetBookId, leaving otherBookId untouched!
     const cmLib = db
       .prepare(`SELECT jump_cards_json FROM chat_messages WHERE id = 'cm_lib'`)
@@ -916,6 +986,35 @@ describe('reparseEpubSpine two-phase large-offset transactional shift', () => {
       { bookId, physicalPage: 2, printedPage: '2', label: 'p.3' },
       { bookId, physicalPage: 3, printedPage: '3', label: 'p.4' },
     ]);
+
+    const companionMessage = db
+      .prepare(
+        `SELECT structured_payload_json, cursor_snapshot_json
+         FROM companion_messages WHERE id = 'cmx_1'`,
+      )
+      .get() as {
+      structured_payload_json: string;
+      cursor_snapshot_json: string;
+    };
+    expect(JSON.parse(companionMessage.structured_payload_json)).toMatchObject({
+      readingTask: {
+        startPhysicalPage: 2,
+        endPhysicalPage: 3,
+        startAnchor: { physicalPage: 2, printedPage: '2' },
+        endAnchor: { physicalPage: 3, printedPage: '3' },
+      },
+      jumpCards: [
+        {
+          physicalPage: 2,
+          printedPage: '2',
+          targetHashUrl: `#/books/${bookId}/read?page=2&startOffset=1&endOffset=5&layerType=native`,
+        },
+      ],
+      takeaway: { anchorPage: 2 },
+    });
+    expect(JSON.parse(companionMessage.cursor_snapshot_json)).toMatchObject({
+      physicalPage: 2,
+    });
 
     const progress = db
       .prepare(

@@ -96,6 +96,68 @@ describe('CompanionSyncBanners', () => {
     expect(html).not.toContain('data-companion-lesson-upgrade-banner');
   });
 
+  it('suppresses the paused banner while reading inside the active beat span', () => {
+    const activeCursor: CompanionCursor = {
+      ...cursor,
+      chapterId: 'ch1',
+      chapterTitle: '第一章 缓存一致性',
+      phase: 'beat_reading',
+      physicalPage: 2,
+    };
+    const activeBeatSpan = {
+      startAnchor: {
+        kind: 'quote' as const,
+        physicalPage: 2,
+        printedPage: '2',
+        layerType: 'native' as const,
+        startOffset: 0,
+        endOffset: 4,
+        quote: '第一拍',
+        contextBefore: '',
+        contextAfter: '',
+      },
+      endAnchor: {
+        kind: 'quote' as const,
+        physicalPage: 3,
+        printedPage: '3',
+        layerType: 'native' as const,
+        startOffset: 0,
+        endOffset: 4,
+        quote: '第一拍尾',
+        contextBefore: '',
+        contextAfter: '',
+      },
+      startPhysicalPage: 2,
+      endPhysicalPage: 3,
+      beatIndex: 1,
+      beatTotal: 1,
+      clusterIndex: 1,
+      clusterTotal: 1,
+      clusterId: 'c1',
+      unitId: 'u1',
+    };
+    const within = renderToStaticMarkup(
+      createElement(CompanionSyncBanners, {
+        ...baseProps,
+        cursor: activeCursor,
+        activeBeatSpan,
+        currentPhysicalPage: 3,
+      }),
+    );
+    expect(within).not.toContain('data-companion-paused-banner');
+    expect(within).not.toContain('此对话停在第');
+    const outside = renderToStaticMarkup(
+      createElement(CompanionSyncBanners, {
+        ...baseProps,
+        cursor: activeCursor,
+        activeBeatSpan,
+        currentPhysicalPage: 5,
+      }),
+    );
+    expect(outside).toContain('data-companion-paused-banner="true"');
+    expect(outside).toContain('此对话停在');
+  });
+
   it('hides the dismiss button when no dismiss handler is provided', () => {
     const html = renderToStaticMarkup(
       createElement(CompanionSyncBanners, {

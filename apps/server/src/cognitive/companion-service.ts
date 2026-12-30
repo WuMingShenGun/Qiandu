@@ -21,6 +21,7 @@ import {
   type HybridRetrievalService,
 } from '../retrieval/hybrid-retrieval.ts';
 import { createCognitiveAiGate } from './cognitive-ai-gate.ts';
+import { shouldSkipClusterChallenge } from './companion-dual-track.ts';
 import { createPendingConfirmDraftLoader } from './companion-assessment.ts';
 import { backtrackCompanionThread } from './companion-backtrack.ts';
 import { createCompanionConfirmer } from './companion-confirm.ts';
@@ -48,7 +49,9 @@ import {
   insertMessageRow,
   insertThreadRow,
   listThreadRows,
+  loadChapterObjectIds,
   loadReplayMessageRows,
+  loadThreadRow,
   maxMessageSeq,
   nextActiveChapter,
   requireBook,
@@ -74,6 +77,7 @@ import {
   normalizeRequestId,
   normalizedTurnInput,
   readRequestFingerprint,
+  readingTaskMessageContent,
   turnFingerprint,
 } from './companion-turn.ts';
 import type { PrepRuntime } from './prep-pipeline.ts';
@@ -128,7 +132,10 @@ export function createCompanionService(
     readonly jumpCards: readonly JumpCard[];
   } {
     const cluster: CompanionClusterPlan | null = target.selection.cluster;
-    if (!cluster) return { summaries: [], jumpCards: [] };
+    const objectIds = cluster
+      ? cluster.objectIds
+      : loadChapterObjectIds(db, bookId, target.chapter.id);
+    if (objectIds.length === 0) return { summaries: [], jumpCards: [] };
     const retentionRow = db
       .prepare(
         'SELECT target_retention AS targetRetention FROM runtime_settings WHERE id=1',
@@ -141,19 +148,25 @@ export function createCompanionService(
       retentionValue <= 0.9
         ? retentionValue
         : 0.8;
-    const pages: number[] = cluster.beats.flatMap((beat) => [
-      beat.startPhysicalPage,
-      beat.endPhysicalPage,
-    ]);
-    for (const anchor of cluster.anchors) pages.push(anchor.physicalPage);
+    const pages: number[] = cluster
+      ? [
+          ...cluster.beats.flatMap((beat) => [
+            beat.startPhysicalPage,
+            beat.endPhysicalPage,
+          ]),
+          ...cluster.anchors.map((anchor) => anchor.physicalPage),
+        ]
+      : target.selection.beat
+        ? [target.selection.beat.startPhysicalPage]
+        : [];
     const clusterPage = pages.length > 0 ? Math.min(...pages) : null;
     const raw = loadOneHopPrerequisites(db, {
       bookId,
-      clusterId: cluster.clusterId,
+      clusterId: cluster?.clusterId ?? null,
       chapterId: target.chapter.id,
       chapterIndex: target.chapter.chapter_index,
       clusterPage,
-      objectIds: cluster.objectIds,
+      objectIds,
       nowIso: clock.toIsoString(),
       targetRetention,
     });
@@ -210,7 +223,7 @@ export function createCompanionService(
           createdAt: now,
         });
         insertMessageRow(db, threadId, 1, draft, now);
-        return detailFor(db, bookId, threadId, loadPlan);
+        return detailFor(db, bookId, threadId, loadPlan, pendingDraftLoader);
       }),
     });
     if (request.physicalPage !== undefined) {
@@ -283,6 +296,7 @@ export function createCompanionService(
       const view = buildDeterministicJumpInView({
         target,
         intensity,
+        trackMode,
         prerequisites: prerequisites.summaries,
         jumpCards: prerequisites.jumpCards,
       });
@@ -447,6 +461,13 @@ export function createCompanionService(
           );
         if (target.kind === 'unavailable') {
           const currentLoaded = loadPlan(current.cursor_chapter_id);
+          const mergedRow = loadThreadRow(db, bookId, threadId) ?? {
+            ...current,
+            track_mode: nextTrackMode,
+            temp_track_override:
+              trackMode === undefined ? current.temp_track_override : null,
+            intensity: nextIntensity,
+          };
           insertDraft(
             'jump_in',
             target.honestNotice,
@@ -454,7 +475,7 @@ export function createCompanionService(
               honestNotice: target.honestNotice,
               ...(target.redirect ? { redirect: target.redirect } : {}),
             },
-            computeCursor(stateFromThread(current), currentLoaded),
+            computeCursor(stateFromThread(mergedRow), currentLoaded),
           );
           return;
         }
@@ -491,6 +512,7 @@ export function createCompanionService(
         const view = buildDeterministicJumpInView({
           target,
           intensity: nextIntensity,
+          trackMode: nextTrackMode,
           prerequisites: prerequisites.summaries,
           jumpCards: prerequisites.jumpCards,
           prefix: `（已把这条对话空降到《${target.chapter.title}》第 ${physicalPage} 页。）`,
@@ -553,6 +575,134 @@ export function createCompanionService(
           now,
         );
         saveThreadCursor(db, threadId, bookId, state, now);
+      }
+      if (
+        physicalPage === undefined &&
+        chapterId === undefined &&
+        intensity === 'light'
+      ) {
+        const updated = loadThreadRow(db, bookId, threadId) ?? current;
+        const updatedState = stateFromThread(updated);
+        if (
+          (updatedState.phase === 'cluster_challenge' ||
+            updatedState.phase === 'cluster_confirm') &&
+          updatedState.clusterId
+        ) {
+          const loaded = loadPlan(updated.cursor_chapter_id);
+          const index =
+            loaded?.plan.clusters.findIndex(
+              (cluster) => cluster.clusterId === updatedState.clusterId,
+            ) ?? -1;
+          const cluster = index >= 0 ? loaded?.plan.clusters[index] : null;
+          if (
+            loaded &&
+            cluster &&
+            shouldSkipClusterChallenge(
+              'light',
+              cluster.importance,
+              loaded.plan.clusters.map((item) => item.importance),
+            )
+          ) {
+            const pendingId =
+              updatedState.pendingConfirmEventId ??
+              current.pending_confirm_event_id;
+            if (pendingId) {
+              db.prepare(
+                `UPDATE learning_events SET pending_draft_json=NULL
+                 WHERE id=? AND book_id=? AND event_type='checkpoint' AND confirmed_at IS NULL`,
+              ).run(pendingId, bookId);
+              markConfirmCardsSupersededInTx(db, threadId, pendingId);
+            }
+            const nextSeq = maxMessageSeq(db, threadId) + 1;
+            const nextCluster = loaded.plan.clusters[index + 1];
+            const nextBeat = nextCluster?.beats[0];
+            if (nextCluster && nextBeat) {
+              const clusterPosition = {
+                clusterIndex: index + 2,
+                clusterTotal: loaded.plan.clusters.length,
+              };
+              const nextState: CursorState = {
+                chapterId: loaded.chapter.id,
+                clusterId: nextCluster.clusterId,
+                unitId: nextBeat.unitId,
+                phase: 'beat_reading',
+                trackMode: updated.track_mode,
+                tempTrackOverride: null,
+                intensity: 'light',
+                activeHintLevel: 'none',
+                pendingConfirmEventId: null,
+              };
+              insertMessageRow(
+                db,
+                threadId,
+                nextSeq,
+                {
+                  role: 'assistant',
+                  kind: 'reading_task',
+                  content: readingTaskMessageContent(nextBeat, clusterPosition),
+                  thought: null,
+                  structuredPayload: {
+                    readingTask: {
+                      startAnchor: nextBeat.startAnchor,
+                      endAnchor: nextBeat.endAnchor,
+                      startPhysicalPage: nextBeat.startPhysicalPage,
+                      endPhysicalPage: nextBeat.endPhysicalPage,
+                      clusterIndex: clusterPosition.clusterIndex,
+                      clusterTotal: clusterPosition.clusterTotal,
+                      beatIndex: nextBeat.beatIndex,
+                      beatTotal: nextBeat.beatTotal,
+                      clusterId: nextCluster.clusterId,
+                      unitId: nextBeat.unitId,
+                    },
+                  },
+                  cursorSnapshot: computeCursor(nextState, loaded),
+                  requestId: null,
+                  modelMeta: null,
+                },
+                now,
+              );
+              saveThreadCursor(db, threadId, bookId, nextState, now);
+            } else {
+              const next = nextActiveChapter(db, bookId, loaded.chapter);
+              const nextState: CursorState = {
+                chapterId: loaded.chapter.id,
+                clusterId: null,
+                unitId: null,
+                phase: 'chapter_closing',
+                trackMode: updated.track_mode,
+                tempTrackOverride: null,
+                intensity: 'light',
+                activeHintLevel: 'none',
+                pendingConfirmEventId: null,
+              };
+              insertMessageRow(
+                db,
+                threadId,
+                nextSeq,
+                {
+                  role: 'assistant',
+                  kind: 'closing',
+                  content:
+                    '这一论点在轻度模式下不再考核。可以把这一章用到你的日常场景里（如果……我就……），或者点「跳过这一步」继续。',
+                  thought: null,
+                  structuredPayload: {
+                    chapterContinuation: {
+                      nextChapterId: next?.id ?? null,
+                      nextChapterTitle: next?.title ?? null,
+                      isLastChapter: next === null,
+                    },
+                    closingStage: 'if_then',
+                  },
+                  cursorSnapshot: computeCursor(nextState, loaded),
+                  requestId: null,
+                  modelMeta: null,
+                },
+                now,
+              );
+              saveThreadCursor(db, threadId, bookId, nextState, now);
+            }
+          }
+        }
       }
     });
     return {

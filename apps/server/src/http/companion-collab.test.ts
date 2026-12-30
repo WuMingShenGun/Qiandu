@@ -1979,4 +1979,222 @@ describe('companion interjections, backtracking, and chapter overview', () => {
       ),
     ).toHaveLength(0);
   }, 60000);
+
+  it('routes broad un-cued interrogatives across all phases while keeping declarative 呢 guesses on the mainline', async () => {
+    const samples = [
+      '旁路缓存怎么防止回填？',
+      '这句怎么解释？',
+      '旁路缓存是不是要删两次？',
+      '这里说的旁路缓存是什么意思',
+    ];
+    const expectInterjection = async (
+      threadId: string,
+      phase: string,
+      text: string,
+    ) => {
+      const rowBefore = threadRow(threadId);
+      const countsBefore = stateCounts();
+      const result = await turn(threadId, { action: 'message', text });
+      expect(result.done.cursor.phase).toBe(phase);
+      expect(result.done.messages.map((message) => message.kind)).toEqual([
+        'interjection_q',
+        'interjection_a',
+      ]);
+      expect(threadRow(threadId)).toEqual(rowBefore);
+      expect(stateCounts()).toEqual(countsBefore);
+    };
+    const threadId = (await createThread()).thread.id;
+    for (const sample of samples)
+      await expectInterjection(threadId, 'chapter_opening', sample);
+    await turn(threadId, { action: 'select_stance', stanceKey: 'A' });
+    for (const sample of samples)
+      await expectInterjection(threadId, 'beat_predict', sample);
+    await turn(threadId, {
+      action: 'message',
+      text: '我猜并发读会把旧值回填回来',
+    });
+    for (const sample of samples)
+      await expectInterjection(threadId, 'beat_reading', sample);
+    await turn(threadId, { action: 'read_done' });
+    expect(threadRow(threadId).cursor_phase).toBe('beat_predict');
+    await turn(threadId, { action: 'message', text: '第二拍直觉' });
+    await turn(threadId, { action: 'read_done' });
+    expect(threadRow(threadId).cursor_phase).toBe('cluster_challenge');
+    for (const sample of samples)
+      await expectInterjection(threadId, 'cluster_challenge', sample);
+    await turn(threadId, { action: 'skip' });
+    await turn(threadId, { action: 'skip' });
+    await turn(threadId, { action: 'skip' });
+    expect(threadRow(threadId).cursor_phase).toBe('chapter_closing');
+    await turn(threadId, { action: 'skip' });
+    const closingRow = threadRow(threadId);
+    expect(closingRow.cursor_phase).toBe('chapter_closing');
+    for (const sample of samples)
+      await expectInterjection(threadId, 'chapter_closing', sample);
+    const closingMessage = (await getThread(threadId)).messages
+      .filter((message) => message.kind === 'closing')
+      .at(-1);
+    expect(closingMessage?.structuredPayload?.closingStage).toBe('if_then');
+
+    // Declarative guesses ending in 呢 stay on the mainline in beat_predict.
+    for (const guess of ['应该是先删缓存呢', '是因为缓存没删呢']) {
+      const guessThreadId = (await createThread()).thread.id;
+      await turn(guessThreadId, { action: 'select_stance', stanceKey: 'A' });
+      const guessed = await turn(guessThreadId, {
+        action: 'message',
+        text: guess,
+      });
+      expect(guessed.done.cursor.phase).toBe('beat_reading');
+      expect(guessed.done.messages.map((message) => message.kind)).toEqual([
+        'coach_turn',
+        'reading_task',
+      ]);
+      expect(guessed.done.pendingConfirmDraft).toBeNull();
+      expect(
+        messageRows(guessThreadId).filter(
+          (row) =>
+            row.kind === 'interjection_q' || row.kind === 'interjection_a',
+        ),
+      ).toHaveLength(0);
+    }
+  }, 60000);
+
+  it('treats question-form oral commands as mainline commands and handles oral light opening and If-Then skip', async () => {
+    const lightThreadId = (await createThread()).thread.id;
+    const light = await turn(lightThreadId, {
+      action: 'message',
+      text: '可以切轻度模式吗？',
+    });
+    expect(light.done.cursor).toMatchObject({
+      phase: 'chapter_opening',
+      intensity: 'light',
+    });
+    expect(light.done.messages.map((message) => message.kind)).toEqual([
+      'coach_turn',
+      'coach_turn',
+      'opening',
+    ]);
+    const lightOpening = light.done.messages.at(-1)!;
+    expect(lightOpening.content).toContain('轻度模式');
+    expect(
+      lightOpening.content
+        .split(/[。！？!?\n]+/)
+        .map((part) => part.trim())
+        .filter(Boolean).length,
+    ).toBeLessThanOrEqual(3);
+    expect(lightOpening.structuredPayload?.stancePrompt).toBeUndefined();
+    expect(
+      light.done.messages.some((message) => message.kind === 'interjection_q'),
+    ).toBe(false);
+    const started = await turn(lightThreadId, { action: 'skip' });
+    expect(started.done.cursor).toMatchObject({
+      phase: 'beat_reading',
+      intensity: 'light',
+    });
+
+    const escapeThreadId = (await createThread()).thread.id;
+    await reachClusterChallenge(escapeThreadId);
+    const countsBefore = stateCounts();
+    const pendingBefore = pendingLearningEventCount();
+    const escape = await turn(escapeThreadId, {
+      action: 'message',
+      text: '直接揭底吗？',
+    });
+    expect(escape.done.messages[0]!.structuredPayload?.action).toBe(
+      'escape_reveal',
+    );
+    expect(
+      escape.done.messages.some((message) => message.kind === 'interjection_q'),
+    ).toBe(false);
+    expect(
+      escape.done.messages.some((message) => message.kind === 'confirm_card'),
+    ).toBe(false);
+    expect(stateCounts()).toEqual(countsBefore);
+    expect(pendingLearningEventCount()).toBe(pendingBefore);
+
+    const jumpThreadId = (await createThread()).thread.id;
+    const jumped = await turn(jumpThreadId, {
+      action: 'message',
+      text: '可以从当前这页开始读吗？',
+      currentPhysicalPage: 10,
+    });
+    expect(jumped.done.cursor.chapterId).toBe('ch2');
+    expect(
+      jumped.done.messages.some((message) => message.kind === 'jump_in'),
+    ).toBe(true);
+    expect(
+      jumped.done.messages.some((message) => message.kind === 'interjection_q'),
+    ).toBe(false);
+
+    const jumpIntroThread = await createThread({ physicalPage: 10 });
+    expect(jumpIntroThread.cursor.phase).toBe('jump_in_intro');
+    await turn(jumpIntroThread.thread.id, {
+      action: 'interjection',
+      text: '这里说的旁路缓存是什么意思？',
+    });
+    expect(String(hits.at(-1)!.input.mainlineSummary)).toContain(
+      '正在做空降定位开场',
+    );
+
+    const closingThreadId = (await createThread()).thread.id;
+    await reachIfThenClosing(closingThreadId);
+    const skipped = await turn(closingThreadId, {
+      action: 'message',
+      text: '跳过这一步',
+    });
+    expect(skipped.done.cursor.phase).toBe('chapter_done');
+    expect(skipped.done.messages.at(-1)!.kind).toBe('transition');
+    expect(
+      count(
+        'SELECT count(*) AS n FROM learning_events WHERE takeaway_json IS NOT NULL',
+      ),
+    ).toBe(0);
+  }, 60000);
+
+  it('excludes stale argument clusters from companion plans, jump-in placement and chapter overview', async () => {
+    db.prepare(
+      `INSERT INTO knowledge_objects (id,book_id,chapter_id,chapter_seq,object_type,statement,anchors_json,status,importance,is_orphaned,state_version,created_at,updated_at)
+       VALUES ('o_stale_child','book','ch1',9,'claim','陈旧论点下的知识点',?,'candidate',4,0,1,?,?)`,
+    ).run(JSON.stringify([anchor(5)]), NOW, NOW);
+    db.prepare(
+      `INSERT INTO argument_clusters (id,book_id,chapter_id,cluster_seq,claim,anchors_json,unit_ids_json,child_object_ids_json,child_snapshots_json,importance,stale,is_orphaned,created_at,updated_at)
+       VALUES ('c_stale','book','ch1',9,'陈旧论证簇不该出现',?,?,?, '[]',5,1,0,?,?)`,
+    ).run(
+      JSON.stringify([anchor(5)]),
+      JSON.stringify(['u3']),
+      JSON.stringify(['o_stale_child']),
+      NOW,
+      NOW,
+    );
+    const detail = await createThread({ chapterId: 'ch1' });
+    const opening = detail.messages[0]!;
+    expect(
+      opening.structuredPayload?.argumentTeasers?.map(
+        (teaser) => teaser.clusterId,
+      ),
+    ).toEqual(['c_early', 'c_late']);
+    expect(
+      opening.structuredPayload?.argumentTeasers?.some(
+        (teaser) => teaser.claim === '陈旧论证簇不该出现',
+      ),
+    ).toBe(false);
+    const jumped = await createThread({ physicalPage: 6 });
+    expect(jumped.cursor.clusterId).toBe('c_late');
+    expect(jumped.messages[0]!.content).not.toContain('陈旧论证簇不该出现');
+    expect(jumped.messages[0]!.structuredPayload?.jumpIn?.clusterId).toBe(
+      'c_late',
+    );
+    const overview = await api<CompanionOverviewResponse>(
+      buildCompanionOverviewRoute('book', 'ch1'),
+    );
+    expect(overview.clusters.map((cluster) => cluster.clusterId)).toEqual([
+      'c_early',
+      'c_late',
+    ]);
+    expect(
+      overview.isolatedObjects.some(
+        (object) => object.objectId === 'o_stale_child',
+      ),
+    ).toBe(true);
+  }, 60000);
 });

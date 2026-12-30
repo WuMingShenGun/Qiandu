@@ -4,8 +4,10 @@ import type {
   CompanionCursorPhase,
   CompanionMessageRecord,
   HintLevel,
+  JumpCard,
   PointAdjustmentAction,
   PointVerdict,
+  QuoteAnchor,
 } from '@qiandu/shared';
 
 const HINT_PROGRESS: Record<HintLevel, number> = {
@@ -49,12 +51,43 @@ export function hintActionLabel(level: HintLevel): string {
   }
 }
 
+const NON_MAINLINE_KINDS: ReadonlySet<string> = new Set([
+  'interjection_q',
+  'interjection_a',
+  'hint',
+  'coach_turn',
+]);
+
+/**
+ * Finds the newest assistant message that belongs to the mainline flow.
+ * Stateless interjections, hints and coach-turn notices never demote the
+ * active mainline bubble's inline controls.
+ */
+export function lastMainlineAssistantId(
+  messages: readonly CompanionMessageRecord[],
+): string | null {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]!;
+    if (message.role !== 'assistant') continue;
+    if (NON_MAINLINE_KINDS.has(message.kind)) continue;
+    return message.id;
+  }
+  return null;
+}
+
 function isRescueAwaiting(
   messages: readonly CompanionMessageRecord[],
 ): boolean {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]!;
-    if (message.role === 'assistant' && message.kind === 'hint') continue;
+    if (
+      message.role === 'assistant' &&
+      (message.kind === 'hint' ||
+        message.kind === 'interjection_a' ||
+        message.kind === 'interjection_q')
+    )
+      continue;
+    if (message.kind === 'interjection_q') continue;
     if (message.role === 'user') continue;
     if (
       message.role === 'assistant' &&
@@ -65,6 +98,42 @@ function isRescueAwaiting(
     if (message.role === 'assistant') return false;
   }
   return false;
+}
+
+/**
+ * Rebuilds a verified quote-range anchor from a JumpCard's deep link when the
+ * card carries valid `startOffset`/`endOffset`/`layerType` query parameters.
+ */
+export function jumpCardAnchor(card: JumpCard): QuoteAnchor | null {
+  if (card.physicalPage === null || card.physicalPage === undefined)
+    return null;
+  const queryIndex = card.targetHashUrl.indexOf('?');
+  if (queryIndex < 0) return null;
+  const params = new URLSearchParams(card.targetHashUrl.slice(queryIndex + 1));
+  const startOffset = Number(params.get('startOffset'));
+  const endOffset = Number(params.get('endOffset'));
+  const layerType = params.get('layerType');
+  if (
+    params.get('startOffset') === null ||
+    params.get('endOffset') === null ||
+    !Number.isSafeInteger(startOffset) ||
+    !Number.isSafeInteger(endOffset) ||
+    startOffset < 0 ||
+    endOffset <= startOffset ||
+    (layerType !== 'native' && layerType !== 'ocr')
+  )
+    return null;
+  return {
+    kind: 'quote',
+    physicalPage: card.physicalPage,
+    printedPage: card.printedPage ?? String(card.physicalPage),
+    layerType,
+    startOffset,
+    endOffset,
+    quote: card.excerpt ?? '',
+    contextBefore: '',
+    contextAfter: '',
+  };
 }
 
 export function hintBarVisible(

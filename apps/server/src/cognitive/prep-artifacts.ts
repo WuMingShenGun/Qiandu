@@ -605,8 +605,11 @@ export function storeQualityResult(
   const companionLessonJson = companionLesson
     ? JSON.stringify(remapCompanionLessonIds(companionLesson, retained))
     : null;
+  const lessonAssignment = reuseStructure
+    ? 'companion_lesson_json=coalesce(?,companion_lesson_json)'
+    : 'companion_lesson_json=?';
   db.prepare(
-    `UPDATE chapter_prep_states SET prep_mode=?,total_clusters=?,usable_clusters=?,status=?,error_code=?,prepared_at=?,updated_at=?,qa_language_used=?,pre_reading_map_json=coalesce(?,pre_reading_map_json),companion_lesson_json=coalesce(?,companion_lesson_json) WHERE chapter_id=?`,
+    `UPDATE chapter_prep_states SET prep_mode=?,total_clusters=?,usable_clusters=?,status=?,error_code=?,prepared_at=?,updated_at=?,qa_language_used=?,pre_reading_map_json=coalesce(?,pre_reading_map_json),${lessonAssignment} WHERE chapter_id=?`,
   ).run(
     prepMode === 'full' && reuseStructure && result.incomplete && !preserveFull
       ? 'structure_only'

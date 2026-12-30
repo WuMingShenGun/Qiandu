@@ -1091,6 +1091,10 @@ describe('companion dual-track coach_explain, escape hatches and light mode', ()
   });
 
   it('switches intensity via oral commands and trims light mode openings, beats, clusters and closing', async () => {
+    db.prepare(
+      `INSERT INTO knowledge_edges (id,book_id,layer,source_id,target_id,edge_type,evidence_anchor_json,created_at)
+       VALUES ('e_low_core','book','l2','o_low1','o_core1','dependency',?,?)`,
+    ).run(JSON.stringify(anchor(2)), NOW);
     const toggled = await createThread();
     const toggledId = toggled.thread.id;
     const hitsBefore = hits.length;
@@ -1193,7 +1197,22 @@ describe('companion dual-track coach_explain, escape hatches and light mode', ()
       beatIndex: 2,
       beatTotal: 2,
     });
+    const corePrereqHit = hits.at(-1)!;
+    expect(corePrereqHit.input.cursorPhase).toBe('beat_debrief');
+    expect(corePrereqHit.input.prerequisites).toEqual([
+      expect.objectContaining({
+        kind: 'l2',
+        id: 'o_low1',
+        state: 'unlearned',
+        relation: 'dependency',
+        marker: '[B1]',
+      }),
+    ]);
     const finishCore = await turn(threadId, { action: 'read_done' });
+    expect(
+      (hits.at(-1)!.input.prerequisites as Array<Record<string, unknown>>) ??
+        [],
+    ).toHaveLength(0);
     expect(finishCore.done.cursor).toMatchObject({
       phase: 'cluster_challenge',
       clusterId: 'c_core',
@@ -1355,12 +1374,37 @@ describe('companion dual-track coach_explain, escape hatches and light mode', ()
   });
 
   it('rejects confirm with 409 when trackMode or intensity changes during the confirm await', async () => {
-    const intensityThread = await createThread({ trackMode: 'coach_explain' });
-    await reachCoachChallenge(intensityThread.thread.id);
+    // Drive to the chapter's core cluster so switching to light mid-confirm
+    // keeps the pending draft (non-core clusters intentionally retract).
+    const intensityThread = await createThread({
+      trackMode: 'coach_explain',
+    });
+    await turn(intensityThread.thread.id, {
+      action: 'select_stance',
+      stanceKey: 'A',
+    });
+    await turn(intensityThread.thread.id, {
+      action: 'message',
+      text: '我猜并发读会把旧值回填回来',
+    });
+    const skipLow = await turn(intensityThread.thread.id, { action: 'skip' });
+    expect(skipLow.done.cursor).toMatchObject({
+      phase: 'beat_predict',
+      clusterId: 'c_core',
+    });
+    await turn(intensityThread.thread.id, {
+      action: 'message',
+      text: '我猜第一段在讲先写库',
+    });
+    await turn(intensityThread.thread.id, {
+      action: 'message',
+      text: '我猜第二段在讲删缓存和重试',
+    });
     const gradedOne = await turn(intensityThread.thread.id, {
       action: 'message',
       text: '先更新数据库再删除缓存。',
     });
+    expect(gradedOne.done.cursor.phase).toBe('cluster_confirm');
     const eventOne = gradedOne.done.pendingConfirmDraft!.eventId;
     hold = {
       started: Promise.withResolvers<Record<string, unknown>>(),
@@ -1473,5 +1517,77 @@ describe('companion dual-track coach_explain, escape hatches and light mode', ()
       stanceKey: 'A',
     });
     expect(retry.done.cursor.phase).toBe('beat_predict');
+  });
+
+  it('clears pending drafts and advances past non-core challenges when switching to light mid-challenge via oral command or header PATCH', async () => {
+    const oralThread = (await createThread()).thread.id;
+    await turn(oralThread, { action: 'select_stance', stanceKey: 'A' });
+    await turn(oralThread, { action: 'message', text: '我猜先删缓存会出问题' });
+    const atLowChallenge = await turn(oralThread, { action: 'read_done' });
+    expect(atLowChallenge.done.cursor).toMatchObject({
+      phase: 'cluster_challenge',
+      clusterId: 'c_low',
+    });
+    const oralLight = await turn(oralThread, {
+      action: 'message',
+      text: '今天累了，切到轻度模式',
+    });
+    expect(oralLight.done.cursor).toMatchObject({
+      intensity: 'light',
+      phase: 'beat_reading',
+      clusterId: 'c_core',
+      unitId: 'u2',
+      beatIndex: 1,
+    });
+    expect(
+      oralLight.done.messages.some(
+        (message) => message.kind === 'reading_task',
+      ),
+    ).toBe(true);
+    expect(
+      (await getThread(oralThread)).messages.filter(
+        (message) =>
+          message.kind === 'challenge' &&
+          message.structuredPayload?.challenge?.clusterId === 'c_low',
+      ),
+    ).toHaveLength(1);
+
+    const patchThreadId = (await createThread()).thread.id;
+    await turn(patchThreadId, { action: 'select_stance', stanceKey: 'A' });
+    await turn(patchThreadId, {
+      action: 'message',
+      text: '我猜先删缓存会出问题',
+    });
+    await turn(patchThreadId, { action: 'read_done' });
+    const confirmTurn = await turn(patchThreadId, {
+      action: 'message',
+      text: '先删缓存确实会被并发读回填旧值',
+    });
+    expect(confirmTurn.done.cursor.phase).toBe('cluster_confirm');
+    expect(confirmTurn.done.pendingConfirmDraft).not.toBeNull();
+    const pendingEventId = confirmTurn.done.pendingConfirmDraft!.eventId;
+    const patched = await patchThread(patchThreadId, { intensity: 'light' });
+    expect(patched.cursor).toMatchObject({
+      intensity: 'light',
+      phase: 'beat_reading',
+      clusterId: 'c_core',
+      unitId: 'u2',
+    });
+    expect(patched.pendingConfirmDraft).toBeNull();
+    const lastMessage = patched.messages.at(-1)!;
+    expect(lastMessage.kind).toBe('reading_task');
+    const pendingEvent = db
+      .prepare('SELECT pending_draft_json FROM learning_events WHERE id=?')
+      .get(pendingEventId) as { pending_draft_json: string | null };
+    expect(pendingEvent.pending_draft_json).toBeNull();
+    const oldConfirmCard = patched.messages.find(
+      (message) =>
+        message.kind === 'confirm_card' &&
+        message.structuredPayload?.confirmCard?.eventId === pendingEventId,
+    );
+    expect(oldConfirmCard?.structuredPayload?.confirmCard?.superseded).toBe(
+      true,
+    );
+    expect(fsrsCounts()).toMatchObject({ reviewItems: 0, reviewLogs: 0 });
   });
 });

@@ -139,7 +139,9 @@ function seedLookupBook(db: DatabaseSync) {
   db.prepare(
     `INSERT INTO book_chapters (id, book_id, chapter_index, title, section_kind, prep_enabled)
      VALUES ('ch1', 'book', 0, '第一章 基础', 'content', 1),
-       ('ch2', 'book', 1, '第二章 进阶', 'content', 1)`,
+       ('ch2', 'book', 1, '第二章 进阶', 'content', 1),
+       ('ch_front', 'book', 0, '前置辅文', 'front_matter', 1),
+       ('ch_off', 'book', 0, '停用备课章', 'content', 0)`,
   ).run();
   const objectStatement = db.prepare(
     `INSERT INTO knowledge_objects (id, book_id, chapter_id, statement, anchors_json, status, importance, is_orphaned)
@@ -217,6 +219,33 @@ function seedLookupBook(db: DatabaseSync) {
     5,
     0,
   );
+  objectStatement.run(
+    'oCausal',
+    'ch1',
+    '前置因果知识点',
+    JSON.stringify([anchor(4, '前置因果知识点的原文')]),
+    'candidate',
+    4,
+    0,
+  );
+  objectStatement.run(
+    'oFront',
+    'ch_front',
+    '辅文章节里的知识点',
+    JSON.stringify([anchor(2, '辅文章节里的知识点原文')]),
+    'candidate',
+    5,
+    0,
+  );
+  objectStatement.run(
+    'oOff',
+    'ch_off',
+    '停用备课章里的知识点',
+    JSON.stringify([anchor(2, '停用备课章里的知识点原文')]),
+    'candidate',
+    5,
+    0,
+  );
   const clusterStatement = db.prepare(
     `INSERT INTO argument_clusters (id, book_id, chapter_id, claim, anchors_json, importance, stale, is_orphaned, child_object_ids_json)
      VALUES (?, 'book', ?, ?, ?, ?, 0, 0, ?)`,
@@ -246,6 +275,14 @@ function seedLookupBook(db: DatabaseSync) {
     JSON.stringify(['oA']),
   );
   clusterStatement.run(
+    'pDeletedL1',
+    'ch1',
+    '已删除 L1 边的前置论点',
+    JSON.stringify([anchor(4, '已删除 L1 边的前置论点原文')]),
+    5,
+    JSON.stringify(['pDeletedL1O']),
+  );
+  clusterStatement.run(
     'cCurrent',
     'ch2',
     '当前论点',
@@ -260,9 +297,12 @@ function seedLookupBook(db: DatabaseSync) {
   edgeStatement.run('eDep', 'l2', 'oDep', 'oA', 'dependency');
   edgeStatement.run('eSupport', 'l2', 'oSupport', 'oB', 'support');
   edgeStatement.run('eContrast', 'l2', 'oContrast', 'oA', 'contrast');
+  edgeStatement.run('eCausal', 'l2', 'oCausal', 'oA', 'causal');
   edgeStatement.run('eHidden', 'l2', 'oHidden', 'oA', 'dependency');
   edgeStatement.run('eDeleted', 'l2', 'oDeleted', 'oA', 'dependency');
   edgeStatement.run('eDisabled', 'l2', 'oDisabled', 'oA', 'dependency');
+  edgeStatement.run('eFront', 'l2', 'oFront', 'oA', 'dependency');
+  edgeStatement.run('eOff', 'l2', 'oOff', 'oA', 'dependency');
   edgeStatement.run(
     'ePremise',
     'l1',
@@ -271,11 +311,19 @@ function seedLookupBook(db: DatabaseSync) {
     'premise_conclusion',
   );
   edgeStatement.run('eAnswer', 'l1', 'pAnswer', 'cCurrent', 'problem_answer');
+  edgeStatement.run(
+    'eDeletedL1',
+    'l1',
+    'pDeletedL1',
+    'cCurrent',
+    'premise_conclusion',
+  );
   db.prepare(
     `INSERT INTO graph_corrections
        (book_id, action_type, target_layer, target_id, secondary_id, statement_snapshot, payload_json, review_status, revoked_at)
      VALUES ('book', 'hide_node', 'l2', 'oHidden', NULL, NULL, '{}', 'applied', NULL),
-       ('book', 'delete_edge', 'l2', 'oDeleted', 'oA', 'dependency', '{}', 'applied', NULL)`,
+       ('book', 'delete_edge', 'l2', 'oDeleted', 'oA', 'dependency', '{}', 'applied', NULL),
+       ('book', 'delete_edge', 'l1', 'pDeletedL1', 'cCurrent', 'premise_conclusion', '{}', 'applied', NULL)`,
   ).run();
   db.prepare(
     `INSERT INTO review_items (book_id, knowledge_object_id, fsrs_state_json, due_at, last_verdict, last_rating)
@@ -486,18 +534,23 @@ describe('one-hop prerequisite ranking and SQL lookup', () => {
     expect(ids).toEqual([
       'l2:oDep',
       'l1:pPremise',
+      'l2:oCausal',
       'l1:pAnswer',
       'l2:oSupport',
-      'l2:oContrast',
     ]);
     expect(ids).not.toContain('l2:oHidden');
     expect(ids).not.toContain('l2:oDeleted');
     expect(ids).not.toContain('l2:oDisabled');
+    expect(ids).not.toContain('l2:oFront');
+    expect(ids).not.toContain('l2:oOff');
+    expect(ids).not.toContain('l1:pDeletedL1');
+    expect(ids).not.toContain('l1:pShared');
     const byId = new Map(result.map((item) => [item.id, item]));
     expect(byId.get('oDep')?.state).toBe('unlearned');
     expect(byId.get('oSupport')?.state).toBe('mastered');
     expect(byId.get('oSupport')?.masteryScore).toBe(100);
-    expect(byId.get('oContrast')?.state).toBe('weak_or_fading');
+    expect(byId.get('oCausal')?.relation).toBe('causal');
+    expect(byId.get('oCausal')?.state).toBe('unlearned');
     expect(byId.get('pPremise')?.state).toBe('unlearned');
     expect(byId.get('pPremise')?.relation).toBe('premise_conclusion');
     expect(byId.get('pAnswer')?.relation).toBe('problem_answer');
@@ -506,24 +559,72 @@ describe('one-hop prerequisite ranking and SQL lookup', () => {
   it('filters deleted L1 edges and includes shared-member prior clusters when slots remain', () => {
     const db = createMemoryDb();
     seedLookupBook(db);
+    // Free slots by disabling/orphaning competing candidates and narrow to oA.
+    db.prepare(
+      "UPDATE knowledge_objects SET status='disabled' WHERE id='oDep'",
+    ).run();
+    db.prepare(
+      "UPDATE argument_clusters SET is_orphaned=1 WHERE id='pAnswer'",
+    ).run();
     const result = loadOneHopPrerequisites(db, {
       bookId: 'book',
       clusterId: 'cCurrent',
       chapterId: 'ch2',
       chapterIndex: 1,
       clusterPage: 8,
-      objectIds: ['oA', 'oB'],
+      objectIds: ['oA'],
       nowIso: NOW,
       targetRetention: 0.8,
     });
     expect(result.map((item) => item.id)).toEqual([
-      'oDep',
       'pPremise',
-      'pAnswer',
-      'oSupport',
+      'oCausal',
       'oContrast',
+      'pShared',
     ]);
-    expect(result).toHaveLength(MAX_PREREQUISITES);
+    expect(result.map((item) => item.id)).not.toContain('pDeletedL1');
+    expect(result.map((item) => item.id)).not.toContain('oFront');
+    expect(result.map((item) => item.id)).not.toContain('oOff');
+    const shared = result.find((item) => item.id === 'pShared');
+    expect(shared).toMatchObject({
+      kind: 'l1',
+      id: 'pShared',
+      label: '共享成员的前序论点',
+      relation: 'shared_member',
+      importance: 4,
+      chapterId: 'ch1',
+      chapterTitle: '第一章 基础',
+      physicalPage: 5,
+    });
+  });
+
+  it('loads one-hop prerequisites for zero-cluster chapters when clusterId is null', () => {
+    const db = createMemoryDb();
+    seedLookupBook(db);
+    const result = loadOneHopPrerequisites(db, {
+      bookId: 'book',
+      clusterId: null,
+      chapterId: 'ch2',
+      chapterIndex: 1,
+      clusterPage: 8,
+      objectIds: ['oA'],
+      nowIso: NOW,
+      targetRetention: 0.8,
+    });
+    const ids = result.map((item) => `${item.kind}:${item.id}`);
+    expect(ids).toEqual([
+      'l2:oDep',
+      'l2:oCausal',
+      'l2:oContrast',
+      'l1:pShared',
+    ]);
+    expect(
+      result.every(
+        (item) => item.kind !== 'l1' || item.relation === 'shared_member',
+      ),
+    ).toBe(true);
+    expect(ids).not.toContain('l1:pPremise');
+    expect(ids).not.toContain('l1:pAnswer');
   });
 
   it('attaches DB-verified JumpCards only for unlearned prerequisites and respects outbound authorization', () => {
@@ -605,6 +706,7 @@ describe('one-hop prerequisite ranking and SQL lookup', () => {
     );
     const denied = attachPrerequisiteJumpCards(db, 'book', prerequisites);
     expect(denied.jumpCards).toEqual([]);
+    expect(denied.summaries).toHaveLength(prerequisites.length);
     expect(denied.summaries.every((item) => item.marker === null)).toBe(true);
   });
 });
