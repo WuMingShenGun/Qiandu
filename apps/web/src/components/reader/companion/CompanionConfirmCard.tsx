@@ -26,6 +26,7 @@ interface CompanionConfirmCardProps {
   readonly onConfirm: (options: {
     readonly adjustments: Record<string, PointAdjustmentAction>;
     readonly downgradeAll: boolean;
+    readonly updateConfirmed?: boolean;
   }) => void;
   readonly onJump: (anchor: QuoteAnchor) => void;
 }
@@ -113,11 +114,14 @@ export function CompanionConfirmCard({
       effectiveAdjustmentAction(adjustments, downgradeAll, point.objectId) !==
       'accept',
   ).length;
+  const priorConfirmed = draft.hasPriorConfirmed;
+  const blockedReason = draft.updateBlockedReason;
 
   return (
     <section
       data-companion-confirm-card="pending"
       data-companion-confirm-expanded={expanded ? 'true' : 'false'}
+      data-companion-confirm-has-prior={priorConfirmed ? 'true' : 'false'}
       aria-label="待确认判定"
       className="overflow-hidden rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] text-xs shadow-xs"
     >
@@ -142,10 +146,14 @@ export function CompanionConfirmCard({
           disabled={busy}
           className="rounded-full bg-[var(--qiandu-accent)] px-3 py-1.5 text-[var(--qiandu-contrast)] disabled:opacity-40"
           onClick={() =>
-            onConfirm({ adjustments: { ...adjustments }, downgradeAll })
+            onConfirm({
+              adjustments: { ...adjustments },
+              downgradeAll,
+              ...(priorConfirmed ? { updateConfirmed: true } : {}),
+            })
           }
         >
-          确认并进入下一幕
+          {priorConfirmed ? '确认更新原判定' : '确认并进入下一幕'}
         </button>
         <button
           type="button"
@@ -158,6 +166,23 @@ export function CompanionConfirmCard({
           {expanded ? '收起微调' : '微调'}
         </button>
       </div>
+      {priorConfirmed && (
+        <p
+          data-companion-confirm-prior="true"
+          className="border-t border-[var(--qiandu-border)] bg-[var(--qiandu-wash)] px-3 py-1.5 leading-relaxed text-[var(--qiandu-muted)]"
+        >
+          这个论点之前已经确认过一次。确认后会按最初的基线重新计算，不会重复叠加复习次数。
+        </p>
+      )}
+      {blockedReason && (
+        <p
+          data-companion-confirm-blocked="true"
+          role="status"
+          className="border-t border-[var(--qiandu-warn-border)] bg-[var(--qiandu-warn-bg)] px-3 py-1.5 leading-relaxed text-[var(--qiandu-warn-text)]"
+        >
+          {blockedReason}
+        </p>
+      )}
       {expanded && (
         <div className="space-y-3 border-t border-[var(--qiandu-border)] px-3 py-2.5">
           <div className="flex flex-wrap items-center gap-2">

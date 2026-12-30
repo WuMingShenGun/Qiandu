@@ -1,6 +1,7 @@
 import type {
   BookQaLanguage,
   HintLevel,
+  KnowledgeObjectStatus,
   PointAdjustmentAction,
   PointVerdict,
 } from './cognitive-contracts.ts';
@@ -14,6 +15,7 @@ import type { CognitiveArchetype } from './library-contracts.ts';
 import type { ReasoningLevel } from './model-contracts.ts';
 import type { QuoteAnchor } from './note-contracts.ts';
 import type { JumpCard } from './reflective-contracts.ts';
+import type { SynthesisScopeSummary } from './synthesis-contracts.ts';
 
 export const COMPANION_API_ROUTES = {
   threads: '/v1/books/:bookId/companion/threads',
@@ -21,13 +23,15 @@ export const COMPANION_API_ROUTES = {
   turn: '/v1/books/:bookId/companion/threads/:threadId/turn',
   cancel: '/v1/books/:bookId/companion/threads/:threadId/cancel',
   confirm: '/v1/books/:bookId/companion/threads/:threadId/confirm',
+  backtrack: '/v1/books/:bookId/companion/threads/:threadId/backtrack',
+  overview: '/v1/books/:bookId/chapters/:chapterId/companion/overview',
 } as const;
 
 export const buildCompanionThreadsRoute = (bookId: string) =>
   COMPANION_API_ROUTES.threads.replace(':bookId', encodeURIComponent(bookId));
 
 const companionThreadRoute =
-  (action: 'thread' | 'turn' | 'cancel' | 'confirm') =>
+  (action: 'thread' | 'turn' | 'cancel' | 'confirm' | 'backtrack') =>
   (bookId: string, threadId: string) =>
     COMPANION_API_ROUTES[action]
       .replace(':bookId', encodeURIComponent(bookId))
@@ -37,6 +41,14 @@ export const buildCompanionThreadRoute = companionThreadRoute('thread');
 export const buildCompanionTurnRoute = companionThreadRoute('turn');
 export const buildCompanionCancelRoute = companionThreadRoute('cancel');
 export const buildCompanionConfirmRoute = companionThreadRoute('confirm');
+export const buildCompanionBacktrackRoute = companionThreadRoute('backtrack');
+export const buildCompanionOverviewRoute = (
+  bookId: string,
+  chapterId: string,
+) =>
+  COMPANION_API_ROUTES.overview
+    .replace(':bookId', encodeURIComponent(bookId))
+    .replace(':chapterId', encodeURIComponent(chapterId));
 
 export type CompanionCursorPhase =
   | 'chapter_opening'
@@ -80,6 +92,7 @@ export const COMPANION_TURN_ACTIONS = [
   'start_chapter',
   'jump_to_page',
   'request_hint',
+  'interjection',
   'message',
 ] as const;
 export type CompanionTurnAction = (typeof COMPANION_TURN_ACTIONS)[number];
@@ -262,6 +275,12 @@ export interface CompanionConfirmPointView {
   >;
 }
 
+export interface CompanionSelectionQuote {
+  readonly content: string;
+  readonly physicalPage: number;
+  readonly anchor?: QuoteAnchor;
+}
+
 export interface CompanionPendingConfirmDraft {
   readonly eventId: string;
   readonly challenge: CompanionChallengeTarget;
@@ -271,6 +290,10 @@ export interface CompanionPendingConfirmDraft {
   readonly wholeSuggestedRating: CheckpointRating;
   readonly points: readonly CompanionConfirmPointView[];
   readonly createdAt: string;
+  /** True when this argument already has a confirmed verdict in the shared chain. */
+  readonly hasPriorConfirmed: boolean;
+  /** Chinese explanation when an explicit update is blocked by newer reviews. */
+  readonly updateBlockedReason: string | null;
 }
 
 interface CompanionConfirmCardPoint {
@@ -336,6 +359,8 @@ export interface CompanionMessageStructuredPayload {
   readonly hint?: CompanionHintPayload;
   readonly closingStage?: CompanionClosingStage;
   readonly takeaway?: CompanionTakeawayPayload;
+  readonly selectionQuote?: CompanionSelectionQuote;
+  readonly noteId?: string;
 }
 
 export interface CompanionModelMeta {
@@ -417,6 +442,68 @@ export interface CompanionTurnRequest {
   readonly modelId?: string;
   readonly reasoningLevel?: ReasoningLevel;
   readonly chapterId?: string;
+  readonly selectionQuote?: CompanionSelectionQuote;
+  readonly noteId?: string;
+}
+
+export interface CompanionBacktrackRequest {
+  readonly beforeMessageId: string;
+}
+
+export interface CompanionBacktrackResponse {
+  readonly detail: CompanionThreadDetail;
+}
+
+export type CompanionOverviewClusterStatus =
+  'not_started' | 'in_progress' | 'completed';
+
+export interface CompanionOverviewPoint {
+  readonly objectId: string;
+  readonly statement: string;
+  readonly importance: number;
+  readonly status: KnowledgeObjectStatus;
+  readonly masteryScore: number | null;
+  readonly masteryColor: 'gray' | 'green' | 'yellow' | 'red';
+  readonly dueAt: string | null;
+  readonly lastVerdict: PointVerdict | null;
+}
+
+export interface CompanionOverviewCluster {
+  readonly clusterId: string;
+  readonly claim: string;
+  readonly importance: number;
+  readonly orderIndex: number;
+  readonly status: CompanionOverviewClusterStatus;
+  readonly coveredPointCount: number;
+  readonly evaluatedPointCount: number;
+  readonly anchors: readonly QuoteAnchor[];
+  readonly points: readonly CompanionOverviewPoint[];
+}
+
+export interface CompanionOverviewNote {
+  readonly noteId: string;
+  readonly category: 'question' | 'disagree';
+  readonly body: string;
+  readonly quote: string | null;
+  readonly physicalPage: number | null;
+  readonly printedPage: string | null;
+  readonly anchorKind: 'quote' | 'chapter';
+  readonly createdAt: string;
+}
+
+interface CompanionOverviewSynthesis {
+  readonly bookScope: SynthesisScopeSummary | null;
+  readonly scopes: readonly SynthesisScopeSummary[];
+}
+
+export interface CompanionOverviewResponse {
+  readonly bookId: string;
+  readonly chapterId: string;
+  readonly chapterTitle: string;
+  readonly clusters: readonly CompanionOverviewCluster[];
+  readonly isolatedObjects: readonly CompanionOverviewPoint[];
+  readonly questionNotes: readonly CompanionOverviewNote[];
+  readonly synthesis: CompanionOverviewSynthesis;
 }
 
 export interface CompanionCancelRequest {

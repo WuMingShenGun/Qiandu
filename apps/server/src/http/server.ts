@@ -1504,13 +1504,16 @@ export function createQianduServer(options: QianduServerOptions): QianduServer {
           appRoot,
           promptsDir: options.promptsDir,
         });
-        companionService = createCompanionService({
-          db: database.db,
-          clock,
-          gateway: gatewayService,
-          appRoot,
-          promptsDir: options.promptsDir,
-        });
+        companionService = createCompanionService(
+          {
+            db: database.db,
+            clock,
+            gateway: gatewayService,
+            appRoot,
+            promptsDir: options.promptsDir,
+          },
+          retrieval ? { retrieval } : {},
+        );
         const userParseQueueHooks = options.parseQueueHooks;
         function indexFinishedBook(bookId: string) {
           try {

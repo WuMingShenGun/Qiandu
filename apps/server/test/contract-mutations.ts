@@ -411,6 +411,18 @@ const replacements: Replacement[] = [
     'CompanionThreadResponse',
     'confirm success contract',
   ],
+  [
+    'POST /v1/books/:bookId/companion/threads/:threadId/backtrack',
+    'CompanionBacktrackResponse',
+    'CompanionThreadResponse',
+    'backtrack success contract',
+  ],
+  [
+    'GET /v1/books/:bookId/chapters/:chapterId/companion/overview',
+    'CompanionOverviewResponse',
+    'CompanionThreadResponse',
+    'overview success contract',
+  ],
 ];
 
 const swaps = [

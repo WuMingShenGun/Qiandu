@@ -35,6 +35,7 @@ import { createFsrsWriteService } from './fsrs-write-service.ts';
 import {
   confirmedChain,
   createJudgmentService,
+  priorConfirmedState,
   suggestPointRating,
   type JudgmentTiming,
 } from './fsrs-judgment-kernel.ts';
@@ -629,6 +630,17 @@ function buildPendingConfirmDraft(
       ];
     },
   );
+  const scopeKey = event.question_id ?? `companion-event:${event.id}`;
+  const prior = priorConfirmedState(
+    db,
+    {
+      bookId: thread.book_id,
+      eventType: 'checkpoint',
+      chapterId: event.chapter_id ?? undefined,
+      questionId: scopeKey,
+    },
+    verdict.pointJudgments.map((point) => point.objectId),
+  );
   return {
     eventId: event.id,
     challenge: challengeFromEvent(db, thread.book_id, event),
@@ -638,6 +650,8 @@ function buildPendingConfirmDraft(
     wholeSuggestedRating: verdict.wholeSuggestedRating,
     points,
     createdAt: event.created_at,
+    hasPriorConfirmed: prior.hasPriorConfirmed,
+    updateBlockedReason: prior.updateBlockedReason,
   };
 }
 

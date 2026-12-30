@@ -3,8 +3,10 @@ import {
   Copy,
   Highlighter,
   MessageCircle,
+  MessagesSquare,
   NotebookPen,
   TextSelect,
+  type LucideIcon,
 } from 'lucide-react';
 
 type Tap = { sentenceId: string; time: number; x: number; y: number };
@@ -105,9 +107,11 @@ interface Props {
   busy?: boolean;
   isOffline?: boolean;
   queryReason?: string | null;
+  askCompanionBusy?: boolean;
   onHighlight: () => void;
   onAnnotate: () => void;
   onQuery: () => void;
+  onAskCompanion?: () => void;
   onExtend?: () => void;
   onCopy: () => void;
 }
@@ -115,26 +119,34 @@ export function MobileActionDock({
   busy,
   isOffline = false,
   queryReason,
+  askCompanionBusy = false,
   onHighlight,
   onAnnotate,
   onQuery,
+  onAskCompanion,
   onExtend,
   onCopy,
 }: Props) {
-  const actions = isOffline
-    ? ([
+  type Action = readonly [string, string, LucideIcon, (() => void) | undefined];
+  const actions: Action[] = isOffline
+    ? [
         ['highlight', '划线', Highlighter, onHighlight],
         ['annotate', '记批注', NotebookPen, onAnnotate],
         ['extend', '扩选下一句', TextSelect, onExtend],
         ['copy', '复制', Copy, onCopy],
-      ] as const)
-    : ([
+      ]
+    : [
         ['highlight', '划线', Highlighter, onHighlight],
         ['annotate', '记批注', NotebookPen, onAnnotate],
         ['query', '问 AI', MessageCircle, onQuery],
+        ...(onAskCompanion
+          ? ([
+              ['ask_companion', '问伴读', MessagesSquare, onAskCompanion],
+            ] as Action[])
+          : []),
         ['extend', '扩选下一句', TextSelect, onExtend],
         ['copy', '复制', Copy, onCopy],
-      ] as const);
+      ];
   return (
     <div
       data-mobile-action-dock="true"
@@ -150,7 +162,9 @@ export function MobileActionDock({
         className={
           isOffline
             ? 'grid grid-cols-[1fr_1fr_1.4fr_1fr]'
-            : 'grid grid-cols-[1fr_1fr_1fr_1.4fr_1fr]'
+            : onAskCompanion
+              ? 'grid grid-cols-6'
+              : 'grid grid-cols-[1fr_1fr_1fr_1.4fr_1fr]'
         }
       >
         {actions.map(([id, label, Icon, handler]) => (
@@ -158,16 +172,21 @@ export function MobileActionDock({
             type="button"
             key={id}
             data-toolbar-action={id}
-            disabled={busy || !handler || (id === 'query' && !!queryReason)}
+            disabled={
+              busy ||
+              !handler ||
+              ((id === 'query' || id === 'ask_companion') && !!queryReason) ||
+              (id === 'ask_companion' && askCompanionBusy)
+            }
             onClick={handler}
-            className="flex min-h-11 min-w-11 flex-col items-center justify-center gap-1 rounded-lg active:bg-[var(--qiandu-wash)] disabled:opacity-40"
+            className="flex min-h-11 min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-0.5 active:bg-[var(--qiandu-wash)] disabled:opacity-40"
           >
             <Icon
               size={18}
               aria-hidden
               className="text-[var(--qiandu-accent)]"
             />
-            {label}
+            <span className="max-w-full truncate">{label}</span>
           </button>
         ))}
       </div>

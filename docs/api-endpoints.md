@@ -712,6 +712,14 @@ POST /v1/books/:bookId/companion/threads/:threadId/confirm
   Request  CompanionConfirmRequest
   Success  200 CompanionConfirmResponse
   Errors   400 VALIDATION_ERROR, 403 FORBIDDEN, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT, 422 VALIDATION_ERROR, 422 QUALITY_GATE_FAILED, 503 MODEL_UNAVAILABLE
+POST /v1/books/:bookId/companion/threads/:threadId/backtrack
+  Request  CompanionBacktrackRequest
+  Success  201 CompanionBacktrackResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND
+GET /v1/books/:bookId/chapters/:chapterId/companion/overview
+  Request  none
+  Success  200 CompanionOverviewResponse
+  Errors   400 VALIDATION_ERROR, 404 NOT_FOUND, 409 SUBMISSION_CONFLICT
 ~~~
 
 ## [cognitive-post-router.ts](../apps/server/src/http/cognitive-post-router.ts)

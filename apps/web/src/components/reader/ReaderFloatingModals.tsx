@@ -3,6 +3,10 @@ import { NoteDeleteDialog } from './NoteDeleteDialog.tsx';
 import { ReaderChapterDrawer } from './ReaderChapterDrawer.tsx';
 import { ReaderSelectionToolbar } from './ReaderSelectionToolbar.tsx';
 import { ReaderToastBar } from './ReaderToastBar.tsx';
+import {
+  canAskCompanionFromSelection,
+  useCompanionInterjectionBridge,
+} from './companion/companion-interjection-bridge.tsx';
 import { useReaderWorkbenchController } from './useReaderWorkbenchController.ts';
 type Controller = ReturnType<typeof useReaderWorkbenchController>;
 
@@ -23,6 +27,13 @@ export function ReaderFloatingModals({
     annotations,
     readingMode,
   } = controller;
+  const bridge = useCompanionInterjectionBridge();
+  const canAskCompanion = canAskCompanionFromSelection({
+    readingMode,
+    sidebarOpen: panels.sidebarOpen,
+    activeTab: controller.effectiveTab,
+    mode: bridge.mode,
+  });
   return (
     <>
       <ReaderSelectionToolbar
@@ -32,9 +43,17 @@ export function ReaderFloatingModals({
         isOffline={offlineMode}
         isRebinding={annotations.rebindingNoteId !== null}
         busy={annotations.busyAction}
+        askCompanionBusy={bridge.busy}
         onHighlight={annotations.handleHighlight}
         onAnnotate={annotations.handleAnnotate}
         onCopy={annotations.handleCopy}
+        onAskCompanion={
+          canAskCompanion
+            ? (payload) => {
+                return bridge.ask(payload);
+              }
+            : undefined
+        }
         onExtend={
           controller.reflow
             ? () => {

@@ -33,9 +33,11 @@ interface CompanionMessageCardsProps {
   readonly onConfirmCard: (options: {
     readonly adjustments: Record<string, PointAdjustmentAction>;
     readonly downgradeAll: boolean;
+    readonly updateConfirmed?: boolean;
   }) => void;
   readonly onStartNewThread: (chapterId: string) => void;
   readonly onJumpToAnchor: (anchor: QuoteAnchor) => void;
+  readonly onBacktrackMessage: (messageId: string) => void;
   readonly onJumpToPage?: (physicalPage: number) => void;
   readonly onJumpCard?: (card: JumpCard) => void;
 }
@@ -62,13 +64,29 @@ export function CompanionMessageCards({
   onConfirmCard,
   onStartNewThread,
   onJumpToAnchor,
+  onBacktrackMessage,
   onJumpToPage,
   onJumpCard,
 }: CompanionMessageCardsProps) {
   if (message.role === 'user') {
     return (
       <DialogueMessage>
-        <DialogueUserBubble content={message.content} />
+        <div
+          data-companion-message-kind={message.kind}
+          className="flex flex-col items-end gap-1"
+        >
+          <DialogueUserBubble content={message.content} />
+          <button
+            type="button"
+            data-companion-backtrack={message.id}
+            disabled={busy}
+            title="从此处分叉新对话，原对话保持不变"
+            className="rounded-full px-1.5 py-0.5 text-2xs text-[var(--qiandu-muted)] underline-offset-2 hover:underline disabled:opacity-40"
+            onClick={() => onBacktrackMessage(message.id)}
+          >
+            从此分叉
+          </button>
+        </div>
       </DialogueMessage>
     );
   }

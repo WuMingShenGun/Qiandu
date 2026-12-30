@@ -18,6 +18,7 @@ import {
   type CompanionStanceKey,
   type CompanionStreamEvent,
   type CompanionTrackMode,
+  type CompanionSelectionQuote,
   type CompanionTurnAction,
   type CompanionTurnRequest,
   type HintLevel,
@@ -64,9 +65,10 @@ import {
   invokeCompanionGrade,
 } from './companion-model.ts';
 import {
-  buildCompanionMilestonePrompt,
-  parseCompanionMilestoneOutput,
-} from './companion-prompts.ts';
+  executeInterjectionTurn,
+  looksLikeInterjection,
+} from './companion-interjection.ts';
+import type { HybridRetrievalService } from '../retrieval/hybrid-retrieval.ts';
 import {
   detectJumpInIntent,
   jumpInTargetInfo,
@@ -87,6 +89,10 @@ import {
   attachPrerequisiteJumpCards,
   loadOneHopPrerequisites,
 } from './companion-prerequisites.ts';
+import {
+  buildCompanionMilestonePrompt,
+  parseCompanionMilestoneOutput,
+} from './companion-prompts.ts';
 import {
   beatPosition,
   buildThreadResponse,
@@ -138,6 +144,8 @@ interface NormalizedTurnInput {
   readonly modelId: string | undefined;
   readonly reasoningLevel: CompanionTurnRequest['reasoningLevel'];
   readonly chapterId: string | null;
+  readonly selectionQuote: CompanionSelectionQuote | null;
+  readonly noteId: string | null;
 }
 
 export function normalizeRequestId(value: unknown): string {
@@ -202,6 +210,81 @@ function assertStanceKey(value: unknown): CompanionStanceKey | null {
   return value as CompanionStanceKey;
 }
 
+function normalizeSelectionQuote(
+  value: unknown,
+): CompanionSelectionQuote | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'object' || Array.isArray(value))
+    sessionError(400, 'selectionQuote 无效。');
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.content !== 'string' || !raw.content.trim())
+    sessionError(400, 'selectionQuote.content 无效。');
+  if (raw.content.length > 4000)
+    sessionError(400, 'selectionQuote.content 过长。');
+  if (
+    typeof raw.physicalPage !== 'number' ||
+    !Number.isSafeInteger(raw.physicalPage) ||
+    raw.physicalPage < 1
+  )
+    sessionError(400, 'selectionQuote.physicalPage 无效。');
+  let anchor: QuoteAnchor | undefined;
+  if (raw.anchor !== undefined && raw.anchor !== null) {
+    if (typeof raw.anchor !== 'object' || Array.isArray(raw.anchor))
+      sessionError(400, 'selectionQuote.anchor 无效。');
+    const anchorRaw = raw.anchor as Record<string, unknown>;
+    if (
+      anchorRaw.kind !== 'quote' ||
+      typeof anchorRaw.physicalPage !== 'number' ||
+      !Number.isSafeInteger(anchorRaw.physicalPage) ||
+      anchorRaw.physicalPage < 1 ||
+      typeof anchorRaw.printedPage !== 'string' ||
+      (anchorRaw.layerType !== 'native' && anchorRaw.layerType !== 'ocr') ||
+      typeof anchorRaw.startOffset !== 'number' ||
+      !Number.isSafeInteger(anchorRaw.startOffset) ||
+      anchorRaw.startOffset < 0 ||
+      typeof anchorRaw.endOffset !== 'number' ||
+      !Number.isSafeInteger(anchorRaw.endOffset) ||
+      anchorRaw.endOffset < anchorRaw.startOffset ||
+      typeof anchorRaw.quote !== 'string'
+    )
+      sessionError(400, 'selectionQuote.anchor 无效。');
+    anchor = {
+      kind: 'quote',
+      physicalPage: anchorRaw.physicalPage,
+      printedPage: anchorRaw.printedPage,
+      layerType: anchorRaw.layerType,
+      startOffset: anchorRaw.startOffset,
+      endOffset: anchorRaw.endOffset,
+      quote: anchorRaw.quote,
+      contextBefore:
+        typeof anchorRaw.contextBefore === 'string'
+          ? anchorRaw.contextBefore
+          : '',
+      contextAfter:
+        typeof anchorRaw.contextAfter === 'string'
+          ? anchorRaw.contextAfter
+          : '',
+    };
+  }
+  return {
+    content: raw.content.trim(),
+    physicalPage: raw.physicalPage,
+    ...(anchor ? { anchor } : {}),
+  };
+}
+
+function normalizeNoteId(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (
+    typeof value !== 'string' ||
+    !value.trim() ||
+    value.includes('/') ||
+    value.includes('\0')
+  )
+    sessionError(400, 'noteId 无效。');
+  return value.trim();
+}
+
 export function normalizedTurnInput(
   input: CompanionTurnRequest,
 ): NormalizedTurnInput {
@@ -212,6 +295,10 @@ export function normalizedTurnInput(
   const text = (input.text ?? '').trim();
   if (action === 'message' && !text) sessionError(400, '消息内容不能为空。');
   if (text.length > 8000) sessionError(400, '消息内容过长。');
+  const selectionQuote = normalizeSelectionQuote(input.selectionQuote);
+  const noteId = normalizeNoteId(input.noteId);
+  if (action === 'interjection' && !text && !selectionQuote && !noteId)
+    sessionError(400, '插话内容不能为空。');
   const stanceKey = assertStanceKey(input.stanceKey);
   if (action === 'select_stance' && !stanceKey)
     sessionError(400, 'select_stance 需要 stanceKey。');
@@ -247,6 +334,8 @@ export function normalizedTurnInput(
     modelId: input.modelId?.trim(),
     reasoningLevel,
     chapterId,
+    selectionQuote,
+    noteId,
   };
 }
 
@@ -267,6 +356,8 @@ export function turnFingerprint(
         input.currentPhysicalPage,
         input.modelId ?? null,
         input.reasoningLevel ?? null,
+        input.selectionQuote,
+        input.noteId,
       ]),
     )
     .digest('hex');
@@ -2448,6 +2539,7 @@ export async function executeTurn(
   signal: AbortSignal,
   onEvent: ((event: CompanionStreamEvent) => void) | undefined,
   emitCursor: (cursor: CompanionCursor) => void,
+  deps: { readonly retrieval?: HybridRetrievalService } = {},
 ): Promise<TurnResult> {
   const { db, clock } = runtime;
   const bookId = book.id;
@@ -2460,6 +2552,32 @@ export async function executeTurn(
     if (signal.aborted) return;
     onEvent?.(event);
   };
+  const interjection =
+    input.action === 'interjection' ||
+    (input.action === 'message' &&
+      (input.selectionQuote !== null ||
+        input.noteId !== null ||
+        looksLikeInterjection(input.text, thread.cursor_phase)));
+  if (interjection) {
+    return executeInterjectionTurn(
+      runtime,
+      book,
+      thread,
+      {
+        requestId: input.requestId,
+        action: input.action,
+        text: input.text,
+        selectionQuote: input.selectionQuote,
+        noteId: input.noteId,
+        modelId: input.modelId,
+        reasoningLevel: input.reasoningLevel,
+      },
+      fingerprint,
+      signal,
+      emit,
+      deps,
+    );
+  }
   const engine = new CompanionFlowEngine({
     runtime,
     book,
@@ -2581,6 +2699,8 @@ export async function executeTurn(
         return input.text || '开始这一章';
       case 'request_hint':
         return input.text || '提示一下';
+      case 'interjection':
+        return input.text;
       case 'jump_to_page':
         return input.text || '从当前这页开始伴读';
       case 'message':

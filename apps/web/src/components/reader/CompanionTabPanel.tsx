@@ -172,6 +172,8 @@ export function CompanionTabPanel({
           chapters={chapters ?? []}
           viewportChapterId={viewportChapterId ?? chapterId}
           currentPhysicalPage={currentPhysicalPage ?? 1}
+          readingMode={readingMode}
+          isOffline={isOffline}
           onJumpToAnchor={onJumpToAnchor ?? onJump}
           onJumpToPage={onJumpToPage}
           onActiveBeatChange={onActiveBeatChange}

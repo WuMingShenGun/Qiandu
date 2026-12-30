@@ -1,14 +1,19 @@
 import {
+  buildCompanionBacktrackRoute,
   buildCompanionCancelRoute,
   buildCompanionConfirmRoute,
+  buildCompanionOverviewRoute,
   buildCompanionThreadRoute,
   buildCompanionThreadsRoute,
   buildCompanionTurnRoute,
+  type CompanionBacktrackRequest,
+  type CompanionBacktrackResponse,
   type CompanionCancelResponse,
   type CompanionConfirmRequest,
   type CompanionConfirmResponse,
   type CompanionCreateThreadRequest,
   type CompanionDeleteThreadResponse,
+  type CompanionOverviewResponse,
   type CompanionStreamEvent,
   type CompanionThreadResponse,
   type CompanionThreadsResponse,
@@ -73,6 +78,23 @@ function createCompanionClient(options?: LibraryClientOptions) {
       return requestJson<CompanionConfirmResponse>(
         buildCompanionConfirmRoute(bookId, threadId),
         { method: 'POST', body: input, signal },
+      );
+    },
+    backtrack(
+      bookId: string,
+      threadId: string,
+      input: CompanionBacktrackRequest,
+      signal?: AbortSignal,
+    ) {
+      return requestJson<CompanionBacktrackResponse>(
+        buildCompanionBacktrackRoute(bookId, threadId),
+        { method: 'POST', body: input, signal },
+      );
+    },
+    getOverview(bookId: string, chapterId: string, signal?: AbortSignal) {
+      return requestJson<CompanionOverviewResponse>(
+        buildCompanionOverviewRoute(bookId, chapterId),
+        { signal },
       );
     },
     cancel(

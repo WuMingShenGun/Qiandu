@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type {
+  CompanionBacktrackRequest,
+  CompanionBacktrackResponse,
   CompanionConfirmRequest,
   CompanionConfirmResponse,
   CompanionCreateThreadRequest,
   CompanionDeleteThreadResponse,
+  CompanionOverviewResponse,
   CompanionPrerequisiteSummary,
   CompanionStreamEvent,
   CompanionThreadResponse,
@@ -13,10 +16,16 @@ import type {
   JumpCard,
 } from '@qiandu/shared';
 import { withImmediateTransaction } from '../db/database.ts';
+import {
+  createHybridRetrievalService,
+  type HybridRetrievalService,
+} from '../retrieval/hybrid-retrieval.ts';
 import { createCognitiveAiGate } from './cognitive-ai-gate.ts';
 import { createPendingConfirmDraftLoader } from './companion-assessment.ts';
+import { backtrackCompanionThread } from './companion-backtrack.ts';
 import { createCompanionConfirmer } from './companion-confirm.ts';
 import { buildOpeningView } from './companion-opening.ts';
+import { loadCompanionOverview } from './companion-overview.ts';
 import {
   buildDeterministicJumpInView,
   locateJumpTarget,
@@ -70,8 +79,13 @@ import {
 import type { PrepRuntime } from './prep-pipeline.ts';
 import { sessionError } from './reading-progress-service.ts';
 
-export function createCompanionService(runtime: PrepRuntime) {
+export function createCompanionService(
+  runtime: PrepRuntime,
+  options: { readonly retrieval?: HybridRetrievalService } = {},
+) {
   const { db, clock } = runtime;
+  const retrieval =
+    options.retrieval ?? createHybridRetrievalService(db, clock);
   const gate = createCognitiveAiGate(db);
   const pendingDraftLoader = createPendingConfirmDraftLoader(runtime);
   const confirmer = createCompanionConfirmer(runtime);
@@ -658,6 +672,7 @@ export function createCompanionService(runtime: PrepRuntime) {
             if (!controller.signal.aborted)
               options.onEvent?.({ type: 'cursor_updated', cursor });
           },
+          { retrieval },
         );
       } finally {
         if (active.get(threadId) === record) active.delete(threadId);
@@ -677,6 +692,21 @@ export function createCompanionService(runtime: PrepRuntime) {
     return confirmer.confirm(bookId, threadId, input);
   }
 
+  function backtrack(
+    bookId: string,
+    threadId: string,
+    input: CompanionBacktrackRequest,
+  ): CompanionBacktrackResponse {
+    return backtrackCompanionThread(runtime, bookId, threadId, input);
+  }
+
+  function getOverview(
+    bookId: string,
+    chapterId: string,
+  ): CompanionOverviewResponse {
+    return loadCompanionOverview(runtime, bookId, chapterId);
+  }
+
   return {
     listThreads,
     createThread,
@@ -685,6 +715,8 @@ export function createCompanionService(runtime: PrepRuntime) {
     deleteThread,
     turn,
     confirm,
+    backtrack,
+    getOverview,
     cancelThread,
     shutdown() {
       for (const item of active.values())

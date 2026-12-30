@@ -880,6 +880,18 @@ group('companion-router.ts', [
     '200 CompanionConfirmResponse',
     '400 403 404 409 422 422:QUALITY_GATE_FAILED 503',
   ],
+  [
+    'POST /v1/books/:bookId/companion/threads/:threadId/backtrack',
+    'CompanionBacktrackRequest',
+    '201 CompanionBacktrackResponse',
+    '400 404',
+  ],
+  [
+    'GET /v1/books/:bookId/chapters/:chapterId/companion/overview',
+    'none',
+    '200 CompanionOverviewResponse',
+    '400 404 409',
+  ],
 ]);
 group('cognitive-post-router.ts', [
   [

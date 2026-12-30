@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import type { ActiveReadingBeat } from './active-beat.ts';
 import type {
   BookChapterSummary,
@@ -6,6 +6,7 @@ import type {
   CompanionTurnAction,
   JumpCard,
   QuoteAnchor,
+  ReadingMode,
 } from '@qiandu/shared';
 import { ConfirmDeleteThreadDialog } from '../../shared/dialogue/ConfirmDeleteThreadDialog.tsx';
 import { DialogueInputBar } from '../../shared/dialogue/DialogueInputBar.tsx';
@@ -13,8 +14,10 @@ import { DialogueScrollList } from '../../shared/dialogue/DialogueScrollList.tsx
 import { DialogueUserBubble } from '../../shared/dialogue/DialogueBubblePrimitives.tsx';
 import { jumpToCardTarget } from '../../shared/dialogue/JumpCardList.tsx';
 import { CompanionMessageCards } from './CompanionMessageCards.tsx';
+import { CompanionOverviewDrawer } from './CompanionOverviewDrawer.tsx';
 import { CompanionSyncBanners } from './CompanionSyncBanners.tsx';
 import { CompanionThreadHeader } from './CompanionThreadHeader.tsx';
+import { useCompanionInterjectionBridge } from './companion-interjection-bridge.tsx';
 import {
   hintActionLabel,
   hintBarVisible,
@@ -29,6 +32,8 @@ interface CompanionDialoguePanelProps {
   readonly chapters: readonly BookChapterSummary[];
   readonly viewportChapterId: string | null;
   readonly currentPhysicalPage: number;
+  readonly readingMode?: ReadingMode;
+  readonly isOffline?: boolean;
   readonly onJumpToAnchor: (anchor: QuoteAnchor, firstLine?: boolean) => void;
   readonly onActiveBeatChange?: (beat: ActiveReadingBeat | null) => void;
   readonly onJumpToPage?: (physicalPage: number) => void;
@@ -39,12 +44,17 @@ export function CompanionDialoguePanel({
   chapters,
   viewportChapterId,
   currentPhysicalPage,
+  readingMode = 'cognitive',
+  isOffline = false,
   onJumpToAnchor,
   onJumpToPage,
   onActiveBeatChange,
 }: CompanionDialoguePanelProps) {
   const thread = useCompanionThread({ bookId, currentPhysicalPage });
+  const bridge = useCompanionInterjectionBridge();
+  const askInterjection = thread.askInterjection;
   const [draft, setDraft] = useState('');
+  const [overviewOpen, setOverviewOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
@@ -87,6 +97,29 @@ export function CompanionDialoguePanel({
     chapters.find((chapter) => chapter.id === viewportChapterId) ?? null;
   const lastMessageId = thread.messages.at(-1)?.id ?? null;
   const showHintBar = hintBarVisible(thread.cursor?.phase, thread.messages);
+
+  useEffect(() => {
+    bridge.register((payload) => {
+      if (interacting) return false;
+      const excerpt = Array.from(payload.content).slice(0, 180).join('');
+      return askInterjection({
+        text: `关于这段原文，我想问一下：「${excerpt}」`,
+        selectionQuote: {
+          content: payload.content,
+          physicalPage: payload.physicalPage,
+          ...(payload.anchor ? { anchor: payload.anchor } : {}),
+        },
+        chapterId: viewportChapterId ?? undefined,
+      });
+    });
+    return () => bridge.register(null);
+  }, [askInterjection, bridge, interacting, viewportChapterId]);
+
+  const setBridgeBusy = bridge.setBusy;
+  useEffect(() => {
+    setBridgeBusy(interacting);
+    return () => setBridgeBusy(false);
+  }, [interacting, setBridgeBusy]);
 
   function sendText() {
     const text = draft.trim();
@@ -171,6 +204,8 @@ export function CompanionDialoguePanel({
             onIntensityChange={(intensity) =>
               void thread.updateThreadSettings({ intensity })
             }
+            overviewOpen={overviewOpen}
+            onToggleOverview={() => setOverviewOpen((value) => !value)}
           />
           <CompanionSyncBanners
             viewportChapter={viewportChapter}
@@ -193,6 +228,28 @@ export function CompanionDialoguePanel({
             onUpgradeLesson={lessonUpgrade.onUpgradeLesson}
             onDismissLessonUpgrade={lessonUpgrade.onDismissLessonUpgrade}
           />
+          {overviewOpen && (
+            <CompanionOverviewDrawer
+              bookId={bookId}
+              chapterId={thread.cursor?.chapterId ?? viewportChapterId ?? null}
+              chapterTitle={thread.cursor?.chapterTitle ?? null}
+              readingMode={readingMode}
+              isOffline={isOffline}
+              busy={interacting}
+              onClose={() => setOverviewOpen(false)}
+              onPullNote={(note) => {
+                setOverviewOpen(false);
+                thread.askInterjection({
+                  noteId: note.noteId,
+                  text: `我想聊聊这条${
+                    note.category === 'disagree' ? '反对' : '疑问'
+                  }批注：「${note.body || note.quote || ''}」`,
+                  chapterId: viewportChapterId ?? undefined,
+                });
+              }}
+              onJumpToAnchor={(anchor) => onJumpToAnchor(anchor, false)}
+            />
+          )}
         </>
       )}
       {thread.loadError && (
@@ -298,6 +355,9 @@ export function CompanionDialoguePanel({
                   onJumpToAnchor={(anchor) => onJumpToAnchor(anchor, true)}
                   onJumpToPage={onJumpToPage}
                   onJumpCard={jumpToCard}
+                  onBacktrackMessage={(messageId) =>
+                    void thread.backtrack(messageId)
+                  }
                 />
               )}
               pending={
