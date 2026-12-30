@@ -15,6 +15,7 @@ import {
   createManualClock,
   type CompanionBacktrackResponse,
   type CompanionConfirmResponse,
+  type CompanionMessageRecord,
   type CompanionOverviewResponse,
   type CompanionStreamEvent,
   type CompanionThreadResponse,
@@ -720,6 +721,28 @@ function stateCounts() {
     reviewItems: count('SELECT count(*) AS n FROM review_items'),
     reviewLogs: count('SELECT count(*) AS n FROM review_logs'),
   };
+}
+
+function pendingLearningEventCount() {
+  return count(
+    'SELECT count(*) AS n FROM learning_events WHERE confirmed_at IS NULL',
+  );
+}
+
+function verifiedBookCard(message: CompanionMessageRecord) {
+  const cards = message.structuredPayload?.jumpCards ?? [];
+  expect(cards.length).toBeGreaterThan(0);
+  const card = cards[0]!;
+  expect(card).toMatchObject({
+    marker: '[B1]',
+    kind: 'book_chunk',
+    bookId: 'book',
+    chapterId: 'ch1',
+  });
+  expect(card.targetHashUrl).toContain('#/books/book');
+  expect(card.physicalPage).not.toBeNull();
+  expect(card.excerpt).toBe(pageText(card.physicalPage!).slice(0, 160));
+  return card;
 }
 
 async function reachClusterChallenge(threadId: string) {
@@ -1593,5 +1616,360 @@ describe('companion interjections, backtracking, and chapter overview', () => {
       eventId: newDraft.eventId,
     });
     expect(newCard?.structuredPayload?.confirmCard?.superseded).toBeUndefined();
+  }, 60000);
+
+  it('routes un-cued short questions to stateless interjections across phases', async () => {
+    const detail = await createThread();
+    const threadId = detail.thread.id;
+    await turn(threadId, { action: 'select_stance', stanceKey: 'A' });
+    expect(threadRow(threadId).cursor_phase).toBe('beat_predict');
+
+    // beat_predict: an un-cued question must not become the reader's guess.
+    const predictRow = threadRow(threadId);
+    const predictCounts = stateCounts();
+    const predictPending = pendingLearningEventCount();
+    const atPredict = await turn(threadId, {
+      action: 'message',
+      text: '旁路缓存为什么能防止回填？',
+    });
+    expect(atPredict.done.cursor).toMatchObject({
+      phase: 'beat_predict',
+      clusterId: 'c_early',
+      unitId: 'u1',
+    });
+    expect(atPredict.done.messages.map((message) => message.kind)).toEqual([
+      'interjection_q',
+      'interjection_a',
+    ]);
+    expect(atPredict.done.messages[0]!.structuredPayload?.action).toBe(
+      'interjection',
+    );
+    expect(atPredict.done.messages[0]!.cursorSnapshot?.phase).toBe(
+      'beat_predict',
+    );
+    expect(atPredict.done.pendingConfirmDraft).toBeNull();
+    expect(hits.at(-1)!.prompt).toContain('# Companion interjection v1');
+    expect(hits.at(-1)!.input.cursorPhase).toBe('beat_predict');
+    expect(threadRow(threadId)).toEqual(predictRow);
+    expect(threadRow(threadId).active_hint_level).toBe('none');
+    expect(stateCounts()).toEqual(predictCounts);
+    expect(pendingLearningEventCount()).toBe(predictPending);
+    expect(
+      messageRows(threadId).filter(
+        (row) =>
+          row.role === 'user' &&
+          row.kind === 'coach_turn' &&
+          JSON.parse(String(row.cursor_snapshot_json)).phase === 'beat_predict',
+      ),
+    ).toHaveLength(0);
+    verifiedBookCard(atPredict.done.messages[1]!);
+
+    // A real prediction still advances to beat_reading and is the remembered
+    // prediction (not the earlier question).
+    const prediction = '我猜并发读会把旧值回填回来';
+    const toReading = await turn(threadId, {
+      action: 'message',
+      text: prediction,
+    });
+    expect(toReading.done.cursor).toMatchObject({
+      phase: 'beat_reading',
+      unitId: 'u1',
+    });
+
+    // beat_reading: un-cued question leaves the reading beat intact.
+    const readingRow = threadRow(threadId);
+    const readingCounts = stateCounts();
+    const readingPending = pendingLearningEventCount();
+    const atReading = await turn(threadId, {
+      action: 'message',
+      text: '这里说的旁路缓存是什么意思？',
+    });
+    expect(atReading.done.cursor).toMatchObject({
+      phase: 'beat_reading',
+      unitId: 'u1',
+    });
+    expect(atReading.done.messages.map((message) => message.kind)).toEqual([
+      'interjection_q',
+      'interjection_a',
+    ]);
+    expect(atReading.done.messages[0]!.structuredPayload?.action).toBe(
+      'interjection',
+    );
+    expect(atReading.done.messages[0]!.cursorSnapshot?.phase).toBe(
+      'beat_reading',
+    );
+    expect(atReading.done.messages[0]!.cursorSnapshot?.activeHintLevel).toBe(
+      'none',
+    );
+    expect(hits.at(-1)!.prompt).toContain('# Companion interjection v1');
+    expect(hits.at(-1)!.input.cursorPhase).toBe('beat_reading');
+    expect(threadRow(threadId)).toEqual(readingRow);
+    expect(stateCounts()).toEqual(readingCounts);
+    expect(pendingLearningEventCount()).toBe(readingPending);
+    expect(
+      messageRows(threadId).filter((row) => row.kind === 'debrief'),
+    ).toHaveLength(0);
+    verifiedBookCard(atReading.done.messages[1]!);
+
+    // The following debrief prompt still receives the real prediction as
+    // previousPrediction, proving the interjection did not rewrite it.
+    const hitsBeforeDebrief = hits.length;
+    const debrief = await turn(threadId, { action: 'read_done' });
+    expect(debrief.done.cursor.phase).toBe('beat_predict');
+    const debriefHit = hits
+      .slice(hitsBeforeDebrief)
+      .find((hit) => hit.input.cursorPhase === 'beat_debrief');
+    expect(debriefHit?.input.previousPrediction).toBe(prediction);
+
+    // Beat 2: predict -> reading -> cluster_challenge.
+    const secondPrediction = '第二拍猜测延迟双删';
+    const secondReading = await turn(threadId, {
+      action: 'message',
+      text: secondPrediction,
+    });
+    expect(secondReading.done.cursor).toMatchObject({
+      phase: 'beat_reading',
+      unitId: 'u2',
+    });
+    const atChallenge = await turn(threadId, { action: 'read_done' });
+    expect(atChallenge.done.cursor.phase).toBe('cluster_challenge');
+
+    // cluster_challenge: un-cued questions neither grade nor create pending
+    // learning events.
+    for (const question of [
+      '这里说的旁路缓存是什么意思？',
+      '旁路缓存为什么能防止回填？',
+    ]) {
+      const challengeRow = threadRow(threadId);
+      const challengeCounts = stateCounts();
+      const challengePending = pendingLearningEventCount();
+      const atChallengeQuestion = await turn(threadId, {
+        action: 'message',
+        text: question,
+      });
+      expect(atChallengeQuestion.done.cursor.phase).toBe('cluster_challenge');
+      expect(
+        atChallengeQuestion.done.messages.map((message) => message.kind),
+      ).toEqual(['interjection_q', 'interjection_a']);
+      expect(
+        atChallengeQuestion.done.messages[0]!.structuredPayload?.action,
+      ).toBe('interjection');
+      expect(atChallengeQuestion.done.messages[0]!.cursorSnapshot?.phase).toBe(
+        'cluster_challenge',
+      );
+      expect(atChallengeQuestion.done.pendingConfirmDraft).toBeNull();
+      expect(hits.at(-1)!.prompt).toContain('# Companion interjection v1');
+      expect(hits.at(-1)!.input.cursorPhase).toBe('cluster_challenge');
+      expect(threadRow(threadId)).toEqual(challengeRow);
+      expect(stateCounts()).toEqual(challengeCounts);
+      expect(pendingLearningEventCount()).toBe(challengePending);
+      verifiedBookCard(atChallengeQuestion.done.messages[1]!);
+    }
+    expect(
+      messageRows(threadId).filter((row) => row.kind === 'confirm_card'),
+    ).toHaveLength(0);
+    // A later hint coach call still sees the second beat's prediction.
+    const hint = await turn(threadId, { action: 'request_hint' });
+    expect(hint.done.cursor.phase).toBe('cluster_challenge');
+    expect(hits.at(-1)!.input.cursorPhase).toBe('cluster_challenge');
+    expect(hits.at(-1)!.input.previousPrediction).toBe(secondPrediction);
+
+    // chapter_closing (If-Then stage): an un-cued question must not become the
+    // If-Then takeaway or finish the chapter.
+    const closingThreadId = (await createThread()).thread.id;
+    await reachIfThenClosing(closingThreadId);
+    expect(threadRow(closingThreadId).cursor_phase).toBe('chapter_closing');
+    const closingRow = threadRow(closingThreadId);
+    const closingCounts = stateCounts();
+    const closingPending = pendingLearningEventCount();
+    const closingMessageCount = messageRows(closingThreadId).length;
+    const closingReplies = messageRows(closingThreadId).filter(
+      (row) => row.kind === 'closing',
+    ).length;
+    const atClosing = await turn(closingThreadId, {
+      action: 'message',
+      text: '这里说的旁路缓存是什么意思？',
+    });
+    expect(atClosing.done.cursor.phase).toBe('chapter_closing');
+    expect(atClosing.done.messages.map((message) => message.kind)).toEqual([
+      'interjection_q',
+      'interjection_a',
+    ]);
+    expect(atClosing.done.messages[0]!.structuredPayload?.action).toBe(
+      'interjection',
+    );
+    expect(atClosing.done.messages[0]!.cursorSnapshot?.phase).toBe(
+      'chapter_closing',
+    );
+    expect(atClosing.done.messages[0]!.cursorSnapshot?.activeHintLevel).toBe(
+      'none',
+    );
+    expect(hits.at(-1)!.prompt).toContain('# Companion interjection v1');
+    expect(hits.at(-1)!.prompt).not.toContain('# Companion grade v1');
+    expect(hits.at(-1)!.input.cursorPhase).toBe('chapter_closing');
+    expect(threadRow(closingThreadId)).toEqual(closingRow);
+    expect(threadRow(closingThreadId).active_hint_level).toBe('none');
+    expect(stateCounts()).toEqual(closingCounts);
+    expect(pendingLearningEventCount()).toBe(closingPending);
+    expect(messageRows(closingThreadId)).toHaveLength(closingMessageCount + 2);
+    expect(
+      messageRows(closingThreadId).filter((row) => row.kind === 'closing'),
+    ).toHaveLength(closingReplies);
+    verifiedBookCard(atClosing.done.messages[1]!);
+  }, 60000);
+
+  it('routes lead-cued questions with declarative words to stateless interjections', async () => {
+    const detail = await createThread();
+    const threadId = detail.thread.id;
+    await turn(threadId, { action: 'select_stance', stanceKey: 'A' });
+    const toReading = await turn(threadId, {
+      action: 'message',
+      text: '我猜并发读会把旧值回填回来',
+    });
+    expect(toReading.done.cursor).toMatchObject({
+      phase: 'beat_reading',
+      unitId: 'u1',
+    });
+
+    const leadQuestions = [
+      '顺便问一下，并发读回填旧值是因为什么？',
+      '请问一下，这里说的我自己的话该怎么理解？',
+      '请问，为什么我会看到旧值？',
+      '顺便问一下，如果缓存没删成功就重试对吗？',
+    ];
+    const expectInterjection = async (question: string, phase: string) => {
+      const beforeRow = threadRow(threadId);
+      const beforeCounts = stateCounts();
+      const beforePending = pendingLearningEventCount();
+      const beforeMessages = messageRows(threadId).length;
+      const result = await turn(threadId, {
+        action: 'message',
+        text: question,
+      });
+      expect(result.done.cursor.phase).toBe(phase);
+      expect(result.done.messages.map((message) => message.kind)).toEqual([
+        'interjection_q',
+        'interjection_a',
+      ]);
+      expect(result.done.messages[0]!.content).toBe(question);
+      expect(result.done.messages[0]!.structuredPayload?.action).toBe(
+        'interjection',
+      );
+      expect(result.done.messages[0]!.cursorSnapshot?.phase).toBe(phase);
+      expect(result.done.messages[0]!.cursorSnapshot?.activeHintLevel).toBe(
+        'none',
+      );
+      expect(result.done.pendingConfirmDraft).toBeNull();
+      const hit = hits.at(-1)!;
+      expect(hit.prompt).toContain('# Companion interjection v1');
+      expect(hit.prompt).not.toContain('# Companion grade v1');
+      expect(hit.input.cursorPhase).toBe(phase);
+      expect(hit.input.readerMessage).toBe(question);
+      expect(threadRow(threadId)).toEqual(beforeRow);
+      expect(threadRow(threadId).active_hint_level).toBe('none');
+      expect(stateCounts()).toEqual(beforeCounts);
+      expect(pendingLearningEventCount()).toBe(beforePending);
+      expect(messageRows(threadId)).toHaveLength(beforeMessages + 2);
+      expect(result.done.messages[1]!.role).toBe('assistant');
+      expect(result.done.messages[1]!.kind).toBe('interjection_a');
+      return result;
+    };
+
+    for (const question of leadQuestions)
+      await expectInterjection(question, 'beat_reading');
+    expect(threadRow(threadId).cursor_phase).toBe('beat_reading');
+
+    // Advance through beat 2 to cluster_challenge and repeat the lead questions.
+    await turn(threadId, { action: 'read_done' });
+    expect(threadRow(threadId).cursor_phase).toBe('beat_predict');
+    const secondReading = await turn(threadId, {
+      action: 'message',
+      text: '第二拍直觉',
+    });
+    expect(secondReading.done.cursor.phase).toBe('beat_reading');
+    const atChallenge = await turn(threadId, { action: 'read_done' });
+    expect(atChallenge.done.cursor.phase).toBe('cluster_challenge');
+
+    for (const question of leadQuestions)
+      await expectInterjection(question, 'cluster_challenge');
+    expect(threadRow(threadId).cursor_phase).toBe('cluster_challenge');
+    expect(stateCounts().learningEvents).toBe(0);
+    expect(pendingLearningEventCount()).toBe(0);
+    expect(
+      messageRows(threadId).filter((row) => row.kind === 'confirm_card'),
+    ).toHaveLength(0);
+  }, 60000);
+
+  it('keeps tentative guesses and question-shaped challenge answers on the mainline', async () => {
+    // beat_predict: a guess-shaped question is recorded as the prediction.
+    const predictThreadId = (await createThread()).thread.id;
+    await turn(predictThreadId, { action: 'select_stance', stanceKey: 'A' });
+    expect(threadRow(predictThreadId).cursor_phase).toBe('beat_predict');
+    const hitsBeforeGuess = hits.length;
+    const guess = '我猜是因为缓存还没过期？';
+    const guessTurn = await turn(predictThreadId, {
+      action: 'message',
+      text: guess,
+    });
+    expect(guessTurn.done.cursor).toMatchObject({
+      phase: 'beat_reading',
+      unitId: 'u1',
+    });
+    expect(guessTurn.done.messages.map((message) => message.kind)).toEqual([
+      'coach_turn',
+      'reading_task',
+    ]);
+    expect(guessTurn.done.messages[0]!.content).toBe(guess);
+    expect(guessTurn.done.messages[0]!.structuredPayload?.action).toBe(
+      'message',
+    );
+    expect(guessTurn.done.messages[0]!.cursorSnapshot?.phase).toBe(
+      'beat_predict',
+    );
+    expect(hits).toHaveLength(hitsBeforeGuess);
+    expect(
+      messageRows(predictThreadId).filter(
+        (row) => row.kind === 'interjection_q' || row.kind === 'interjection_a',
+      ),
+    ).toHaveLength(0);
+    const hitsBeforeDebrief = hits.length;
+    const debrief = await turn(predictThreadId, { action: 'read_done' });
+    expect(debrief.done.cursor.phase).toBe('beat_predict');
+    const debriefHit = hits
+      .slice(hitsBeforeDebrief)
+      .find((hit) => hit.input.cursorPhase === 'beat_debrief');
+    expect(debriefHit?.input.previousPrediction).toBe(guess);
+
+    // cluster_challenge: a question-shaped tentative answer is still graded.
+    const challengeThreadId = (await createThread()).thread.id;
+    await reachClusterChallenge(challengeThreadId);
+    const pendingBefore = pendingLearningEventCount();
+    const tentative = '先更新数据库再删除缓存？';
+    const graded = await turn(challengeThreadId, {
+      action: 'message',
+      text: tentative,
+    });
+    expect(graded.done.cursor.phase).toBe('cluster_confirm');
+    expect(graded.done.pendingConfirmDraft).not.toBeNull();
+    expect(graded.done.messages.map((message) => message.kind)).toContain(
+      'confirm_card',
+    );
+    expect(graded.done.messages.map((message) => message.kind)).not.toContain(
+      'interjection_q',
+    );
+    const gradeHit = hits.at(-1)!;
+    expect(gradeHit.prompt).toContain('# Companion grade v1');
+    expect(gradeHit.input.scenario).toBe('cluster_challenge');
+    expect(gradeHit.input.answerText).toBe(tentative);
+    expect(pendingLearningEventCount()).toBe(pendingBefore + 1);
+    expect(threadRow(challengeThreadId).cursor_phase).toBe('cluster_confirm');
+    expect(
+      threadRow(challengeThreadId).pending_confirm_event_id,
+    ).not.toBeNull();
+    expect(
+      messageRows(challengeThreadId).filter(
+        (row) => row.kind === 'interjection_q' || row.kind === 'interjection_a',
+      ),
+    ).toHaveLength(0);
   }, 60000);
 });

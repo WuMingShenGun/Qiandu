@@ -78,15 +78,21 @@ type InterjectionEvidence =
       readonly version: string;
     };
 
-// Only unambiguous interjection openers at the start of a short question may
-// auto-route a free-text message. Substring matches over a whole answer (e.g.
-// 「是什么意思」「怎么理解」 inside a self-explanation) bypass grading and
-// chapter If-Then closing, so they are deliberately not used here.
+// Path A: unambiguous interjection openers at the start of a short question.
+// The cue already marks the message as an off-script question, so broad
+// declarative words such as 「因为」「我自己的话」「如果…就」 must not veto
+// genuine lead-cued questions.
 const INTERJECTION_LEAD =
   /^(?:顺便问一下|顺便请教|插一句|插个嘴|打断一下|先插话问一下|请问一下|我想问一下|请问)[，,：:\s]?/;
 const INTERJECTION_QUESTION_CUE = /[?？]|吗|呢|什么|怎么|为何|为什么|啥/;
-const DECLARATIVE_ANSWER =
-  /(?:用我自己的话|我自己的话|换句话说|也就是说|我的理解|我认为|我觉得|我猜|我会|我先|因为|所以|如果[^。！？\n]{1,80}(?:就|那么|则|我会|我先|便))/;
+// Path B: un-cued free-text questions need an explicit interrogative pattern
+// so tentative answers and self-explanations stay on the mainline.
+const INTERJECTION_QUESTION_PATTERN =
+  /是什么意思|什么意思|怎么理解|怎么回事|为什么|为何|是什么|什么是|有什么区别|区别是什么|哪里|哪一页|哪页|哪段|怎么[算做用读看]|含义|定义|出处|来源|啥意思|啥是|(?:吗|呢)[?？]?$/;
+const SELF_EXPLANATION_OR_GUESS =
+  /用我自己的话|换句话说|也就是说|我的理解|我认为|我觉得|我猜|答案是|就是先|就是把|就是删除|就是指/;
+const CONDITIONAL_IF_THEN =
+  /如果[^。！？?!\n]{1,80}(?:就|那么|则|我会|我先|便)/;
 const ANSWER_OR_CLOSING_PHASES: ReadonlySet<CompanionCursorPhase> = new Set([
   'cluster_challenge',
   'cluster_confirm',
@@ -102,21 +108,26 @@ export function looksLikeInterjection(
   const length = Array.from(trimmed).length;
   if (length > 120) return false;
   if (looksLikeHintRequest(trimmed)) return false;
-  if (!INTERJECTION_LEAD.test(trimmed)) return false;
-  if (!INTERJECTION_QUESTION_CUE.test(trimmed)) return false;
-  if (DECLARATIVE_ANSWER.test(trimmed)) return false;
-  // A single short question sentence only; trailing sentence punctuation is
-  // allowed, but anything with an internal terminator is a multi-sentence
-  // answer rather than an interjection.
+  // A single sentence only; trailing sentence punctuation is allowed, but
+  // anything with an internal terminator is a multi-sentence answer rather
+  // than an interjection.
   const body = trimmed.replace(/[?？。！!；;\n]+$/, '');
   if (/[?？。！!；;\n]/.test(body)) return false;
-  if (
-    phase &&
-    ANSWER_OR_CLOSING_PHASES.has(phase) &&
-    (length > 60 || !/[?？]\s*$/.test(trimmed))
-  )
-    return false;
-  return true;
+  const endsWithQuestionMark = /[?？]$/.test(trimmed);
+  const gradedOrClosing =
+    phase !== undefined && ANSWER_OR_CLOSING_PHASES.has(phase);
+
+  if (INTERJECTION_LEAD.test(trimmed)) {
+    if (!INTERJECTION_QUESTION_CUE.test(trimmed)) return false;
+    if (gradedOrClosing && (length > 60 || !endsWithQuestionMark)) return false;
+    return true;
+  }
+
+  if (!INTERJECTION_QUESTION_PATTERN.test(trimmed)) return false;
+  if (SELF_EXPLANATION_OR_GUESS.test(trimmed)) return false;
+  if (CONDITIONAL_IF_THEN.test(trimmed) && !endsWithQuestionMark) return false;
+  if (gradedOrClosing) return length <= 60 && endsWithQuestionMark;
+  return length <= 80 && (endsWithQuestionMark || /(?:吗|呢)$/.test(body));
 }
 
 function clip(value: string, max: number): string {
