@@ -5,6 +5,11 @@ export const sourceText = 'Active recall strengthens memory through practice.';
 
 export function prepAnswer(prompt: string, rejectSecond = false) {
   if (prompt.includes('Task chapter-recognize')) return { chapters: [] };
+  if (
+    prompt.includes('Task prep-companion-lesson') ||
+    prompt.includes('Task prep-qc-companion-lesson')
+  )
+    return {};
   if (prompt.includes('Task cognitive-infer-archetype')) {
     return { cognitiveArchetype: 'general', reason: 'Synthetic test book.' };
   }

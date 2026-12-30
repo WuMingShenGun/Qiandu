@@ -12,8 +12,10 @@ import {
   type BookSummary,
   type Clock,
   type CognitiveArchetype,
+  type CompanionLessonAsset,
   type ParseJobSummary,
   type PrepMode,
+  type QuoteAnchor,
   type ReasoningLevel,
 } from '@qiandu/shared';
 import type { ModelGatewayService } from '../models/gateway-service.ts';
@@ -44,6 +46,16 @@ import {
 import { selectCrossChapterPriorClusters } from './cross-chapter-index.ts';
 import { qualityGate, MAX_CLUSTERS_PER_CHAPTER } from './prep-quality-gate.ts';
 import { enforceL2Budget } from './prep-rerun.ts';
+import {
+  buildPrepCompanionLessonPrompt,
+  buildPrepQcCompanionLessonPrompt,
+  validateCompanionLessonDraft,
+  validateCompanionLessonQcOutput,
+} from './prep-companion-lesson-prompts.ts';
+import {
+  generateGatedCompanionLesson,
+  sortCompanionLessonClustersByBookOrder,
+} from './companion-lesson-gate.ts';
 import {
   validateExtraction,
   validateStructure,
@@ -476,7 +488,33 @@ export async function runPipeline(
       }
       throw new Error('Invalid structured prep output.');
     }
-    return { pages, invoke, inputHash, qaLanguage };
+    async function invokeContent<Result>(
+      promptId: PromptId,
+      validator: Validator<Result>,
+      content: string,
+      phase = 'a',
+    ): Promise<Result> {
+      signal.throwIfAborted();
+      const hash = hashInput(content);
+      const requestId = `${job.id}_${chapter.id}_${promptId}_${phase}_${hash}`;
+      const { reasoningLevel, ...timeouts } = readPrepCallSettings(db);
+      const response = await invokePrepModel(
+        gateway,
+        {
+          bookId,
+          taskType: 'prep',
+          requestId,
+          messages: [{ role: 'user', content }],
+          reasoningLevel,
+        },
+        { signal, ...timeouts, subTask: promptId },
+      );
+      signal.throwIfAborted();
+      const parsed = parseStructuredModelOutput(response.text, validator);
+      if (!parsed.ok) throw new Error('Invalid structured prep output.');
+      return parsed.value;
+    }
+    return { pages, prefix, invoke, invokeContent, inputHash, qaLanguage };
   }
   const skipped = new Set<string>();
   const reuse = new Set<string>();
@@ -653,7 +691,8 @@ export async function runPipeline(
             state(chapter, 'clustering');
             progress('prep', completed);
           });
-          const { pages, invoke, qaLanguage } = chapterInput(chapter);
+          const { pages, prefix, invoke, invokeContent, qaLanguage } =
+            chapterInput(chapter);
           const staged =
             keepHistory &&
             !stage2Only &&
@@ -776,6 +815,7 @@ export async function runPipeline(
               cluster.childObjectIds.length,
             ]),
           );
+          const resolve = createAnchorResolver(pages);
           const result = await qualityGate({
             existingQuestions,
             prepMode,
@@ -783,7 +823,7 @@ export async function runPipeline(
             input,
             context,
             priorClusters,
-            resolve: createAnchorResolver(pages),
+            resolve,
             bookHash: book.fileHash,
             chapterId: chapter.id,
             chapterTitle: chapter.title,
@@ -814,6 +854,138 @@ export async function runPipeline(
               ),
           });
           signal.throwIfAborted();
+          let companionLesson: CompanionLessonAsset | null = null;
+          if (
+            !structureOnly &&
+            (result.clusters.length > 0 || context.units.length > 0)
+          ) {
+            const objectsById = new Map(
+              [...context.prior.objects, ...context.objects].map((object) => [
+                object.objectId,
+                object,
+              ]),
+            );
+            const lessonClusters = sortCompanionLessonClustersByBookOrder(
+              result.clusters.map((cluster) => ({
+                clusterKey: cluster.clusterId,
+                claim: cluster.claim,
+                unitIds: [...cluster.unitIds],
+                anchors: cluster.anchors,
+                importance: cluster.importance,
+                seq: cluster.seq,
+                childSnapshots: (
+                  cluster as typeof cluster & {
+                    readonly childSnapshots?: readonly {
+                      readonly objectId: string;
+                      readonly statement: string;
+                      readonly objectType?: string;
+                      readonly importance?: number;
+                      readonly anchors?: readonly QuoteAnchor[];
+                    }[];
+                  }
+                ).childSnapshots,
+                childObjectIds: cluster.childObjectIds,
+              })),
+            );
+            const orderedClusters = lessonClusters.map((cluster) => {
+              const children =
+                cluster.childSnapshots ??
+                cluster.childObjectIds.flatMap((id) => {
+                  const object = objectsById.get(id);
+                  return object
+                    ? [
+                        {
+                          objectId: object.objectId,
+                          statement: object.statement,
+                          objectType: object.objectType,
+                          importance: object.importance,
+                          anchors: object.anchors,
+                        },
+                      ]
+                    : [];
+                });
+              return {
+                clusterKey: cluster.clusterKey,
+                claim: cluster.claim,
+                unitIds: cluster.unitIds,
+                childObjects: children.map((child) => ({
+                  objectId: child.objectId,
+                  statement: child.statement,
+                  ...(child.objectType !== undefined
+                    ? { objectType: child.objectType }
+                    : {}),
+                  ...(child.importance !== undefined
+                    ? { importance: child.importance }
+                    : {}),
+                  ...(child.anchors
+                    ? {
+                        anchors: child.anchors.map((anchor) => ({
+                          physicalPage: anchor.physicalPage,
+                          quote: anchor.quote,
+                        })),
+                      }
+                    : {}),
+                })),
+                anchors: cluster.anchors.map((anchor) => ({
+                  physicalPage: anchor.physicalPage,
+                  quote: anchor.quote,
+                })),
+              };
+            });
+            const readingUnits = context.units.map((unit) => ({
+              unitId: unit.unitId,
+              title: unit.title,
+              startAnchor: {
+                physicalPage: unit.startAnchor.physicalPage,
+                quote: unit.startAnchor.quote,
+              },
+              endAnchor: {
+                physicalPage: unit.endAnchor.physicalPage,
+                quote: unit.endAnchor.quote,
+              },
+            }));
+            let lessonAttempt = 0;
+            let qcAttempt = 0;
+            companionLesson = await generateGatedCompanionLesson(
+              {
+                orderedClusters,
+                readingUnits,
+                cognitiveArchetype,
+                qaLanguage,
+                chapterContextPrefix: prefix,
+                resolve,
+              },
+              {
+                generate: (promptInput) => {
+                  lessonAttempt += 1;
+                  return invokeContent(
+                    'prep-companion-lesson',
+                    validateCompanionLessonDraft,
+                    buildPrepCompanionLessonPrompt(
+                      appRoot,
+                      promptInput,
+                      promptsDir,
+                    ),
+                    `lesson${lessonAttempt}`,
+                  );
+                },
+                review: (qcInput) => {
+                  qcAttempt += 1;
+                  return invokeContent(
+                    'prep-qc-companion-lesson',
+                    validateCompanionLessonQcOutput,
+                    buildPrepQcCompanionLessonPrompt(
+                      appRoot,
+                      qcInput,
+                      promptsDir,
+                    ),
+                    `qc${qcAttempt}`,
+                  );
+                },
+              },
+            );
+            signal.throwIfAborted();
+          }
           mutate(() => {
             if (extraction) {
               applyExtraction();
@@ -840,6 +1012,7 @@ export async function runPipeline(
               prepMode,
               reuseStructure,
               questionsOnly,
+              companionLesson,
             );
             checkpoint(chapter, 'stage2', !result.invalidStructureAnchors);
             if (!structureOnly) checkpoint(chapter, 'qc');

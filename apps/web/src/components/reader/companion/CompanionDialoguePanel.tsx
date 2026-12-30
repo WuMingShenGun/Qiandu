@@ -22,6 +22,7 @@ import {
   nextHintTier,
 } from './companion-ui-state.ts';
 import { describeError, useCompanionThread } from './useCompanionThread.ts';
+import { useCompanionLessonUpgrade } from './useCompanionLessonUpgrade.ts';
 
 interface CompanionDialoguePanelProps {
   readonly bookId: string;
@@ -48,6 +49,12 @@ export function CompanionDialoguePanel({
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const interacting = thread.busy || thread.mutating || thread.confirming;
+  const lessonUpgrade = useCompanionLessonUpgrade({
+    bookId,
+    chapterId: thread.cursor?.chapterId,
+    needsLessonUpgrade: thread.needsLessonUpgrade,
+    refreshThreadDetail: thread.refreshThreadDetail,
+  });
   const { activeThreadId, activeBeatSpan, cursor, sendTurn, detail } = thread;
   // Prediction and debrief can carry the same source span as a reading task.
   const reading =
@@ -179,6 +186,12 @@ export function CompanionDialoguePanel({
             }}
             onJumpToCurrentPage={jumpToCurrentPage}
             onJumpToPausedPage={onJumpToPage}
+            needsLessonUpgrade={lessonUpgrade.needsLessonUpgrade}
+            prepAvailable={lessonUpgrade.prepAvailable}
+            lessonUpgrading={lessonUpgrade.lessonUpgrading}
+            lessonUpgradeError={lessonUpgrade.lessonUpgradeError}
+            onUpgradeLesson={lessonUpgrade.onUpgradeLesson}
+            onDismissLessonUpgrade={lessonUpgrade.onDismissLessonUpgrade}
           />
         </>
       )}

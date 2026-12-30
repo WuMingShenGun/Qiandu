@@ -122,18 +122,23 @@ export function useCompanionThread({
   );
 
   const loadDetail = useCallback(
-    async (threadId: string, options?: { readonly quiet?: boolean }) => {
+    async (
+      threadId: string,
+      options?: { readonly quiet?: boolean },
+    ): Promise<CompanionThreadDetail | null> => {
       const seq = ++detailSeqRef.current;
       if (!options?.quiet) setDetailLoading(true);
       try {
         const response = await client.getThread(bookId, threadId);
-        if (!mountedRef.current || seq !== detailSeqRef.current) return;
+        if (!mountedRef.current || seq !== detailSeqRef.current) return null;
         setDetail(response.detail);
         setActiveThreadId(threadId);
         setLoadError('');
+        return response.detail;
       } catch (failure) {
-        if (!mountedRef.current || seq !== detailSeqRef.current) return;
+        if (!mountedRef.current || seq !== detailSeqRef.current) return null;
         setLoadError(describeError(failure));
+        return null;
       } finally {
         if (mountedRef.current && seq === detailSeqRef.current)
           setDetailLoading(false);
@@ -358,6 +363,12 @@ export function useCompanionThread({
     },
     [bookId, busy, client],
   );
+
+  const refreshThreadDetail = useCallback(async () => {
+    const threadId = activeThreadRef.current;
+    if (!threadId) return null;
+    return loadDetail(threadId, { quiet: true });
+  }, [loadDetail]);
 
   const switchChapter = useCallback(
     async (chapterId: string) => {
@@ -605,6 +616,7 @@ export function useCompanionThread({
     renameThread,
     deleteThread,
     updateThreadSettings,
+    refreshThreadDetail,
     switchChapter,
     sendTurn,
     confirmPending,

@@ -106,6 +106,44 @@ export async function invokeCompanionCoach(
   const nextChapter = loaded
     ? nextActiveChapter(db, bookId, loaded.chapter)
     : nextActiveChapter(db, bookId, null);
+  const companionLesson = (() => {
+    const lesson = loaded?.companionLesson ?? null;
+    if (!lesson) return null;
+    const clusterId = cluster?.clusterId ?? state.clusterId ?? null;
+    const clusterLesson = clusterId
+      ? (lesson.clusters[clusterId] ?? null)
+      : null;
+    const guides = clusterLesson
+      ? beat
+        ? clusterLesson.unitBeatGuides.filter(
+            (guide) =>
+              guide.unitId === beat.unitId ||
+              beat.unitIds.includes(guide.unitId),
+          )
+        : clusterLesson.unitBeatGuides
+      : [];
+    return {
+      lessonVersion: lesson.lessonVersion,
+      cognitiveArchetype: lesson.cognitiveArchetype,
+      qaLanguage: lesson.qaLanguage,
+      contradictionMap: lesson.contradictionMap,
+      priorHook: lesson.priorHook,
+      orderedClusterIds: lesson.orderedClusterIds,
+      clusterId,
+      teaser: clusterLesson?.teaser ?? null,
+      dilemmaCase: clusterLesson?.dilemmaCase ?? null,
+      commonMisconceptions: clusterLesson?.commonMisconceptions ?? [],
+      boundaryStressTests: clusterLesson?.boundaryStressTests ?? [],
+      unitBeatGuides:
+        guides.length > 0 || !clusterLesson
+          ? guides
+          : clusterLesson.unitBeatGuides,
+      clusterTeasers: lesson.orderedClusterIds.flatMap((id) => {
+        const item = lesson.clusters[id];
+        return item ? [{ clusterId: id, teaser: item.teaser }] : [];
+      }),
+    };
+  })();
   const promptInput: Record<string, unknown> = {
     bookTitle: book.title,
     qaLanguage: book.qa_language,
@@ -154,6 +192,7 @@ export async function invokeCompanionCoach(
     previousPrediction: params.previousPrediction,
     recentMessages: params.recentMessages,
     milestoneDigests: params.milestoneDigests,
+    companionLesson,
     prerequisites: params.prerequisites ?? [],
     ...(params.extra ?? {}),
   };

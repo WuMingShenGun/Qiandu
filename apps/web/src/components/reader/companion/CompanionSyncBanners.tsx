@@ -13,6 +13,12 @@ interface CompanionSyncBannersProps {
   readonly onNewThreadHere: () => void;
   readonly onJumpToCurrentPage?: () => void;
   readonly onJumpToPausedPage?: (page: number) => void;
+  readonly needsLessonUpgrade?: boolean;
+  readonly prepAvailable?: boolean;
+  readonly lessonUpgrading?: boolean;
+  readonly lessonUpgradeError?: string;
+  readonly onUpgradeLesson?: () => void;
+  readonly onDismissLessonUpgrade?: () => void;
 }
 
 export function CompanionSyncBanners({
@@ -24,6 +30,12 @@ export function CompanionSyncBanners({
   onNewThreadHere,
   onJumpToCurrentPage,
   onJumpToPausedPage,
+  needsLessonUpgrade = false,
+  prepAvailable = false,
+  lessonUpgrading = false,
+  lessonUpgradeError = '',
+  onUpgradeLesson,
+  onDismissLessonUpgrade,
 }: CompanionSyncBannersProps) {
   const chapterMismatch =
     !!viewportChapter &&
@@ -36,9 +48,55 @@ export function CompanionSyncBanners({
     pausedPage !== null &&
     (cursor.chapterId !== (viewportChapter?.id ?? null) ||
       pausedPage !== currentPhysicalPage);
-  if (!chapterMismatch && !pausedElsewhere) return null;
+  const showLessonUpgrade =
+    needsLessonUpgrade && prepAvailable && onUpgradeLesson !== undefined;
+  if (!chapterMismatch && !pausedElsewhere && !showLessonUpgrade) return null;
   return (
     <div className="space-y-2">
+      {showLessonUpgrade && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-companion-lesson-upgrade-banner="true"
+          className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-2.5 text-xs"
+        >
+          <span className="min-w-0 flex-1 leading-relaxed">
+            {lessonUpgrading
+              ? '正在升级伴读教案…'
+              : '本书使用旧版备课，升级伴读教案可获得更贴合原文的困境启发，不会影响已有笔记与复习记录。'}
+          </span>
+          {lessonUpgradeError && (
+            <span
+              role="alert"
+              data-companion-lesson-upgrade-error="true"
+              className="text-[var(--qiandu-danger-text)]"
+            >
+              {lessonUpgradeError}
+            </span>
+          )}
+          <button
+            type="button"
+            data-companion-lesson-upgrade="true"
+            disabled={busy || lessonUpgrading}
+            className="rounded-full bg-[var(--qiandu-accent)] px-3 py-1.5 text-[var(--qiandu-surface)] disabled:opacity-40"
+            onClick={onUpgradeLesson}
+          >
+            {lessonUpgrading ? '升级中…' : '一键升级教案'}
+          </button>
+          {onDismissLessonUpgrade && (
+            <button
+              type="button"
+              data-companion-lesson-dismiss="true"
+              aria-label="关闭升级提示"
+              disabled={lessonUpgrading}
+              className="px-1 py-1.5 text-[var(--qiandu-muted)] underline disabled:opacity-40"
+              onClick={onDismissLessonUpgrade}
+            >
+              关闭
+            </button>
+          )}
+        </div>
+      )}
       {chapterMismatch && viewportChapter && (
         <div
           role="status"

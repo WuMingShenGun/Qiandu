@@ -919,6 +919,15 @@ export function reparseEpubSpine(
           delta,
         });
         shiftJsonColumn(db, {
+          table: 'chapter_prep_states',
+          idCol: 'chapter_id',
+          jsonCol: 'companion_lesson_json',
+          whereSql: 'book_id = ? AND companion_lesson_json IS NOT NULL',
+          params: [bookId],
+          afterPage,
+          delta,
+        });
+        shiftJsonColumn(db, {
           table: 'checkpoint_messages',
           idCol: 'id',
           jsonCol: 'evidence_anchors_json',

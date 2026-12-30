@@ -1,4 +1,5 @@
 import type {
+  BookQaLanguage,
   HintLevel,
   PointAdjustmentAction,
   PointVerdict,
@@ -9,6 +10,7 @@ import type {
 } from './cognitive-checkpoint-contracts.ts';
 import type { PreReadingStanceKey } from './cognitive-session-contracts.ts';
 import type { ApiErrorBody } from './contracts.ts';
+import type { CognitiveArchetype } from './library-contracts.ts';
 import type { ReasoningLevel } from './model-contracts.ts';
 import type { QuoteAnchor } from './note-contracts.ts';
 import type { JumpCard } from './reflective-contracts.ts';
@@ -153,6 +155,49 @@ export interface CompanionActiveBeatSpan {
   readonly clusterTotal: number;
   readonly clusterId: string | null;
   readonly unitId: string | null;
+}
+
+export interface CompanionLessonContradictionMap {
+  readonly coreQuestion: string;
+  readonly targetMisconception: string;
+}
+
+export interface CompanionLessonPriorHook {
+  readonly question: string;
+  readonly options: readonly {
+    readonly key: 'A' | 'B' | 'C';
+    readonly label: string;
+  }[];
+}
+
+export interface CompanionLessonDilemmaCase {
+  readonly prompt: string;
+  readonly anchor: QuoteAnchor;
+}
+
+export interface CompanionLessonUnitBeatGuide {
+  readonly unitId: string;
+  readonly focusHint: string;
+  readonly anchor: QuoteAnchor;
+}
+
+export interface CompanionLessonCluster {
+  readonly clusterId: string;
+  readonly teaser: string;
+  readonly dilemmaCase: CompanionLessonDilemmaCase | null;
+  readonly commonMisconceptions: readonly string[];
+  readonly boundaryStressTests: readonly string[];
+  readonly unitBeatGuides: readonly CompanionLessonUnitBeatGuide[];
+}
+
+export interface CompanionLessonAsset {
+  readonly lessonVersion: 1;
+  readonly cognitiveArchetype: CognitiveArchetype;
+  readonly qaLanguage: BookQaLanguage;
+  readonly contradictionMap: CompanionLessonContradictionMap | null;
+  readonly priorHook: CompanionLessonPriorHook | null;
+  readonly orderedClusterIds: readonly string[];
+  readonly clusters: Readonly<Record<string, CompanionLessonCluster>>;
 }
 
 interface CompanionContradictionMap {

@@ -329,14 +329,43 @@ function setupBookFixture(initialEpubBytes: Buffer) {
 
   db.prepare(
     `INSERT INTO chapter_prep_states (
-       chapter_id, book_id, status, pre_reading_map_json, updated_at
-     ) VALUES (?, ?, 'ready', ?, ?)`,
+       chapter_id, book_id, status, pre_reading_map_json,
+       companion_lesson_json, updated_at
+     ) VALUES (?, ?, 'ready', ?, ?, ?)`,
   ).run(
     ch2.id,
     bookId,
     JSON.stringify({
       focus: '反馈',
       anchors: [{ physicalPage: 3, printedPage: '3' }],
+    }),
+    JSON.stringify({
+      lessonVersion: 1,
+      cognitiveArchetype: 'general',
+      qaLanguage: 'zh',
+      contradictionMap: null,
+      priorHook: null,
+      orderedClusterIds: ['cl_2'],
+      clusters: {
+        cl_2: {
+          clusterId: 'cl_2',
+          teaser: '为什么调高温度反而更冷？',
+          dilemmaCase: {
+            prompt: '温度调高后反而更冷，可能发生了什么？',
+            anchor: { physicalPage: 3, printedPage: '3', quote: '反馈回路' },
+            antiSpoilerCheckNote: '隐去了反馈极性的机制。',
+          },
+          commonMisconceptions: ['反馈只会让系统更稳定。'],
+          boundaryStressTests: ['如果反馈延迟很久，系统还稳定吗？'],
+          unitBeatGuides: [
+            {
+              unitId: 'u_2',
+              focusHint: '留意反馈的正负方向。',
+              anchor: { physicalPage: 4, printedPage: '4', quote: '负反馈' },
+            },
+          ],
+        },
+      },
     }),
     nowIso,
   );
@@ -639,6 +668,45 @@ describe('reparseEpubSpine two-phase large-offset transactional shift', () => {
       { physicalPage: 4, printedPage: '4' },
     ]);
 
+    const lessonRow = db
+      .prepare(
+        `SELECT companion_lesson_json FROM chapter_prep_states WHERE book_id = ?`,
+      )
+      .get(bookId) as { companion_lesson_json: string };
+    const lesson = JSON.parse(lessonRow.companion_lesson_json) as {
+      orderedClusterIds: string[];
+      clusters: Record<
+        string,
+        {
+          dilemmaCase: {
+            anchor: {
+              physicalPage: number;
+              printedPage: string;
+              quote: string;
+            };
+          };
+          unitBeatGuides: Array<{
+            anchor: {
+              physicalPage: number;
+              printedPage: string;
+              quote: string;
+            };
+          }>;
+        }
+      >;
+    };
+    expect(lesson.orderedClusterIds).toEqual(['cl_2']);
+    expect(lesson.clusters.cl_2?.dilemmaCase.anchor).toEqual({
+      physicalPage: 4,
+      printedPage: '4',
+      quote: '反馈回路',
+    });
+    expect(lesson.clusters.cl_2?.unitBeatGuides[0]?.anchor).toEqual({
+      physicalPage: 5,
+      printedPage: '5',
+      quote: '负反馈',
+    });
+
     const cmBook = db
       .prepare(`SELECT jump_cards_json FROM chat_messages WHERE id = 'cm_book'`)
       .get() as { jump_cards_json: string };
@@ -803,6 +871,43 @@ describe('reparseEpubSpine two-phase large-offset transactional shift', () => {
       { physicalPage: 2, printedPage: '2', quote: '反馈回路' },
       { physicalPage: 3, printedPage: '3', quote: '负反馈' },
     ]);
+
+    const lessonRow = db
+      .prepare(
+        `SELECT companion_lesson_json FROM chapter_prep_states WHERE book_id = ?`,
+      )
+      .get(bookId) as { companion_lesson_json: string };
+    const lesson = JSON.parse(lessonRow.companion_lesson_json) as {
+      clusters: Record<
+        string,
+        {
+          dilemmaCase: {
+            anchor: {
+              physicalPage: number;
+              printedPage: string;
+              quote: string;
+            };
+          };
+          unitBeatGuides: Array<{
+            anchor: {
+              physicalPage: number;
+              printedPage: string;
+              quote: string;
+            };
+          }>;
+        }
+      >;
+    };
+    expect(lesson.clusters.cl_2?.dilemmaCase.anchor).toEqual({
+      physicalPage: 2,
+      printedPage: '2',
+      quote: '反馈回路',
+    });
+    expect(lesson.clusters.cl_2?.unitBeatGuides[0]?.anchor).toEqual({
+      physicalPage: 3,
+      printedPage: '3',
+      quote: '负反馈',
+    });
 
     const cmBook = db
       .prepare(`SELECT jump_cards_json FROM chat_messages WHERE id = 'cm_book'`)

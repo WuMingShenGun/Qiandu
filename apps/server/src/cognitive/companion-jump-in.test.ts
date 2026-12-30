@@ -187,7 +187,12 @@ describe('jump target placement in sorted chapter plan', () => {
       section_kind: 'content',
       prep_enabled: 1,
     };
-    const loaded: LoadedChapter = { chapter, plan, preReadingMap: null };
+    const loaded: LoadedChapter = {
+      chapter,
+      plan,
+      preReadingMap: null,
+      companionLesson: null,
+    };
     const target: JumpTargetReady = {
       kind: 'ready',
       chapter,

@@ -17,7 +17,7 @@ export interface DatabaseMigration {
   up(db: DatabaseSync, appliedAt?: string): void;
 }
 
-export const LATEST_SCHEMA_VERSION = 24;
+export const LATEST_SCHEMA_VERSION = 25;
 
 export const DEFAULT_MIGRATIONS: readonly DatabaseMigration[] = [
   {
@@ -2539,6 +2539,15 @@ export const DEFAULT_MIGRATIONS: readonly DatabaseMigration[] = [
         CREATE INDEX idx_knowledge_edges_target
           ON knowledge_edges (book_id, layer, target_id);
       `);
+    },
+  },
+  {
+    version: 25,
+    name: 'chapter_prep_companion_lesson',
+    up(db) {
+      db.exec(
+        'ALTER TABLE chapter_prep_states ADD COLUMN companion_lesson_json TEXT;',
+      );
     },
   },
 ];
