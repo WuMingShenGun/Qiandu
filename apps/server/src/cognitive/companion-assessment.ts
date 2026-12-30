@@ -413,7 +413,16 @@ export function buildVerifiedJumpCards(
       physicalPage: verified.physicalPage,
       printedPage: printed?.printedPage ?? null,
       excerpt: verified.quote.slice(0, 200),
-      targetHashUrl: buildBookReadHashUrl(bookId, verified.physicalPage),
+      targetHashUrl: buildBookReadHashUrl(
+        bookId,
+        verified.physicalPage,
+        undefined,
+        {
+          startOffset: verified.startOffset,
+          endOffset: verified.endOffset,
+          layerType: verified.layerType,
+        },
+      ),
     });
     if (cards.length >= 3) break;
   }

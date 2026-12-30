@@ -340,7 +340,12 @@ describe('confirmJudgment', () => {
     });
   });
 
-  it('keeps full-answer hint capped points out of FSRS state writes', () => {
+  it('keeps explicitly disabled points out of FSRS state writes (full-answer hint cap is unit-tested via suggestPointRating === null and skipped upstream)', () => {
+    // A full_answer hint yields suggestPointRating(...) === null and is
+    // intercepted by hasFullAnswerNullRating before a pending verdict exists;
+    // this test covers the explicit-disable exclusion path that shares the
+    // zero-state-write guarantee.
+    expect(suggestPointRating('hit', 'full_answer')).toBeNull();
     insertPendingEvent({ id: 'hint', questionId: 'question' });
     const verdict = verdictFor('hint', [
       { objectId: 'one', verdict: 'hit' },

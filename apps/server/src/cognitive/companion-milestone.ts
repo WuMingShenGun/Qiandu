@@ -89,94 +89,100 @@ export function appendMilestoneDigest(
   return JSON.stringify([...existing, normalized]);
 }
 
-function uniqueStrings(values: readonly string[]): string[] {
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const value of values) {
-    if (seen.has(value)) continue;
-    seen.add(value);
-    result.push(value);
-  }
-  return result;
+const MAX_MERGED_GOALS = 6;
+const MAX_MERGED_CONFUSIONS = 6;
+
+function compactOlderDigest(
+  digest: CompanionMilestoneDigest,
+): CompanionMilestoneDigest {
+  return {
+    ...digest,
+    chapterSummary: '',
+    masteredTakeaways: [],
+    ifThenTriggers: [],
+  };
 }
 
-function shrinkLongestString(
-  digests: CompanionMilestoneDigest[],
-): CompanionMilestoneDigest[] | null {
-  let longest: {
-    readonly digestIndex: number;
-    readonly field: 'readerGoals' | 'openConfusions';
-    readonly itemIndex: number;
-    readonly length: number;
-  } | null = null;
-  for (let digestIndex = 0; digestIndex < digests.length; digestIndex++) {
-    const digest = digests[digestIndex]!;
-    for (const field of ['readerGoals', 'openConfusions'] as const) {
-      const items = digest[field];
-      for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
-        const length = Array.from(items[itemIndex]!).length;
-        if (length <= 1) continue;
-        if (!longest || length > longest.length)
-          longest = { digestIndex, field, itemIndex, length };
+function fitsBudget(value: unknown, budget: number): boolean {
+  return JSON.stringify(value).length <= budget;
+}
+
+function fitNewestDigest(
+  newest: CompanionMilestoneDigest,
+  budget: number,
+): CompanionMilestoneDigest {
+  if (fitsBudget([newest], budget)) return newest;
+  let candidate: CompanionMilestoneDigest = {
+    ...newest,
+    masteredTakeaways: [],
+    ifThenTriggers: [],
+  };
+  if (fitsBudget([candidate], budget)) return candidate;
+  candidate = { ...candidate, chapterSummary: '' };
+  if (fitsBudget([candidate], budget)) return candidate;
+  const goals = [...candidate.readerGoals];
+  const confusions = [...candidate.openConfusions];
+  while (
+    !fitsBudget(
+      [{ ...candidate, readerGoals: goals, openConfusions: confusions }],
+      budget,
+    ) &&
+    (goals.length > 0 || confusions.length > 0)
+  ) {
+    if (confusions.length >= goals.length && confusions.length > 0)
+      confusions.pop();
+    else goals.pop();
+  }
+  return { ...candidate, readerGoals: goals, openConfusions: confusions };
+}
+
+function mergeCarriedItems(
+  newest: CompanionMilestoneDigest,
+  dropped: readonly CompanionMilestoneDigest[],
+  kept: readonly CompanionMilestoneDigest[],
+  budget: number,
+): { readonly digest: CompanionMilestoneDigest; readonly missing: boolean } {
+  const goals = [...newest.readerGoals];
+  const confusions = [...newest.openConfusions];
+  let missing = false;
+  const candidate = () => ({
+    ...newest,
+    readerGoals: goals,
+    openConfusions: confusions,
+  });
+  const fits = () => fitsBudget([...kept, candidate()], budget);
+  // Most recently dropped chapters have priority for carrying items.
+  for (const digest of [...dropped].reverse()) {
+    for (const goal of digest.readerGoals) {
+      if (goals.includes(goal)) continue;
+      if (goals.length >= MAX_MERGED_GOALS) continue;
+      goals.push(goal);
+      if (!fits()) {
+        goals.pop();
+        missing = true;
+      }
+    }
+    for (const confusion of digest.openConfusions) {
+      if (confusions.includes(confusion)) continue;
+      if (confusions.length >= MAX_MERGED_CONFUSIONS) continue;
+      confusions.push(confusion);
+      if (!fits()) {
+        confusions.pop();
+        missing = true;
       }
     }
   }
-  if (!longest) return null;
-  const target = digests[longest.digestIndex]!;
-  const items = [...target[longest.field]];
-  items[longest.itemIndex] = trimChars(
-    items[longest.itemIndex]!,
-    longest.length - 1,
-  );
-  const updated = { ...target, [longest.field]: items };
-  return digests.map((entry, index) =>
-    index === longest.digestIndex ? updated : entry,
-  );
-}
-
-function fitDigestsToBudget(
-  digests: CompanionMilestoneDigest[],
-  budget: number,
-): CompanionMilestoneDigest[] {
-  let current = digests;
-  const fits = () => JSON.stringify(current).length <= budget;
-  if (fits()) return current;
-  // Drop non-essential detail from the newest chapter first.
-  current = current.map((digest, index) =>
-    index === current.length - 1 &&
-    (digest.masteredTakeaways.length > 0 ||
-      digest.ifThenTriggers.length > 0 ||
-      digest.chapterSummary)
-      ? {
-          ...digest,
-          masteredTakeaways: [],
-          ifThenTriggers: [],
-          chapterSummary: '',
-        }
-      : digest,
-  );
-  if (fits()) return current;
-  // Older chapters lose non-essential detail before anything else.
-  current = current.map((digest) => ({
-    ...digest,
-    masteredTakeaways: [],
-    ifThenTriggers: [],
-    chapterSummary: '',
-  }));
-  if (fits()) return current;
-  while (!fits()) {
-    const shrunk = shrinkLongestString(current);
-    if (!shrunk) break;
-    current = shrunk;
-  }
-  return current;
+  return { digest: candidate(), missing };
 }
 
 /**
  * Bounds completed-chapter milestone digests to a total character budget.
- * Over budget, recent chapters keep more detail while every chapter's
- * readerGoals and openConfusions are preserved (carried into the newest
- * digest when an older chapter must be dropped).
+ * The newest chapter keeps its full summary, goals and confusions whenever
+ * they fit; older chapters drop non-essential detail first, and when an
+ * older chapter must be dropped its readerGoals/openConfusions are carried
+ * into the newest digest as whole items in recency priority order (never
+ * truncated into fragments) up to capped counts. The returned JSON length is
+ * always hard-bounded by `budget` whenever the newest chapter alone fits.
  */
 export function boundMilestoneDigests(
   digests: readonly CompanionMilestoneDigest[],
@@ -186,46 +192,37 @@ export function boundMilestoneDigests(
     .map((digest) => normalizeMilestoneDigest(digest))
     .filter((digest): digest is CompanionMilestoneDigest => digest !== null);
   if (normalized.length === 0) return [];
-  if (JSON.stringify(normalized).length <= budget) return normalized;
+  if (fitsBudget(normalized, budget)) return normalized;
 
-  const newest = normalized[normalized.length - 1]!;
-  const older = normalized.slice(0, -1);
-  const keptOlder: CompanionMilestoneDigest[] = [];
-  const carriedGoals: string[] = [];
-  const carriedConfusions: string[] = [];
-  for (let index = older.length - 1; index >= 0; index--) {
-    const digest = older[index]!;
-    const compact: CompanionMilestoneDigest = {
-      chapterId: digest.chapterId,
-      chapterTitle: digest.chapterTitle,
-      completedAt: digest.completedAt,
-      chapterSummary: '',
-      readerGoals: [...digest.readerGoals],
-      openConfusions: [...digest.openConfusions],
-      masteredTakeaways: [],
-      ifThenTriggers: [],
-    };
-    const candidate = [compact, ...keptOlder, newest];
-    if (JSON.stringify(candidate).length <= budget) {
-      keptOlder.unshift(compact);
-    } else {
-      carriedGoals.unshift(...digest.readerGoals);
-      carriedConfusions.unshift(...digest.openConfusions);
-    }
+  const newest = fitNewestDigest(normalized[normalized.length - 1]!, budget);
+  const kept = normalized.slice(0, -1).map(compactOlderDigest);
+  const dropped: CompanionMilestoneDigest[] = [];
+  let merged = mergeCarriedItems(newest, dropped, kept, budget);
+  while (
+    kept.length > 0 &&
+    (merged.missing || !fitsBudget([...kept, merged.digest], budget))
+  ) {
+    dropped.push(kept.shift()!);
+    merged = mergeCarriedItems(newest, dropped, kept, budget);
   }
-  const mergedNewest: CompanionMilestoneDigest =
-    carriedGoals.length > 0 || carriedConfusions.length > 0
-      ? {
-          ...newest,
-          readerGoals: uniqueStrings([...newest.readerGoals, ...carriedGoals]),
-          openConfusions: uniqueStrings([
-            ...newest.openConfusions,
-            ...carriedConfusions,
-          ]),
-        }
-      : newest;
-  const result = fitDigestsToBudget([...keptOlder, mergedNewest], budget);
-  return result;
+  const result = [...kept, merged.digest];
+  if (fitsBudget(result, budget)) return result;
+  // Last-resort hard cap: drop whole carried items from the end.
+  const tail = result[result.length - 1]!;
+  const goals = [...tail.readerGoals];
+  const confusions = [...tail.openConfusions];
+  while (
+    !fitsBudget(
+      [...kept, { ...tail, readerGoals: goals, openConfusions: confusions }],
+      budget,
+    ) &&
+    (goals.length > 0 || confusions.length > 0)
+  ) {
+    if (confusions.length >= goals.length && confusions.length > 0)
+      confusions.pop();
+    else goals.pop();
+  }
+  return [...kept, { ...tail, readerGoals: goals, openConfusions: confusions }];
 }
 
 export interface CompanionWindowMessage {

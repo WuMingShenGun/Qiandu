@@ -5,6 +5,7 @@ import type {
   CompanionMessageStructuredPayload,
   CompanionPrerequisiteSummary,
   CompanionIntensity,
+  CompanionTrackMode,
   JumpCard,
 } from '@qiandu/shared';
 import type {
@@ -547,6 +548,7 @@ function readingTaskText(
 export function buildDeterministicJumpInView(input: {
   readonly target: JumpTargetReady;
   readonly intensity: CompanionIntensity;
+  readonly trackMode?: CompanionTrackMode;
   readonly prerequisites: readonly CompanionPrerequisiteSummary[];
   readonly jumpCards: readonly JumpCard[];
   readonly prefix?: string;
@@ -557,12 +559,13 @@ export function buildDeterministicJumpInView(input: {
   readonly content: string;
   readonly structuredPayload: CompanionMessageStructuredPayload;
 } {
-  const { target, intensity, prerequisites, jumpCards, prefix } = input;
+  const { target, intensity, trackMode = 'read_guided' } = input;
+  const { prerequisites, jumpCards, prefix } = input;
   const { selection } = target;
   const info = jumpInTargetInfo(target);
   const orientation = buildJumpInOrientation(target);
   const withPrefix = (text: string) => (prefix ? `${prefix}\n\n${text}` : text);
-  if (intensity === 'light') {
+  if (intensity === 'light' && trackMode !== 'coach_explain') {
     const { beat, clusterIndex, clusterTotal } = selection;
     const taskText = readingTaskText(target, clusterIndex, clusterTotal);
     return {

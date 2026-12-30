@@ -8,6 +8,9 @@ interface JumpRecord {
   readonly page?: number;
   readonly anchorPage?: number;
   readonly firstLine?: boolean;
+  readonly startOffset?: number;
+  readonly endOffset?: number;
+  readonly layerType?: string;
 }
 
 declare global {
@@ -15,7 +18,7 @@ declare global {
     __companionJumpFixture?: {
       setViewport(viewport: { chapterId: string | null; page: number }): void;
     };
-    __companionJumps: JumpRecord[];
+    __companionJumpInJumps: JumpRecord[];
   }
 }
 
@@ -98,13 +101,20 @@ function CompanionJumpFixture() {
           viewportChapterId={viewport.chapterId}
           currentPhysicalPage={viewport.page}
           onJumpToAnchor={(anchor: QuoteAnchor, firstLine?: boolean) => {
-            window.__companionJumps.push({
+            window.__companionJumpInJumps.push({
               anchorPage: anchor.physicalPage,
               firstLine: !!firstLine,
+              startOffset: anchor.startOffset,
+              endOffset: anchor.endOffset,
+              layerType: anchor.layerType,
+            });
+            setViewport({
+              chapterId: chapterForPage(anchor.physicalPage),
+              page: anchor.physicalPage,
             });
           }}
           onJumpToPage={(page: number) => {
-            window.__companionJumps.push({ page });
+            window.__companionJumpInJumps.push({ page });
             setViewport({ chapterId: chapterForPage(page), page });
           }}
         />
@@ -113,5 +123,5 @@ function CompanionJumpFixture() {
   );
 }
 
-window.__companionJumps = [];
+window.__companionJumpInJumps = [];
 createRoot(document.getElementById('root')!).render(<CompanionJumpFixture />);

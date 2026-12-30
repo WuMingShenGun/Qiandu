@@ -240,5 +240,20 @@ describe('jump target placement in sorted chapter plan', () => {
       clusterId: 'c_late',
     });
     expect(light.content).toContain('我读完了');
+
+    const coachLight = buildDeterministicJumpInView({
+      target,
+      intensity: 'light',
+      trackMode: 'coach_explain',
+      prerequisites: [],
+      jumpCards: [],
+    });
+    expect(coachLight.phase).toBe('jump_in_intro');
+    expect(coachLight.structuredPayload.readingTask).toBeUndefined();
+    expect(coachLight.content).not.toContain('我读完了');
+    expect(coachLight.structuredPayload.jumpIn).toMatchObject({
+      physicalPage: 5,
+      clusterId: 'c_late',
+    });
   });
 });

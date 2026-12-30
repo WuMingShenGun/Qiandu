@@ -90,7 +90,6 @@ export function ReaderWorkbench(props: ReaderWorkbenchControllerProps) {
                   quietReason={companionReason}
                   onJumpToAnchor={(anchor, firstLine) => {
                     inspection.begin();
-                    if (!firstLine) panels.closeSidebarDirect();
                     navigation.jumpToAnchor(anchor, firstLine);
                   }}
                   onJumpToPage={viewport.jumpToPhysicalPage}

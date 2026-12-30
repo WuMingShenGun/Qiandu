@@ -70,6 +70,9 @@ async function readBody(req: IncomingMessage) {
 }
 
 function stubText(prompt: string, input: Record<string, unknown>) {
+  if (prompt.includes('# Companion interjection v1')) {
+    return '这句问的是旁路缓存的思路 [B1]。答完这句，我们回到刚才暂停的主线继续。';
+  }
   if (prompt.includes('# Companion grade v1')) {
     if (input.scenario === 'chapter_closing_if_then') {
       return JSON.stringify({
@@ -938,4 +941,83 @@ describe.skipIf(!hasBrowser())('companion dialogue flow browser UI', () => {
     ).toBe(true);
     browser.assertZeroErrors('dialogue without chapter');
   }, 60000);
+
+  it('keeps mainline controls live after stateless interjections during beat_reading and If-Then closing', async () => {
+    await openStandalonePanel();
+    await click('[data-companion-create-thread]');
+    await wait(
+      `one('[data-companion-thread-title]')?.innerText === '第一章 缓存一致性' && !!one('[data-companion-message-kind="opening"]')`,
+    );
+    await click('[data-companion-stance="A"]');
+    await wait(`!!one('[data-companion-message-kind="prediction"]')`);
+    await sendComposerText('我猜并发读会把旧值写回来');
+    await wait(
+      `!!one('[data-companion-message-kind="reading_task"] [data-companion-reading-bar]')`,
+    );
+    await sendComposerText('这里说的旁路缓存是什么意思？');
+    await wait(`!!one('[data-companion-message-kind="interjection_a"]')`);
+    expect(
+      await run<boolean>(
+        `return !!one('[data-companion-reading-bar] [data-companion-read-done]') && !one('[data-companion-read-done]').disabled`,
+      ),
+    ).toBe(true);
+    await click('[data-companion-read-done]');
+    await wait(
+      `all('[data-companion-message-kind="debrief"]').length === 1 && one('[data-companion-progress]')?.innerText === '论点 1/2 · 第 2/2 段' && !!one('[data-companion-message-kind="prediction"]')`,
+    );
+    await sendComposerText('第二拍直觉');
+    await wait(
+      `all('[data-companion-message-kind="reading_task"]').length === 2 && !!one('[data-companion-read-done]')`,
+    );
+    await click('[data-companion-read-done]');
+    await wait(
+      `!!one('[data-companion-message-kind="challenge"]') && !!one('[data-companion-challenge="cluster"]')`,
+    );
+    await sendComposerText('先更新数据库再删除缓存，避免旧值回填');
+    await wait(
+      `!!one('[data-companion-confirm-card="pending"]') && !!one('[data-companion-confirm-primary]')`,
+    );
+    await click('[data-companion-confirm-primary]');
+    await wait(
+      `one('[data-companion-progress]')?.innerText === '论点 2/2 · 第 1/1 段' && !!one('[data-companion-message-kind="prediction"]')`,
+    );
+    await sendComposerText('先删缓存会被并发读回填旧值');
+    await wait(`!!one('[data-companion-read-done]')`);
+    await click('[data-companion-read-done]');
+    await wait(
+      `all('[data-companion-message-kind="challenge"]').length === 2 && !!one('[data-companion-continuation-bar]') === false && !!one('[data-companion-read-done]') === false`,
+    );
+    await sendComposerText('延迟双删兜底，先删缓存也要重试');
+    await wait(
+      `!!one('[data-companion-confirm-card="pending"]') && !!one('[data-companion-confirm-primary]')`,
+    );
+    await click('[data-companion-confirm-primary]');
+    await wait(`!!one('[data-companion-if-then-skip]')`);
+    await sendComposerText('这句怎么解释？');
+    await wait(
+      `all('[data-companion-message-kind="interjection_a"]').length >= 2`,
+    );
+    expect(
+      await run<boolean>(
+        `return !!one('[data-companion-if-then-skip]') && !one('[data-companion-if-then-skip]').disabled`,
+      ),
+    ).toBe(true);
+    await click('[data-companion-if-then-skip]');
+    await wait(
+      `!!one('[data-companion-continuation-bar]') && !!one('[data-companion-continue-next]')`,
+    );
+    const threads = await getThreadsViaApi();
+    expect(threads).toHaveLength(1);
+    const detail = await getThreadViaApi(threads[0]!.id);
+    expect(detail.cursor.phase).toBe('chapter_done');
+    expect(
+      detail.messages.filter((message) => message.kind === 'interjection_q'),
+    ).toHaveLength(2);
+    expect(
+      detail.messages.some(
+        (message) => message.structuredPayload?.takeaway !== undefined,
+      ),
+    ).toBe(false);
+    browser.assertZeroErrors('mainline controls after interjections');
+  }, 120000);
 });

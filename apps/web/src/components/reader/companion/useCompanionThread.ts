@@ -87,6 +87,7 @@ export function useCompanionThread({
   const [detailLoading, setDetailLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [mutating, setMutating] = useState(false);
+  const [settingsPending, setSettingsPending] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -99,6 +100,7 @@ export function useCompanionThread({
 
   const mountedRef = useRef(true);
   const detailSeqRef = useRef(0);
+  const settingsPendingRef = useRef(0);
   const mutatingRef = useRef(false);
   const confirmingRef = useRef(false);
   const pendingConfirmEventRef = useRef<string | null>(null);
@@ -216,6 +218,7 @@ export function useCompanionThread({
       setError('');
       setNotice('');
       setRefreshError('');
+      setDetail(null);
       setActiveThreadId(threadId);
       await loadDetail(threadId);
     },
@@ -276,13 +279,16 @@ export function useCompanionThread({
   const renameThread = useCallback(
     async (title: string) => {
       const threadId = activeThreadRef.current;
-      if (!threadId) return;
+      if (!threadId || busy || mutatingRef.current) return;
+      const seq = ++detailSeqRef.current;
+      settingsPendingRef.current += 1;
+      setSettingsPending(true);
       setError('');
       try {
         const response = await client.updateThread(bookId, threadId, {
           title,
         });
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || seq !== detailSeqRef.current) return;
         setDetail((current) =>
           current && current.thread.id === threadId
             ? { ...current, thread: response.detail.thread }
@@ -294,10 +300,18 @@ export function useCompanionThread({
           ),
         );
       } catch (failure) {
-        if (mountedRef.current) setError(describeError(failure));
+        if (mountedRef.current && seq === detailSeqRef.current)
+          setError(describeError(failure));
+      } finally {
+        settingsPendingRef.current = Math.max(
+          0,
+          settingsPendingRef.current - 1,
+        );
+        if (mountedRef.current && settingsPendingRef.current === 0)
+          setSettingsPending(false);
       }
     },
-    [bookId, client],
+    [bookId, busy, client],
   );
 
   const deleteThread = useCallback(
@@ -356,18 +370,15 @@ export function useCompanionThread({
     }) => {
       const threadId = activeThreadRef.current;
       if (!threadId || busy || mutatingRef.current) return;
+      const seq = ++detailSeqRef.current;
+      settingsPendingRef.current += 1;
+      setSettingsPending(true);
       setError('');
       try {
         const response = await client.updateThread(bookId, threadId, patch);
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || seq !== detailSeqRef.current) return;
         setDetail((current) =>
-          current && current.thread.id === threadId
-            ? {
-                ...current,
-                thread: response.detail.thread,
-                cursor: response.detail.cursor,
-              }
-            : current,
+          current && current.thread.id === threadId ? response.detail : current,
         );
         setThreads((current) =>
           current.map((thread) =>
@@ -375,7 +386,15 @@ export function useCompanionThread({
           ),
         );
       } catch (failure) {
-        if (mountedRef.current) setError(describeError(failure));
+        if (mountedRef.current && seq === detailSeqRef.current)
+          setError(describeError(failure));
+      } finally {
+        settingsPendingRef.current = Math.max(
+          0,
+          settingsPendingRef.current - 1,
+        );
+        if (mountedRef.current && settingsPendingRef.current === 0)
+          setSettingsPending(false);
       }
     },
     [bookId, busy, client],
@@ -684,25 +703,29 @@ export function useCompanionThread({
       void client.cancel(bookId, threadId, requestId).catch(() => undefined);
   }, [bookId, client]);
 
+  const activeDetail =
+    detail && activeThreadId && detail.thread.id === activeThreadId
+      ? detail
+      : null;
   const activeThread =
-    detail?.thread ??
+    activeDetail?.thread ??
     threads.find((thread) => thread.id === activeThreadId) ??
     null;
-  const cursor: CompanionCursor | null = detail?.cursor ?? null;
+  const cursor: CompanionCursor | null = activeDetail?.cursor ?? null;
 
   return {
     threads,
     activeThreadId,
     activeThread,
-    detail,
-    messages: detail?.messages ?? [],
+    detail: activeDetail,
+    messages: activeDetail?.messages ?? [],
     cursor,
-    activeBeatSpan: detail?.activeBeatSpan ?? null,
-    needsLessonUpgrade: detail?.needsLessonUpgrade ?? false,
+    activeBeatSpan: activeDetail?.activeBeatSpan ?? null,
+    needsLessonUpgrade: activeDetail?.needsLessonUpgrade ?? false,
     loading,
     detailLoading,
     busy,
-    mutating,
+    mutating: mutating || settingsPending,
     confirming,
     error,
     notice,

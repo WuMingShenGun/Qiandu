@@ -632,6 +632,7 @@ export function createPlanLoader(db: DatabaseSync, bookId: string) {
              ac.anchors_json, ac.unit_ids_json, ac.child_object_ids_json
            FROM argument_clusters ac
            WHERE ac.book_id=? AND ac.chapter_id=? AND ac.is_orphaned=0
+             AND ac.stale=0
              AND ${visibleL1Sql('ac')}
            ORDER BY ac.cluster_seq ASC, ac.rowid ASC`,
         )
@@ -995,6 +996,23 @@ export function loadBeatSourceText(
   );
 }
 
+export function loadChapterObjectIds(
+  db: DatabaseSync,
+  bookId: string,
+  chapterId: string,
+): string[] {
+  return (
+    db
+      .prepare(
+        `SELECT ko.id FROM knowledge_objects ko
+         WHERE ko.book_id=? AND ko.chapter_id=? AND ko.is_orphaned=0
+           AND ko.status!='disabled' AND ${visibleL2Sql('ko')}
+         ORDER BY ko.chapter_seq ASC, ko.rowid ASC`,
+      )
+      .all(bookId, chapterId) as Array<{ id: string }>
+  ).map((row) => row.id);
+}
+
 export function threadSummary(
   row: ThreadRow,
   loadPlan: PlanLoader,
@@ -1032,9 +1050,10 @@ export function detailFor(
     messages,
     cursor: computeCursor(state, loaded),
     activeBeatSpan: activeBeatSpanFor(state, loaded),
-    needsLessonUpgrade: row.cursor_chapter_id
-      ? loaded?.companionLesson == null
-      : false,
+    needsLessonUpgrade:
+      loaded !== null &&
+      hasPlayableContent(loaded) &&
+      loaded.companionLesson === null,
     pendingConfirmDraft: pendingDraftLoader ? pendingDraftLoader(row) : null,
   };
 }
@@ -1055,9 +1074,10 @@ export function buildThreadResponse(
     thread: threadSummary(row, loadPlan),
     cursor: computeCursor(state, loaded),
     activeBeatSpan: activeBeatSpanFor(state, loaded),
-    needsLessonUpgrade: row.cursor_chapter_id
-      ? loaded?.companionLesson == null
-      : false,
+    needsLessonUpgrade:
+      loaded !== null &&
+      hasPlayableContent(loaded) &&
+      loaded.companionLesson === null,
     pendingConfirmDraft: pendingDraftLoader ? pendingDraftLoader(row) : null,
     messages: newMessages,
   };

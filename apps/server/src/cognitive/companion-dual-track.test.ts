@@ -9,6 +9,7 @@ import {
   isLightCoreCluster,
   lightOpeningContent,
   looksLikeEscapeReveal,
+  looksLikeIfThenSkip,
   resolveCompanionTrackMode,
   shouldSkipBeatPrediction,
   shouldSkipClusterChallenge,
@@ -52,6 +53,9 @@ describe('companion dual-track oral intent rules', () => {
       '别考我了，直接说答案',
       '直接讲完就行',
       '你直接讲吧',
+      '好，直接讲吧',
+      '直接讲完吧',
+      '嗯，那就直接讲吧',
     ])
       expect(looksLikeEscapeReveal(phrase), phrase).toBe(true);
     for (const phrase of [
@@ -63,8 +67,17 @@ describe('companion dual-track oral intent rules', () => {
       '我先讲讲我的理解',
       '书上直接讲了先写库再删缓存',
       '作者直接讲了这套机制',
+      '直接讲一下先删缓存会怎样',
     ])
       expect(looksLikeEscapeReveal(phrase), phrase).toBe(false);
+    for (const phrase of ['跳过', '跳过这一步', '跳过这一步！'])
+      expect(looksLikeIfThenSkip(phrase), phrase).toBe(true);
+    for (const phrase of [
+      '跳过补救',
+      '跳过考核',
+      '如果遇到缓存问题我就先检查写库',
+    ])
+      expect(looksLikeIfThenSkip(phrase), phrase).toBe(false);
   });
 
   it('confirms intensity switches with reader-facing copy', () => {

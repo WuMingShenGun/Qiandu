@@ -302,7 +302,7 @@ export function CompanionMessageCards({
               data-companion-prerequisites="true"
               className="space-y-1 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-2.5 text-xs leading-relaxed"
             >
-              <p className="text-[var(--qiandu-muted)]">前文知识点速览</p>
+              <p className="text-[var(--qiandu-muted)]">前文要点速览</p>
               <ul className="space-y-1">
                 {payload!.prerequisites!.map((item) => (
                   <li

@@ -45,12 +45,13 @@ const ESCAPE_PATTERNS: readonly RegExp[] = [
   /(?:不用|别|不要|甭|不必)考我/,
   /跳过(?:这次)?(?:考核|过招|测试|提问|环节)/,
   /免考/,
-  /^(?:你)?(?:直接|快点)讲(?:完|吧|给我听|一下)?(?:就行|就好)?[。！!？?]*$/,
+  /^(?:(?:好|嗯|行|那|那就|麻烦|请)[，,、\s]*)*(?:你)?(?:直接|快点)讲(?:完|吧|给我听|一下)*(?:就行|就好)?[。！!？?]*$/,
   /直接(?:告诉|说|给)我答案/,
   /不想答了|不答了|不想做了/,
 ];
 
 const BARE_SKIP_PATTERN = /^跳过[。！!？?]*$/;
+const IF_THEN_SKIP_PATTERN = /^跳过(?:这一步|这步)?[。！!？?]*$/;
 
 function shortUtterance(text: string): string | null {
   const trimmed = text.trim();
@@ -81,6 +82,13 @@ export function looksLikeEscapeReveal(text: string): boolean {
   if (!trimmed) return false;
   if (BARE_SKIP_PATTERN.test(trimmed)) return true;
   return ESCAPE_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+/** Oral skip command for the optional If-Then closing step. */
+export function looksLikeIfThenSkip(text: string): boolean {
+  const trimmed = shortUtterance(text);
+  if (!trimmed) return false;
+  return IF_THEN_SKIP_PATTERN.test(trimmed);
 }
 
 export function intensitySwitchNotice(intensity: CompanionIntensity): string {

@@ -201,6 +201,7 @@ export function loadCompanionOverview(
          ac.child_object_ids_json
        FROM argument_clusters ac
        WHERE ac.book_id=? AND ac.chapter_id=? AND ac.is_orphaned=0
+         AND ac.stale=0
          AND ${visibleL1Sql('ac')}
        ORDER BY ac.cluster_seq ASC, ac.rowid ASC`,
     )

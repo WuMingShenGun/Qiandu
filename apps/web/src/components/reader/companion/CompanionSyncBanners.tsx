@@ -1,4 +1,4 @@
-import type { CompanionCursor } from '@qiandu/shared';
+import type { CompanionActiveBeatSpan, CompanionCursor } from '@qiandu/shared';
 
 interface CompanionSyncBannersProps {
   readonly viewportChapter: {
@@ -7,6 +7,7 @@ interface CompanionSyncBannersProps {
     readonly chapterIndex: number;
   } | null;
   readonly cursor: CompanionCursor | null;
+  readonly activeBeatSpan?: CompanionActiveBeatSpan | null;
   readonly currentPhysicalPage: number;
   readonly busy: boolean;
   readonly readOnly?: boolean;
@@ -25,6 +26,7 @@ interface CompanionSyncBannersProps {
 export function CompanionSyncBanners({
   viewportChapter,
   cursor,
+  activeBeatSpan = null,
   currentPhysicalPage,
   busy,
   readOnly = false,
@@ -45,11 +47,24 @@ export function CompanionSyncBanners({
     !!cursor.chapterId &&
     cursor.chapterId !== viewportChapter.id;
   const pausedPage = cursor?.physicalPage ?? null;
+  const sameChapter =
+    !!cursor && cursor.chapterId === (viewportChapter?.id ?? null);
+  const activeBeatPhase =
+    cursor?.phase === 'beat_predict' ||
+    cursor?.phase === 'beat_reading' ||
+    cursor?.phase === 'beat_debrief';
+  const withinActiveBeat =
+    sameChapter &&
+    activeBeatPhase &&
+    !!activeBeatSpan &&
+    currentPhysicalPage >= activeBeatSpan.startPhysicalPage &&
+    currentPhysicalPage <= activeBeatSpan.endPhysicalPage;
   const pausedElsewhere =
     !!cursor &&
     pausedPage !== null &&
     (cursor.chapterId !== (viewportChapter?.id ?? null) ||
-      pausedPage !== currentPhysicalPage);
+      pausedPage !== currentPhysicalPage) &&
+    !withinActiveBeat;
   const writeDisabled = busy || readOnly;
   const showLessonUpgrade =
     !readOnly &&

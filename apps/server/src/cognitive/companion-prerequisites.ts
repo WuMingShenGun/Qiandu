@@ -56,7 +56,7 @@ interface PrerequisiteLearningSignals {
 
 interface PrerequisiteLookupInput {
   readonly bookId: string;
-  readonly clusterId: string;
+  readonly clusterId: string | null;
   readonly chapterId: string;
   readonly chapterIndex: number;
   readonly clusterPage: number | null;
@@ -337,7 +337,7 @@ export function loadOneHopPrerequisites(
          FROM knowledge_edges ke
          JOIN knowledge_objects ko
            ON ko.id = ke.source_id AND ko.book_id = ke.book_id
-         LEFT JOIN book_chapters ch
+         JOIN book_chapters ch
            ON ch.id = ko.chapter_id AND ch.book_id = ko.book_id
          WHERE ke.book_id = ?
            AND ke.layer = 'l2'
@@ -345,6 +345,8 @@ export function loadOneHopPrerequisites(
            AND ke.edge_type IN (${L2_RELATION_TYPES.map(() => '?').join(',')})
            AND ko.is_orphaned = 0
            AND ko.status != 'disabled'
+           AND ch.section_kind = 'content'
+           AND ch.prep_enabled = 1
            AND ${visibleL2Sql('ko')}`,
       )
       .all(
@@ -373,33 +375,36 @@ export function loadOneHopPrerequisites(
     }
   }
 
-  const l1Rows = db
-    .prepare(
-      `SELECT ke.source_id AS sourceId, ke.target_id AS targetId,
-         ke.edge_type AS edgeType, ac.id AS id, ac.claim AS label,
-         ac.importance AS importance, ac.anchors_json AS anchorsJson,
-         ch.id AS chapterId, ch.title AS chapterTitle,
-         ch.chapter_index AS chapterIndex
-       FROM knowledge_edges ke
-       JOIN argument_clusters ac
-         ON ac.id = ke.source_id AND ac.book_id = ke.book_id
-       JOIN book_chapters ch
-         ON ch.id = ac.chapter_id AND ch.book_id = ac.book_id
-       WHERE ke.book_id = ?
-         AND ke.layer = 'l1'
-         AND ke.target_id = ?
-         AND ke.edge_type IN (${L1_RELATION_TYPES.map(() => '?').join(',')})
-         AND ac.is_orphaned = 0
-         AND ac.stale = 0
-         AND ch.section_kind = 'content'
-         AND ch.prep_enabled = 1
-         AND ${visibleL1Sql('ac')}`,
-    )
-    .all(
-      input.bookId,
-      input.clusterId,
-      ...L1_RELATION_TYPES,
-    ) as unknown as RawEdgeCandidateRow[];
+  const l1Rows =
+    input.clusterId === null
+      ? []
+      : (db
+          .prepare(
+            `SELECT ke.source_id AS sourceId, ke.target_id AS targetId,
+               ke.edge_type AS edgeType, ac.id AS id, ac.claim AS label,
+               ac.importance AS importance, ac.anchors_json AS anchorsJson,
+               ch.id AS chapterId, ch.title AS chapterTitle,
+               ch.chapter_index AS chapterIndex
+             FROM knowledge_edges ke
+             JOIN argument_clusters ac
+               ON ac.id = ke.source_id AND ac.book_id = ke.book_id
+             JOIN book_chapters ch
+               ON ch.id = ac.chapter_id AND ch.book_id = ac.book_id
+             WHERE ke.book_id = ?
+               AND ke.layer = 'l1'
+               AND ke.target_id = ?
+               AND ke.edge_type IN (${L1_RELATION_TYPES.map(() => '?').join(',')})
+               AND ac.is_orphaned = 0
+               AND ac.stale = 0
+               AND ch.section_kind = 'content'
+               AND ch.prep_enabled = 1
+               AND ${visibleL1Sql('ac')}`,
+          )
+          .all(
+            input.bookId,
+            input.clusterId,
+            ...L1_RELATION_TYPES,
+          ) as unknown as RawEdgeCandidateRow[]);
   for (const row of l1Rows) {
     if (row.sourceId === input.clusterId) continue;
     const key = `l1\0${row.sourceId}\0${row.targetId}\0${row.edgeType}`;
@@ -428,7 +433,7 @@ export function loadOneHopPrerequisites(
          JOIN book_chapters ch
            ON ch.id = ac.chapter_id AND ch.book_id = ac.book_id
          WHERE ac.book_id = ?
-           AND ac.id != ?
+           AND (? IS NULL OR ac.id != ?)
            AND ac.is_orphaned = 0
            AND ac.stale = 0
            AND ch.section_kind = 'content'
@@ -442,6 +447,7 @@ export function loadOneHopPrerequisites(
       )
       .all(
         input.bookId,
+        input.clusterId,
         input.clusterId,
         input.chapterIndex,
         ...input.objectIds,
