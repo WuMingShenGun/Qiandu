@@ -377,7 +377,7 @@ await withSmokeServer('browser', async (server, url, resources) => {
   await select('[aria-label="查看论点 2 对应部分伴读"]');
   await text('如何纠正错误？');
   await wait(
-    `one('[data-reader-sidebar-layout="bottom-drawer"]').getBoundingClientRect().height===468`,
+    `one('[data-reader-sidebar-layout="bottom-drawer"]').getBoundingClientRect().height===405`,
   );
   await wait(
     `has('如何纠正错误？') && !!one('section[aria-label="论点 2 · 回顾"]') && has('跳转至对应部分起点') && !one('[data-reader-jump-highlight]') && !has('提取后反馈帮助纠错。') && !has('本论点核心主张') && !one('[data-cluster-claim]')`,

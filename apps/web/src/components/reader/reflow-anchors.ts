@@ -3,6 +3,7 @@ import {
   locateRawAnchorInBlocks,
   mapRenderedRangeToRawPageSpans,
   type BookPageLayer,
+  type CompanionActiveBeatSpan,
   type PageBlocksEntry,
   type CrossPageSelectionSlice,
   type NoteRecord,
@@ -24,10 +25,12 @@ export interface ReflowMark {
   renderedStart: number;
   renderedEnd: number;
   noteId?: string;
+  beat?: { start: boolean; end: boolean };
 }
 interface Projection {
   pages: readonly PageBlocksEntry[];
   jump?: ReflowJump;
+  activeBeatSpan?: CompanionActiveBeatSpan;
   notesByPage?: ReadonlyMap<number, readonly NoteRecord[]>;
   nativeLayers?: ReadonlyMap<number, BookPageLayer>;
   ocrLayers?: ReadonlyMap<number, BookPageLayer>;
@@ -73,6 +76,7 @@ function projectRange(
 export function projectReflowMarks({
   pages,
   jump,
+  activeBeatSpan,
   notesByPage,
   nativeLayers,
   ocrLayers,
@@ -84,8 +88,41 @@ export function projectReflowMarks({
     );
     const notes = notesByPage?.get(physicalPage) ?? [];
     const target = jump?.targetPage === physicalPage ? jump : undefined;
-    if (!notes.length && !target) continue;
+    const beat =
+      activeBeatSpan &&
+      physicalPage >= activeBeatSpan.startPhysicalPage &&
+      physicalPage <= activeBeatSpan.endPhysicalPage
+        ? activeBeatSpan
+        : undefined;
+    if (!notes.length && !target && !beat) continue;
     const map = source && buildCanonicalTextMap(source.canonicalText);
+    if (beat && map) {
+      const starts = physicalPage === beat.startPhysicalPage;
+      const ends = physicalPage === beat.endPhysicalPage;
+      const start = starts
+        ? map.canonicalToRawStart[beat.startAnchor.startOffset]
+        : 0;
+      const end = ends
+        ? map.canonicalToRawEnd[beat.endAnchor.endOffset - 1]
+        : source.canonicalText.length;
+      if (
+        start !== undefined &&
+        end !== undefined &&
+        (!starts || beat.startAnchor.layerType === layerType) &&
+        (!ends || beat.endAnchor.layerType === layerType)
+      ) {
+        const pieces = projectRange(pages, physicalPage, start, end);
+        for (const [i, piece] of pieces.entries()) {
+          marks.push({
+            ...piece,
+            beat: {
+              start: starts && i === 0,
+              end: ends && i === pieces.length - 1,
+            },
+          });
+        }
+      }
+    }
     if (target) {
       const start =
         target.rawStartOffset ??
