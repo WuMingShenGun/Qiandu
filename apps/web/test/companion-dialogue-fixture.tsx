@@ -1,12 +1,9 @@
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { BookChapterSummary, QuoteAnchor } from '@qiandu/shared';
+import type { BookChapterSummary } from '@qiandu/shared';
 import '../src/styles/index.css';
 import { ActiveBeatFixture } from './active-beat-fixture.tsx';
 import { CompanionTabPanel } from '../src/components/reader/CompanionTabPanel.tsx';
-import type { useCompanionLearning } from '../src/components/reader/useCognitiveSession.ts';
-import type { ChapterCheckpoints } from '../src/components/reader/useChapterCheckpoints.ts';
-import type { PostController } from '../src/components/reader/usePostReading.ts';
 
 interface JumpRecord {
   readonly page?: number;
@@ -18,7 +15,6 @@ declare global {
   interface Window {
     __companionFixture?: {
       setViewport(viewport: { chapterId: string | null; page: number }): void;
-      setMode(mode: 'legacy' | 'dialogue'): void;
       setChapterAvailable(available: boolean): void;
     };
     __companionJumps: JumpRecord[];
@@ -78,44 +74,19 @@ function CompanionFixture() {
     chapterId: string | null;
     page: number;
   }>({ chapterId: ch1.id, page: 2 });
-  const [mode, setMode] = useState<'legacy' | 'dialogue'>('legacy');
-  const [chapterAvailable, setChapterAvailable] = useState(true);
-  window.__companionFixture = {
-    setViewport: (next) => setViewport(next),
-    setMode: (next) => setMode(next),
-    setChapterAvailable: (available) => setChapterAvailable(available),
-  };
-  const noop = () => undefined;
-  const learning = {
-    chapter: chapterAvailable ? ch1 : null,
-    state: null,
-    session: null,
-    loading: false,
-    error: null,
-    allowPaste: false,
-    retry: noop,
-  } as unknown as ReturnType<typeof useCompanionLearning>;
-  const controller = {
-    bookId,
-    loading: false,
-    failure: null,
-    reason: null,
-    items: [],
-    selected: null,
-    postView: null,
-    ready: null,
-    deferred: [],
-    busy: false,
-    select: noop,
-    setPostView: noop,
-    retry: noop,
-  } as unknown as ChapterCheckpoints;
-  const post = { state: null } as unknown as PostController;
-  const recordJump = (anchor: QuoteAnchor | null, page?: number) => {
+  const recordJump = (page?: number, anchorPage?: number) => {
     window.__companionJumps.push({
       ...(page !== undefined ? { page } : {}),
-      ...(anchor ? { anchorPage: anchor.physicalPage } : {}),
+      ...(anchorPage !== undefined ? { anchorPage } : {}),
     });
+  };
+  window.__companionFixture = {
+    setViewport: (next) => setViewport(next),
+    setChapterAvailable: (available) =>
+      setViewport((current) => ({
+        ...current,
+        chapterId: available ? ch1.id : null,
+      })),
   };
   return (
     <main className="min-h-screen bg-[var(--qiandu-surface)] p-4 text-sm text-[var(--qiandu-ink)]">
@@ -131,32 +102,21 @@ function CompanionFixture() {
         className="w-[min(560px,100%)] rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)] p-3"
       >
         <CompanionTabPanel
-          learning={learning}
-          controller={controller}
-          post={post}
-          onJump={(anchor, firstLine) =>
-            recordJump(anchor, firstLine ? 0 : undefined)
-          }
-          onClose={noop}
-          readingMode="cognitive"
-          isOffline={false}
-          isLastContentChapter={false}
-          companionMode={mode}
-          onCompanionModeChange={setMode}
+          bookId={bookId}
           chapters={chapters}
           viewportChapterId={viewport.chapterId}
           currentPhysicalPage={viewport.page}
+          readingMode="cognitive"
+          isOffline={false}
+          quietReason={null}
+          onJumpToAnchor={(anchor) =>
+            recordJump(undefined, anchor.physicalPage)
+          }
           onJumpToPage={(page) => {
-            recordJump(null, page);
+            recordJump(page);
             setViewport({
               chapterId: chapterForPage(page) ?? viewport.chapterId,
               page,
-            });
-          }}
-          onJumpToAnchor={(anchor, firstLine) => {
-            window.__companionJumps.push({
-              anchorPage: anchor.physicalPage,
-              firstLine,
             });
           }}
         />

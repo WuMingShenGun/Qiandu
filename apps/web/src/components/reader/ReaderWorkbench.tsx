@@ -5,8 +5,8 @@ import {
   type ActiveReadingBeat,
 } from './companion/active-beat.ts';
 import { ClusterTrackContext } from './OuterClusterTrack.tsx';
-import { ChapterSyncBanner } from './ChapterSyncBanner.tsx';
 import { CompanionTabPanel } from './CompanionTabPanel.tsx';
+import { companionQuietReason } from './companion/companion-ui-state.ts';
 import { ReaderMainViewportPane } from './ReaderMainViewportPane.tsx';
 import { ReaderSidebar } from './ReaderSidebar.tsx';
 import { ReaderCanvas } from './ReaderStatusViews.tsx';
@@ -19,9 +19,6 @@ import {
 
 export function ReaderWorkbench(props: ReaderWorkbenchControllerProps) {
   const controller = useReaderWorkbenchController(props);
-  const [companionMode, setCompanionMode] = useState<'legacy' | 'dialogue'>(
-    'legacy',
-  );
   const {
     bookId,
     bookMeta,
@@ -31,26 +28,20 @@ export function ReaderWorkbench(props: ReaderWorkbenchControllerProps) {
     notes,
     offlineMode,
     effectiveTab,
-    lastContentChapterId,
     refreshNotes,
     onOpenReflectiveDialogue,
     panels,
-    learning,
-    checkpoints,
-    post,
-    banner,
-    panelRef,
-    session,
-    annotations,
     inspection,
     navigation,
     viewport,
-    cluster,
     loading,
   } = controller;
   const readingMode = bookMeta?.readingMode ?? 'cognitive';
-  const dialogue =
-    companionMode === 'dialogue' && readingMode === 'cognitive' && !offlineMode;
+  const dialogue = readingMode === 'cognitive' && !offlineMode;
+  const companionReason = companionQuietReason(
+    capabilities,
+    bookMeta?.allowOutboundContent,
+  );
   const [beat, setBeat] = useState<ActiveReadingBeat | null>(null);
   const { begin } = inspection;
   const { jumpToAnchor } = navigation;
@@ -63,7 +54,7 @@ export function ReaderWorkbench(props: ReaderWorkbenchControllerProps) {
   );
   const beatTracks = useBeatTracks(dialogue ? beat : null, jumpToBeat);
   return (
-    <CompanionInterjectionBridge mode={companionMode}>
+    <CompanionInterjectionBridge>
       <ReaderCanvas
         bookId={bookId}
         showNotice={
@@ -74,9 +65,7 @@ export function ReaderWorkbench(props: ReaderWorkbenchControllerProps) {
         }
       >
         <div className="flex min-h-0 min-w-0 flex-1 items-stretch overflow-x-clip max-md:flex-col">
-          <ClusterTrackContext.Provider
-            value={dialogue ? beatTracks : cluster.tracks}
-          >
+          <ClusterTrackContext.Provider value={beatTracks}>
             <ReaderMainViewportPane
               controller={controller}
               dialogue={dialogue}
@@ -89,36 +78,23 @@ export function ReaderWorkbench(props: ReaderWorkbenchControllerProps) {
             activeTab={effectiveTab}
             onChangeTab={panels.setActiveTab}
             shareViewport={dialogue && effectiveTab === 'companion'}
-            hasTodo={!dialogue && !cluster.reason && checkpoints.hasTodo}
             cognitiveSection={
-              <div className="contents" ref={panelRef}>
-                {companionMode === 'legacy' && (
-                  <ChapterSyncBanner {...banner} />
-                )}
+              <div className="contents">
                 <CompanionTabPanel
-                  controller={checkpoints}
-                  post={post}
-                  learning={learning}
+                  bookId={bookId}
+                  chapters={chapters}
+                  viewportChapterId={controller.session.chapter?.id ?? null}
+                  currentPhysicalPage={currentPage}
                   readingMode={readingMode}
                   isOffline={offlineMode}
-                  isLastContentChapter={
-                    !!session.chapter &&
-                    session.chapter.id === lastContentChapterId
-                  }
-                  onClose={panels.closeSidebarDirect}
-                  onJump={(anchor, firstLine) => {
+                  quietReason={companionReason}
+                  onJumpToAnchor={(anchor, firstLine) => {
                     inspection.begin();
                     if (!firstLine) panels.closeSidebarDirect();
                     navigation.jumpToAnchor(anchor, firstLine);
                   }}
-                  companionMode={companionMode}
-                  onCompanionModeChange={setCompanionMode}
-                  onActiveBeatChange={setBeat}
-                  chapters={chapters}
-                  viewportChapterId={session.chapter?.id ?? null}
-                  currentPhysicalPage={currentPage}
                   onJumpToPage={viewport.jumpToPhysicalPage}
-                  onJumpToAnchor={jumpToBeat}
+                  onActiveBeatChange={setBeat}
                 />
               </div>
             }
@@ -135,14 +111,14 @@ export function ReaderWorkbench(props: ReaderWorkbenchControllerProps) {
             open={panels.sidebarOpen}
             onClose={panels.closeSidebarDirect}
             disableEscapeClose={
-              annotations.pendingDeleteNote !== null ||
-              annotations.rebindingNoteId !== null
+              controller.annotations.pendingDeleteNote !== null ||
+              controller.annotations.rebindingNoteId !== null
             }
             bookTitle={bookMeta?.title ?? ''}
             readingMode={readingMode}
             allowOutboundContent={bookMeta?.allowOutboundContent ?? false}
             chapters={chapters}
-            currentChapter={session.chapter}
+            currentChapter={controller.session.chapter}
             currentPhysicalPage={currentPage}
             currentPrintedPage={controller.getPrintedPageLabel(currentPage)}
             printedPages={navigation.printedPages}
@@ -150,23 +126,25 @@ export function ReaderWorkbench(props: ReaderWorkbenchControllerProps) {
             isOffline={offlineMode}
             notes={notes}
             needsReanchorIds={
-              annotations.failedTargetId
+              controller.annotations.failedTargetId
                 ? new Set([
-                    ...annotations.clientNeedsReanchorIds,
-                    annotations.failedTargetId,
+                    ...controller.annotations.clientNeedsReanchorIds,
+                    controller.annotations.failedTargetId,
                   ])
-                : annotations.clientNeedsReanchorIds
+                : controller.annotations.clientNeedsReanchorIds
             }
             cachedNotes={controller.readerDocument.cachedNotes}
-            activeNoteId={annotations.activeNoteId}
-            focusEditorNoteId={annotations.focusEditorNoteId}
-            rebindingNoteId={annotations.rebindingNoteId}
-            onClearFocusEditor={annotations.clearFocusEditorRequest}
-            onUpdateNote={annotations.handleUpdateNote}
-            onCreateChapterThought={annotations.handleCreateChapterThought}
+            activeNoteId={controller.annotations.activeNoteId}
+            focusEditorNoteId={controller.annotations.focusEditorNoteId}
+            rebindingNoteId={controller.annotations.rebindingNoteId}
+            onClearFocusEditor={controller.annotations.clearFocusEditorRequest}
+            onUpdateNote={controller.annotations.handleUpdateNote}
+            onCreateChapterThought={
+              controller.annotations.handleCreateChapterThought
+            }
             onOpenReflectiveDialogue={onOpenReflectiveDialogue}
-            onStartRebind={annotations.startRebind}
-            onRequestDeleteNote={annotations.requestDeleteNote}
+            onStartRebind={controller.annotations.startRebind}
+            onRequestDeleteNote={controller.annotations.requestDeleteNote}
             onJumpToPage={viewport.jumpToPhysicalPage}
             onJumpToSource={
               controller.reflow

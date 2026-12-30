@@ -222,8 +222,7 @@ function ReaderHarnessInner({ config }) {
       bookId: 'book-a',
       activeTab: panels.activeTab,
       onChangeTab: panels.setActiveTab,
-      hasTodo: false,
-      open: panels.sidebarOpen,
+        open: panels.sidebarOpen,
       onClose: panels.closeSidebarDirect,
       cognitiveSection: createElement('div', { 'data-companion': 'true' }, '伴读内容'),
       dialogueSection: (onModalOpenChange) => createElement(SharedDialoguePanel, {

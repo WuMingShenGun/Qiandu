@@ -3865,3 +3865,145 @@ it('supports stage2_only rerun (202), rejects invalid strategies (400), and reje
     rerunCalls.filter((prompt) => prompt.includes('Task prep-qc')),
   ).toHaveLength(1);
 });
+
+it('returns archived legacy checkpoint threads read-only in learning records ordered by chapter and sequence', async () => {
+  const { db, upload, request, finish, model } = await setup();
+  await model();
+  const bookId = await upload(
+    1,
+    'readingMode=cognitive&prepStrategy=full_book&allowOutboundContent=true',
+  );
+  await finish(bookId);
+  const chapter = db
+    .prepare('SELECT id,title FROM book_chapters WHERE book_id=? LIMIT 1')
+    .get(bookId) as { id: string; title: string };
+  const question = db
+    .prepare(
+      'SELECT id,stem FROM questions WHERE book_id=? AND chapter_id=? LIMIT 1',
+    )
+    .get(bookId, chapter.id) as { id: string; stem: string };
+  const insertThread = db.prepare(
+    `INSERT INTO checkpoint_threads (id,book_id,chapter_id,question_id,seq,title,is_confirmed,created_at,updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?)`,
+  );
+  insertThread.run(
+    'legacy-thread-2',
+    bookId,
+    chapter.id,
+    question.id,
+    2,
+    '旧版回顾 · 第二次',
+    0,
+    '2026-12-02T00:00:00.000Z',
+    '2026-12-02T00:00:00.000Z',
+  );
+  insertThread.run(
+    'legacy-thread-1',
+    bookId,
+    chapter.id,
+    question.id,
+    1,
+    '旧版回顾 · 第一次',
+    1,
+    '2026-12-01T00:00:00.000Z',
+    '2026-12-01T00:00:00.000Z',
+  );
+  const anchors = JSON.stringify([
+    {
+      kind: 'quote',
+      physicalPage: 1,
+      printedPage: '1',
+      layerType: 'native',
+      startOffset: 0,
+      endOffset: 4,
+      quote: sourceText.slice(0, 4),
+      contextBefore: '',
+      contextAfter: '',
+    },
+  ]);
+  const insertMessage = db.prepare(
+    `INSERT INTO checkpoint_messages (id,thread_id,book_id,role,intent,content,thought,evidence_anchors_json,created_at)
+     VALUES (?,?,?,?,?,?,?,?,?)`,
+  );
+  // Insert the later message first to prove ordering derives from created_at, not rowid.
+  insertMessage.run(
+    'legacy-message-2',
+    'legacy-thread-1',
+    bookId,
+    'assistant',
+    'grade_feedback',
+    '第二段反馈',
+    '思考二',
+    anchors,
+    '2026-12-01T00:00:02.000Z',
+  );
+  insertMessage.run(
+    'legacy-message-1',
+    'legacy-thread-1',
+    bookId,
+    'user',
+    'answer',
+    '第一段回答',
+    null,
+    '[]',
+    '2026-12-01T00:00:01.000Z',
+  );
+  const writesBefore = (
+    db.prepare('SELECT total_changes() AS n').get() as { n: number }
+  ).n;
+  const response = await request(`/v1/books/${bookId}/learning-records`);
+  expect(response.status).toBe(200);
+  const records = (await response.json()) as BookLearningRecordsResponse;
+  expect(records.archivedCheckpoints).toHaveLength(2);
+  expect(records.archivedCheckpoints.map((thread) => thread.threadId)).toEqual([
+    'legacy-thread-1',
+    'legacy-thread-2',
+  ]);
+  expect(records.archivedCheckpoints[0]).toMatchObject({
+    threadId: 'legacy-thread-1',
+    chapterId: chapter.id,
+    chapterTitle: chapter.title,
+    questionId: question.id,
+    questionStem: question.stem,
+    title: '旧版回顾 · 第一次',
+    seq: 1,
+    isConfirmed: true,
+    messages: [
+      {
+        messageId: 'legacy-message-1',
+        seq: 1,
+        role: 'user',
+        intent: 'answer',
+        content: '第一段回答',
+        thought: null,
+        evidenceAnchors: [],
+      },
+      {
+        messageId: 'legacy-message-2',
+        seq: 2,
+        role: 'assistant',
+        intent: 'grade_feedback',
+        content: '第二段反馈',
+        thought: '思考二',
+        evidenceAnchors: [{ physicalPage: 1, quote: sourceText.slice(0, 4) }],
+      },
+    ],
+  });
+  expect(records.archivedCheckpoints[1]).toMatchObject({
+    threadId: 'legacy-thread-2',
+    seq: 2,
+    isConfirmed: false,
+    messages: [],
+  });
+  expect(
+    (db.prepare('SELECT total_changes() AS n').get() as { n: number }).n,
+  ).toBe(writesBefore);
+
+  db.prepare('DELETE FROM checkpoint_threads WHERE book_id=?').run(bookId);
+  const emptyResponse = await request(`/v1/books/${bookId}/learning-records`);
+  expect(emptyResponse.status).toBe(200);
+  expect(
+    ((await emptyResponse.json()) as BookLearningRecordsResponse)
+      .archivedCheckpoints,
+  ).toEqual([]);
+});

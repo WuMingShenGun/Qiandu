@@ -1,6 +1,6 @@
 import type { BookChapterSummary } from '@qiandu/shared';
 import { expect, it } from 'vitest';
-import { resumeBanner } from './useCognitiveSession.ts';
+import { resumeBanner, shouldWriteProgress } from './useCognitiveSession.ts';
 
 const chapters: BookChapterSummary[] = [
   {
@@ -55,4 +55,20 @@ it('only uses an active stage for the saved chapter', () => {
       chapterId: 'next',
     }),
   ).toBe('上次停在：导论 · 回顾');
+});
+
+it('suspends position progress only while inspecting and always allows zoom', () => {
+  for (const field of [
+    'currentChapterId',
+    'currentPhysicalPage',
+    'scrollRatio',
+    'visiblePageRanges',
+    'currentUnitId',
+    'lastStage',
+  ] as const) {
+    expect(shouldWriteProgress({ inspecting: true, field })).toBe(false);
+    expect(shouldWriteProgress({ inspecting: false, field })).toBe(true);
+  }
+  expect(shouldWriteProgress({ inspecting: true, field: 'zoom' })).toBe(true);
+  expect(shouldWriteProgress({ inspecting: false, field: 'zoom' })).toBe(true);
 });

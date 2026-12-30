@@ -142,8 +142,6 @@ const UNFILTERED_CHILD_ENV_ALLOWLIST = new Set([
 // Frozen legacy allowlist of web test/fixture files that predate the real-server rule.
 // New test files must drive a loopback createQianduServer instead of overriding fetch.
 const LEGACY_FETCH_DOUBLE_TEST_ALLOWLIST = new Set([
-  'apps/web/test/checkpoint-multi-thread-fixture.tsx',
-  'apps/web/test/checkpoint-streaming-fixture.tsx',
   'apps/web/test/cognitive-settings.test.ts',
   'apps/web/test/notes-page-e2e.test.ts',
   'apps/web/test/reader-layout-avoidance-fixture.tsx',
@@ -157,7 +155,6 @@ const LEGACY_INLINE_JSX_FIXTURE_ALLOWLIST = new Set([
   'apps/web/test/acp-account-pool.test.ts',
   'apps/web/test/cognitive-settings.test.ts',
   'apps/web/test/dialogue-sidebar.test.ts',
-  'apps/web/test/model-defaults-loading.test.ts',
   'apps/web/test/model-selector-focus.test.ts',
   'apps/web/test/reader-notes-recovery.test.ts',
   'apps/web/test/retrieval-panels.test.ts',

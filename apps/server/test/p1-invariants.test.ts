@@ -333,7 +333,7 @@ it('filters fabricated and unlocatable evidence, repairs only the leaking questi
       .sort(),
   );
   const batches = model.prompts
-    .filter((prompt) => prompt.includes('Task prep-qc'))
+    .filter((prompt) => prompt.includes('Task prep-qc-chapter'))
     .map(
       (prompt) =>
         JSON.parse(prompt.split('INPUT JSON\n')[1]!.split('\n')[0]!).questions,

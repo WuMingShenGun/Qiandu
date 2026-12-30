@@ -115,11 +115,12 @@ describe('PdfPageCanvas', () => {
         prepEndPhysicalPage: null,
       },
       onOpenChapterThought: vi.fn(),
-      onPostReading: vi.fn(),
     });
     expect(html).toContain('data-chapter-end-thought="chapter"');
     expect(html).toContain('First chapter');
-    expect(html).toContain('进入本章读后回顾');
+    expect(html).toContain('记录本章想法');
+    expect(html).not.toContain('进入本章读后回顾');
+    expect(html).not.toContain('一键带入对话探讨');
   });
 
   it('wraps stage in cropped viewport when crop is enabled on non-exempted pages and shows exemption badge on wide pages', () => {

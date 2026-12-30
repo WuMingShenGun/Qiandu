@@ -16,7 +16,7 @@ import {
   needsModelSetup,
 } from '../AiUnavailableInlineCard.tsx';
 import { useDialogueDrawer } from '../dialogue/DialogueDrawerProvider.tsx';
-import { reasonText } from './checkpoint-ui-state.ts';
+import { reasonText } from '../../lib/error-messages.ts';
 
 interface ReaderSelectionToolbarProps {
   readonly bookId: string;

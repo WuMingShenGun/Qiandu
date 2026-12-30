@@ -17,7 +17,6 @@ interface CompanionAskPayload {
 type CompanionAskHandler = (payload: CompanionAskPayload) => boolean;
 
 interface CompanionInterjectionBridgeValue {
-  readonly mode: 'legacy' | 'dialogue';
   readonly busy: boolean;
   readonly register: (handler: CompanionAskHandler | null) => void;
   readonly setBusy: (busy: boolean) => void;
@@ -26,7 +25,6 @@ interface CompanionInterjectionBridgeValue {
 
 const CompanionInterjectionContext =
   createContext<CompanionInterjectionBridgeValue>({
-    mode: 'legacy',
     busy: false,
     register: () => undefined,
     setBusy: () => undefined,
@@ -34,17 +32,14 @@ const CompanionInterjectionContext =
   });
 
 export function CompanionInterjectionBridge({
-  mode,
   children,
 }: {
-  readonly mode: 'legacy' | 'dialogue';
   readonly children: ReactNode;
 }) {
   const handlerRef = useRef<CompanionAskHandler | null>(null);
   const [busy, setBusy] = useState(false);
   const value = useMemo<CompanionInterjectionBridgeValue>(
     () => ({
-      mode,
       busy,
       register(handler) {
         handlerRef.current = handler;
@@ -56,7 +51,7 @@ export function CompanionInterjectionBridge({
         return handler(payload) === true;
       },
     }),
-    [busy, mode],
+    [busy],
   );
   return (
     <CompanionInterjectionContext.Provider value={value}>
@@ -73,12 +68,10 @@ export function canAskCompanionFromSelection(input: {
   readonly readingMode?: string | null;
   readonly sidebarOpen: boolean;
   readonly activeTab?: string | null;
-  readonly mode: 'legacy' | 'dialogue';
 }): boolean {
   return (
     input.readingMode === 'cognitive' &&
     input.sidebarOpen &&
-    input.activeTab === 'companion' &&
-    input.mode === 'dialogue'
+    input.activeTab === 'companion'
   );
 }

@@ -18,7 +18,6 @@ import {
   usePageLabel,
   useReaderPageNavigation,
 } from './useReaderPageNavigation.ts';
-import { useClusterNavigation } from './useClusterNavigation.ts';
 import { useReaderPanels } from './useReaderPanels.ts';
 import { useReaderDocument } from './useReaderDocument.ts';
 import { useReaderWorkbenchNotes } from './useReaderWorkbenchNotes.ts';
@@ -26,9 +25,7 @@ import { useReaderViewportSync } from './useReaderViewportSync.ts';
 import { useReaderCropAndOffset } from './useReaderCropAndOffset.ts';
 import { usePdfRegionTool } from './usePdfRegionTool.ts';
 import { useBackJumpOrigin } from './useBackJumpOrigin.ts';
-import { useReaderCompanion } from './useReaderCompanion.ts';
-import { isPreparableChapter } from '../../lib/section-kind.ts';
-import { resolveSidebarTab } from './checkpoint-ui-state.ts';
+import { resolveSidebarTab } from './reader-sidebar-state.ts';
 
 export function shouldUseReflowMode(options: {
   readonly offlineMode: boolean;
@@ -160,11 +157,6 @@ export function useReaderWorkbenchController({
     cropMargins: bookMeta?.cropMargins ?? null,
     patchBookMeta,
   });
-  const lastContentChapterId = chapters.reduce<string | null>(
-    (acc, chapter) =>
-      isPreparableChapter(chapter) && chapter.prepEnabled ? chapter.id : acc,
-    null,
-  );
   const inspection = useBackJumpOrigin(bookId, totalPages);
   const session = useCognitiveSession({
     bookId,
@@ -178,22 +170,6 @@ export function useReaderWorkbenchController({
       !loading &&
       !inspection.hidden,
     inspecting: inspection.inspecting,
-  });
-  const { learning, checkpoints, post, banner, panelRef } = useReaderCompanion({
-    bookId,
-    chapters,
-    capabilities,
-    page: currentPage,
-    viewport: session,
-    startupDraft: initial.hasUnsentDraft,
-    viewportChapterId: inspection.origin
-      ? inspection.origin.chapterId
-      : (session.chapter?.id ?? null),
-    inspecting: inspection.inspecting,
-    progress: initial.progress,
-    onRecover: panels.openCompanionSidebar,
-    enabled: !loading && !offlineMode && bookMeta?.readingMode === 'cognitive',
-    allowed: !!bookMeta?.allowOutboundContent,
   });
   const jumpRef = useRef<
     ReturnType<typeof useReaderViewportSync>['jumpToPhysicalPage']
@@ -276,22 +252,6 @@ export function useReaderWorkbenchController({
     inspection.inspecting,
     bookMeta?.pageOffset ?? null,
   );
-  const cluster = useClusterNavigation({
-    chapters,
-    jumpToPhysicalPage,
-    checkpoints,
-    currentPage,
-    unitId: initial.progress?.currentUnitId ?? null,
-    rebindingNoteId,
-    sidebarOpen: panels.sidebarOpen,
-    activeTab: effectiveTab,
-    chapterId: checkpoints.chapterId ?? null,
-    session: learning.session,
-    postMode: !!post.state?.mode,
-    setActiveTab: panels.setActiveTab,
-    setChaptersOpen: panels.setChaptersOpen,
-    setSidebarOpen: panels.setSidebarOpen,
-  });
   return {
     reflow,
     tts,
@@ -321,18 +281,11 @@ export function useReaderWorkbenchController({
     cropState,
     inspection,
     session,
-    learning,
-    checkpoints,
-    post,
-    banner,
-    panelRef,
     annotations,
     regionTool,
     toggleRegion,
     viewport,
     navigation,
-    cluster,
     onOpenReflectiveDialogue,
-    lastContentChapterId,
   };
 }

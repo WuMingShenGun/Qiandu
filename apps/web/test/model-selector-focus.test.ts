@@ -19,24 +19,8 @@ function hasBrowser() {
 const fixture = `
 import { createElement, createRef } from 'react';
 import { createRoot } from 'react-dom/client';
-import { CheckpointPanel } from '/src/components/reader/CheckpointPanel.tsx';
 import { ModelReasoningSelectors } from '/src/components/shared/ModelReasoningSelectors.tsx';
 import { resolveModelSelector } from '/src/components/shared/model-defaults.ts';
-const anchor = {
-  kind: 'quote', physicalPage: 2, printedPage: '2', layerType: 'native',
-  startOffset: 0, endOffset: 4, quote: '证据原文', contextBefore: '', contextAfter: '',
-};
-const item = {
-  questionId: 'q-1', questionType: 'cluster_checkpoint', clusterId: 'cluster-1',
-  clusterClaim: 'claim', stale: false, status: 'answering', unitIds: [],
-  startAnchor: anchor, endAnchor: anchor, stem: '如何理解？',
-  coverageObjects: [{
-    objectId: 'object-1', statement: '要点', objectType: 'claim', status: 'candidate',
-    anchors: [], lastVerdict: null, lastRating: null, dueAt: null,
-  }],
-  hintLevel: 'none', hintTrace: [], hintsReceived: [], draftAnswerText: '我的回答',
-  pendingVerdict: null, confirmedSummary: null, rescueExplanation: null,
-};
 const model = {
   id: 'helium', providerId: 'prov-1', providerKind: 'acp',
   providerDisplayName: 'Antigravity ACP', providerSortOrder: 0, modelId: 'helium',
@@ -54,28 +38,6 @@ const slots = [{
 const choice = {};
 const selector = resolveModelSelector({ task: 'learn', choice, slots, models });
 window.directRef = createRef();
-createRoot(document.querySelector('main')).render(
-  createElement(CheckpointPanel, {
-    controller: {
-      bookId: 'book-1',
-      items: [item],
-      models,
-      choice,
-      selector,
-      chooseModel: () => {},
-      chooseReasoning: () => {},
-      run: async () => false,
-      edit: () => {},
-      errors: { 'q-1': { message: '当前模型不可用', switchModel: true } },
-      busy: null,
-      drafts: {},
-    },
-    item,
-    allowPaste: false,
-    onJump: () => {},
-    onClose: () => {},
-  }),
-);
 createRoot(document.querySelector('#direct')).render(
   createElement(ModelReasoningSelectors, {
     choice,
@@ -92,7 +54,7 @@ createRoot(document.querySelector('#direct')).render(
 `;
 
 it.skipIf(!hasBrowser())(
-  'attaches modelSelectRef to the model select and focuses it from the checkpoint error action',
+  'attaches modelSelectRef to the shared model select and focuses it through the ref',
   async () => {
     const cacheDir = mkdtempSync(join(tmpdir(), 'model-selector-focus-vite-'));
     const server = await createServer({
@@ -127,7 +89,7 @@ it.skipIf(!hasBrowser())(
         );
         await browser.waitFor(
           'model selectors mounted',
-          `!!document.querySelector('[aria-label="判定模型"]') && !!document.querySelector('#direct [aria-label="直接模型"]')`,
+          `!!document.querySelector('#direct [aria-label="直接模型"]')`,
           5000,
         );
         await browser.waitFor(
@@ -142,17 +104,9 @@ it.skipIf(!hasBrowser())(
         ).toBe(true);
         expect(
           await browser.evaluate(
-            `document.activeElement === document.querySelector('[aria-label="判定模型"]')`,
+            `!!document.querySelector('#direct [aria-label="直接推理"]')`,
           ),
-        ).toBe(false);
-        await browser.evaluate(
-          `[...document.querySelectorAll('button')].find((el) => el.innerText.includes('换一个模型')).click()`,
-        );
-        await browser.waitFor(
-          'checkpoint model select focused',
-          `document.activeElement === document.querySelector('[aria-label="判定模型"]')`,
-          3000,
-        );
+        ).toBe(true);
       } finally {
         await browser.close();
       }

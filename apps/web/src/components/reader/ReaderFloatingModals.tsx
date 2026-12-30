@@ -32,7 +32,6 @@ export function ReaderFloatingModals({
     readingMode,
     sidebarOpen: panels.sidebarOpen,
     activeTab: controller.effectiveTab,
-    mode: bridge.mode,
   });
   return (
     <>

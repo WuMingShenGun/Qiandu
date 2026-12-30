@@ -44,7 +44,6 @@ export interface PdfPageCanvasProps {
   readonly onOpenReflectiveDialogue?: (
     context: ReflectiveDialogueContext,
   ) => void;
-  readonly onPostReading?: (chapterId: string) => void;
   readonly cropMargins?: BookCropMargins | null;
   readonly regionTool?: RegionTool;
   readonly cropEnabled?: boolean;
@@ -74,7 +73,6 @@ export function arePdfPageCanvasPropsEqual(
     prev.onOpenChapterThought === next.onOpenChapterThought &&
     prev.bookId === next.bookId &&
     prev.onOpenReflectiveDialogue === next.onOpenReflectiveDialogue &&
-    prev.onPostReading === next.onPostReading &&
     prev.cropMargins === next.cropMargins &&
     prev.regionTool === next.regionTool &&
     prev.cropEnabled === next.cropEnabled &&
@@ -247,7 +245,6 @@ export const PdfPageCanvas = memo(function PdfPageCanvas(
           capability={props.capability}
           endingChapter={endingChapter}
           bookId={props.bookId}
-          onPostReading={props.onPostReading}
           onOpenChapterThought={onOpenChapterThought}
           onOpenReflectiveDialogue={props.onOpenReflectiveDialogue}
         />

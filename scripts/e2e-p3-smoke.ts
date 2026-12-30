@@ -65,25 +65,46 @@ for (const [width, height] of [
         'prep-structure',
         'prep-questions',
         'prep-qc',
+        'prep-companion-lesson',
+        'prep-qc-companion-lesson',
       ] as const)
         assert(model.hits[task] > 0);
       const bookId = String(db.prepare('SELECT id FROM books').get()!.id);
       await press('进入阅读工作台');
-      await select(
-        width === 720
-          ? '[data-cluster-edge]'
-          : 'article[data-physical-page="1"] [data-cluster-bracket]',
+      await wait(
+        `!!one('article[data-physical-page="1"] .qiandu-pdf-stage canvas') && !!one('form[title*="物理页"]')`,
       );
-      await text('如何巩固记忆？');
-      await answer('回顾回答', '主动练习能巩固记忆。');
-      await press('提交回答');
-      // Split one cluster across two due dates via a real checkpoint adjustment.
-      await press('逐点调整');
-      await press('下调一档', "one('[data-point]')");
-      await wait("has('已调整 1 点') && !has('正在重算')");
-      await press('就这样');
-      await text('已作答 · 判定已确认');
-      assert(model.hits['learn-checkpoint-grade'] > 0);
+      await select('[aria-label="展开阅读侧栏"]');
+      await wait(
+        `one('aside[aria-label="阅读侧栏"]')?.dataset.state === 'open' && !!one('[data-companion-create-thread]')`,
+      );
+      await select('[data-companion-create-thread]');
+      await wait(
+        `!!one('[data-companion-thread-title]') && !!one('[data-companion-stance="A"]')`,
+      );
+      await select('[data-companion-stance="A"]');
+      await wait(`!!one('[data-companion-message-kind="prediction"]')`);
+      await answer('伴读输入', '我猜先回忆再核对会记得更牢。');
+      await press('发送');
+      await wait(`!!one('[data-companion-read-done]')`);
+      await select('[data-companion-read-done]');
+      await wait(`!!one('[data-companion-message-kind="challenge"]')`);
+      await answer(
+        '伴读输入',
+        '主动练习能巩固记忆，提取后的反馈也能纠正错误。',
+      );
+      await press('发送');
+      await wait(
+        `!!one('[data-companion-confirm-card="pending"]') && !one('[data-companion-confirm-point]')`,
+      );
+      await select('[data-companion-confirm-toggle]');
+      await wait(`!!one('[data-companion-confirm-point]')`);
+      await select('[data-companion-adjust="downgrade_one"]');
+      await wait(`has('已调整 1 点')`);
+      await select('[data-companion-confirm-primary]');
+      await wait(`!!one('[data-companion-confirm-card="confirmed"]')`);
+      assert(model.hits['companion-grade'] > 0);
+      assert(model.hits['companion-coach'] > 0);
       assert.equal(
         db
           .prepare(

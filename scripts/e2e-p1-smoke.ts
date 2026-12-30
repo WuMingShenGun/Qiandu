@@ -50,7 +50,6 @@ await withSmokeServer('browser', async (server, url, resources) => {
     select,
     fill,
     answer,
-    closeSidebar,
     configureModel,
     importBook,
   } = cognitiveBrowser(browser);
@@ -174,186 +173,163 @@ await withSmokeServer('browser', async (server, url, resources) => {
     'prep-structure',
     'prep-questions',
     'prep-qc',
+    'prep-companion-lesson',
+    'prep-qc-companion-lesson',
   ] as const)
     assert(model.hits[task] > 0);
-  step('Import and SSE preparation');
+  const chapterRow = db
+    .prepare(
+      'SELECT chapter_id AS id, companion_lesson_json FROM chapter_prep_states WHERE book_id=? AND companion_lesson_json IS NOT NULL LIMIT 1',
+    )
+    .get(bookId) as { id: string; companion_lesson_json: string } | undefined;
+  assert(chapterRow, 'expected a persisted companion lesson');
+  const lesson = JSON.parse(chapterRow.companion_lesson_json) as {
+    lessonVersion: number;
+    orderedClusterIds: string[];
+    clusters: Record<string, unknown>;
+  };
+  assert.equal(lesson.lessonVersion, 1);
+  assert.equal(lesson.orderedClusterIds.length, 2);
+  assert.equal(Object.keys(lesson.clusters).length, 2);
+  // Seed a verified one-hop prerequisite object and L2 edge for the jump-in bridge.
+  const targetCluster = db
+    .prepare(
+      'SELECT child_object_ids_json FROM argument_clusters WHERE book_id=? AND claim=?',
+    )
+    .get(bookId, '提取后反馈帮助纠错。') as
+    { child_object_ids_json: string } | undefined;
+  assert(targetCluster);
+  const targetObjectId = (
+    JSON.parse(targetCluster.child_object_ids_json) as string[]
+  )[0]!;
+  const pageOneText = (
+    db
+      .prepare(
+        'SELECT canonical_text AS text FROM book_pages WHERE book_id=? AND physical_page=1',
+      )
+      .get(bookId) as { text: string }
+  ).text;
+  const prereqAnchor = {
+    kind: 'quote',
+    physicalPage: 1,
+    printedPage: '1',
+    layerType: 'native',
+    startOffset: 0,
+    endOffset: pageOneText.length,
+    quote: pageOneText,
+    contextBefore: '',
+    contextAfter: '',
+  };
+  db.prepare(
+    `INSERT INTO knowledge_objects (id,book_id,chapter_id,chapter_seq,object_type,statement,anchors_json,status,importance,is_orphaned,state_version,created_at,updated_at)
+     VALUES ('e2e-prereq-object',?,?,?,'concept','先修知识点：提取练习',?,'candidate',4,0,1,?,?)`,
+  ).run(
+    bookId,
+    chapterRow.id,
+    99,
+    JSON.stringify([prereqAnchor]),
+    '2026-12-29T00:00:00.000Z',
+    '2026-12-29T00:00:00.000Z',
+  );
+  db.prepare(
+    `INSERT INTO knowledge_edges (id,book_id,layer,source_id,target_id,edge_type,evidence_anchor_json,created_at)
+     VALUES ('e2e-prereq-edge',?,'l2','e2e-prereq-object',?,'dependency',?,?)`,
+  ).run(
+    bookId,
+    targetObjectId,
+    JSON.stringify(prereqAnchor),
+    '2026-12-29T00:00:00.000Z',
+  );
+  db.prepare('UPDATE runtime_settings SET per_book_ratio=1 WHERE id=1').run();
+  step('Import and SSE preparation with companion lesson');
 
   await browser.setViewport(1280, 800);
   await press('进入阅读工作台');
+  await wait(
+    `!!one('article[data-physical-page="1"] .qiandu-pdf-stage canvas') && !!one('form[title*="物理页"]')`,
+  );
   await drawerButton('伴读');
-  await wait(`(() => {
-    const page = one('article[data-physical-page="1"]');
-    const brackets = page ? [...page.querySelectorAll('[data-cluster-bracket]')] : [];
-    const badge = page?.querySelector('[data-cluster-badge]');
-    if (brackets.length !== 1 || !badge) return false;
-    const rect = badge.getBoundingClientRect();
-    const workbench = one('.qiandu-zen-workbench').getBoundingClientRect();
-    return badge.textContent.trim() === '论点 1' && brackets[0].title === '论点 1 范围 · 点击查看本部分伴读' && brackets[0].getAttribute('aria-label') === '查看论点 1 对应部分伴读' && brackets[0].dataset.clusterNumber === '1' && rect.width > 0 && rect.height > 0 && rect.left >= workbench.left - 0.5 && rect.right <= workbench.right + 0.5 && rect.right <= innerWidth;
-  })()`);
-  await select('[aria-label="自由对话"]');
-  await wait(
-    `!!one('[data-dialogue-host="sidebar"]') && !!one('[aria-label="阅读侧栏"]') && !one('[data-dialogue-drawer]') && one('[data-sidebar-tab="dialogue"]')?.getAttribute('aria-pressed') === 'true' && !!one('[aria-label="对话模型"]')`,
-  );
-  await wait(
-    `one('[aria-label="对话模型"]').selectedOptions[0].textContent === 'e2e-chat-model（默认） · Loopback' && one('[aria-label="推理强度"]').selectedOptions[0].textContent === '推理 · 默认（中）' && !one('[aria-label="推理强度"]').matches(':disabled')`,
-  );
-  await wait(`(() => {
-    const drawer = one('[data-dialogue-host="sidebar"]');
-    const bounds = drawer.getBoundingClientRect();
-    const selects = [one('[aria-label="对话模型"]'), one('[aria-label="推理强度"]')];
-    return selects.every((el) => {
-      const rect = el.getBoundingClientRect();
-      return rect.width >= 80 && rect.left >= bounds.left - 0.5 && rect.right <= bounds.right + 0.5 && rect.right <= innerWidth + 0.5;
-    }) && drawer.scrollWidth <= drawer.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1;
-  })()`);
-  await select('[aria-label="关闭对话"]');
-  await wait(
-    `!one('[data-dialogue-drawer]') && !one('aside[aria-label="阅读侧栏"][data-state="open"]')`,
-  );
   await openCompanion();
-  await drawerButton('伴读', '收起阅读侧栏');
   await wait(
-    `has('只看不答') && !one('[data-cluster-bracket]') && !one('[data-cluster-edge]')`,
+    `one('aside[aria-label="阅读侧栏"]')?.dataset.state === 'open' && !!one('[data-companion-create-thread]') && !one('[data-companion-mode-switch]') && !one('nav[aria-label="本章伴读阶段"]') && !one('[data-cluster-tab]') && !has('经典表单')`,
+  );
+  await select('[data-companion-create-thread]');
+  await wait(
+    `!!one('[data-companion-thread-title]') && !!one('[data-companion-contradiction-map]') && !!one('[data-companion-stance="A"]') && !!one('[data-companion-stance="B"]') && !!one('[data-companion-stance="skip"]') && has('怎样让学过的内容真正留在长期记忆里？') && has('读起来顺畅就说明已经掌握') && has('要记住一段新材料，你平时更常怎么做？')`,
   );
   await wait(
-    `!!one('aside[aria-label="阅读侧栏"] input[aria-label="一句话理由（可选）"]')`,
+    `one('[data-companion-progress]')?.innerText.includes('论点 0/2')`,
   );
-  const preReadingBaseFontSize = await evaluate<number>(
-    `return parseFloat(getComputedStyle(one('aside[aria-label="阅读侧栏"] input[aria-label="一句话理由（可选）"]')).fontSize)`,
+  await select('[data-companion-stance="A"]');
+  await wait(
+    `all('[data-companion-message-kind="prediction"]').length === 1 && one('[data-companion-progress]')?.innerText.includes('论点 1/2') && has('预测一下')`,
+  );
+  // Stateless interjection leaves the mainline cursor untouched.
+  await answer('伴读输入', '为什么主动回忆更有效？');
+  await press('发送');
+  await wait(
+    `!!one('[data-companion-message-kind="interjection_q"]') && !!one('[data-companion-message-kind="interjection_a"]') && one('[data-companion-progress]')?.innerText.includes('论点 1/2') && all('[data-companion-confirm-card]').length === 0`,
+  );
+  assert(model.hits['companion-interjection'] > 0);
+  await answer('伴读输入', '我猜反复朗读就能记住。');
+  await press('发送');
+  await wait(
+    `!!one('[data-companion-message-kind="reading_task"]') && !!one('[data-companion-read-done]') && !!one('[data-companion-reading-jump]') && !!one('[data-companion-temp-coach-explain]') && !!one('[data-companion-read-skip]') && all('[data-active-beat-highlight]').length === 2 && !!one('[data-active-beat-track]') && !one('[data-cluster-bracket]') && !one('[data-cluster-edge]')`,
+  );
+  const highlightPages = await evaluate<string[]>(
+    `return all('[data-active-beat-highlight]').map((el) => el.closest('[data-physical-page]')?.getAttribute('data-physical-page') ?? '')`,
+  );
+  assert.deepEqual(highlightPages.sort(), ['1', '2']);
+  const readingBarText = await evaluate<string>(
+    `return one('[data-companion-reading-bar]').innerText`,
+  );
+  assert(readingBarText.includes('跳转起点 P.1 ↗'));
+  assert(readingBarText.includes('我读完了'));
+  assert(readingBarText.includes('这段你直接讲'));
+  assert(readingBarText.includes('跳过'));
+
+  // Narrow layout: 4px active-beat edge bar and 45% bottom drawer.
+  await browser.setViewport(720, 900);
+  await wait(
+    `one('[data-reader-sidebar-layout="bottom-drawer"]') && one('[data-mobile-three-snap-drawer]')?.getBoundingClientRect().height === 405 && one('[data-active-beat-edge]')?.getBoundingClientRect().width === 4 && !!one('nav[aria-label="本段阅读进度"]')`,
+  );
+  await browser.setViewport(1280, 800);
+  await wait(
+    `one('[data-reader-sidebar-layout="right-docked"]') && all('[data-active-beat-highlight]').length === 2`,
+  );
+  step(
+    'Companion opening, interjection, beat highlight and narrow 4px/45% drawer',
+  );
+
+  await select('[data-companion-read-done]');
+  await wait(
+    `all('[data-companion-message-kind="debrief"]').length === 1 && all('[data-companion-message-kind="challenge"]').length === 1 && !!one('[data-companion-challenge="cluster"]') && !one('[data-active-beat-highlight]') && !one('[data-active-beat-track]')`,
+  );
+  await answer('伴读输入', '主动练习能巩固记忆，提取后的反馈能纠正错误。');
+  await press('发送');
+  await wait(
+    `!!one('[data-companion-confirm-card="pending"]') && !one('[data-companion-confirm-point]') && one('[data-companion-confirm-expanded]')?.getAttribute('data-companion-confirm-expanded') === 'false'`,
+  );
+  await select('[data-companion-confirm-toggle]');
+  await wait(
+    `all('[data-companion-confirm-point]').length === 3 && one('[data-companion-confirm-expanded]')?.getAttribute('data-companion-confirm-expanded') === 'true'`,
   );
   await select(
-    'aside[aria-label="阅读侧栏"] [data-sidebar-font-size-action="increase"]',
+    '[data-companion-confirm-point] [data-companion-adjust="downgrade_one"]',
   );
+  await wait(`has('已调整 1 点')`);
+  await select('[data-companion-confirm-primary]');
   await wait(
-    `document.documentElement.dataset.sidebarFontSize === 'lg' && localStorage.getItem('qiandu:sidebar-font-size:v1') === 'lg' && one('aside[aria-label="阅读侧栏"] [data-sidebar-font-size-label]').textContent === '大' && parseFloat(getComputedStyle(one('aside[aria-label="阅读侧栏"] input[aria-label="一句话理由（可选）"]')).fontSize) > ${preReadingBaseFontSize}`,
+    `!!one('[data-companion-confirm-card="confirmed"]') && all('[data-companion-message-kind="prediction"]').length === 2 && one('[data-companion-progress]')?.innerText.includes('论点 2/2')`,
   );
-  await press('笔记', `one('[aria-label="阅读侧栏内容"]')`);
-  await wait(
-    `!!one('[aria-label="阅读侧栏内容"] button[aria-pressed="true"]') && one('[aria-label="阅读侧栏内容"] button[aria-pressed="true"]').innerText.includes('笔记') && !one('[data-cluster-bracket]') && !one('[data-cluster-edge]')`,
+  assert.equal(
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM knowledge_objects WHERE status='judged'",
+      )
+      .get()!.n,
+    3,
   );
-  await press('伴读', `one('[aria-label="阅读侧栏内容"]')`);
-  await wait(
-    `has('只看不答') && !has('查看原文依据') && !one('aside[aria-label="阅读侧栏"] figure')`,
-  );
-  await answer('本章目标', '理解记忆机制');
-  await press('保存本章目标');
-  const guess = '我猜反复阅读就能记住';
-  await select('aside[aria-label="阅读侧栏"] [role="radio"]');
-  await answer('一句话理由（可选）', guess);
-  await press('记下我的直觉');
-  await wait(
-    `has('我的读前直觉：A') && !has('查看原文依据') && !one('aside[aria-label="阅读侧栏"] figure')`,
-  );
-  await closeSidebar();
-  await select('[aria-label="下一页"]');
-  await wait(`!!one('form[title*="物理页 2 /"]')`);
-  await wait(`(() => {
-    const brackets = all('[data-cluster-bracket]');
-    const badges = all('[data-cluster-badge]');
-    return brackets.length > 0 && brackets.every((el) => el.dataset.clusterNumber === '1') && badges.length > 0 && badges.every((el) => el.textContent.trim() === '论点 1') && !one('article[data-physical-page="3"] [data-cluster-bracket]') && one('article[data-physical-page="2"]').querySelectorAll('[data-cluster-bracket]').length === 1;
-  })()`);
-  await select('article[data-physical-page="2"] [data-cluster-bracket]');
-  await text('如何巩固记忆？');
-  await wait(`(() => {
-    const brackets = all('[data-cluster-bracket]');
-    const badges = all('[data-cluster-badge]');
-    return !!one('aside[aria-label="阅读侧栏"]') && !!one('form[title*="物理页 2 /"]') && !one('[data-reader-jump-highlight]') && brackets.length > 0 && brackets.every((el) => el.dataset.clusterNumber === '1') && badges.length > 0 && badges.every((el) => el.textContent.trim() === '论点 1') && all('[data-cluster-edge]').length === 1 && one('[aria-label="本章论点进度"] [data-cluster-badge]').textContent.trim() === '论点 1';
-  })()`);
-  await closeSidebar();
-  await wait(`!!one('form[title*="物理页 2 /"]')`);
-  await text('本论点回顾就绪');
-  assert(
-    await evaluate<boolean>(
-      `return !one('[role=dialog][data-state="open"]') && !one('aside[aria-label="阅读侧栏"][data-state="open"]')`,
-    ),
-  );
-  await press('开始回顾');
-  await wait(
-    `one('[aria-label="判定模型"]').selectedOptions[0].textContent === 'e2e-chat-model（默认） · Loopback' && one('[aria-label="推理强度"]').selectedOptions[0].textContent === '推理 · 默认（中）' && !one('[aria-label="推理强度"]').matches(':disabled')`,
-  );
-  await evaluate(
-    `one('aside[aria-label="阅读侧栏"] [role=separator]').dispatchEvent(new KeyboardEvent('keydown',{key:'Home',bubbles:true}))`,
-  );
-  await wait(`one('aside[aria-label="阅读侧栏"]').style.width === '280px'`);
-  await wait(`(() => {
-    const aside = one('aside[aria-label="阅读侧栏"]');
-    const bounds = aside.getBoundingClientRect();
-    const selects = [one('[aria-label="判定模型"]'), one('[aria-label="推理强度"]')];
-    return selects.every((el) => {
-      const rect = el.getBoundingClientRect();
-      return rect.width >= 80 && rect.left >= bounds.left - 0.5 && rect.right <= bounds.right + 0.5 && rect.right <= innerWidth + 0.5;
-    }) && aside.scrollWidth <= aside.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1;
-  })()`);
-  await wait(`(() => {
-    const stem = one('[data-checkpoint-stem]');
-    const root = stem?.firstElementChild;
-    const aside = one('aside[aria-label="阅读侧栏"]');
-    if (!stem || !root || !aside) return false;
-    const style = getComputedStyle(root);
-    const rect = stem.getBoundingClientRect();
-    const bounds = aside.getBoundingClientRect();
-    return !!one('section[aria-label="论点 1 · 回顾"]') && has('跳转至对应部分起点') && /覆盖 \\d+ 个知识点/.test(document.body.innerText) && has('如何巩固记忆？') && !has('主动回忆能巩固记忆。') && !has('本论点核心主张') && !one('[data-cluster-claim]') && Number(style.fontWeight) >= 600 && parseFloat(style.fontSize) >= 15.5 && rect.left >= bounds.left - 0.5 && rect.right <= bounds.right + 0.5 && aside.scrollWidth <= aside.clientWidth + 1;
-  })()`);
-  const desktopLgStemFontSize = await evaluate<number>(
-    `return parseFloat(getComputedStyle(one('[data-checkpoint-stem] > div')).fontSize)`,
-  );
-  await select(
-    'aside[aria-label="阅读侧栏"] [data-sidebar-font-size-action="increase"]',
-  );
-  await wait(
-    `document.documentElement.dataset.sidebarFontSize === 'xl' && localStorage.getItem('qiandu:sidebar-font-size:v1') === 'xl' && one('aside[aria-label="阅读侧栏"] [data-sidebar-font-size-label]').textContent === '特大' && one('aside[aria-label="阅读侧栏"] [data-sidebar-font-size-action="increase"]').disabled && parseFloat(getComputedStyle(one('[data-checkpoint-stem] > div')).fontSize) > ${desktopLgStemFontSize}`,
-  );
-  await wait(`(() => {
-    const aside = one('aside[aria-label="阅读侧栏"]');
-    const bounds = aside.getBoundingClientRect();
-    const controls = [...aside.querySelectorAll('button, select')];
-    return document.documentElement.dataset.sidebarFontSize === 'xl' && aside.scrollWidth <= aside.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1 && controls.every((el) => {
-      const rect = el.getBoundingClientRect();
-      if (rect.width <= 0) return true;
-      const clipped = el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 2 && !['hidden', 'auto'].includes(getComputedStyle(el).overflowX);
-      return rect.left >= bounds.left - 0.5 && rect.right <= bounds.right + 0.5 && rect.right <= innerWidth + 0.5 && !clipped;
-    });
-  })()`);
-  const desktopXlStemFontSize = await evaluate<number>(
-    `return parseFloat(getComputedStyle(one('[data-checkpoint-stem] > div')).fontSize)`,
-  );
-  await fill('[aria-label="推理强度"]', 'high');
-  await wait(
-    `(() => { const saved = JSON.parse(sessionStorage.getItem('qiandu:checkpoint-model:${bookId}') ?? 'null'); return saved?.reasoningLevel === 'high' && !saved?.model && one('[aria-label="判定模型"]').value === '' && one('[aria-label="推理强度"]').value === 'high'; })()`,
-  );
-  const overrideStart = stub.getChatRequests().length;
-  await press('方向提示');
-  await text('想想提取练习');
-  await answer('回顾回答', '用练习主动回忆');
-  await press('提交回答');
-  await wait(
-    `has('逐点调整') && has('本论点核心主张') && has('主动回忆能巩固记忆。') && !!one('[data-cluster-claim]')`,
-  );
-  const overrideRequests = stub.getChatRequests().slice(overrideStart);
-  assert(overrideRequests.length > 0);
-  for (const request of overrideRequests) {
-    assert.equal(request.model, 'e2e-chat-model');
-    assert.equal(request.reasoning_effort, 'high');
-  }
-  await browser.reload();
-  await wait(
-    `has('逐点调整') && all('[data-point]').length===3 && has('定位原文') && has('本论点核心主张') && has('主动回忆能巩固记忆。') && !!one('[data-cluster-claim]') && all('[aria-pressed=true]').some(el=>el.innerText.includes('伴读'))`,
-  );
-  await wait(
-    `document.documentElement.dataset.sidebarFontSize === 'xl' && localStorage.getItem('qiandu:sidebar-font-size:v1') === 'xl' && one('aside[aria-label="阅读侧栏"] [data-sidebar-font-size-label]')?.textContent === '特大' && one('aside[aria-label="阅读侧栏"] [data-sidebar-font-size-action="increase"]')?.disabled === true && Math.abs(parseFloat(getComputedStyle(one('[data-checkpoint-stem] > div')).fontSize) - ${desktopXlStemFontSize}) < 0.2`,
-  );
-  const order = () =>
-    evaluate<string[]>(`return all('[data-point]').map(el=>el.dataset.point)`);
-  const judged = await order();
-  await press('逐点调整');
-  await press('下调一档', `one('[data-point]')`);
-  await wait(`has('已调整 1 点') && !has('正在重算')`);
-  assert.deepEqual(await order(), judged);
-  await press('就这样');
-  await wait(
-    `has('已作答 · 判定已确认') && has('本论点核心主张') && has('主动回忆能巩固记忆。') && !!one('[data-cluster-claim]')`,
-  );
-  assert(!(await evaluate<boolean>(`return !!one('[aria-label="回顾回答"]')`)));
   assert.equal(
     db
       .prepare(
@@ -362,420 +338,130 @@ await withSmokeServer('browser', async (server, url, resources) => {
       .get()!.n,
     1,
   );
-  step('Desktop pre-reading, cue, refresh and D45');
-
-  await closeSidebar();
-  await browser.setViewport(720, 900);
-  await drawerButton('伴读');
-  await wait(
-    `one('[aria-label="本章论点进度"]').getBoundingClientRect().width===4 && all('[data-cluster-edge]').length===1 && one('[data-cluster-edge]').dataset.clusterNumber==='1' && one('[aria-label="本章论点进度"] [data-cluster-badge]').textContent.trim()==='论点 1' && (() => { const rect = one('[aria-label="本章论点进度"] [data-cluster-badge]').getBoundingClientRect(); return rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= innerWidth + 0.5; })() && !!one('[aria-label="查看论点 1 对应部分伴读"]') && one('[aria-label="查看论点 1 对应部分伴读"]').title === '论点 1 范围 · 点击查看本部分伴读' && !one('[aria-label="查看论点 2 对应部分伴读"]')`,
-  );
-  await select('[aria-label="下一页"]');
-  await wait(
-    `!!one('form[title*="物理页 3 /"]') && all('[data-cluster-edge]').length===1 && one('[data-cluster-edge]').dataset.clusterNumber==='2' && one('[aria-label="本章论点进度"] [data-cluster-badge]').textContent.trim()==='论点 2' && !!one('[aria-label="查看论点 2 对应部分伴读"]') && one('[aria-label="查看论点 2 对应部分伴读"]').title === '论点 2 范围 · 点击查看本部分伴读' && !one('[aria-label="查看论点 1 对应部分伴读"]')`,
-  );
-  await select('[aria-label="查看论点 2 对应部分伴读"]');
-  await text('如何纠正错误？');
-  await wait(
-    `one('[data-reader-sidebar-layout="bottom-drawer"]').getBoundingClientRect().height===405`,
-  );
-  await wait(
-    `has('如何纠正错误？') && !!one('section[aria-label="论点 2 · 回顾"]') && has('跳转至对应部分起点') && !one('[data-reader-jump-highlight]') && !has('提取后反馈帮助纠错。') && !has('本论点核心主张') && !one('[data-cluster-claim]')`,
-  );
-  await wait(`(() => {
-    const stem = one('[data-checkpoint-stem]');
-    const root = stem?.firstElementChild;
-    const aside = one('aside[aria-label="阅读侧栏"]');
-    if (!stem || !root || !aside) return false;
-    const style = getComputedStyle(root);
-    const rect = stem.getBoundingClientRect();
-    const bounds = aside.getBoundingClientRect();
-    return Number(style.fontWeight) >= 600 && parseFloat(style.fontSize) >= 15.5 && rect.left >= bounds.left - 0.5 && rect.right <= bounds.right + 0.5 && aside.scrollWidth <= aside.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1;
-  })()`);
-  await wait(`(() => {
-    const aside = one('aside[aria-label="阅读侧栏"]');
-    const bounds = aside.getBoundingClientRect();
-    const controls = [...aside.querySelectorAll('button, select')];
-    return document.documentElement.dataset.sidebarFontSize === 'xl' && aside.scrollWidth <= aside.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1 && one('aside[aria-label="阅读侧栏"] [data-sidebar-font-size-action="increase"]').disabled === true && controls.every((el) => {
-      const rect = el.getBoundingClientRect();
-      if (rect.width <= 0) return true;
-      const clipped = el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 2 && !['hidden', 'auto'].includes(getComputedStyle(el).overflowX);
-      return rect.left >= bounds.left - 0.5 && rect.right <= bounds.right + 0.5 && rect.right <= innerWidth + 0.5 && !clipped;
-    });
-  })()`);
-  await wait(
-    `one('[aria-label="判定模型"]').value === '' && one('[aria-label="推理强度"]').value === 'high' && one('[aria-label="判定模型"]').selectedOptions[0].textContent === 'e2e-chat-model（默认） · Loopback' && one('[aria-label="推理强度"]').selectedOptions[0].textContent === '推理 · 高' && one('[aria-label="推理强度"]').options[0].textContent === '推理 · 默认（中）'`,
-  );
-  await wait(`(() => {
-    const aside = one('aside[aria-label="阅读侧栏"]');
-    const bounds = aside.getBoundingClientRect();
-    const selects = [one('[aria-label="判定模型"]'), one('[aria-label="推理强度"]')];
-    return selects.every((el) => {
-      const rect = el.getBoundingClientRect();
-      return rect.width >= 80 && rect.left >= bounds.left - 0.5 && rect.right <= bounds.right + 0.5 && rect.right <= innerWidth + 0.5;
-    }) && aside.scrollWidth <= aside.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1;
-  })()`);
-  await evaluate(
-    `one('aside [role=separator]').dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true}))`,
-  );
-  await wait(`one('aside[role=dialog]').getBoundingClientRect().height===810`);
-  await press('直接给我讲清楚');
-  await wait(
-    `has('已看讲解') && has('反馈能够纠正') && has('本论点核心主张') && has('提取后反馈帮助纠错。') && !!one('[data-cluster-claim]') && one('aside[aria-label="阅读侧栏"]').scrollWidth <= one('aside[aria-label="阅读侧栏"]').clientWidth + 1 && !button('提交回答')`,
-  );
-  const reviews = () =>
+  assert.equal(
     db
       .prepare(
-        "SELECT knowledge_object_id AS id,json_extract(fsrs_state_json,'$.reps') AS reps FROM review_items ORDER BY rowid",
+        "SELECT count(*) AS n FROM review_items WHERE last_rating='good'",
       )
-      .all();
-  assert.deepEqual(
-    reviews()
-      .map((row) => row.id)
-      .sort(),
-    judged.toSorted(),
+      .get()!.n,
+    2,
   );
-  await wait(
-    `all('[data-cluster-edge]').length===1 && one('[data-cluster-edge]').dataset.clusterNumber==='2' && one('[aria-label="本章论点进度"] [data-cluster-badge]').textContent.trim()==='论点 2'`,
+  const answerModes = () =>
+    (
+      db
+        .prepare(
+          "SELECT answer_mode AS mode FROM learning_events WHERE book_id=? AND event_type='checkpoint' AND confirmed_at IS NOT NULL ORDER BY rowid",
+        )
+        .all(bookId) as Array<{ mode: string }>
+    ).map((row) => ({ mode: row.mode }));
+  assert.deepEqual(answerModes(), [{ mode: 'free_text' }]);
+  assert(model.hits['companion-grade'] > 0);
+  step(
+    'Cluster challenge, collapsed inline confirm card, D45 downgrade and FSRS write',
   );
-  await select('[data-cluster-tab="1"]');
-  await wait(
-    `!!one('form[title*="物理页 3 /"]') && !one('[data-reader-jump-highlight]') && !!one('aside[data-reader-sidebar-layout="bottom-drawer"]') && !!one('[data-cluster-tab="1"][aria-pressed="true"]') && !!one('section[aria-label="论点 1 · 回顾"]')`,
-  );
-  await wait(
-    `all('[data-cluster-edge]').length===1 && one('[data-cluster-edge]').dataset.clusterNumber==='1' && one('[aria-label="本章论点进度"] [data-cluster-badge]').textContent.trim()==='论点 1'`,
-  );
-  await select('[aria-label="上一页"]');
-  await wait(
-    `!!one('form[title*="物理页 2 /"]') && !one('[data-reader-jump-highlight]')`,
-  );
-  await evaluate(`return new Promise((resolve) => setTimeout(resolve, 150))`);
-  const narrowScrollBefore = await evaluate<number>(
-    `return one('.qiandu-zen-workbench').scrollTop`,
-  );
-  await select('[data-cluster-tab="1"]');
-  await evaluate(`return new Promise((resolve) => setTimeout(resolve, 250))`);
-  assert.equal(
-    await evaluate<boolean>(
-      `return !!one('form[title*="物理页 2 /"]') && !one('[data-reader-jump-highlight]')`,
-    ),
-    true,
-  );
-  assert.equal(
-    await evaluate<number>(`return one('.qiandu-zen-workbench').scrollTop`),
-    narrowScrollBefore,
-  );
-  await select('[data-cluster-tab="2"]');
-  await evaluate(`return new Promise((resolve) => setTimeout(resolve, 250))`);
-  assert.equal(
-    await evaluate<boolean>(
-      `return !!one('form[title*="物理页 2 /"]') && !one('[data-reader-jump-highlight]') && !!one('[data-cluster-tab="2"][aria-pressed="true"]') && !!one('section[aria-label="论点 2 · 回顾"]')`,
-    ),
-    true,
-  );
-  assert.equal(
-    await evaluate<number>(`return one('.qiandu-zen-workbench').scrollTop`),
-    narrowScrollBefore,
-  );
-  assert.equal(
-    await evaluate<boolean>(
-      `return one('section[aria-label="论点 2 · 回顾"] [data-checkpoint-start-jump]')?.textContent.includes('跳转至对应部分起点') === true`,
-    ),
-    true,
-  );
-  await select(
-    'section[aria-label="论点 2 · 回顾"] [data-checkpoint-start-jump]',
-  );
-  await wait(
-    `!!one('form[title*="物理页 3 /"]') && !!one('[data-reader-jump-highlight="first-line"]') && !!one('aside[data-reader-sidebar-layout="bottom-drawer"]') && !!one('[data-cluster-tab="2"][aria-pressed="true"]')`,
-  );
-  await wait(`!one('[data-reader-jump-highlight]')`);
-  await press('读后', `one('nav[aria-label="本章伴读阶段"]')`);
-  await wait(
-    `has('本章读后回顾') && !one('[data-cluster-edge]') && !one('[data-cluster-bracket]')`,
-  );
-  await press('读前', `one('nav[aria-label="本章伴读阶段"]')`);
-  await wait(
-    `has('只看不答') && !one('[data-cluster-edge]') && !one('[data-cluster-bracket]')`,
-  );
-  await press('笔记', `one('[aria-label="阅读侧栏内容"]')`);
-  await wait(
-    `one('[aria-label="阅读侧栏内容"] button[aria-pressed="true"]').innerText.includes('笔记') && !one('[data-cluster-edge]') && !one('[data-cluster-bracket]')`,
-  );
-  await press('伴读', `one('[aria-label="阅读侧栏内容"]')`);
-  await wait(
-    `one('[aria-label="阅读侧栏内容"] button[aria-pressed="true"]').innerText.includes('伴读') && !one('[data-cluster-edge]') && !one('[data-cluster-bracket]')`,
-  );
-  step('Narrow 4px edge, drawer and rescue');
 
-  await closeSidebar();
-  await browser.setViewport(1280, 800);
-  await press('进入本章读后回顾');
-  await text('本章读后回顾');
-  await wait(`!one('[data-cluster-bracket]') && !one('[data-cluster-edge]')`);
-  await evaluate(`return new Promise((resolve) => setTimeout(resolve, 150))`);
-  const desktopPostScroll = await evaluate<number>(
-    `return one('.qiandu-zen-workbench').scrollTop`,
-  );
-  await select('[data-cluster-tab="1"]');
-  await wait(
-    `!!one('form[title*="物理页 3 /"]') && !one('[data-reader-jump-highlight]') && !!one('aside[aria-label="阅读侧栏"]') && !!one('[data-cluster-tab="1"][aria-pressed="true"]') && !!one('section[aria-label="论点 1 · 回顾"]')`,
-  );
-  await evaluate(`return new Promise((resolve) => setTimeout(resolve, 250))`);
-  assert.equal(
-    await evaluate<boolean>(
-      `return !!one('form[title*="物理页 3 /"]') && !one('[data-reader-jump-highlight]')`,
-    ),
-    true,
-  );
-  assert.equal(
-    await evaluate<number>(`return one('.qiandu-zen-workbench').scrollTop`),
-    desktopPostScroll,
-  );
-  assert.equal(
-    await evaluate<boolean>(
-      `return one('section[aria-label="论点 1 · 回顾"] [data-checkpoint-start-jump]')?.textContent.includes('跳转至对应部分起点') === true`,
-    ),
-    true,
-  );
-  await select(
-    'section[aria-label="论点 1 · 回顾"] [data-checkpoint-start-jump]',
-  );
-  await wait(
-    `!!one('form[title*="物理页 1 /"]') && !!one('[data-reader-jump-highlight="first-line"]') && !!one('aside[aria-label="阅读侧栏"]') && !!one('[data-cluster-tab="1"][aria-pressed="true"]')`,
-  );
-  await wait(`(() => {
-    const brackets = all('[data-cluster-bracket]');
-    const badges = all('[data-cluster-badge]');
-    return brackets.length > 0 && brackets.every((el) => el.dataset.clusterNumber === '1') && badges.length > 0 && badges.every((el) => el.textContent.trim() === '论点 1') && !one('[data-cluster-bracket][data-cluster-number="2"]');
-  })()`);
-  await wait(`!one('[data-reader-jump-highlight]')`);
+  // Arbitrary-page jump-in with one-hop prerequisite JumpCard.
   await select('[aria-label="下一页"]');
   await wait(`!!one('form[title*="物理页 2 /"]')`);
-  await evaluate(`return new Promise((resolve) => setTimeout(resolve, 150))`);
-  const desktopScrollBefore = await evaluate<number>(
-    `return one('.qiandu-zen-workbench').scrollTop`,
+  await select('[aria-label="下一页"]');
+  await wait(`!!one('form[title*="物理页 3 /"]')`);
+  await select('[data-companion-jump-current-page]');
+  await wait(
+    `!!one('[data-companion-message-kind="jump_in"]') && !!one('[data-companion-prerequisites]') && one('[data-companion-prerequisite-state="unlearned"]')?.innerText.includes('先修知识点') && !!one('[data-companion-message-kind="jump_in"] a[href*="#/books/${bookId}/read?page=1"]') && has('前文知识点速览') && has('未学过 · 先铺垫') && has('从当前位置切入')`,
   );
-  await select('[data-cluster-tab="1"]');
-  await evaluate(`return new Promise((resolve) => setTimeout(resolve, 250))`);
-  assert.equal(
-    await evaluate<boolean>(
-      `return !!one('form[title*="物理页 2 /"]') && !one('[data-reader-jump-highlight]')`,
-    ),
-    true,
+  const prereqText = await evaluate<string>(
+    `return one('[data-companion-prerequisites]').innerText`,
   );
-  assert.equal(
-    await evaluate<number>(`return one('.qiandu-zen-workbench').scrollTop`),
-    desktopScrollBefore,
+  assert(prereqText.includes('先修知识点：提取练习'));
+  const jumpCardText = await evaluate<string>(
+    `return one('[data-companion-message-kind="jump_in"] a[href*="#/books/${bookId}/read?page=1"]').innerText`,
   );
-  await select('[data-cluster-tab="2"]');
-  await evaluate(`return new Promise((resolve) => setTimeout(resolve, 250))`);
-  assert.equal(
-    await evaluate<boolean>(
-      `return !!one('form[title*="物理页 2 /"]') && !one('[data-reader-jump-highlight]') && !!one('[data-cluster-tab="2"][aria-pressed="true"]') && !!one('section[aria-label="论点 2 · 回顾"]')`,
-    ),
-    true,
+  assert(jumpCardText.includes('Active recall'));
+  await wait(
+    `all('[data-companion-message-kind="prediction"]').length === 3 && one('[data-companion-progress]')?.innerText.includes('论点 2/2')`,
   );
-  assert.equal(
-    await evaluate<number>(`return one('.qiandu-zen-workbench').scrollTop`),
-    desktopScrollBefore,
+
+  // Dual track: switch to AI 脚手架讲书 (coach_explain) and verify reveal JumpCard.
+  await select('[data-companion-track-mode="coach_explain"]');
+  await wait(
+    `one('[data-companion-track-mode="coach_explain"]')?.getAttribute('aria-pressed') === 'true' && (await api('${book}/companion/threads')).threads[0].cursor.trackMode === 'coach_explain'`,
+  );
+  await answer('伴读输入', '请直接讲这一段');
+  await press('发送');
+  await wait(
+    `!!one('[data-companion-message-kind="debrief"] a[href="#/books/${bookId}/read?page=3"]') && all('[data-companion-message-kind="challenge"]').length === 2 && has('对撞揭底')`,
+  );
+  await answer('伴读输入', '提取后的反馈能帮助纠正错误。');
+  await press('发送');
+  await wait(
+    `!!one('[data-companion-confirm-card="pending"]') && !one('[data-companion-confirm-card="pending"] [data-companion-confirm-point]')`,
+  );
+  // Light mode lowers the load: rescue is skipped and closing keeps one optional If-Then.
+  await select('[data-companion-light-mode]');
+  await wait(
+    `one('[data-companion-light-mode]')?.getAttribute('aria-pressed') === 'true' && (await api('${book}/companion/threads')).threads[0].cursor.intensity === 'light'`,
   );
   await select(
-    'section[aria-label="论点 2 · 回顾"] [data-checkpoint-start-jump]',
+    '[data-companion-confirm-card="pending"] [data-companion-confirm-primary]',
   );
   await wait(
-    `!!one('form[title*="物理页 3 /"]') && !!one('[data-reader-jump-highlight="first-line"]') && !!one('aside[aria-label="阅读侧栏"]') && !!one('[data-cluster-tab="2"][aria-pressed="true"]')`,
-  );
-  await wait(`(() => {
-    const brackets = all('[data-cluster-bracket]');
-    const badges = all('[data-cluster-badge]');
-    return brackets.length > 0 && brackets.every((el) => el.dataset.clusterNumber === '2') && badges.length > 0 && badges.every((el) => el.textContent.trim() === '论点 2') && !one('[data-cluster-bracket][data-cluster-number="1"]');
-  })()`);
-  await wait(`!one('[data-reader-jump-highlight]')`);
-  const desktopPageThreeScroll = await evaluate<number>(
-    `return one('.qiandu-zen-workbench').scrollTop`,
-  );
-  await select('[data-cluster-tab="2"]');
-  await evaluate(`return new Promise((resolve) => setTimeout(resolve, 250))`);
-  assert.equal(
-    await evaluate<boolean>(
-      `return !!one('form[title*="物理页 3 /"]') && !one('[data-reader-jump-highlight]')`,
-    ),
-    true,
+    `all('[data-companion-confirm-card="confirmed"]').length === 2 && !!one('[data-companion-message-kind="closing"]') && !!one('[data-companion-if-then-skip]') && !one('[data-companion-challenge="rescue"]') && has('把这一章用进你的日常')`,
   );
   assert.equal(
-    await evaluate<number>(`return one('.qiandu-zen-workbench').scrollTop`),
-    desktopPageThreeScroll,
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM knowledge_objects WHERE status='judged'",
+      )
+      .get()!.n,
+    6,
   );
-  await press('读后', `one('nav[aria-label="本章伴读阶段"]')`);
-  await text('本章读后回顾');
-  await wait(`!one('[data-cluster-bracket]') && !one('[data-cluster-edge]')`);
-  await press('完整版（4 步）');
-  await wait(
-    `one('[aria-label="读后模型"]')?.selectedOptions[0].textContent === 'e2e-chat-model（默认） · Loopback' && one('[aria-label="推理强度"]')?.selectedOptions[0].textContent === '推理 · 默认（高）' && !one('[aria-label="推理强度"]').matches(':disabled')`,
-  );
-  await wait(`(() => {
-    const aside = one('aside[aria-label="阅读侧栏"]');
-    const bounds = aside.getBoundingClientRect();
-    const selects = [one('[aria-label="读后模型"]'), one('[aria-label="推理强度"]')];
-    return selects.every((el) => {
-      const rect = el.getBoundingClientRect();
-      return rect.width >= 80 && rect.left >= bounds.left - 0.5 && rect.right <= bounds.right + 0.5 && rect.right <= innerWidth + 0.5;
-    }) && aside.scrollWidth <= aside.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1;
-  })()`);
-  await evaluate(
-    `one('aside[aria-label="阅读侧栏"] [role=separator]').dispatchEvent(new KeyboardEvent('keydown',{key:'Home',bubbles:true}))`,
-  );
-  await wait(`one('aside[aria-label="阅读侧栏"]').style.width === '280px'`);
-  await wait(`(() => {
-    const aside = one('aside[aria-label="阅读侧栏"]');
-    const bounds = aside.getBoundingClientRect();
-    const selects = [one('[aria-label="读后模型"]'), one('[aria-label="推理强度"]')];
-    return selects.every((el) => {
-      const rect = el.getBoundingClientRect();
-      return rect.width >= 80 && rect.left >= bounds.left - 0.5 && rect.right <= bounds.right + 0.5 && rect.right <= innerWidth + 0.5;
-    }) && aside.scrollWidth <= aside.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1;
-  })()`);
-  await wait(
-    `all('[aria-label="推理强度"] option').every((el) => !/^(?:minimal|low|medium|high|xhigh|max)$/.test(el.textContent.trim())) && one('[aria-label="推理强度"]').options[0].textContent === '推理 · 默认（高）'`,
-  );
-  await fill('[aria-label="推理强度"]', 'low');
-  await wait(
-    `(() => { const saved = JSON.parse(sessionStorage.getItem('qiandu:post-model:${bookId}') ?? 'null'); return saved?.reasoningLevel === 'low' && !saved?.model; })()`,
-  );
-  await answer('自由回忆', '主动提取巩固记忆，提取后的反馈可以帮助纠正错误。');
-  const postRequestStart = stub.getChatRequests().length;
-  await press('提交回忆');
-  await wait(`all('[data-point]').length===6`);
-  const postRequests = stub.getChatRequests().slice(postRequestStart);
-  assert(postRequests.length > 0);
-  for (const request of postRequests) {
-    assert.equal(request.model, 'e2e-chat-model');
-    assert.equal(request.reasoning_effort, 'low');
-  }
-  await press('就这样');
-  await text('开始讲解');
-  assert.deepEqual(
-    reviews().map((row) => row.reps),
-    [1, 1, 1, 1, 1, 1],
-  );
-  const allPoints = db
-    .prepare('SELECT id FROM knowledge_objects')
-    .all()
-    .map((row) => row.id)
-    .sort();
-  assert.deepEqual(
-    reviews()
-      .map((row) => row.id)
-      .sort(),
-    allPoints,
-  );
-  await press('开始讲解');
-  await text('为何要主动提取？');
-  await answer('讲解', '主动回忆比反复阅读更能检验理解。');
-  await press('提交讲解');
-  await text('讲解已定稿，接下来进入「运用」');
-  await press('生成运用情境');
-  await text('怎样安排词汇复习？');
-  await answer('运用', '用词汇卡片测试自己。');
-  const intention = '如果吃完晚饭，我就回忆今天的新词。';
-  await fill('[placeholder="如果……，我就……"]', intention);
-  await press('保存并继续');
-  await text(guess);
-  await wait(`has('读前直觉 · A') && has('怎样记得更牢？')`);
-  await answer('回收读前预问', '把反复阅读改为主动回忆。');
-  await press('保存并继续');
-  await wait(
-    `one('[aria-label="本章沉淀"]') && has('全对 6 · 部分 0 · 错 0 · 跳过/未评 0') && has('论点 · 2') && has('知识点 · 6') && has('复习 ')`,
-  );
-  await wait(`!!one('form[title*="物理页 3 /"]')`);
-  await press('定位原文', `one('[aria-label="本章沉淀"]')`);
-  await wait(`!!one('form[title*="物理页 1 /"]')`);
-  step('Full recall, explain, apply, reclaim and citations');
+  assert.deepEqual(answerModes(), [
+    { mode: 'free_text' },
+    { mode: 'coach_guided' },
+  ]);
+  step('Jump-in prerequisite, coach_explain reveal and light mode');
 
-  await go('#/' + book);
-  const record = `section('学习记录')`;
-  const verifyHistory = () =>
-    wait(
-      `${record}.innerText.includes(${json(intention)}) && has('讲解清晰，注意反馈时机') && has('最近会话') && !${record}.querySelector('input,textarea')`,
-    );
-  await verifyHistory();
-  await click(`${record}.querySelector('a[href*="?page="]')`);
-  await wait(`!!one('main[aria-label="PDF 阅读画布"]')`);
-  await go('#/' + book);
-  await verifyHistory();
-  const events = () =>
-    db.prepare('SELECT id FROM learning_events ORDER BY rowid').all();
-  const before = events();
-  assert(before.length >= 7);
-  await press('重跑备课');
-  await select('input[name=strategy][value=keep_history]');
-  await press('保留并重跑');
+  const intention = '如果读完一段，我就合上书回忆一次。';
+  await answer('伴读输入', intention);
+  await press('发送');
   await wait(
-    `(await api('${book}/prep')).latestPrepJob.id!=='${prepJob}' && (await api('${book}/prep')).prepStatus==='completed'`,
+    `!!one('[data-companion-takeaway]') && one('[data-companion-takeaway]').innerText.includes('已记入收获清单：提取练习') && !!one('[data-companion-continuation-bar]') && has('已读到全书最后一章')`,
   );
-  await text('已备课');
-  assert.equal(model.hits['prep-extract'], 2);
-  assert.deepEqual(events(), before);
-  await browser.reload();
-  await verifyHistory();
-  step('Learning records and keep_history rerun');
-
-  const questionsOnlyStart = {
-    extract: model.hits['prep-extract'],
-    structure: model.hits['prep-structure'],
-    questions: model.hits['prep-questions'],
-    qc: model.hits['prep-qc'],
+  assert(model.hits['companion-milestone'] > 0);
+  const takeawayRow = db
+    .prepare(
+      "SELECT takeaway_json, answer_text FROM learning_events WHERE book_id=? AND event_type='post_apply' ORDER BY rowid DESC LIMIT 1",
+    )
+    .get(bookId) as { takeaway_json: string; answer_text: string } | undefined;
+  assert(takeawayRow);
+  const takeaway = JSON.parse(takeawayRow.takeaway_json) as {
+    kind: string;
+    title: string;
+    body: string;
   };
-  const previousJobId = await evaluate<string>(
-    `return (await api('${book}/prep')).latestPrepJob.id`,
-  );
-  const objectsBefore = db
-    .prepare('SELECT id FROM knowledge_objects ORDER BY id')
-    .all();
-  const clustersBefore = db
-    .prepare('SELECT id FROM argument_clusters ORDER BY id')
-    .all();
-  const reviewItemsBefore = db
-    .prepare('SELECT * FROM review_items ORDER BY id')
-    .all();
-  const reviewLogsBefore = db
-    .prepare('SELECT * FROM review_logs ORDER BY id')
-    .all();
-  await press('重跑备课');
-  await text('仅重新出题');
-  await text('保留学习历史重跑');
-  await text('清空历史重跑');
-  await select('input[name=strategy][value=questions_only]');
-  await press('仅重新出题');
+  assert.equal(takeaway.kind, 'if_then');
+  assert.equal(takeaway.title, '提取练习');
+  assert.equal(takeaway.body, intention);
+  assert.equal(takeawayRow.answer_text, intention);
+  const milestoneRow = db
+    .prepare(
+      'SELECT milestone_digests_json FROM companion_threads WHERE book_id=? LIMIT 1',
+    )
+    .get(bookId) as { milestone_digests_json: string };
+  assert(JSON.parse(milestoneRow.milestone_digests_json).length >= 1);
+
+  await go('#/' + book);
   await wait(
-    `(await api('${book}/prep')).latestPrepJob.id!=='${previousJobId}' && (await api('${book}/prep')).prepStatus==='completed'`,
+    `!!one('[data-book-takeaways-section]') && one('[data-book-takeaways-section]').innerText.includes(${json(intention)}) && one('[data-book-takeaways-section]').innerText.includes('行动意图（if-then）')`,
   );
-  await text('已备课');
-  assert.equal(model.hits['prep-extract'], questionsOnlyStart.extract);
-  assert.equal(model.hits['prep-structure'], questionsOnlyStart.structure);
-  assert(model.hits['prep-questions'] > questionsOnlyStart.questions);
-  assert(model.hits['prep-qc'] > questionsOnlyStart.qc);
-  assert.deepEqual(events(), before);
-  assert.deepEqual(
-    db.prepare('SELECT id FROM knowledge_objects ORDER BY id').all(),
-    objectsBefore,
+  await wait(
+    `!!section('学习记录') && section('学习记录').innerText.includes(${json(intention)}) && !section('学习记录').querySelector('input,textarea')`,
   );
-  assert.deepEqual(
-    db.prepare('SELECT id FROM argument_clusters ORDER BY id').all(),
-    clustersBefore,
+  await go('#/review');
+  await wait(
+    `has('近期复习计划') && all('[data-upcoming-status="judged"]').length === 6 && !!one('[aria-label="未来 7 天"]') && has('预计复习') && document.documentElement.scrollWidth <= innerWidth`,
   );
-  assert.deepEqual(
-    db.prepare('SELECT * FROM review_items ORDER BY id').all(),
-    reviewItemsBefore,
-  );
-  assert.deepEqual(
-    db.prepare('SELECT * FROM review_logs ORDER BY id').all(),
-    reviewLogsBefore,
-  );
-  await browser.reload();
-  await verifyHistory();
-  step('questions_only rerun through PrepRerunDialog');
+  step('If-Then takeaway, learning records and review center scheduling');
 
   await go('#/settings/access');
   await press('AI 已开启（点击关闭）');
@@ -795,8 +481,19 @@ await withSmokeServer('browser', async (server, url, resources) => {
     `(await api('${book}/notes')).notes.some(note=>note.body==='本地阅读记录')`,
   );
   step('AI off, local PDF and notes');
-  for (const [task, count] of Object.entries(model.hits))
-    assert(count > 0, task);
+  for (const task of [
+    'prep-extract',
+    'prep-structure',
+    'prep-questions',
+    'prep-qc',
+    'prep-companion-lesson',
+    'prep-qc-companion-lesson',
+    'companion-coach',
+    'companion-grade',
+    'companion-interjection',
+    'companion-milestone',
+  ] as const)
+    assert(model.hits[task] > 0, task);
   console.info(
     '[P1] elapsed',
     Math.round(performance.now() - start),

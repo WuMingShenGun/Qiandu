@@ -18,9 +18,6 @@ import { ChapterEndActions } from '../src/components/reader/ChapterEndActions.ts
 import { ReaderSelectionToolbar } from '../src/components/reader/ReaderSelectionToolbar.tsx';
 import { CompanionTabPanel } from '../src/components/reader/CompanionTabPanel.tsx';
 import type { ExtractedReaderSelection } from '../src/components/reader/reader-selection.ts';
-import type { ChapterCheckpoints } from '../src/components/reader/useChapterCheckpoints.ts';
-import type { useCompanionLearning } from '../src/components/reader/useCognitiveSession.ts';
-import type { PostController } from '../src/components/reader/usePostReading.ts';
 import { BookPrepProgressSection } from '../src/components/book-detail/BookPrepProgressSection.tsx';
 import { ReflectiveStructureSection } from '../src/components/book-detail/ReflectiveStructureSection.tsx';
 import { prepClient } from '../src/lib/prep-client.ts';
@@ -196,6 +193,7 @@ prepClient.getBookPrep = async () => ({
 
 prepClient.getBookLearningRecords = async () => ({
   bookId: book.id,
+  archivedCheckpoints: [],
   sessions: [],
   weakPoints: [],
   explanations: [],
@@ -249,29 +247,6 @@ const selection: ExtractedReaderSelection = {
 };
 
 window.openReader = (reason, review = false) => {
-  const learning = { chapter } as ReturnType<typeof useCompanionLearning>;
-  const controller = {
-    reason,
-    items: [],
-    postView: review
-      ? { chapterId: chapter.id, stage: 'post_reading' as const }
-      : undefined,
-  } as unknown as ChapterCheckpoints;
-  const post = {
-    gated: true,
-    aiDisabled: true,
-    state: review
-      ? {
-          mode: 'full',
-          currentStep: 'apply',
-          freeRecall: {},
-          explain: {},
-          apply: {},
-          statuses: {},
-        }
-      : null,
-  } as unknown as PostController;
-
   root.render(
     <DialogueDrawerProvider offline={false}>
       <ReaderSelectionToolbar
@@ -288,11 +263,14 @@ window.openReader = (reason, review = false) => {
       />
       <aside>
         <CompanionTabPanel
-          learning={learning}
-          controller={controller}
-          post={post}
-          onJump={noop}
-          onClose={noop}
+          bookId={book.id}
+          chapters={[chapter]}
+          viewportChapterId={chapter.id}
+          currentPhysicalPage={1}
+          readingMode="cognitive"
+          isOffline={review}
+          quietReason={review ? null : reason}
+          onJumpToAnchor={noop}
         />
       </aside>
     </DialogueDrawerProvider>,

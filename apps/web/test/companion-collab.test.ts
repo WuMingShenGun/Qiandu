@@ -631,12 +631,6 @@ describe.skipIf(!hasBrowser())('companion collaboration browser UI', () => {
     await wait(`!one('[data-toolbar-action="ask_companion"]')`);
     await run(`window.__companionCollabFixture.setActiveTab('companion')`);
     await wait(`!!one('[data-toolbar-action="ask_companion"]')`);
-    await run(`window.__companionCollabFixture.setMode('legacy')`);
-    await wait(
-      `!one('[data-toolbar-action="ask_companion"]') && !!one('[data-toolbar-action="query"]')`,
-    );
-    await run(`window.__companionCollabFixture.setMode('dialogue')`);
-    await wait(`!!one('[data-toolbar-action="ask_companion"]')`);
     browser.assertZeroErrors('companion selection ask');
   }, 90000);
 

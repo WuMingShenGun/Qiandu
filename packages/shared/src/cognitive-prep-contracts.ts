@@ -13,6 +13,7 @@ import {
   type SectionKind,
   type SectionKindSource,
 } from './library-contracts.ts';
+import type { CheckpointMessageIntent } from './cognitive-checkpoint-contracts.ts';
 import type { QuoteAnchor } from './note-contracts.ts';
 import type { PrepMode } from './reflective-contracts.ts';
 
@@ -118,7 +119,33 @@ interface RecordLocation {
   chapterTitle: string | null;
 }
 
+export interface ArchivedCheckpointMessage {
+  messageId: string;
+  seq: number;
+  role: 'user' | 'assistant';
+  intent: CheckpointMessageIntent;
+  content: string;
+  thought: string | null;
+  evidenceAnchors: readonly QuoteAnchor[];
+  createdAt: string;
+}
+
+export interface ArchivedCheckpointThread {
+  threadId: string;
+  chapterId: string;
+  chapterTitle: string | null;
+  questionId: string;
+  questionStem: string | null;
+  title: string;
+  seq: number;
+  isConfirmed: boolean;
+  createdAt: string;
+  updatedAt: string;
+  messages: readonly ArchivedCheckpointMessage[];
+}
+
 export interface BookLearningRecordsResponse {
+  archivedCheckpoints: readonly ArchivedCheckpointThread[];
   explanations: readonly (RecordLocation & {
     eventId: string;
     summary: string;

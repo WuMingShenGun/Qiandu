@@ -527,7 +527,6 @@ describe.skipIf(!hasBrowser())('companion dialogue flow browser UI', () => {
       );
       await wait(`!!one('[data-physical-page="4"] .textLayer span')`, 30000);
       await click('[aria-label="展开阅读侧栏"]');
-      await click('[data-companion-mode-switch="dialogue"]');
       await click('[data-companion-create-thread]');
       await click('[data-companion-stance="A"]');
       await wait('!!one("[data-companion-message-kind=prediction]")');
@@ -691,19 +690,16 @@ describe.skipIf(!hasBrowser())('companion dialogue flow browser UI', () => {
     await browser.navigate(
       `${base}companion-fixture?bookId=${BOOK_ID}&ch1=${CH1}&ch2=${CH2}`,
     );
-    await wait(`!!one('[data-companion-mode="legacy"]')`, 30000);
+    await wait(`!!one('[data-companion-create-thread]')`, 30000);
   }
 
   it('runs the companion main loop, thread CRUD, paste freedom, chapter continuation and confirmed deletion', async () => {
     await openStandalonePanel();
     expect(
       await run<boolean>(
-        `return one('[data-companion-mode-switch="dialogue"]') !== null`,
+        `return !one('[data-companion-mode-switch]') && !one('nav[aria-label="本章伴读阶段"]') && !one('[data-cluster-tab]') && !document.body.innerText.includes('经典表单')`,
       ),
     ).toBe(true);
-    await click('[data-companion-mode-switch="dialogue"]');
-    await wait(`!!one('[data-companion-mode="dialogue"]')`);
-    await wait(`!!one('[data-companion-create-thread]')`);
     await click('[data-companion-create-thread]');
     await wait(
       `one('[data-companion-thread-title]')?.innerText === '第一章 缓存一致性' && !!one('[data-companion-message-kind="opening"]')`,
@@ -866,7 +862,6 @@ describe.skipIf(!hasBrowser())('companion dialogue flow browser UI', () => {
 
   it('shows a non-blocking chapter sync banner without hijacking the cursor and switches chapters only on explicit action', async () => {
     await openStandalonePanel();
-    await click('[data-companion-mode-switch="dialogue"]');
     await wait(`!!one('[data-companion-create-thread]')`);
     await click('[data-companion-create-thread]');
     await wait(
@@ -926,12 +921,9 @@ describe.skipIf(!hasBrowser())('companion dialogue flow browser UI', () => {
 
   it('keeps the dialogue stream visible and interactive when the current page is outside any chapter', async () => {
     await openStandalonePanel();
-    await click('[data-companion-mode-switch="dialogue"]');
     await wait(`!!one('[data-companion-create-thread]')`);
     await run(`window.__companionFixture.setChapterAvailable(false)`);
-    await wait(
-      `one('[data-companion-mode="dialogue"]') !== null && !!one('[data-companion-create-thread]')`,
-    );
+    await wait(`!!one('[data-companion-create-thread]')`);
     expect(await run<string>(`return document.body.innerText`)).not.toContain(
       '当前页面不在章节范围内',
     );
@@ -939,8 +931,11 @@ describe.skipIf(!hasBrowser())('companion dialogue flow browser UI', () => {
     await wait(
       `one('[data-companion-thread-title]')?.innerText === '第一章 缓存一致性' && !!one('[data-companion-message-kind="opening"]')`,
     );
-    await click('[data-companion-mode-switch="legacy"]');
-    await wait(`document.body.innerText.includes('当前页面不在章节范围内')`);
+    expect(
+      await run<boolean>(
+        `return !one('[data-companion-mode-switch]') && !one('nav[aria-label="本章伴读阶段"]') && !document.body.innerText.includes('当前页面不在章节范围内')`,
+      ),
+    ).toBe(true);
     browser.assertZeroErrors('dialogue without chapter');
   }, 60000);
 });

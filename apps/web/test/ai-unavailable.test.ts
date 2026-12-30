@@ -119,12 +119,21 @@ describe.skipIf(!hasBrowser())('AI setup guidance', () => {
     expect(await textIn()).not.toContain('连接 AI 后可用');
   });
 
-  it('replaces post-reading generation while preserving the skip action', async () => {
+  it('renders the retired post-reading surface as a quiet companion flow and degrades offline without errors', async () => {
+    await browser.evaluate(`openReader('model_unavailable', false)`);
+    await wait(`document.body.innerText.includes('连接 AI 后可用')`);
+    const companion = await textIn('aside');
+    expect(companion).toContain('连接 AI 后可用');
+    expect(companion).not.toContain('进入本章读后回顾');
+    expect(companion).not.toContain('经典表单');
+
     await browser.evaluate(`openReader('model_unavailable', true)`);
-    await wait(`document.body.innerText.includes('跳过这一步')`);
-    const review = await textIn('aside');
-    expect(review).toContain('连接 AI 后可用');
-    expect(review).not.toContain('生成运用情境');
+    await wait(`document.body.innerText.includes('离线只读模式')`);
+    const offline = await textIn('aside');
+    expect(offline).toContain('离线只读模式');
+    expect(offline).toContain('仍可阅读正文');
+    expect(offline).not.toContain('连接 AI 后可用');
+    expect(offline).not.toContain('生成运用情境');
   });
 
   it('replaces book preparation and structure generation actions with reason-specific guidance', async () => {

@@ -42,10 +42,7 @@ export function describeDialogueError(error: unknown) {
     return '所选模型不支持该思考档，请更换后重试。';
   return error instanceof Error ? error.message : '请求失败，请重试。';
 }
-export function mergePrefillDraft(
-  currentDraft: string,
-  prefillDraft: string,
-): string {
+function mergePrefillDraft(currentDraft: string, prefillDraft: string): string {
   const incoming = prefillDraft.trim();
   if (!incoming) return currentDraft;
   const existing = currentDraft.trim();

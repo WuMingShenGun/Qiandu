@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { useReaderDialogue } from '../dialogue/DialogueDrawerProvider.tsx';
-import { tabForSource, type SidebarTab } from './checkpoint-ui-state.ts';
+import type { SidebarTab } from './reader-sidebar-state.ts';
 import { readSidebarTab, writeSidebarTab } from './reader-sidebar-storage.ts';
 
 export function useReaderPanels(
@@ -51,7 +51,7 @@ export function useReaderPanels(
     [closeChapters],
   );
   const openSidebar = useCallback(() => {
-    setActiveTab(tabForSource('note'));
+    setActiveTab('notes');
     setSidebarOpen(true);
   }, [setActiveTab, setSidebarOpen]);
   const toggleSidebar = () => setSidebarOpen(!sidebarOpen);

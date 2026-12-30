@@ -1,4 +1,6 @@
 import type {
+  CapabilitiesResponse,
+  CapabilityReasonCode,
   CompanionCursorPhase,
   CompanionMessageRecord,
   HintLevel,
@@ -121,4 +123,16 @@ export function effectiveAdjustmentAction(
   const explicit = adjustments[objectId];
   if (explicit) return explicit;
   return downgradeAll ? 'downgrade_one' : 'accept';
+}
+
+export function companionQuietReason(
+  capabilities: CapabilitiesResponse | null,
+  allowOutboundContent: boolean | undefined,
+): CapabilityReasonCode | null {
+  if (!capabilities) return null;
+  if (!capabilities.aiEnabled) return 'ai_off';
+  if (!allowOutboundContent) return 'book_not_authorized';
+  if (!capabilities.features.checkpoint.available)
+    return capabilities.features.checkpoint.reason ?? 'feature_disabled';
+  return null;
 }
