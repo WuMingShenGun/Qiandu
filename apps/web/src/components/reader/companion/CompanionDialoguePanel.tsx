@@ -4,6 +4,7 @@ import type {
   CompanionStanceKey,
   CompanionThreadDetail,
   CompanionTurnAction,
+  JumpCard,
   QuoteAnchor,
 } from '@qiandu/shared';
 import { capabilitiesClient } from '../../../lib/capabilities-client.ts';
@@ -12,9 +13,16 @@ import { ConfirmDeleteThreadDialog } from '../../shared/dialogue/ConfirmDeleteTh
 import { DialogueInputBar } from '../../shared/dialogue/DialogueInputBar.tsx';
 import { DialogueScrollList } from '../../shared/dialogue/DialogueScrollList.tsx';
 import { DialogueUserBubble } from '../../shared/dialogue/DialogueBubblePrimitives.tsx';
+import { jumpToCardTarget } from '../../shared/dialogue/JumpCardList.tsx';
 import { CompanionMessageCards } from './CompanionMessageCards.tsx';
 import { CompanionSyncBanners } from './CompanionSyncBanners.tsx';
 import { CompanionThreadHeader } from './CompanionThreadHeader.tsx';
+import {
+  hintActionLabel,
+  hintBarVisible,
+  hintProgressLabel,
+  nextHintTier,
+} from './companion-ui-state.ts';
 import { describeError, useCompanionThread } from './useCompanionThread.ts';
 
 interface CompanionDialoguePanelProps {
@@ -51,10 +59,11 @@ export function CompanionDialoguePanel({
   const upgradeInFlightRef = useRef(false);
   const upgradeAbortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
-  const interacting = thread.busy || thread.mutating;
+  const interacting = thread.busy || thread.mutating || thread.confirming;
   const viewportChapter =
     chapters.find((chapter) => chapter.id === viewportChapterId) ?? null;
   const lastMessageId = thread.messages.at(-1)?.id ?? null;
+  const showHintBar = hintBarVisible(thread.cursor?.phase, thread.messages);
   const lessonKey = `${bookId}:${thread.cursor?.chapterId ?? ''}`;
   const lessonUpgradeError =
     lessonUpgradeErrorState.key === lessonKey
@@ -198,6 +207,17 @@ export function CompanionDialoguePanel({
     }
   }
 
+  function jumpToCurrentPage() {
+    if (thread.busy || thread.mutating) return;
+    void thread.sendTurn({ action: 'jump_to_page' });
+  }
+
+  function jumpToCard(card: JumpCard) {
+    if (card.physicalPage !== null && onJumpToPage)
+      onJumpToPage(card.physicalPage);
+    else jumpToCardTarget(card);
+  }
+
   if (thread.loading && !thread.activeThread) {
     return (
       <section data-companion-dialogue="true">
@@ -216,11 +236,13 @@ export function CompanionDialoguePanel({
             threads={thread.threads}
             activeThread={thread.activeThread}
             cursor={thread.cursor}
+            currentPhysicalPage={currentPhysicalPage}
             busy={interacting}
             onSelectThread={(id) => void thread.selectThread(id)}
             onCreateThread={() =>
               void thread.createThread(viewportChapterId ?? undefined)
             }
+            onJumpToCurrentPage={jumpToCurrentPage}
             onRenameThread={(title) => void thread.renameThread(title)}
             onRequestDelete={() => {
               setDeleteError('');
@@ -245,6 +267,7 @@ export function CompanionDialoguePanel({
             onNewThreadHere={() => {
               if (viewportChapter) void thread.createThread(viewportChapter.id);
             }}
+            onJumpToCurrentPage={jumpToCurrentPage}
             onJumpToPausedPage={onJumpToPage}
             needsLessonUpgrade={
               thread.needsLessonUpgrade && dismissedLessonKey !== lessonKey
@@ -305,6 +328,15 @@ export function CompanionDialoguePanel({
           >
             新建伴读对话
           </button>
+          <button
+            type="button"
+            data-companion-create-at-page="true"
+            disabled={thread.mutating}
+            className="rounded-lg border border-[var(--qiandu-accent)] px-3 py-2 text-xs text-[var(--qiandu-accent)] disabled:opacity-40"
+            onClick={() => void thread.createThreadAtPage(currentPhysicalPage)}
+          >
+            从当前页开始伴读（第 {currentPhysicalPage} 页）
+          </button>
         </div>
       )}
       {thread.activeThread && (
@@ -338,11 +370,19 @@ export function CompanionDialoguePanel({
                   cursor={thread.cursor}
                   live={!interacting && message.id === lastMessageId}
                   busy={interacting}
+                  pendingConfirmDraft={
+                    thread.detail?.pendingConfirmDraft ?? null
+                  }
                   onAction={runAction}
+                  onConfirmCard={(options) =>
+                    void thread.confirmPending(options)
+                  }
                   onStartNewThread={(chapterId) =>
                     void thread.createThread(chapterId)
                   }
                   onJumpToAnchor={(anchor) => onJumpToAnchor(anchor, false)}
+                  onJumpToPage={onJumpToPage}
+                  onJumpCard={jumpToCard}
                 />
               )}
               pending={
@@ -378,6 +418,31 @@ export function CompanionDialoguePanel({
             >
               {thread.notice}
             </p>
+          )}
+          {showHintBar && thread.cursor && (
+            <div
+              data-companion-hint-bar="true"
+              className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--qiandu-border)] px-4 py-1.5 text-xs"
+            >
+              <span
+                data-companion-hint-progress="true"
+                className="text-[var(--qiandu-muted)]"
+              >
+                当前{hintProgressLabel(thread.cursor.activeHintLevel)}
+              </span>
+              <button
+                type="button"
+                data-companion-hint-request="true"
+                data-companion-hint-next={nextHintTier(
+                  thread.cursor.activeHintLevel,
+                )}
+                disabled={interacting}
+                className="rounded-full border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] px-3 py-1.5 text-[var(--qiandu-accent)] disabled:opacity-40"
+                onClick={() => runAction('request_hint')}
+              >
+                {hintActionLabel(thread.cursor.activeHintLevel)}
+              </button>
+            </div>
           )}
           <DialogueInputBar
             value={draft}

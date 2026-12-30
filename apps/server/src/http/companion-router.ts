@@ -8,6 +8,7 @@ import {
   REASONING_LEVELS,
   type ApiErrorBody,
   type CompanionCancelResponse,
+  type CompanionConfirmRequest,
   type CompanionCreateThreadRequest,
   type CompanionStreamEvent,
   type CompanionTurnRequest,
@@ -66,11 +67,20 @@ function optionalString(body: Record<string, unknown>, key: string) {
   return value;
 }
 
+function optionalPage(body: Record<string, unknown>, key: string) {
+  const value = body[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1)
+    invalid('页码无效。');
+  return value;
+}
+
 function parseCreate(
   body: Record<string, unknown>,
 ): CompanionCreateThreadRequest {
-  only(body, ['chapterId', 'title', 'trackMode', 'intensity']);
+  only(body, ['chapterId', 'physicalPage', 'title', 'trackMode', 'intensity']);
   const chapterId = optionalId(body, 'chapterId');
+  const physicalPage = optionalPage(body, 'physicalPage');
   const title = optionalString(body, 'title');
   const trackMode = optionalString(body, 'trackMode');
   if (
@@ -86,6 +96,7 @@ function parseCreate(
     invalid('intensity 无效。');
   return {
     ...(chapterId !== undefined ? { chapterId } : {}),
+    ...(physicalPage !== undefined ? { physicalPage } : {}),
     ...(title !== undefined ? { title } : {}),
     ...(trackMode !== undefined
       ? { trackMode: trackMode as CompanionCreateThreadRequest['trackMode'] }
@@ -99,9 +110,10 @@ function parseCreate(
 function parseUpdate(
   body: Record<string, unknown>,
 ): CompanionUpdateThreadRequest {
-  only(body, ['title', 'trackMode', 'intensity', 'chapterId']);
+  only(body, ['title', 'trackMode', 'intensity', 'chapterId', 'physicalPage']);
   if (Object.keys(body).length === 0) invalid('至少提供一个更新字段。');
   const chapterId = optionalId(body, 'chapterId');
+  const physicalPage = optionalPage(body, 'physicalPage');
   const title = optionalString(body, 'title');
   if (title !== undefined && !title.trim()) invalid('title 不能为空。');
   const trackMode = optionalString(body, 'trackMode');
@@ -118,6 +130,7 @@ function parseUpdate(
     invalid('intensity 无效。');
   return {
     ...(chapterId !== undefined ? { chapterId } : {}),
+    ...(physicalPage !== undefined ? { physicalPage } : {}),
     ...(title !== undefined ? { title } : {}),
     ...(trackMode !== undefined
       ? { trackMode: trackMode as CompanionUpdateThreadRequest['trackMode'] }
@@ -203,6 +216,66 @@ function parseTurn(body: Record<string, unknown>): CompanionTurnRequest {
         }
       : {}),
     ...(chapterId !== undefined ? { chapterId } : {}),
+  };
+}
+
+function parseConfirm(body: Record<string, unknown>): CompanionConfirmRequest {
+  only(body, [
+    'eventId',
+    'requestId',
+    'adjustments',
+    'downgradeAll',
+    'updateConfirmed',
+  ]);
+  if (!validId(body.eventId)) invalid('eventId 无效。');
+  const requestId = body.requestId;
+  if (
+    typeof requestId !== 'string' ||
+    !requestId.trim() ||
+    requestId.trim().length > 200
+  )
+    invalid('requestId 必须是 1 至 200 字符的非空文本。');
+  let adjustments:
+    Record<string, 'accept' | 'downgrade_one' | 'disable'> | undefined;
+  if (body.adjustments !== undefined) {
+    if (
+      !body.adjustments ||
+      typeof body.adjustments !== 'object' ||
+      Array.isArray(body.adjustments)
+    )
+      invalid('adjustments 无效。');
+    const parsed: Record<string, 'accept' | 'downgrade_one' | 'disable'> = {};
+    for (const [objectId, action] of Object.entries(
+      body.adjustments as Record<string, unknown>,
+    )) {
+      if (
+        !validId(objectId) ||
+        (action !== 'accept' &&
+          action !== 'downgrade_one' &&
+          action !== 'disable')
+      )
+        invalid('adjustments 无效。');
+      parsed[objectId] = action;
+    }
+    adjustments = parsed;
+  }
+  if (body.downgradeAll !== undefined && typeof body.downgradeAll !== 'boolean')
+    invalid('downgradeAll 必须是布尔值。');
+  if (
+    body.updateConfirmed !== undefined &&
+    typeof body.updateConfirmed !== 'boolean'
+  )
+    invalid('updateConfirmed 必须是布尔值。');
+  return {
+    eventId: body.eventId,
+    requestId: requestId.trim(),
+    ...(adjustments ? { adjustments } : {}),
+    ...(body.downgradeAll !== undefined
+      ? { downgradeAll: body.downgradeAll }
+      : {}),
+    ...(body.updateConfirmed !== undefined
+      ? { updateConfirmed: body.updateConfirmed }
+      : {}),
   };
 }
 
@@ -376,6 +449,20 @@ export async function handleCompanionRequest(
       );
     }
     if (!res.destroyed) res.end();
+    return true;
+  }
+
+  const confirm = matchRoute(pathname, COMPANION_API_ROUTES.confirm);
+  if (confirm) {
+    if (method !== 'POST') methodNotAllowed();
+    const [bookId, threadId] = confirm;
+    noQuery(search);
+    const body = await readBody(req, true);
+    respond.sendJson(
+      res,
+      200,
+      await service.confirm(bookId!, threadId!, parseConfirm(body)),
+    );
     return true;
   }
 

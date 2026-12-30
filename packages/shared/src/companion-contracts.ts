@@ -1,4 +1,13 @@
-import type { BookQaLanguage, HintLevel } from './cognitive-contracts.ts';
+import type {
+  BookQaLanguage,
+  HintLevel,
+  PointAdjustmentAction,
+  PointVerdict,
+} from './cognitive-contracts.ts';
+import type {
+  CheckpointPointResult,
+  CheckpointRating,
+} from './cognitive-checkpoint-contracts.ts';
 import type { PreReadingStanceKey } from './cognitive-session-contracts.ts';
 import type { ApiErrorBody } from './contracts.ts';
 import type { CognitiveArchetype } from './library-contracts.ts';
@@ -11,13 +20,14 @@ export const COMPANION_API_ROUTES = {
   thread: '/v1/books/:bookId/companion/threads/:threadId',
   turn: '/v1/books/:bookId/companion/threads/:threadId/turn',
   cancel: '/v1/books/:bookId/companion/threads/:threadId/cancel',
+  confirm: '/v1/books/:bookId/companion/threads/:threadId/confirm',
 } as const;
 
 export const buildCompanionThreadsRoute = (bookId: string) =>
   COMPANION_API_ROUTES.threads.replace(':bookId', encodeURIComponent(bookId));
 
 const companionThreadRoute =
-  (action: 'thread' | 'turn' | 'cancel') =>
+  (action: 'thread' | 'turn' | 'cancel' | 'confirm') =>
   (bookId: string, threadId: string) =>
     COMPANION_API_ROUTES[action]
       .replace(':bookId', encodeURIComponent(bookId))
@@ -26,6 +36,7 @@ const companionThreadRoute =
 export const buildCompanionThreadRoute = companionThreadRoute('thread');
 export const buildCompanionTurnRoute = companionThreadRoute('turn');
 export const buildCompanionCancelRoute = companionThreadRoute('cancel');
+export const buildCompanionConfirmRoute = companionThreadRoute('confirm');
 
 export type CompanionCursorPhase =
   | 'chapter_opening'
@@ -65,9 +76,51 @@ export const COMPANION_TURN_ACTIONS = [
   'skip',
   'continue_next_chapter',
   'start_chapter',
+  'jump_to_page',
+  'request_hint',
   'message',
 ] as const;
 export type CompanionTurnAction = (typeof COMPANION_TURN_ACTIONS)[number];
+
+export type CompanionPrerequisiteState =
+  'unlearned' | 'weak_or_fading' | 'mastered';
+
+export interface CompanionPrerequisiteSummary {
+  readonly kind: 'l2' | 'l1';
+  readonly id: string;
+  readonly label: string;
+  readonly state: CompanionPrerequisiteState;
+  readonly importance: number;
+  readonly chapterId: string | null;
+  readonly chapterTitle: string | null;
+  readonly physicalPage: number | null;
+  readonly relation: string;
+  readonly marker: string | null;
+  readonly masteryScore: number | null;
+  readonly retrievability: number | null;
+}
+
+export interface CompanionJumpInTarget {
+  readonly physicalPage: number;
+  readonly chapterId: string;
+  readonly chapterTitle: string;
+  readonly clusterId: string | null;
+  readonly clusterClaim: string | null;
+  readonly clusterIndex: number | null;
+  readonly clusterTotal: number;
+  readonly unitId: string | null;
+  readonly beatIndex: number | null;
+  readonly beatTotal: number | null;
+  readonly startPhysicalPage: number;
+  readonly endPhysicalPage: number;
+}
+
+export interface CompanionHonestRedirect {
+  readonly chapterId: string | null;
+  readonly chapterTitle: string | null;
+  readonly physicalPage: number | null;
+  readonly action: 'jump' | 'prepare';
+}
 
 export const COMPANION_STANCE_KEYS = ['A', 'B', 'C'] as const;
 export type CompanionStanceKey = PreReadingStanceKey;
@@ -186,12 +239,81 @@ interface CompanionChapterContinuation {
   readonly isLastChapter: boolean;
 }
 
-interface CompanionChallengeTarget {
-  readonly kind: 'cluster' | 'orphan';
+export interface CompanionChallengeTarget {
+  readonly kind: 'cluster' | 'orphan' | 'rescue';
   readonly clusterId: string | null;
   readonly objectId: string | null;
+  readonly objectIds?: readonly string[];
   readonly label: string;
 }
+
+export interface CompanionConfirmPointView {
+  readonly objectId: string;
+  readonly statement: string;
+  readonly verdict: PointVerdict;
+  readonly feedback: string;
+  readonly suggestedRating: CheckpointRating;
+  readonly evidenceAnchors: readonly QuoteAnchor[];
+  readonly verbatimCopyDetected: boolean;
+  readonly previews: Readonly<
+    Record<PointAdjustmentAction, CheckpointPointResult>
+  >;
+}
+
+export interface CompanionPendingConfirmDraft {
+  readonly eventId: string;
+  readonly challenge: CompanionChallengeTarget;
+  readonly overallFeedback: string;
+  readonly hintLevel: HintLevel;
+  readonly answerMode: string;
+  readonly wholeSuggestedRating: CheckpointRating;
+  readonly points: readonly CompanionConfirmPointView[];
+  readonly createdAt: string;
+}
+
+interface CompanionConfirmCardPoint {
+  readonly objectId: string;
+  readonly statement: string;
+  readonly verdict: PointVerdict;
+  readonly suggestedRating: CheckpointRating;
+}
+
+export interface CompanionConfirmCardConfirmedDetail {
+  readonly objectId: string;
+  readonly statement: string;
+  readonly verdict: PointVerdict;
+  readonly finalRating: CheckpointRating | null;
+  readonly adjustment: PointAdjustmentAction;
+}
+
+interface CompanionConfirmCardConfirmed {
+  readonly confirmedAt: string;
+  readonly results: readonly CheckpointPointResult[];
+  readonly details: readonly CompanionConfirmCardConfirmedDetail[];
+}
+
+export interface CompanionConfirmCardPayload {
+  readonly eventId: string;
+  readonly challenge: CompanionChallengeTarget;
+  readonly points: readonly CompanionConfirmCardPoint[];
+  readonly confirmed?: CompanionConfirmCardConfirmed | null;
+  readonly superseded?: boolean;
+}
+
+interface CompanionHintPayload {
+  readonly level: Exclude<HintLevel, 'none'>;
+  readonly step: 1 | 2 | 3 | 4;
+  readonly total: 4;
+}
+
+interface CompanionTakeawayPayload {
+  readonly kind: 'if_then';
+  readonly title: string;
+  readonly body: string;
+  readonly anchorPage: number | null;
+}
+
+type CompanionClosingStage = 'rescue' | 'if_then' | 'done';
 
 export interface CompanionMessageStructuredPayload {
   readonly contradictionMap?: CompanionContradictionMap;
@@ -204,6 +326,14 @@ export interface CompanionMessageStructuredPayload {
   readonly action?: CompanionTurnAction;
   readonly stanceKey?: CompanionStanceKey;
   readonly honestNotice?: string;
+  readonly physicalPage?: number;
+  readonly jumpIn?: CompanionJumpInTarget;
+  readonly prerequisites?: readonly CompanionPrerequisiteSummary[];
+  readonly redirect?: CompanionHonestRedirect;
+  readonly confirmCard?: CompanionConfirmCardPayload;
+  readonly hint?: CompanionHintPayload;
+  readonly closingStage?: CompanionClosingStage;
+  readonly takeaway?: CompanionTakeawayPayload;
 }
 
 export interface CompanionModelMeta {
@@ -245,6 +375,7 @@ export interface CompanionThreadDetail {
   readonly cursor: CompanionCursor;
   readonly activeBeatSpan: CompanionActiveBeatSpan | null;
   readonly needsLessonUpgrade: boolean;
+  readonly pendingConfirmDraft: CompanionPendingConfirmDraft | null;
 }
 
 export interface CompanionThreadResponse {
@@ -257,6 +388,7 @@ export interface CompanionThreadsResponse {
 
 export interface CompanionCreateThreadRequest {
   readonly chapterId?: string;
+  readonly physicalPage?: number;
   readonly title?: string;
   readonly trackMode?: CompanionTrackMode;
   readonly intensity?: CompanionIntensity;
@@ -267,6 +399,7 @@ export interface CompanionUpdateThreadRequest {
   readonly trackMode?: CompanionTrackMode;
   readonly intensity?: CompanionIntensity;
   readonly chapterId?: string;
+  readonly physicalPage?: number;
 }
 
 export interface CompanionDeleteThreadResponse {
@@ -293,6 +426,26 @@ export interface CompanionCancelResponse {
   readonly requestId: string | null;
 }
 
+export interface CompanionConfirmRequest {
+  readonly eventId: string;
+  readonly requestId: string;
+  readonly adjustments?: Readonly<Record<string, PointAdjustmentAction>>;
+  readonly downgradeAll?: boolean;
+  readonly updateConfirmed?: boolean;
+}
+
+interface CompanionConfirmSummary {
+  readonly eventId: string;
+  readonly confirmedAt: string;
+  readonly idempotentReplay: boolean;
+  readonly results: readonly CheckpointPointResult[];
+}
+
+export interface CompanionConfirmResponse {
+  readonly detail: CompanionThreadDetail;
+  readonly confirmation: CompanionConfirmSummary;
+}
+
 export type CompanionStreamEvent =
   | { readonly type: 'thought_delta'; readonly text: string }
   | { readonly type: 'text_delta'; readonly text: string }
@@ -305,6 +458,7 @@ export type CompanionStreamEvent =
       readonly type: 'confirm_card_ready';
       readonly eventId: string;
       readonly message: CompanionMessageRecord;
+      readonly pendingConfirmDraft: CompanionPendingConfirmDraft | null;
     }
   | {
       readonly type: 'done';
@@ -313,6 +467,7 @@ export type CompanionStreamEvent =
       readonly cursor: CompanionCursor;
       readonly activeBeatSpan: CompanionActiveBeatSpan | null;
       readonly needsLessonUpgrade: boolean;
+      readonly pendingConfirmDraft: CompanionPendingConfirmDraft | null;
       readonly messages: readonly CompanionMessageRecord[];
     }
   | { readonly type: 'canceled'; readonly reason?: string }

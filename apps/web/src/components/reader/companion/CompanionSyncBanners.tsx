@@ -11,6 +11,7 @@ interface CompanionSyncBannersProps {
   readonly busy: boolean;
   readonly onSwitchChapterHere: () => void;
   readonly onNewThreadHere: () => void;
+  readonly onJumpToCurrentPage?: () => void;
   readonly onJumpToPausedPage?: (page: number) => void;
   readonly needsLessonUpgrade?: boolean;
   readonly prepAvailable?: boolean;
@@ -27,6 +28,7 @@ export function CompanionSyncBanners({
   busy,
   onSwitchChapterHere,
   onNewThreadHere,
+  onJumpToCurrentPage,
   onJumpToPausedPage,
   needsLessonUpgrade = false,
   prepAvailable = false,
@@ -123,6 +125,17 @@ export function CompanionSyncBanners({
           >
             新开对话读第 {viewportChapter.chapterIndex + 1} 章
           </button>
+          {onJumpToCurrentPage && (
+            <button
+              type="button"
+              data-companion-jump-current-page-banner="true"
+              disabled={busy}
+              className="rounded-full border border-[var(--qiandu-accent)] px-3 py-1.5 text-[var(--qiandu-accent)] disabled:opacity-40"
+              onClick={onJumpToCurrentPage}
+            >
+              从当前页开始伴读（第 {currentPhysicalPage} 页）
+            </button>
+          )}
         </div>
       )}
       {pausedElsewhere && cursor && pausedPage !== null && (
@@ -144,6 +157,17 @@ export function CompanionSyncBanners({
               onClick={() => onJumpToPausedPage(pausedPage)}
             >
               跳转过去 ↗
+            </button>
+          )}
+          {!chapterMismatch && onJumpToCurrentPage && (
+            <button
+              type="button"
+              data-companion-jump-current-page-banner="true"
+              disabled={busy}
+              className="rounded-full border border-[var(--qiandu-accent)] px-3 py-1.5 text-[var(--qiandu-accent)] disabled:opacity-40"
+              onClick={onJumpToCurrentPage}
+            >
+              从当前页开始伴读（第 {currentPhysicalPage} 页）
             </button>
           )}
         </div>
