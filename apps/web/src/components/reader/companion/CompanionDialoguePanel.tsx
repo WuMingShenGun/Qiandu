@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useState } from 'react';
 import type { ActiveReadingBeat } from './active-beat.ts';
 import type {
   BookChapterSummary,
+  CapabilityReasonCode,
   CompanionStanceKey,
   CompanionTurnAction,
   JumpCard,
@@ -13,6 +14,7 @@ import { DialogueInputBar } from '../../shared/dialogue/DialogueInputBar.tsx';
 import { DialogueScrollList } from '../../shared/dialogue/DialogueScrollList.tsx';
 import { DialogueUserBubble } from '../../shared/dialogue/DialogueBubblePrimitives.tsx';
 import { jumpToCardTarget } from '../../shared/dialogue/JumpCardList.tsx';
+import { CompanionEmptyState } from './CompanionEmptyState.tsx';
 import { CompanionMessageCards } from './CompanionMessageCards.tsx';
 import { CompanionOverviewDrawer } from './CompanionOverviewDrawer.tsx';
 import { CompanionSyncBanners } from './CompanionSyncBanners.tsx';
@@ -34,6 +36,7 @@ interface CompanionDialoguePanelProps {
   readonly currentPhysicalPage: number;
   readonly readingMode?: ReadingMode;
   readonly isOffline?: boolean;
+  readonly quietReason?: CapabilityReasonCode | null;
   readonly onJumpToAnchor: (anchor: QuoteAnchor, firstLine?: boolean) => void;
   readonly onActiveBeatChange?: (beat: ActiveReadingBeat | null) => void;
   readonly onJumpToPage?: (physicalPage: number) => void;
@@ -46,6 +49,7 @@ export function CompanionDialoguePanel({
   currentPhysicalPage,
   readingMode = 'cognitive',
   isOffline = false,
+  quietReason = null,
   onJumpToAnchor,
   onJumpToPage,
   onActiveBeatChange,
@@ -58,7 +62,9 @@ export function CompanionDialoguePanel({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
+  const readOnly = quietReason !== null;
   const interacting = thread.busy || thread.mutating || thread.confirming;
+  const writeBlocked = readOnly || interacting;
   const lessonUpgrade = useCompanionLessonUpgrade({
     bookId,
     chapterId: thread.cursor?.chapterId,
@@ -77,7 +83,7 @@ export function CompanionDialoguePanel({
             threadId: activeThreadId,
             chapterId: cursor.chapterId,
             span: activeBeatSpan,
-            onMarkActiveBeatReadDone: interacting
+            onMarkActiveBeatReadDone: writeBlocked
               ? undefined
               : () => void sendTurn({ action: 'read_done' }),
           }
@@ -89,7 +95,7 @@ export function CompanionDialoguePanel({
     cursor,
     activeThreadId,
     activeBeatSpan,
-    interacting,
+    writeBlocked,
     sendTurn,
     onActiveBeatChange,
   ]);
@@ -100,7 +106,7 @@ export function CompanionDialoguePanel({
 
   useEffect(() => {
     bridge.register((payload) => {
-      if (interacting) return false;
+      if (writeBlocked) return false;
       const excerpt = Array.from(payload.content).slice(0, 180).join('');
       return askInterjection({
         text: `关于这段原文，我想问一下：「${excerpt}」`,
@@ -113,17 +119,23 @@ export function CompanionDialoguePanel({
       });
     });
     return () => bridge.register(null);
-  }, [askInterjection, bridge, interacting, viewportChapterId]);
+  }, [askInterjection, bridge, viewportChapterId, writeBlocked]);
 
   const setBridgeBusy = bridge.setBusy;
   useEffect(() => {
-    setBridgeBusy(interacting);
+    setBridgeBusy(writeBlocked);
     return () => setBridgeBusy(false);
-  }, [interacting, setBridgeBusy]);
+  }, [setBridgeBusy, writeBlocked]);
 
   function sendText() {
     const text = draft.trim();
-    if (!text || thread.busy || thread.mutating || !thread.activeThreadId)
+    if (
+      readOnly ||
+      !text ||
+      thread.busy ||
+      thread.mutating ||
+      !thread.activeThreadId
+    )
       return;
     setDraft('');
     void thread.sendTurn({ action: 'message', text }).then((ok) => {
@@ -138,13 +150,13 @@ export function CompanionDialoguePanel({
       readonly text?: string;
     },
   ) {
-    if (thread.busy || thread.mutating) return;
+    if (readOnly || thread.busy || thread.mutating) return;
     void thread.sendTurn({ action, ...options });
   }
 
   async function confirmDelete() {
     const id = thread.activeThread?.id;
-    if (!id || deleting) return;
+    if (readOnly || !id || deleting) return;
     setDeleting(true);
     setDeleteError('');
     try {
@@ -158,7 +170,7 @@ export function CompanionDialoguePanel({
   }
 
   function jumpToCurrentPage() {
-    if (thread.busy || thread.mutating) return;
+    if (readOnly || thread.busy || thread.mutating) return;
     void thread.sendTurn({ action: 'jump_to_page' });
   }
 
@@ -166,6 +178,10 @@ export function CompanionDialoguePanel({
     if (card.physicalPage !== null && onJumpToPage)
       onJumpToPage(card.physicalPage);
     else jumpToCardTarget(card);
+  }
+
+  function guardWrite(operation: () => void) {
+    if (!writeBlocked) operation();
   }
 
   if (thread.loading && !thread.activeThread) {
@@ -179,7 +195,11 @@ export function CompanionDialoguePanel({
   }
 
   return (
-    <section data-companion-dialogue="true" className="space-y-3">
+    <section
+      data-companion-dialogue="true"
+      data-companion-readonly={readOnly ? 'true' : undefined}
+      className="space-y-3"
+    >
       {thread.activeThread && (
         <>
           <CompanionThreadHeader
@@ -188,21 +208,30 @@ export function CompanionDialoguePanel({
             cursor={thread.cursor}
             currentPhysicalPage={currentPhysicalPage}
             busy={interacting}
+            readOnly={readOnly}
             onSelectThread={(id) => void thread.selectThread(id)}
             onCreateThread={() =>
-              void thread.createThread(viewportChapterId ?? undefined)
+              guardWrite(
+                () => void thread.createThread(viewportChapterId ?? undefined),
+              )
             }
             onJumpToCurrentPage={jumpToCurrentPage}
-            onRenameThread={(title) => void thread.renameThread(title)}
-            onRequestDelete={() => {
-              setDeleteError('');
-              setDeleteOpen(true);
-            }}
+            onRenameThread={(title) =>
+              guardWrite(() => void thread.renameThread(title))
+            }
+            onRequestDelete={() =>
+              guardWrite(() => {
+                setDeleteError('');
+                setDeleteOpen(true);
+              })
+            }
             onTrackModeChange={(mode) =>
-              void thread.updateThreadSettings({ trackMode: mode })
+              guardWrite(
+                () => void thread.updateThreadSettings({ trackMode: mode }),
+              )
             }
             onIntensityChange={(intensity) =>
-              void thread.updateThreadSettings({ intensity })
+              guardWrite(() => void thread.updateThreadSettings({ intensity }))
             }
             overviewOpen={overviewOpen}
             onToggleOverview={() => setOverviewOpen((value) => !value)}
@@ -212,20 +241,26 @@ export function CompanionDialoguePanel({
             cursor={thread.cursor}
             currentPhysicalPage={currentPhysicalPage}
             busy={interacting}
-            onSwitchChapterHere={() => {
-              if (viewportChapter)
-                void thread.switchChapter(viewportChapter.id);
-            }}
-            onNewThreadHere={() => {
-              if (viewportChapter) void thread.createThread(viewportChapter.id);
-            }}
+            readOnly={readOnly}
+            onSwitchChapterHere={() =>
+              guardWrite(() => {
+                if (viewportChapter)
+                  void thread.switchChapter(viewportChapter.id);
+              })
+            }
+            onNewThreadHere={() =>
+              guardWrite(() => {
+                if (viewportChapter)
+                  void thread.createThread(viewportChapter.id);
+              })
+            }
             onJumpToCurrentPage={jumpToCurrentPage}
             onJumpToPausedPage={onJumpToPage}
             needsLessonUpgrade={lessonUpgrade.needsLessonUpgrade}
             prepAvailable={lessonUpgrade.prepAvailable}
             lessonUpgrading={lessonUpgrade.lessonUpgrading}
             lessonUpgradeError={lessonUpgrade.lessonUpgradeError}
-            onUpgradeLesson={lessonUpgrade.onUpgradeLesson}
+            onUpgradeLesson={() => guardWrite(lessonUpgrade.onUpgradeLesson)}
             onDismissLessonUpgrade={lessonUpgrade.onDismissLessonUpgrade}
           />
           {overviewOpen && (
@@ -235,18 +270,21 @@ export function CompanionDialoguePanel({
               chapterTitle={thread.cursor?.chapterTitle ?? null}
               readingMode={readingMode}
               isOffline={isOffline}
-              busy={interacting}
+              busy={writeBlocked}
+              readOnly={readOnly}
               onClose={() => setOverviewOpen(false)}
-              onPullNote={(note) => {
-                setOverviewOpen(false);
-                thread.askInterjection({
-                  noteId: note.noteId,
-                  text: `我想聊聊这条${
-                    note.category === 'disagree' ? '反对' : '疑问'
-                  }批注：「${note.body || note.quote || ''}」`,
-                  chapterId: viewportChapterId ?? undefined,
-                });
-              }}
+              onPullNote={(note) =>
+                guardWrite(() => {
+                  setOverviewOpen(false);
+                  thread.askInterjection({
+                    noteId: note.noteId,
+                    text: `我想聊聊这条${
+                      note.category === 'disagree' ? '反对' : '疑问'
+                    }批注：「${note.body || note.quote || ''}」`,
+                    chapterId: viewportChapterId ?? undefined,
+                  });
+                })
+              }
               onJumpToAnchor={(anchor) => onJumpToAnchor(anchor, false)}
             />
           )}
@@ -281,35 +319,21 @@ export function CompanionDialoguePanel({
         </p>
       )}
       {!thread.activeThread && !thread.loadError && !thread.loading && (
-        <div
-          data-companion-empty="true"
-          className="space-y-3 rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-paper)] p-4 text-sm"
-        >
-          <h3 className="font-serif text-base font-bold">开始一段伴读对话</h3>
-          <p className="text-xs leading-relaxed text-[var(--qiandu-muted)]">
-            新建一条对话流，从当前章节的论点悬念出发，一小段一小段带你读过去。
-          </p>
-          <button
-            type="button"
-            data-companion-create-thread="true"
-            disabled={thread.mutating}
-            className="rounded-lg bg-[var(--qiandu-accent)] px-3 py-2 text-xs text-[var(--qiandu-contrast)] disabled:opacity-40"
-            onClick={() =>
-              void thread.createThread(viewportChapterId ?? undefined)
-            }
-          >
-            新建伴读对话
-          </button>
-          <button
-            type="button"
-            data-companion-create-at-page="true"
-            disabled={thread.mutating}
-            className="rounded-lg border border-[var(--qiandu-accent)] px-3 py-2 text-xs text-[var(--qiandu-accent)] disabled:opacity-40"
-            onClick={() => void thread.createThreadAtPage(currentPhysicalPage)}
-          >
-            从当前页开始伴读（第 {currentPhysicalPage} 页）
-          </button>
-        </div>
+        <CompanionEmptyState
+          readOnly={readOnly}
+          mutating={thread.mutating}
+          currentPhysicalPage={currentPhysicalPage}
+          onCreateThread={() =>
+            guardWrite(
+              () => void thread.createThread(viewportChapterId ?? undefined),
+            )
+          }
+          onCreateThreadAtPage={() =>
+            guardWrite(
+              () => void thread.createThreadAtPage(currentPhysicalPage),
+            )
+          }
+        />
       )}
       {thread.activeThread && (
         <div className="overflow-hidden rounded-xl border border-[var(--qiandu-border)] bg-[var(--qiandu-surface)]">
@@ -341,22 +365,22 @@ export function CompanionDialoguePanel({
                   message={message}
                   cursor={thread.cursor}
                   live={!interacting && message.id === lastMessageId}
-                  busy={interacting}
+                  busy={writeBlocked}
                   pendingConfirmDraft={
                     thread.detail?.pendingConfirmDraft ?? null
                   }
                   onAction={runAction}
                   onConfirmCard={(options) =>
-                    void thread.confirmPending(options)
+                    guardWrite(() => void thread.confirmPending(options))
                   }
                   onStartNewThread={(chapterId) =>
-                    void thread.createThread(chapterId)
+                    guardWrite(() => void thread.createThread(chapterId))
                   }
                   onJumpToAnchor={(anchor) => onJumpToAnchor(anchor, true)}
                   onJumpToPage={onJumpToPage}
                   onJumpCard={jumpToCard}
                   onBacktrackMessage={(messageId) =>
-                    void thread.backtrack(messageId)
+                    guardWrite(() => void thread.backtrack(messageId))
                   }
                 />
               )}
@@ -394,7 +418,7 @@ export function CompanionDialoguePanel({
               {thread.notice}
             </p>
           )}
-          {showHintBar && thread.cursor && (
+          {!readOnly && showHintBar && thread.cursor && (
             <div
               data-companion-hint-bar="true"
               className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--qiandu-border)] px-4 py-1.5 text-xs"
@@ -426,9 +450,14 @@ export function CompanionDialoguePanel({
             onCancel={thread.cancel}
             busy={interacting}
             sending={thread.busy}
+            disabled={writeBlocked}
             error={thread.error}
             ariaLabel="伴读输入"
-            placeholder="写下你的直觉、回答或问题…（可直接粘贴原文或笔记）"
+            placeholder={
+              readOnly
+                ? '安静阅读模式下暂不可发送消息'
+                : '写下你的直觉、回答或问题…（可直接粘贴原文或笔记）'
+            }
           />
         </div>
       )}

@@ -23,7 +23,6 @@ declare global {
     __companionCollabFixture?: {
       setSidebarOpen(open: boolean): void;
       setActiveTab(tab: string): void;
-      setMode(mode: 'legacy' | 'dialogue'): void;
     };
     __companionCollabJumps?: Array<{
       readonly page?: number;
@@ -113,13 +112,7 @@ function ReaderHost() {
   );
 }
 
-function FixtureContent({
-  mode,
-  setMode,
-}: {
-  readonly mode: 'legacy' | 'dialogue';
-  readonly setMode: (mode: 'legacy' | 'dialogue') => void;
-}) {
+function FixtureContent() {
   const bridge = useCompanionInterjectionBridge();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [activeTab, setActiveTab] = useState('companion');
@@ -129,14 +122,12 @@ function FixtureContent({
         readingMode: 'cognitive',
         sidebarOpen,
         activeTab,
-        mode,
       }),
-    [sidebarOpen, activeTab, mode],
+    [sidebarOpen, activeTab],
   );
   window.__companionCollabFixture = {
     setSidebarOpen,
     setActiveTab,
-    setMode,
   };
   const recordJump = (anchorValue: QuoteAnchor | null, page?: number) => {
     window.__companionCollabJumps!.push({
@@ -189,11 +180,10 @@ function FixtureContent({
 }
 
 function FixtureApp() {
-  const [mode, setMode] = useState<'legacy' | 'dialogue'>('dialogue');
   return (
     <DialogueDrawerProvider bookId={bookId} offline={false}>
-      <CompanionInterjectionBridge mode={mode}>
-        <FixtureContent mode={mode} setMode={setMode} />
+      <CompanionInterjectionBridge>
+        <FixtureContent />
       </CompanionInterjectionBridge>
     </DialogueDrawerProvider>
   );

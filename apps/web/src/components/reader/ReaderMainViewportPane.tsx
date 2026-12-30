@@ -1,10 +1,9 @@
 import { useResponsiveLayout } from '../../lib/use-responsive-layout.ts';
 import { MobileReaderHud } from './mobile/MobileReaderHud.tsx';
-import { useMemo, useContext } from 'react';
+import { useContext } from 'react';
 import type { ActiveReadingBeat } from './companion/active-beat.ts';
 import { ActiveBeatEndCue } from './companion/ActiveBeatEndCue.tsx';
 import { NarrowClusterEdgeBar } from './NarrowClusterEdgeBar.tsx';
-import { ChapterQuestionsContext } from './ChapterQuestionsCallout.tsx';
 import { ReaderReflowPane, RenderModeToggle } from './ReaderReflowPane.tsx';
 import { ReaderPdfPages } from './ReaderPdfPages.tsx';
 import {
@@ -23,6 +22,10 @@ import { ReaderZenHud } from './ReaderZenHud.tsx';
 import { BackJumpPill } from './BackJumpPill.tsx';
 import { useReaderWorkbenchController } from './useReaderWorkbenchController.ts';
 type Controller = ReturnType<typeof useReaderWorkbenchController>;
+const EMPTY_TRACKS: ClusterTracks = {
+  ranges: [],
+  select: () => undefined,
+};
 export function ReaderMainViewportPane({
   controller,
   dialogue = false,
@@ -49,9 +52,6 @@ export function ReaderMainViewportPane({
     layersLoaded,
     annotations,
     viewport,
-    learning,
-    checkpoints,
-    cluster,
     panels,
     inspection,
     scrollContainerRef,
@@ -63,8 +63,7 @@ export function ReaderMainViewportPane({
     togglePin,
     pinned,
   } = controller;
-  const tracks: ClusterTracks =
-    useContext(ClusterTrackContext) ?? cluster.tracks;
+  const tracks: ClusterTracks = useContext(ClusterTrackContext) ?? EMPTY_TRACKS;
   const beatStart = tracks.beat?.startPhysicalPage;
   const edgeChapter = beatStart
     ? (chapters.find((chapter) => chapter.id === beat?.chapterId) ??
@@ -78,14 +77,6 @@ export function ReaderMainViewportPane({
     panels.chaptersOpen ||
     annotations.pendingDeleteNote !== null ||
     annotations.rebindingNoteId !== null;
-  const chapterQuestionsValue = useMemo(
-    () => ({
-      readingMode: bookMeta?.readingMode ?? 'cognitive',
-      notes: readerDocument.notes,
-      isOffline: offlineMode,
-    }),
-    [bookMeta?.readingMode, offlineMode, readerDocument.notes],
-  );
   const { isMobileLayout } = useResponsiveLayout();
   const hud = isMobileLayout ? (
     <MobileReaderHud controller={controller} />
@@ -146,17 +137,6 @@ export function ReaderMainViewportPane({
         ref={scrollContainerRef}
       >
         <ReaderCueOverlays
-          hidden={hideCues || dialogue}
-          sidebarOpen={panels.sidebarOpen}
-          learning={learning}
-          showPreReading={
-            cluster.reason === null &&
-            !checkpoints.loading &&
-            !checkpoints.failure
-          }
-          readyController={checkpoints}
-          showReadyCue={!cluster.reason && !checkpoints.loading}
-          openCompanion={cluster.openCompanion}
           rebinding={annotations.rebindingNoteId !== null}
           onCancelRebind={annotations.cancelRebind}
         />
@@ -196,38 +176,33 @@ export function ReaderMainViewportPane({
         ) : controller.reflow ? (
           <ReaderReflowPane key={'reflow-' + bookId} controller={controller} />
         ) : (
-          <ChapterQuestionsContext.Provider value={chapterQuestionsValue}>
-            <ReaderPdfPages
-              capability={capabilities?.features.prep}
-              chapters={chapters}
-              currentPage={currentPage}
-              totalPages={totalPages}
-              containerWidth={viewport.containerWidth}
-              viewportWidth={viewport.viewportWidth}
-              pdfDocument={readerDocument.pdfDocument}
-              nativeLayerByPhysical={nativeLayerByPhysical}
-              ocrLayerByPhysical={ocrLayerByPhysical}
-              measuredRatios={annotations.measuredRatios}
-              getPrintedPageLabel={getPrintedPageLabel}
-              zoom={zoom}
-              layersLoaded={layersLoaded}
-              notesByPhysicalPage={annotations.notesByPhysicalPage}
-              activeNoteId={annotations.activeNoteId}
-              rebindingNoteId={annotations.rebindingNoteId}
-              handleMeasuredAspectRatio={annotations.handleMeasuredAspectRatio}
-              handleSelectNoteFromPage={annotations.handleSelectNoteFromPage}
-              handleCreateChapterThought={
-                annotations.handleCreateChapterThought
-              }
-              bookId={bookId}
-              readingMode={bookMeta?.readingMode ?? 'cognitive'}
-              onOpenReflectiveDialogue={onOpenReflectiveDialogue}
-              postReading={cluster.tracks.postReading}
-              cropMargins={bookMeta?.cropMargins ?? null}
-              regionTool={regionTool}
-              cropEnabled={cropState.cropEnabled}
-            />
-          </ChapterQuestionsContext.Provider>
+          <ReaderPdfPages
+            capability={capabilities?.features.prep}
+            chapters={chapters}
+            currentPage={currentPage}
+            totalPages={totalPages}
+            containerWidth={viewport.containerWidth}
+            viewportWidth={viewport.viewportWidth}
+            pdfDocument={readerDocument.pdfDocument}
+            nativeLayerByPhysical={nativeLayerByPhysical}
+            ocrLayerByPhysical={ocrLayerByPhysical}
+            measuredRatios={annotations.measuredRatios}
+            getPrintedPageLabel={getPrintedPageLabel}
+            zoom={zoom}
+            layersLoaded={layersLoaded}
+            notesByPhysicalPage={annotations.notesByPhysicalPage}
+            activeNoteId={annotations.activeNoteId}
+            rebindingNoteId={annotations.rebindingNoteId}
+            handleMeasuredAspectRatio={annotations.handleMeasuredAspectRatio}
+            handleSelectNoteFromPage={annotations.handleSelectNoteFromPage}
+            handleCreateChapterThought={annotations.handleCreateChapterThought}
+            bookId={bookId}
+            readingMode={bookMeta?.readingMode ?? 'cognitive'}
+            onOpenReflectiveDialogue={onOpenReflectiveDialogue}
+            cropMargins={bookMeta?.cropMargins ?? null}
+            regionTool={regionTool}
+            cropEnabled={cropState.cropEnabled}
+          />
         )}
         <ReaderFloatingModals controller={controller} />
       </div>
@@ -236,12 +211,6 @@ export function ReaderMainViewportPane({
           tracks={tracks}
           chapter={edgeChapter}
           currentPage={currentPage}
-          pageLength={(anchor) =>
-            (anchor.layerType === 'native'
-              ? nativeLayerByPhysical
-              : ocrLayerByPhysical
-            ).get(anchor.physicalPage)?.canonicalText.length ?? 0
-          }
         />
       )}
       {beat && (

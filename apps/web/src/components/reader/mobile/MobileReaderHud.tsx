@@ -2,7 +2,7 @@ import { DialogueButton } from '../../dialogue/DialogueDrawerProvider.tsx';
 import { ArrowLeft, ChevronLeft, ChevronRight, List } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { buildBookHashUrl } from '../../../lib/hash-route.ts';
-import { sidebarToggleText } from '../checkpoint-ui-state.ts';
+import { sidebarToggleText } from '../reader-sidebar-state.ts';
 import { RenderModeToggle } from '../ReaderReflowPane.tsx';
 import type { useReaderWorkbenchController } from '../useReaderWorkbenchController.ts';
 

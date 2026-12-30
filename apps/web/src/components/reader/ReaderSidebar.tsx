@@ -14,7 +14,7 @@ import {
   resolveSidebarTab,
   sidebarTabs,
   type SidebarTab,
-} from './checkpoint-ui-state.ts';
+} from './reader-sidebar-state.ts';
 import {
   useEffect,
   useMemo,
@@ -38,7 +38,6 @@ export interface ReaderSidebarProps extends ReaderNotesTabProps {
   readonly bookId: string;
   readonly activeTab: SidebarTab;
   readonly onChangeTab: (tab: SidebarTab) => void;
-  readonly hasTodo: boolean;
   readonly cognitiveSection?: ReactNode;
   readonly dialogueSection?: (
     onModalOpenChange: (open: boolean) => void,
@@ -61,7 +60,6 @@ export function ReaderSidebar({
   bookId,
   activeTab,
   onChangeTab,
-  hasTodo,
   ...notesProps
 }: ReaderSidebarProps) {
   const { isMobileLayout: isNarrow } = useResponsiveLayout();
@@ -337,7 +335,6 @@ export function ReaderSidebar({
           tabs={tabs}
           currentTab={currentTab}
           displayCount={displayCount}
-          hasTodo={hasTodo}
           closeButtonRef={closeButtonRef}
           onChangeTab={onChangeTab}
           onClose={onClose}

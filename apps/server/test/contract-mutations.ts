@@ -399,31 +399,220 @@ const replacements: Replacement[] = [
     'HostUpdateActionRequest',
     'POST /v1/system/host-lan/action request contract',
   ],
-  [
-    'POST /v1/books/:bookId/companion/threads/:threadId/turn',
-    'CompanionStreamEvent',
-    'ChatStreamEvent',
-    'turn success contract',
-  ],
-  [
-    'POST /v1/books/:bookId/companion/threads/:threadId/confirm',
-    'CompanionConfirmResponse',
-    'CompanionThreadResponse',
-    'confirm success contract',
-  ],
-  [
-    'POST /v1/books/:bookId/companion/threads/:threadId/backtrack',
-    'CompanionBacktrackResponse',
-    'CompanionThreadResponse',
-    'backtrack success contract',
-  ],
-  [
-    'GET /v1/books/:bookId/chapters/:chapterId/companion/overview',
-    'CompanionOverviewResponse',
-    'CompanionThreadResponse',
-    'overview success contract',
-  ],
 ];
+
+interface CompanionContractMutation {
+  readonly method: string;
+  readonly path: string;
+  readonly request?: readonly [before: string, after: string];
+  readonly success: readonly [before: string, after: string];
+  readonly error: readonly [before: string, after: string, failure: string];
+  readonly streaming?: readonly [before: string, after: string];
+}
+
+const companionContractMutations: readonly CompanionContractMutation[] = [
+  {
+    method: 'GET',
+    path: '/v1/books/:bookId/companion/threads',
+    success: ['CompanionThreadsResponse', 'CompanionThreadResponse'],
+    error: ['404 NOT_FOUND', '403 FORBIDDEN', 'error statuses'],
+  },
+  {
+    method: 'POST',
+    path: '/v1/books/:bookId/companion/threads',
+    request: ['CompanionCreateThreadRequest', 'CompanionUpdateThreadRequest'],
+    success: ['CompanionThreadResponse', 'CompanionThreadsResponse'],
+    error: ['404 NOT_FOUND', '403 FORBIDDEN', 'error statuses'],
+  },
+  {
+    method: 'GET',
+    path: '/v1/books/:bookId/companion/threads/:threadId',
+    success: ['CompanionThreadResponse', 'CompanionThreadsResponse'],
+    error: ['404 NOT_FOUND', '403 FORBIDDEN', 'error statuses'],
+  },
+  {
+    method: 'PATCH',
+    path: '/v1/books/:bookId/companion/threads/:threadId',
+    request: ['CompanionUpdateThreadRequest', 'CompanionCreateThreadRequest'],
+    success: ['CompanionThreadResponse', 'CompanionThreadsResponse'],
+    error: ['404 NOT_FOUND', '403 FORBIDDEN', 'error statuses'],
+  },
+  {
+    method: 'DELETE',
+    path: '/v1/books/:bookId/companion/threads/:threadId',
+    success: ['CompanionDeleteThreadResponse', 'CompanionThreadResponse'],
+    error: ['404 NOT_FOUND', '403 FORBIDDEN', 'error statuses'],
+  },
+  {
+    method: 'POST',
+    path: '/v1/books/:bookId/companion/threads/:threadId/turn',
+    request: ['CompanionTurnRequest', 'CompanionCancelRequest'],
+    success: ['CompanionStreamEvent', 'ChatStreamEvent'],
+    error: [
+      '409 SUBMISSION_CONFLICT',
+      '409 VALIDATION_ERROR',
+      'VALIDATION_ERROR',
+    ],
+    streaming: ['text/event-stream', 'application/json'],
+  },
+  {
+    method: 'POST',
+    path: '/v1/books/:bookId/companion/threads/:threadId/cancel',
+    request: ['CompanionCancelRequest', 'CompanionTurnRequest'],
+    success: ['CompanionCancelResponse', 'CompanionThreadResponse'],
+    error: ['404 NOT_FOUND', '403 FORBIDDEN', 'error statuses'],
+  },
+  {
+    method: 'POST',
+    path: '/v1/books/:bookId/companion/threads/:threadId/confirm',
+    request: ['CompanionConfirmRequest', 'CompanionBacktrackRequest'],
+    success: ['CompanionConfirmResponse', 'CompanionThreadResponse'],
+    error: [
+      '409 SUBMISSION_CONFLICT',
+      '409 VALIDATION_ERROR',
+      'VALIDATION_ERROR',
+    ],
+  },
+  {
+    method: 'POST',
+    path: '/v1/books/:bookId/companion/threads/:threadId/backtrack',
+    request: ['CompanionBacktrackRequest', 'CompanionConfirmRequest'],
+    success: ['CompanionBacktrackResponse', 'CompanionThreadResponse'],
+    error: ['404 NOT_FOUND', '403 FORBIDDEN', 'error statuses'],
+  },
+  {
+    method: 'GET',
+    path: '/v1/books/:bookId/chapters/:chapterId/companion/overview',
+    success: ['CompanionOverviewResponse', 'CompanionThreadResponse'],
+    error: ['404 NOT_FOUND', '403 FORBIDDEN', 'error statuses'],
+  },
+];
+
+function mutateCompanionRow(
+  markdown: string,
+  method: string,
+  path: string,
+  change: (line: string) => string,
+  label: string,
+): string {
+  const prefix = `| \`${method} ${path}\``;
+  let changed = false;
+  const next = markdown
+    .split('\n')
+    .map((line) => {
+      if (!line.startsWith(prefix)) return line;
+      const mutated = change(line);
+      if (mutated !== line) changed = true;
+      return mutated;
+    })
+    .join('\n');
+  if (!changed) throw new Error(`Missing companion mutation target: ${label}`);
+  return next;
+}
+
+const companionMutations = companionContractMutations.flatMap((row) => {
+  const { method, path } = row;
+  const scope = `${method} ${path}`;
+  const normalizedScope = `${method} ${path.replace(/:[A-Za-z0-9_]+/g, ':param')}`;
+  const replaceInRow = (
+    before: string,
+    after: string,
+    failure: string,
+    label: string,
+  ) => ({
+    name: `${scope} ${label}: ${before} -> ${after}`,
+    failure,
+    mutate(markdown: string) {
+      return mutateCompanionRow(
+        markdown,
+        method,
+        path,
+        (line) => line.replace(before, after),
+        `${scope} ${label}`,
+      );
+    },
+  });
+  const result = [
+    {
+      name: `${scope} missing registration row`,
+      failure: 'method/path catalogue',
+      mutate(markdown: string) {
+        const prefix = `| \`${scope}\``;
+        const lines = markdown.split('\n');
+        const kept = lines.filter((line) => !line.startsWith(prefix));
+        if (kept.length === lines.length)
+          throw new Error(`Missing companion row: ${scope}`);
+        return kept.join('\n');
+      },
+    },
+    {
+      name: `${scope} method drift`,
+      failure: 'method/path catalogue',
+      mutate(markdown: string) {
+        const alternate = method === 'GET' ? 'HEAD' : 'PUT';
+        return mutateCompanionRow(
+          markdown,
+          method,
+          path,
+          (line) =>
+            line.replace(
+              `| \`${method} ${path}\``,
+              `| \`${alternate} ${path}\``,
+            ),
+          `${scope} method drift`,
+        );
+      },
+    },
+    {
+      name: `${scope} path drift`,
+      failure: 'method/path catalogue',
+      mutate(markdown: string) {
+        return mutateCompanionRow(
+          markdown,
+          method,
+          path,
+          (line) =>
+            line.replace(
+              `| \`${method} ${path}\``,
+              `| \`${method} ${path}-drift\``,
+            ),
+          `${scope} path drift`,
+        );
+      },
+    },
+    replaceInRow(
+      row.success[0],
+      row.success[1],
+      `${normalizedScope} success contract`,
+      'success contract drift',
+    ),
+    replaceInRow(
+      row.error[0],
+      row.error[1],
+      `${normalizedScope} ${row.error[2]}`,
+      'error contract drift',
+    ),
+  ];
+  if (row.request)
+    result.push(
+      replaceInRow(
+        row.request[0],
+        row.request[1],
+        `${normalizedScope} request contract`,
+        'request contract drift',
+      ),
+    );
+  if (row.streaming)
+    result.push(
+      replaceInRow(
+        row.streaming[0],
+        row.streaming[1],
+        `${normalizedScope} success contract`,
+        'streaming marker drift',
+      ),
+    );
+  return result;
+});
 
 const swaps = [
   ['ReflectiveDialogueRequest', 'SaveInsightRequest', 'reflective/dialogue'],
@@ -450,6 +639,7 @@ export const contractMutations = [
         .join('\n');
     },
   })),
+  ...companionMutations,
   ...swaps.map(([first, second, failure]) => ({
     name: `swap ${first} and ${second}`,
     failure,

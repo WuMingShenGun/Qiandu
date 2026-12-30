@@ -1,5 +1,4 @@
-import { memo, useMemo, useEffect, useState } from 'react';
-import { prepClient } from '../../lib/prep-client.ts';
+import { memo, useMemo, useState } from 'react';
 import type {
   BookChapterSummary,
   BookCropMargins,
@@ -37,7 +36,6 @@ export const ReaderPdfPages = memo(function ReaderPdfPages({
   onOpenReflectiveDialogue,
   bookId,
   readingMode,
-  postReading,
   cropMargins,
   regionTool,
   cropEnabled,
@@ -66,35 +64,10 @@ export const ReaderPdfPages = memo(function ReaderPdfPages({
   bookId: string;
   readingMode: ReadingMode;
   onOpenReflectiveDialogue?: (context: ReflectiveDialogueContext) => void;
-  postReading?: { bookId: string; open: (chapterId: string) => void };
   cropMargins?: BookCropMargins | null;
   regionTool?: import('./usePdfRegionTool.ts').RegionTool;
   cropEnabled?: boolean;
 }) {
-  const [prepared, setPrepared] = useState<ReadonlySet<string>>(new Set());
-  const prepBookId = postReading?.bookId;
-  useEffect(() => {
-    if (!prepBookId) return;
-    const controller = new AbortController();
-    void prepClient
-      .getBookPrep(prepBookId, controller.signal)
-      .then((result) => {
-        if (!controller.signal.aborted)
-          setPrepared(
-            new Set(
-              result.chapters
-                .filter((chapter) =>
-                  ['ready', 'partial_available'].includes(
-                    chapter.chapterPrepState.status,
-                  ),
-                )
-                .map((chapter) => chapter.chapterId),
-            ),
-          );
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [prepBookId]);
   const endingChapterByPhysical = useMemo(() => {
     const map = new Map<number, BookChapterSummary>();
     for (const ch of chapters) {
@@ -179,13 +152,6 @@ export const ReaderPdfPages = memo(function ReaderPdfPages({
               onOpenReflectiveDialogue={
                 readingMode === 'reflective'
                   ? onOpenReflectiveDialogue
-                  : undefined
-              }
-              onPostReading={
-                prepared.has(
-                  endingChapterByPhysical.get(physicalPage)?.id ?? '',
-                )
-                  ? postReading?.open
                   : undefined
               }
               onMeasuredAspectRatio={handleMeasuredAspectRatio}

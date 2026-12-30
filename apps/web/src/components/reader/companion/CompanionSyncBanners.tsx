@@ -9,6 +9,7 @@ interface CompanionSyncBannersProps {
   readonly cursor: CompanionCursor | null;
   readonly currentPhysicalPage: number;
   readonly busy: boolean;
+  readonly readOnly?: boolean;
   readonly onSwitchChapterHere: () => void;
   readonly onNewThreadHere: () => void;
   readonly onJumpToCurrentPage?: () => void;
@@ -26,6 +27,7 @@ export function CompanionSyncBanners({
   cursor,
   currentPhysicalPage,
   busy,
+  readOnly = false,
   onSwitchChapterHere,
   onNewThreadHere,
   onJumpToCurrentPage,
@@ -48,8 +50,12 @@ export function CompanionSyncBanners({
     pausedPage !== null &&
     (cursor.chapterId !== (viewportChapter?.id ?? null) ||
       pausedPage !== currentPhysicalPage);
+  const writeDisabled = busy || readOnly;
   const showLessonUpgrade =
-    needsLessonUpgrade && prepAvailable && onUpgradeLesson !== undefined;
+    !readOnly &&
+    needsLessonUpgrade &&
+    prepAvailable &&
+    onUpgradeLesson !== undefined;
   if (!chapterMismatch && !pausedElsewhere && !showLessonUpgrade) return null;
   return (
     <div className="space-y-2">
@@ -110,7 +116,7 @@ export function CompanionSyncBanners({
           <button
             type="button"
             data-companion-switch-here="true"
-            disabled={busy}
+            disabled={writeDisabled}
             className="rounded-full bg-[var(--qiandu-accent)] px-3 py-1.5 text-[var(--qiandu-surface)] disabled:opacity-40"
             onClick={onSwitchChapterHere}
           >
@@ -119,7 +125,7 @@ export function CompanionSyncBanners({
           <button
             type="button"
             data-companion-new-here="true"
-            disabled={busy}
+            disabled={writeDisabled}
             className="px-1 py-1.5 text-[var(--qiandu-accent)] underline disabled:opacity-40"
             onClick={onNewThreadHere}
           >
@@ -129,7 +135,7 @@ export function CompanionSyncBanners({
             <button
               type="button"
               data-companion-jump-current-page-banner="true"
-              disabled={busy}
+              disabled={writeDisabled}
               className="rounded-full border border-[var(--qiandu-accent)] px-3 py-1.5 text-[var(--qiandu-accent)] disabled:opacity-40"
               onClick={onJumpToCurrentPage}
             >
@@ -163,7 +169,7 @@ export function CompanionSyncBanners({
             <button
               type="button"
               data-companion-jump-current-page-banner="true"
-              disabled={busy}
+              disabled={writeDisabled}
               className="rounded-full border border-[var(--qiandu-accent)] px-3 py-1.5 text-[var(--qiandu-accent)] disabled:opacity-40"
               onClick={onJumpToCurrentPage}
             >

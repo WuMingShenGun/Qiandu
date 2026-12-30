@@ -37,16 +37,22 @@ export function cognitivePdf(
 }
 
 const tasks = {
-  'prep-extract': 'Task prep-extract',
-  'prep-structure': 'Task prep-structure',
-  'prep-questions': 'Task prep-questions',
-  'prep-qc': 'Task prep-qc',
-  'learn-checkpoint-hint': 'Learn checkpoint hint',
-  'learn-checkpoint-grade': 'Learn checkpoint grade',
-  'learn-checkpoint-rescue': 'Learn checkpoint rescue',
-  'post-free-recall-grade': 'Post free recall grade',
-  'post-explain-followup': 'Post explain followup',
-  'post-apply-scenario': 'Post apply scenario',
+  'prep-qc-companion-lesson': 'Task prep-qc-companion-lesson.v1',
+  'prep-companion-lesson': 'Task prep-companion-lesson.v1',
+  'companion-coach': '# Companion coach v1',
+  'companion-grade': '# Companion grade v1',
+  'companion-interjection': '# Companion interjection v1',
+  'companion-milestone': '# Companion milestone v1',
+  'prep-extract': 'Task prep-extract-chapter.v3',
+  'prep-structure': 'Task prep-structure.v4',
+  'prep-questions': 'Task prep-questions.v5',
+  'prep-qc': 'Task prep-qc-chapter.v3',
+  'learn-checkpoint-hint': '# Learn checkpoint hint v1',
+  'learn-checkpoint-grade': '# Learn checkpoint grade v2',
+  'learn-checkpoint-rescue': '# Learn checkpoint rescue v1',
+  'post-free-recall-grade': '# Post free recall grade v2',
+  'post-explain-followup': '# Post explain followup v2',
+  'post-apply-scenario': '# Post apply scenario v3',
 };
 type Task = keyof typeof tasks;
 type Point = { objectId: string };
@@ -57,8 +63,9 @@ export function cognitiveModel() {
   const prompts: string[] = [];
   const options = { shifted: false, rejectSecond: false };
   function answer(prompt: string) {
+    const promptLines = new Set(prompt.split('\n').map((line) => line.trim()));
     const task = (Object.keys(tasks) as Task[]).find((key) =>
-      prompt.includes(tasks[key]),
+      promptLines.has(tasks[key]),
     );
     if (!task) return 'pong';
     hits[task]++;
@@ -74,13 +81,41 @@ export function cognitiveModel() {
       stance?: { questionKey: string };
       repairFailures?: { questionKey: string }[];
       clusters?: { clusterKey: string; childObjectIds: string[] }[];
+      orderedClusters?: {
+        clusterKey: string;
+        claim: string;
+        unitIds: string[];
+        anchors: { physicalPage: number; quote: string }[];
+      }[];
+      readingUnits?: {
+        unitId: string;
+        startAnchor: { physicalPage: number; quote: string };
+      }[];
+      repairTargets?: {
+        contradictionMap?: boolean;
+        priorHook?: boolean;
+        clusters?: { clusterKey: string; reason: string }[];
+      };
+      lessonDraft?: {
+        priorHook?: unknown;
+        clusters?: { clusterKey: string }[];
+      };
+      cursorPhase?: string;
+      cluster?: { claim?: string } | null;
+      chapter?: { title?: string } | null;
+      challengeTarget?: { label?: string; kind?: string } | null;
+      closingStage?: string | null;
+      hintRequest?: boolean;
+      scenario?: string | null;
+      answerText?: string;
+      evidenceText?: string;
       data: { round: number };
     };
     const pages = [...prompt.matchAll(/\[Page (\d+)\]\n([^\n]+)/g)].map(
       (match) => ({ physicalPage: Number(match[1]), quote: match[2]! }),
     );
-    const first = pages[0]!;
-    const last = pages.at(-1)!;
+    const first = pages[0] ?? { physicalPage: 1, quote: '' };
+    const last = pages.at(-1) ?? first;
     const fake = {
       physicalPage: first.physicalPage,
       quote: 'Fictional passage about penguins.',
@@ -253,6 +288,149 @@ export function cognitiveModel() {
         stance: failures ? null : stance,
       };
     }
+    if (task === 'prep-companion-lesson') {
+      const contradictionMap = {
+        coreQuestion: '怎样让学过的内容真正留在长期记忆里？',
+        targetMisconception: '读起来顺畅就说明已经掌握。',
+      };
+      const priorHook = {
+        question: '要记住一段新材料，你平时更常怎么做？',
+        options: [
+          { key: 'A', label: '反复重读同一段' },
+          { key: 'B', label: '合上书试着回想' },
+          { key: 'C', label: '暂无直觉' },
+        ],
+      };
+      const orderedClusters = input.orderedClusters ?? [];
+      const readingUnits = input.readingUnits ?? [];
+      const clusters = orderedClusters.map((cluster) => {
+        const clusterAnchor = cluster.anchors[0] ?? {
+          physicalPage: first.physicalPage,
+          quote: first.quote,
+        };
+        return {
+          clusterKey: cluster.clusterKey,
+          teaser: '先别翻页：这里藏着一个让人意外的反差。',
+          dilemmaCase: {
+            prompt: '合上书想一想：如果只凭直觉，你会怎么解释眼前这个反差？',
+            anchor: clusterAnchor,
+            antiSpoilerCheckNote:
+              '隐去了结论与关键机制，只保留能激发猜测的情境。',
+          },
+          commonMisconceptions: ['以为读起来顺畅就说明已经掌握。'],
+          boundaryStressTests: ['如果条件再极端一点，这个判断会在哪里失效？'],
+          unitBeatGuides: [...new Set(cluster.unitIds)].map((unitId) => {
+            const unit = readingUnits.find((item) => item.unitId === unitId);
+            return {
+              unitId,
+              focusHint: '留意这一段里出现的反差与转折。',
+              anchor: unit?.startAnchor ?? clusterAnchor,
+            };
+          }),
+        };
+      });
+      const targets = input.repairTargets;
+      if (targets) {
+        const requested = new Set(
+          targets.clusters?.map((item) => item.clusterKey) ?? [],
+        );
+        return {
+          contradictionMap: targets.contradictionMap ? contradictionMap : null,
+          priorHook: targets.priorHook ? priorHook : null,
+          clusters: requested.size
+            ? clusters.filter((item) => requested.has(item.clusterKey))
+            : [],
+        };
+      }
+      return { contradictionMap, priorHook, clusters };
+    }
+    if (task === 'prep-qc-companion-lesson') {
+      const draft = input.lessonDraft ?? {};
+      return {
+        priorHookVerdict: draft.priorHook
+          ? {
+              answerableFromBook: true,
+              noAnswerLeakage: true,
+              guessableBeforeReading: true,
+              textAnswerable: true,
+              reason: 'ok',
+            }
+          : null,
+        clusterVerdicts: (draft.clusters ?? []).map((cluster) => ({
+          clusterKey: cluster.clusterKey,
+          answerableFromBook: true,
+          noAnswerLeakage: true,
+          dilemmaNoSpoiler: true,
+          textAnswerable: true,
+          reason: 'ok',
+        })),
+      };
+    }
+    if (task === 'companion-coach') {
+      const cluster = input.cluster as { claim?: string } | null;
+      const chapter = input.chapter as { title?: string } | null;
+      const challenge = input.challengeTarget as { label?: string } | null;
+      if (input.hintRequest)
+        return `提示：先回想这一段的要点：${challenge?.label ?? '核心概念'}。`;
+      switch (input.cursorPhase) {
+        case 'jump_in_intro':
+          return `从当前位置切入《${chapter?.title ?? '当前章节'}》这一小段。`;
+        case 'beat_predict':
+          return `预测一下：${cluster?.claim ?? ''}这一段会怎样展开？`;
+        case 'beat_debrief':
+          return `对撞揭底：${cluster?.claim ?? ''}的关键机制就在这里。`;
+        case 'cluster_challenge':
+          return `请用自己的话讲清：${challenge?.label ?? cluster?.claim ?? ''}`;
+        case 'chapter_closing':
+          if (input.closingStage === 'rescue_recall')
+            return `补救回忆：${challenge?.label ?? '核心要点'}`;
+          if (input.closingStage === 'if_then')
+            return '把这一章用进你的日常：写一条如果……我就……的行动触发器。';
+          return '本章收束，可以继续下一章。';
+        default:
+          return '继续这一小段。';
+      }
+    }
+    if (task === 'companion-grade') {
+      if (input.scenario === 'chapter_closing_if_then') {
+        const answerText = (input.answerText ?? '').trim();
+        return {
+          feedback: '记下了你的行动触发器。',
+          copyDetected: false,
+          pointJudgments: [],
+          extractedIfThen: {
+            title: '提取练习',
+            body: answerText || '如果读完一段，我就合上书回忆一次。',
+          },
+        };
+      }
+      const objects = input.coverageObjects ?? [];
+      return {
+        feedback: '说清了核心机制。',
+        copyDetected: false,
+        pointJudgments: objects.map(({ objectId }) => ({
+          objectId,
+          verdict: 'hit',
+          evidence: '说清了核心机制。',
+          gap: '',
+          evidenceAnchors: [],
+        })),
+        extractedIfThen: null,
+      };
+    }
+    if (task === 'companion-interjection') {
+      const evidenceText = String(input.evidenceText ?? '');
+      const marker = evidenceText.includes('[B1]') ? ' [B1]' : '';
+      return `这部分可以结合原文来看${marker}。答完这句，我们回到刚才暂停的主线问题。`;
+    }
+    if (task === 'companion-milestone')
+      return {
+        chapterSummary: '读完了核心机制与常见误区，并用复述完成了检验。',
+        readerGoals: [],
+        masteredTakeaways: ['主动练习能巩固记忆。'],
+        openConfusions: [],
+        ifThenTriggers: [],
+      };
     if (task === 'post-explain-followup')
       return {
         feedback: '讲解清晰，注意反馈时机。',

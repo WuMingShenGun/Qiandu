@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type {
+  ArchivedCheckpointMessage,
   BookLearningRecordsResponse,
   LearningSessionStatus,
   PointVerdict,
@@ -119,6 +120,71 @@ export function readLearningRecords(
         },
       ];
     });
+  const archivedMessageRows = db
+    .prepare(
+      `SELECT m.thread_id AS threadId,m.id AS messageId,m.role,m.intent,m.content,m.thought,m.evidence_anchors_json AS evidenceAnchorsJson,m.created_at AS createdAt
+    FROM checkpoint_messages m WHERE m.book_id=? ORDER BY m.created_at ASC,m.rowid ASC`,
+    )
+    .all(bookId) as Array<{
+    threadId: string;
+    messageId: string;
+    role: 'user' | 'assistant';
+    intent: ArchivedCheckpointMessage['intent'];
+    content: string;
+    thought: string | null;
+    evidenceAnchorsJson: string;
+    createdAt: string;
+  }>;
+  const archivedMessagesByThread = new Map<
+    string,
+    ArchivedCheckpointMessage[]
+  >();
+  for (const row of archivedMessageRows) {
+    const list = archivedMessagesByThread.get(row.threadId) ?? [];
+    let evidenceAnchors: readonly QuoteAnchor[] = [];
+    try {
+      const parsed = JSON.parse(row.evidenceAnchorsJson) as unknown;
+      if (Array.isArray(parsed)) evidenceAnchors = parsed as QuoteAnchor[];
+    } catch {
+      evidenceAnchors = [];
+    }
+    list.push({
+      messageId: row.messageId,
+      seq: list.length + 1,
+      role: row.role,
+      intent: row.intent,
+      content: row.content,
+      thought: row.thought,
+      evidenceAnchors,
+      createdAt: row.createdAt,
+    });
+    archivedMessagesByThread.set(row.threadId, list);
+  }
+  const archivedCheckpoints = db
+    .prepare(
+      `SELECT t.id AS threadId,t.chapter_id AS chapterId,ch.title AS chapterTitle,
+    t.question_id AS questionId,q.stem AS questionStem,t.title,t.seq,
+    t.is_confirmed AS isConfirmed,t.created_at AS createdAt,t.updated_at AS updatedAt
+    FROM checkpoint_threads t
+    LEFT JOIN book_chapters ch ON ch.id=t.chapter_id AND ch.book_id=t.book_id
+    LEFT JOIN questions q ON q.id=t.question_id AND q.book_id=t.book_id
+    WHERE t.book_id=?
+    ORDER BY ch.chapter_index IS NULL,ch.chapter_index ASC,t.seq ASC,t.created_at ASC,t.rowid ASC`,
+    )
+    .all(bookId)
+    .map((row) => ({
+      threadId: String(row.threadId),
+      chapterId: String(row.chapterId),
+      chapterTitle: row.chapterTitle as string | null,
+      questionId: String(row.questionId),
+      questionStem: row.questionStem as string | null,
+      title: String(row.title),
+      seq: Number(row.seq),
+      isConfirmed: Number(row.isConfirmed) === 1,
+      createdAt: String(row.createdAt),
+      updatedAt: String(row.updatedAt),
+      messages: archivedMessagesByThread.get(String(row.threadId)) ?? [],
+    }));
   const counts = db
     .prepare(
       `SELECT (SELECT count(*) FROM learning_sessions WHERE book_id=?) AS sessions,
@@ -131,6 +197,7 @@ export function readLearningRecords(
     .get(bookId, bookId, bookId)!;
   return {
     bookId,
+    archivedCheckpoints,
     sessions,
     weakPoints,
     explanations,

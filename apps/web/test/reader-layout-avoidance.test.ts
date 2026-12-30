@@ -160,7 +160,6 @@ it.skipIf(!hasBrowser())(
             bottom: number;
             width: number;
           };
-          bracket: { left: number; right: number; top: number; bottom: number };
           stage: { left: number; right: number; width: number };
           hud: { right: number };
           hudButton: { right: number; width: number };
@@ -171,7 +170,6 @@ it.skipIf(!hasBrowser())(
           const aside = one('aside[aria-label="阅读侧栏"]');
           const pane = one('.qiandu-zen-workbench');
           const outer = one('article[data-physical-page="2"] [data-margin-track="outer"]');
-          const bracket = one('article[data-physical-page="2"] [data-cluster-bracket]');
           const stage = one('article[data-physical-page="2"] .qiandu-pdf-stage');
           const hud = one('header.qiandu-zen-hud');
           const hudButton = one('header.qiandu-zen-hud [aria-label="收起阅读侧栏"]');
@@ -180,7 +178,6 @@ it.skipIf(!hasBrowser())(
             aside: box(aside),
             workbench: { ...box(pane), scrollWidth: pane.scrollWidth, clientWidth: pane.clientWidth, scrollTop: pane.scrollTop },
             track: box(outer),
-            bracket: box(bracket),
             stage: box(stage),
             hud: box(hud),
             hudButton: box(hudButton),
@@ -201,10 +198,6 @@ it.skipIf(!hasBrowser())(
           layout.innerWidth - layout.aside.width,
           0,
         );
-        expect(
-          layout.bracket.right,
-          'cluster bracket stays left of sidebar',
-        ).toBeLessThanOrEqual(layout.aside.left + 1);
         expect(
           layout.track.right,
           'outer track stays left of sidebar',
@@ -232,7 +225,7 @@ it.skipIf(!hasBrowser())(
           `${vite.resolvedUrls!.local[0]!}__layout-test?viewport=${viewport.width}x${viewport.height}`,
         );
         await wait(
-          `!!one('article[data-physical-page="2"] .qiandu-pdf-stage') && !!one('[data-cluster-bracket]')`,
+          `!!one('article[data-physical-page="2"] .qiandu-pdf-stage') && !!one('article[data-physical-page="2"] [data-margin-track="outer"]')`,
         );
         await wait(`one('form[title*="物理页 2 /"]') !== null`);
         await wait(
@@ -242,10 +235,9 @@ it.skipIf(!hasBrowser())(
         await wait(
           `one('aside[aria-label="阅读侧栏"]')?.dataset.state === 'open' && !!one('[data-reader-sidebar-header]') && one('aside[aria-label="阅读侧栏"]').getAnimations().length === 0`,
         );
-        await wait(`one('[data-cluster-tab="1"]') !== null`);
-        await run(`one('[data-cluster-tab="1"]').click()`);
+        await wait(`!!one('[data-companion-create-thread]')`);
         await wait(
-          `!!one('section[aria-label="论点 1 · 回顾"]') && !!one('article[data-physical-page="2"] [data-cluster-bracket]')`,
+          `!!one('aside[aria-label="阅读侧栏"]') && !!one('article[data-physical-page="2"] [data-margin-track="outer"]')`,
         );
 
         const maxRenderedSidebar =
@@ -293,9 +285,6 @@ it.skipIf(!hasBrowser())(
           ).toBeLessThanOrEqual(layout.workbench.clientWidth + 2);
           layouts.push(layout);
         }
-        expect(layouts.at(-1)!.bracket.right).toBeLessThan(
-          layouts[0]!.bracket.right - 60,
-        );
         expect(layouts.at(-1)!.track.right).toBeLessThan(
           layouts[0]!.track.right - 60,
         );
@@ -339,11 +328,9 @@ it.skipIf(!hasBrowser())(
         );
         await pause(120);
         await dragSidebar(280);
-        await wait(`!!one('section[aria-label="论点 1 · 回顾"]')`);
+        await wait(`!!one('[data-companion-create-thread]')`);
 
-        // Sidebar cluster pills and PDF margin brackets select without auto-jumping.
-        // `ratio` is the reader's vertical position within physical page 2; it stays
-        // stable even when docking the sidebar reflows and resizes the page.
+        // Closing and reopening the sidebar keeps the reading position without auto-jumping.
         const position = () =>
           run<{
             page: string;
@@ -353,84 +340,34 @@ it.skipIf(!hasBrowser())(
           }>(
             `const pane = one('.qiandu-zen-workbench'); const pageEl = one('article[data-physical-page="2"]'); const stageEl = pageEl.querySelector('.qiandu-pdf-stage'); return { page: one('form[title*="物理页"]').getAttribute('title') || '', scrollTop: pane.scrollTop, ratio: (pane.scrollTop + 56 - pageEl.offsetTop) / Math.max(1, stageEl.offsetHeight), highlight: !!one('[data-reader-jump-highlight]') };`,
           );
-        const requireSelected = async (cluster: 1 | 2) => {
-          await wait(`!!one('section[aria-label="论点 ${cluster} · 回顾"]')`);
-          await wait(
-            `one('[data-cluster-tab="${cluster}"]')?.getAttribute('aria-pressed') === 'true'`,
-          );
-        };
-        await requireSelected(1);
-        const beforeSelection = await position();
-        expect(beforeSelection.page).toContain('物理页 2');
-        expect(beforeSelection.highlight).toBe(false);
-
-        await run(`one('[data-cluster-tab="2"]').click()`);
-        await requireSelected(2);
-        await pause(300);
-        const afterTab2 = await position();
-        expect(afterTab2.page).toContain('物理页 2');
-        expect(afterTab2.scrollTop).toBeCloseTo(beforeSelection.scrollTop, 0);
-        expect(afterTab2.highlight).toBe(false);
-
-        await run(`one('[data-cluster-tab="1"]').click()`);
-        await requireSelected(1);
-        await pause(250);
-        const afterTab1 = await position();
-        expect(afterTab1.page).toContain('物理页 2');
-        expect(afterTab1.scrollTop).toBeCloseTo(beforeSelection.scrollTop, 0);
-        expect(afterTab1.highlight).toBe(false);
-
-        await run(`one('[data-cluster-tab="2"]').click()`);
-        await requireSelected(2);
-        await pause(200);
+        const beforeClose = await position();
+        expect(beforeClose.page).toContain('物理页 2');
+        expect(beforeClose.highlight).toBe(false);
         await run(`one('button[aria-label="关闭阅读侧栏"]').click()`);
         await wait(
           `one('aside[aria-label="阅读侧栏"]')?.dataset.state === 'closed' && one('aside[aria-label="阅读侧栏"]')?.inert === true`,
         );
         await pause(450);
         await wait(
-          `!!one('article[data-physical-page="2"] [data-cluster-bracket]')`,
+          `!!one('article[data-physical-page="2"] [data-margin-track="outer"]')`,
         );
         await wait(`one('form[title*="物理页 2 /"]') !== null`);
-        const beforeBracket = await position();
-        expect(beforeBracket.highlight).toBe(false);
+        const beforeReopen = await position();
+        expect(beforeReopen.highlight).toBe(false);
         await run(
-          `one('article[data-physical-page="2"] [data-cluster-bracket]').click()`,
+          `one('header.qiandu-zen-hud [aria-label="展开阅读侧栏"]').click()`,
         );
         await wait(
           `one('aside[aria-label="阅读侧栏"]')?.dataset.state === 'open'`,
         );
-        await requireSelected(1);
         await pause(450);
-        const afterBracket = await position();
-        expect(afterBracket.page).toContain('物理页 2');
-        expect(afterBracket.highlight).toBe(false);
+        const afterReopen = await position();
+        expect(afterReopen.page).toContain('物理页 2');
+        expect(afterReopen.highlight).toBe(false);
         expect(
-          Math.abs(afterBracket.ratio - beforeBracket.ratio),
-          'bracket selection keeps the reading position within page 2',
+          Math.abs(afterReopen.ratio - beforeReopen.ratio),
+          'sidebar reopen keeps the reading position within page 2',
         ).toBeLessThanOrEqual(0.02);
-
-        // Active start-jump button still jumps to the cluster start and highlights its first line.
-        await run(`one('[data-cluster-tab="2"]').click()`);
-        await requireSelected(2);
-        await pause(150);
-        const beforeJump = await position();
-        expect(beforeJump.page).toContain('物理页 2');
-        expect(
-          await run(
-            `return one('section[aria-label="论点 2 · 回顾"] [data-checkpoint-start-jump]')?.textContent.includes('跳转至对应部分起点') === true;`,
-          ),
-        ).toBe(true);
-        await run(
-          `one('section[aria-label="论点 2 · 回顾"] [data-checkpoint-start-jump]').click()`,
-        );
-        await wait(`one('form[title*="物理页 3 /"]') !== null`);
-        await wait(
-          `!!one('article[data-physical-page="3"] [data-reader-jump-highlight="first-line"]')`,
-        );
-        const afterJump = await position();
-        expect(afterJump.page).toContain('物理页 3');
-        expect(afterJump.highlight).toBe(true);
       }
 
       browser.assertZeroErrors('reader layout avoidance');

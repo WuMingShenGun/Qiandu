@@ -40,9 +40,6 @@ type Controls = {
   request: Request;
 };
 const Context = createContext<Controls | null>(null);
-export function useOptionalDialogueDrawer() {
-  return useContext(Context);
-}
 export function useDialogueDrawer() {
   const controls = useContext(Context);
   if (!controls) throw new Error('DialogueDrawerProvider missing');

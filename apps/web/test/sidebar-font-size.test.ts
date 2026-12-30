@@ -27,7 +27,6 @@ import '/src/styles/index.css';
 import { DialogueButton, DialogueDrawerProvider } from '/src/components/dialogue/DialogueDrawerProvider.tsx';
 import { SharedDialoguePanel } from '/src/components/dialogue/SharedDialoguePanel.tsx';
 import { ReaderSidebar } from '/src/components/reader/ReaderSidebar.tsx';
-import { CheckpointPanel } from '/src/components/reader/CheckpointPanel.tsx';
 import { sidebarFontSizeController } from '/src/lib/sidebar-font-size.ts';
 import { chatClient } from '/src/lib/chat-client.ts';
 import { capabilitiesClient } from '/src/lib/capabilities-client.ts';
@@ -83,35 +82,6 @@ const anchor = {
   kind: 'quote', physicalPage: 2, printedPage: '2', layerType: 'native',
   startOffset: 0, endOffset: 8, quote: '原文引用示例', contextBefore: '', contextAfter: '',
 };
-const checkpointItem = {
-  questionId: 'q1', questionType: 'cluster_checkpoint', clusterId: 'cluster-1',
-  clusterClaim: null, stale: false, status: 'answering', unitIds: [],
-  startAnchor: anchor, endAnchor: anchor, stem: '如何巩固记忆？',
-  coverageObjects: [{
-    objectId: 'o1', statement: '主动回忆', objectType: 'concept',
-    status: 'candidate', anchors: [], lastVerdict: null, lastRating: null, dueAt: null,
-  }],
-  hintLevel: 'none', hintTrace: [],
-  hintsReceived: [{
-    level: 'direction', text: '方向提示文本', requestedAt: 'now',
-    evidenceAnchors: [anchor], evidenceSource: 'model',
-  }],
-  draftAnswerText: '', pendingVerdict: null, confirmedSummary: null, rescueExplanation: null,
-};
-const checkpointController = {
-  bookId: 'book-a', items: [checkpointItem], models: [], choice: {},
-  selector: {
-    defaultModelLabel: '默认', effectiveModel: null, reasoningLevel: null,
-    reasoningLevels: [], defaultReasoningLabel: '默认', unavailable: false,
-  },
-  chooseModel: () => undefined,
-  chooseReasoning: () => undefined,
-  run: async () => false,
-  edit: () => undefined,
-  errors: {},
-  busy: null,
-  drafts: {},
-};
 const chapter = {
   id: 'ch1', bookId: 'book-a', chapterIndex: 0, title: '第一章', level: 1,
   startPhysicalPage: 1, endPhysicalPage: 5, startPrintedPage: '1', endPrintedPage: '5',
@@ -143,16 +113,9 @@ function ReaderHarness({ offline }) {
     bookId: 'book-a',
     activeTab: tab,
     onChangeTab: setTab,
-    hasTodo: false,
     open,
     onClose: () => setOpen(false),
-    cognitiveSection: createElement(CheckpointPanel, {
-      controller: checkpointController,
-      item: checkpointItem,
-      allowPaste: false,
-      onJump: () => undefined,
-      onClose: () => undefined,
-    }),
+    cognitiveSection: createElement('div', { 'data-companion-fixture': 'true' }, '伴读内容'),
     dialogueSection: (onModalOpenChange) => createElement(SharedDialoguePanel, {
       bookId: 'book-a',
       page: 2,
@@ -279,12 +242,6 @@ it.skipIf(!hasBrowser())(
           controls: number;
           decreaseDisabled: boolean | null;
           increaseDisabled: boolean | null;
-          stem: number;
-          stemWeight: number;
-          companionInput: number;
-          companionMeta: number;
-          citationQuote: number;
-          citationCaption: number;
           noteQuote: number;
           noteEditor: number;
           noteMeta: number;
@@ -301,12 +258,6 @@ it.skipIf(!hasBrowser())(
           controls: all('[data-sidebar-font-size-controls]').length,
           decreaseDisabled: one('aside[aria-label="阅读侧栏"] [data-sidebar-font-size-action="decrease"]')?.disabled ?? null,
           increaseDisabled: one('aside[aria-label="阅读侧栏"] [data-sidebar-font-size-action="increase"]')?.disabled ?? null,
-          stem: parseFloat(getComputedStyle(one('[data-checkpoint-stem] > div')).fontSize),
-          stemWeight: Number(getComputedStyle(one('[data-checkpoint-stem] > div')).fontWeight),
-          companionInput: parseFloat(getComputedStyle(one('textarea[aria-label="回顾回答"]')).fontSize),
-          companionMeta: parseFloat(getComputedStyle(one('section[aria-label="论点 1 · 回顾"] header > div')).fontSize),
-          citationQuote: parseFloat(getComputedStyle(one('section[aria-label="论点 1 · 回顾"] figure blockquote')).fontSize),
-          citationCaption: parseFloat(getComputedStyle(one('section[aria-label="论点 1 · 回顾"] figure figcaption')).fontSize),
           noteQuote: parseFloat(getComputedStyle(one('[data-note-card="n1"] blockquote')).fontSize),
           noteEditor: parseFloat(getComputedStyle(one('textarea[data-note-editor="n1"]')).fontSize),
           noteMeta: parseFloat(getComputedStyle(one('[data-note-card="n1"] > div:first-child')).fontSize),
@@ -318,11 +269,6 @@ it.skipIf(!hasBrowser())(
           headerControlLabel: parseFloat(getComputedStyle(one('aside[aria-label="阅读侧栏"] header [data-sidebar-font-size-label]')).fontSize),
         }`);
       const metricNames = [
-        'stem',
-        'companionInput',
-        'companionMeta',
-        'citationQuote',
-        'citationCaption',
         'noteQuote',
         'noteEditor',
         'noteMeta',
@@ -555,8 +501,6 @@ it.skipIf(!hasBrowser())(
       expect(md.controls).toBe(1);
       expect(md.decreaseDisabled).toBe(false);
       expect(md.increaseDisabled).toBe(false);
-      expect(md.stem).toBeGreaterThanOrEqual(15.5);
-      expect(md.stemWeight).toBeGreaterThanOrEqual(600);
       expect(md.headerTab).toBeCloseTo(14, 1);
       expect(md.headerBadge).toBeCloseTo(12, 1);
       expect(md.headerControlLabel).toBeCloseTo(11, 1);
@@ -758,7 +702,6 @@ it.skipIf(!hasBrowser())(
       expect(persisted.label).toBe('特大');
       expect(persisted.increaseDisabled).toBe(true);
       expect(persisted.controls).toBe(1);
-      expect(persisted.stem).toBeCloseTo(xl.stem, 1);
       expect(persisted.dialogueInput).toBeCloseTo(xl.dialogueInput, 1);
 
       // Offline notes-only mode still exposes the compact control in the sidebar header.

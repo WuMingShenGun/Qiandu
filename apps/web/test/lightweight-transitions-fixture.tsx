@@ -219,7 +219,6 @@ function Harness() {
             bookId="book-t"
             activeTab={activeTab}
             onChangeTab={setActiveTab}
-            hasTodo={false}
             open={sidebarOpen}
             onClose={() => setSidebarOpen(false)}
             bookTitle="动效测试书"

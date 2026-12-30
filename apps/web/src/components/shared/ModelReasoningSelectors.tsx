@@ -1,4 +1,3 @@
-import type { Ref } from 'react';
 import type { ModelCatalogEntry, ReasoningLevel } from '@qiandu/shared';
 import {
   formatModelOptionLabel,
@@ -18,7 +17,6 @@ interface ModelReasoningSelectorsProps {
   readonly busy: boolean;
   readonly modelAriaLabel: string;
   readonly reasoningAriaLabel: string;
-  readonly modelSelectRef?: Ref<HTMLSelectElement>;
   readonly onChooseModel: (value: string) => void;
   readonly onChooseReasoning: (level: ReasoningLevel | undefined) => void;
 }
@@ -30,14 +28,12 @@ export function ModelReasoningSelectors({
   busy,
   modelAriaLabel,
   reasoningAriaLabel,
-  modelSelectRef,
   onChooseModel,
   onChooseReasoning,
 }: ModelReasoningSelectorsProps) {
   return (
     <div className="flex min-w-0 max-w-full flex-wrap gap-2">
       <select
-        ref={modelSelectRef}
         aria-label={modelAriaLabel}
         className={control}
         disabled={busy}

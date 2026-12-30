@@ -5,26 +5,22 @@ import {
   needsModelSetup,
 } from '../AiUnavailableInlineCard.tsx';
 import type { ReflectiveDialogueContext } from '@qiandu/shared';
-import { ChapterQuestionsCallout } from './ChapterQuestionsCallout.tsx';
 
 export function ChapterEndActions({
   capability,
   endingChapter,
   bookId,
-  onPostReading,
   onOpenChapterThought,
   onOpenReflectiveDialogue,
 }: {
   capability?: FeatureCapability;
   endingChapter: BookChapterSummary;
   bookId: string;
-  onPostReading?: (id: string) => void;
   onOpenChapterThought: (id: string) => void;
   onOpenReflectiveDialogue?: (context: ReflectiveDialogueContext) => void;
 }) {
   return (
     <div className="mt-2.5 flex w-full flex-col items-center gap-2">
-      <ChapterQuestionsCallout endingChapter={endingChapter} />
       <div className="flex flex-wrap items-center justify-center gap-2">
         <button
           type="button"
@@ -41,15 +37,6 @@ export function ChapterEndActions({
             · {endingChapter.title}
           </span>
         </button>
-        {onPostReading && (
-          <button
-            type="button"
-            onClick={() => onPostReading(endingChapter.id)}
-            className="rounded-full bg-[var(--qiandu-wash)] px-3 py-1.5 text-xs text-[var(--qiandu-accent)]"
-          >
-            进入本章读后回顾
-          </button>
-        )}
         {onOpenReflectiveDialogue &&
           (needsModelSetup(capability?.reason) ? (
             <AiUnavailableInlineCard />

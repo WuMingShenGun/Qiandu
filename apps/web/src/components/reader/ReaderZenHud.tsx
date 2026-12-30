@@ -27,7 +27,7 @@ import {
 import { useTheme } from '../../lib/theme.ts';
 import { DialogueButton } from '../dialogue/DialogueDrawerProvider.tsx';
 import { ThemeCycleButton } from '../ThemeCycleButton.tsx';
-import { sidebarToggleText } from './checkpoint-ui-state.ts';
+import { sidebarToggleText } from './reader-sidebar-state.ts';
 import { PageOffsetPopover } from './PageOffsetPopover.tsx';
 
 interface ReaderZenHudProps {

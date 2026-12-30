@@ -178,7 +178,7 @@ export type CheckpointFollowupStreamEvent =
     }
   | { readonly type: 'canceled'; readonly reason?: string }
   | { readonly type: 'error'; readonly error: ApiErrorBody };
-export interface ConfirmedCheckpointSummary {
+interface ConfirmedCheckpointSummary {
   eventId: string;
   confirmedAt: string;
   stateWrite: boolean;

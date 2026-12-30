@@ -558,59 +558,12 @@ it.skipIf(!hasBrowser())(
         `one('header.qiandu-zen-hud [aria-label="展开阅读侧栏"]').click()`,
       );
       await wait('!!one(\'aside[data-reader-sidebar-layout="right-docked"]\')');
-      await wait('!!one(\'[data-cluster-tab="1"]\')');
-      await run(`one('[data-cluster-tab="1"]').click()`);
-      await wait(
-        "all('[data-checkpoint-messages] button[data-page-jump]').length >= 2",
-      );
-
-      // Never auto-turn before user clicks
-      const beforeClick = await run<{
-        pageTitle: string;
-        buttons: Array<{ page: string; label: string; title: string }>;
-        checkpointText: string;
-      }>(`return {
-        pageTitle: one('form[title*="物理页"]').getAttribute('title') || '',
-        buttons: all('[data-checkpoint-messages] button[data-page-jump]').map((el) => ({
-          page: el.getAttribute('data-page-jump') || '',
-          label: el.textContent?.trim() || '',
-          title: el.getAttribute('title') || '',
-        })),
-        checkpointText: one('[data-checkpoint-messages]')?.textContent || '',
-      }`);
-      expect(beforeClick.pageTitle).toContain('物理页 1 / 5');
-      expect(beforeClick.buttons).toEqual([
-        {
-          page: '4',
-          label: 'PDF 第 4 页 / 书页 002',
-          title: '跳转到 PDF 第 4 页',
-        },
-        {
-          page: '5',
-          label: '书页 003',
-          title: '跳转到 PDF 第 5 页',
-        },
-      ]);
-      expect(beforeClick.checkpointText).toContain('PDF 第 2 页');
-      expect(beforeClick.checkpointText).toContain('PDF 第 99 页');
-
-      // Click printed-only "书页 003" -> physical page 5; desktop sidebar stays right-docked.
-      await run(
-        `one('[data-checkpoint-messages] button[data-page-jump="5"]').click()`,
-      );
-      await wait(
-        '(one(\'form[title*="物理页"]\')?.getAttribute("title") || "").includes("物理页 5 / 5")',
-      );
-      const desktopAfterCompanion = await run<{
-        sidebarOpen: boolean;
-        layout: string;
-      }>(
-        `const aside = one('aside[aria-label="阅读侧栏"]'); return { sidebarOpen: !!aside, layout: aside?.getAttribute('data-reader-sidebar-layout') || '' };`,
-      );
-      expect(desktopAfterCompanion).toEqual({
-        sidebarOpen: true,
-        layout: 'right-docked',
-      });
+      await wait('!!one(\'[data-sidebar-tab="companion"]\')');
+      expect(
+        await run<boolean>(
+          `return !!one('[data-companion-mode="dialogue"]') && !one('[data-companion-mode-switch]') && !one('nav[aria-label="本章伴读阶段"]') && !one('[data-cluster-tab]')`,
+        ),
+      ).toBe(true);
 
       // Switch to Dialogue tab inside ReaderSidebar, open the historical book thread.
       await run(`one('button[data-sidebar-tab="dialogue"]').click()`);
@@ -658,6 +611,13 @@ it.skipIf(!hasBrowser())(
           title: '跳转到 PDF 第 5 页',
         },
       ]);
+
+      // Never auto-turn before the user clicks.
+      expect(
+        await run<string>(
+          `return one('form[title*="物理页"]').getAttribute('title') || ''`,
+        ),
+      ).toContain('物理页 1 / 5');
 
       // Click range button "PDF 第 3–5 页" -> start physical page 3; desktop sidebar stays open.
       await run(

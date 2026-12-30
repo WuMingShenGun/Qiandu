@@ -360,6 +360,9 @@ async function mountReaderLayoutFixture(): Promise<void> {
     ) {
       return jsonResponse(postReading);
     }
+    if (path === '/v1/books/book-a/companion/threads' && method === 'GET') {
+      return jsonResponse({ threads: [] });
+    }
     if (path === '/v1/books/book-a/prep' && method === 'GET') {
       return jsonResponse({
         bookId: 'book-a',

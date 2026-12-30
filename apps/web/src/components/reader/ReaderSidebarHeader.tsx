@@ -1,7 +1,7 @@
 import { BookOpen, X } from 'lucide-react';
 import type { RefObject } from 'react';
 import { SidebarFontSizeControls } from '../shared/SidebarFontSizeControls.tsx';
-import type { SidebarTab } from './checkpoint-ui-state.ts';
+import type { SidebarTab } from './reader-sidebar-state.ts';
 
 const tabLabels: Record<SidebarTab, string> = {
   companion: '伴读',
@@ -14,7 +14,6 @@ interface ReaderSidebarHeaderProps {
   readonly tabs: readonly SidebarTab[];
   readonly currentTab: SidebarTab;
   readonly displayCount: number;
-  readonly hasTodo: boolean;
   readonly closeButtonRef: RefObject<HTMLButtonElement | null>;
   readonly onChangeTab: (tab: SidebarTab) => void;
   readonly onClose: () => void;
@@ -25,7 +24,6 @@ export function ReaderSidebarHeader({
   tabs,
   currentTab,
   displayCount,
-  hasTodo,
   closeButtonRef,
   onChangeTab,
   onClose,
@@ -64,12 +62,6 @@ export function ReaderSidebarHeader({
                   >
                     {displayCount}
                   </span>
-                )}
-                {tab === 'companion' && hasTodo && (
-                  <span
-                    aria-label="有待办回顾"
-                    className="size-1.5 shrink-0 rounded-full bg-[var(--qiandu-accent)]"
-                  />
                 )}
               </button>
             ))}
