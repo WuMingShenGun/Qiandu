@@ -1,7 +1,4 @@
-import type { BookChapterSummary, BookPageLayer } from '@qiandu/shared';
 import { ClusterReadyCue } from './ClusterReadyCue.tsx';
-import { NarrowClusterEdgeBar } from './NarrowClusterEdgeBar.tsx';
-import type { ClusterTracks } from './OuterClusterTrack.tsx';
 import { ReaderLearningCue } from './PreReadingPanel.tsx';
 import { ReaderRebindBanner } from './ReaderStatusViews.tsx';
 import type { ChapterCheckpoints } from './useChapterCheckpoints.ts';
@@ -15,11 +12,6 @@ export function ReaderCueOverlays({
   readyController,
   showReadyCue,
   openCompanion,
-  activeChapter,
-  tracks,
-  currentPage,
-  nativeLayerByPhysical,
-  ocrLayerByPhysical,
   rebinding,
   onCancelRebind,
 }: {
@@ -33,11 +25,6 @@ export function ReaderCueOverlays({
   >;
   readonly showReadyCue: boolean;
   readonly openCompanion: (id: string | null, source?: 'cue' | 'outer') => void;
-  readonly activeChapter: BookChapterSummary | null;
-  readonly tracks: ClusterTracks;
-  readonly currentPage: number;
-  readonly nativeLayerByPhysical: ReadonlyMap<number, BookPageLayer>;
-  readonly ocrLayerByPhysical: ReadonlyMap<number, BookPageLayer>;
   readonly rebinding: boolean;
   readonly onCancelRebind: () => void;
 }) {
@@ -60,19 +47,6 @@ export function ReaderCueOverlays({
             />
           )}
         </>
-      )}
-      {activeChapter && (
-        <NarrowClusterEdgeBar
-          tracks={tracks}
-          chapter={activeChapter}
-          currentPage={currentPage}
-          pageLength={(anchor) =>
-            (anchor.layerType === 'native'
-              ? nativeLayerByPhysical
-              : ocrLayerByPhysical
-            ).get(anchor.physicalPage)?.canonicalText.length ?? 0
-          }
-        />
       )}
       {rebinding && <ReaderRebindBanner onCancel={onCancelRebind} />}
     </>

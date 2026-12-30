@@ -1,14 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
+import type { ActiveReadingBeat } from './active-beat.ts';
 import type {
   BookChapterSummary,
   CompanionStanceKey,
-  CompanionThreadDetail,
   CompanionTurnAction,
   JumpCard,
   QuoteAnchor,
 } from '@qiandu/shared';
-import { capabilitiesClient } from '../../../lib/capabilities-client.ts';
-import { prepClient } from '../../../lib/prep-client.ts';
 import { ConfirmDeleteThreadDialog } from '../../shared/dialogue/ConfirmDeleteThreadDialog.tsx';
 import { DialogueInputBar } from '../../shared/dialogue/DialogueInputBar.tsx';
 import { DialogueScrollList } from '../../shared/dialogue/DialogueScrollList.tsx';
@@ -24,6 +22,7 @@ import {
   nextHintTier,
 } from './companion-ui-state.ts';
 import { describeError, useCompanionThread } from './useCompanionThread.ts';
+import { useCompanionLessonUpgrade } from './useCompanionLessonUpgrade.ts';
 
 interface CompanionDialoguePanelProps {
   readonly bookId: string;
@@ -31,6 +30,7 @@ interface CompanionDialoguePanelProps {
   readonly viewportChapterId: string | null;
   readonly currentPhysicalPage: number;
   readonly onJumpToAnchor: (anchor: QuoteAnchor, firstLine?: boolean) => void;
+  readonly onActiveBeatChange?: (beat: ActiveReadingBeat | null) => void;
   readonly onJumpToPage?: (physicalPage: number) => void;
 }
 
@@ -41,135 +41,52 @@ export function CompanionDialoguePanel({
   currentPhysicalPage,
   onJumpToAnchor,
   onJumpToPage,
+  onActiveBeatChange,
 }: CompanionDialoguePanelProps) {
   const thread = useCompanionThread({ bookId, currentPhysicalPage });
   const [draft, setDraft] = useState('');
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
-  const [prepAvailable, setPrepAvailable] = useState(false);
-  const [lessonUpgrading, setLessonUpgrading] = useState(false);
-  const [lessonUpgradeErrorState, setLessonUpgradeErrorState] = useState<{
-    readonly key: string;
-    readonly message: string;
-  }>({ key: '', message: '' });
-  const [dismissedLessonKey, setDismissedLessonKey] = useState<string | null>(
-    null,
-  );
-  const upgradeInFlightRef = useRef(false);
-  const upgradeAbortRef = useRef<AbortController | null>(null);
-  const mountedRef = useRef(true);
   const interacting = thread.busy || thread.mutating || thread.confirming;
+  const lessonUpgrade = useCompanionLessonUpgrade({
+    bookId,
+    chapterId: thread.cursor?.chapterId,
+    needsLessonUpgrade: thread.needsLessonUpgrade,
+    refreshThreadDetail: thread.refreshThreadDetail,
+  });
+  const { activeThreadId, activeBeatSpan, cursor, sendTurn, detail } = thread;
+  // Prediction and debrief can carry the same source span as a reading task.
+  const reading =
+    cursor?.phase === 'beat_reading' && detail?.thread.id === activeThreadId;
+  useLayoutEffect(() => {
+    if (!onActiveBeatChange) return;
+    onActiveBeatChange(
+      reading && activeThreadId && activeBeatSpan
+        ? {
+            threadId: activeThreadId,
+            chapterId: cursor.chapterId,
+            span: activeBeatSpan,
+            onMarkActiveBeatReadDone: interacting
+              ? undefined
+              : () => void sendTurn({ action: 'read_done' }),
+          }
+        : null,
+    );
+    return () => onActiveBeatChange(null);
+  }, [
+    reading,
+    cursor,
+    activeThreadId,
+    activeBeatSpan,
+    interacting,
+    sendTurn,
+    onActiveBeatChange,
+  ]);
   const viewportChapter =
     chapters.find((chapter) => chapter.id === viewportChapterId) ?? null;
   const lastMessageId = thread.messages.at(-1)?.id ?? null;
   const showHintBar = hintBarVisible(thread.cursor?.phase, thread.messages);
-  const lessonKey = `${bookId}:${thread.cursor?.chapterId ?? ''}`;
-  const lessonUpgradeError =
-    lessonUpgradeErrorState.key === lessonKey
-      ? lessonUpgradeErrorState.message
-      : '';
-  const setLessonUpgradeError = (message: string) =>
-    setLessonUpgradeErrorState({ key: lessonKey, message });
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      upgradeAbortRef.current?.abort();
-    };
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    const controller = new AbortController();
-    void capabilitiesClient
-      .getCapabilities({ bookId, signal: controller.signal })
-      .then((capabilities) => {
-        if (active) setPrepAvailable(capabilities.features.prep.available);
-      })
-      .catch(() => {
-        if (active) setPrepAvailable(false);
-      });
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [bookId]);
-
-  async function refreshLessonTruth(): Promise<CompanionThreadDetail | null> {
-    try {
-      return await thread.refreshThreadDetail();
-    } catch {
-      return null;
-    }
-  }
-
-  async function reconcileUpgradeFailure(
-    fallbackMessage: string,
-    controller: AbortController,
-  ) {
-    const refreshed = await refreshLessonTruth();
-    if (!mountedRef.current || controller.signal.aborted) return;
-    if (refreshed && !refreshed.needsLessonUpgrade) {
-      setLessonUpgradeError('');
-      return;
-    }
-    setLessonUpgradeError(fallbackMessage);
-  }
-
-  async function upgradeLesson() {
-    const chapterId = thread.cursor?.chapterId;
-    if (!chapterId || upgradeInFlightRef.current) return;
-    upgradeInFlightRef.current = true;
-    const controller = new AbortController();
-    upgradeAbortRef.current = controller;
-    setLessonUpgrading(true);
-    setLessonUpgradeError('');
-    let rerunTriggered = false;
-    try {
-      const triggered = await prepClient.rerunChapterPrep(
-        bookId,
-        chapterId,
-        'questions_only',
-        controller.signal,
-      );
-      rerunTriggered = true;
-      const finished = await prepClient.streamJobEvents(triggered.job.id, {
-        onEvent: () => undefined,
-        signal: controller.signal,
-      });
-      if (!mountedRef.current || controller.signal.aborted) return;
-      if (!finished || finished.status !== 'succeeded') {
-        await reconcileUpgradeFailure(
-          finished?.status === 'canceled'
-            ? '升级已取消，请重试。'
-            : '升级备课未能完成，请重试。',
-          controller,
-        );
-        return;
-      }
-      const refreshed = await refreshLessonTruth();
-      if (!mountedRef.current || controller.signal.aborted) return;
-      if (refreshed && !refreshed.needsLessonUpgrade) {
-        setLessonUpgradeError('');
-        return;
-      }
-      setLessonUpgradeError('升级备课未能生成可用的伴读教案，请重试。');
-    } catch (failure) {
-      if (!mountedRef.current || controller.signal.aborted) return;
-      if (!rerunTriggered) {
-        setLessonUpgradeError(describeError(failure));
-        return;
-      }
-      await reconcileUpgradeFailure(describeError(failure), controller);
-    } finally {
-      if (upgradeAbortRef.current === controller)
-        upgradeAbortRef.current = null;
-      upgradeInFlightRef.current = false;
-      if (mountedRef.current) setLessonUpgrading(false);
-    }
-  }
 
   function sendText() {
     const text = draft.trim();
@@ -269,14 +186,12 @@ export function CompanionDialoguePanel({
             }}
             onJumpToCurrentPage={jumpToCurrentPage}
             onJumpToPausedPage={onJumpToPage}
-            needsLessonUpgrade={
-              thread.needsLessonUpgrade && dismissedLessonKey !== lessonKey
-            }
-            prepAvailable={prepAvailable}
-            lessonUpgrading={lessonUpgrading}
-            lessonUpgradeError={lessonUpgradeError}
-            onUpgradeLesson={() => void upgradeLesson()}
-            onDismissLessonUpgrade={() => setDismissedLessonKey(lessonKey)}
+            needsLessonUpgrade={lessonUpgrade.needsLessonUpgrade}
+            prepAvailable={lessonUpgrade.prepAvailable}
+            lessonUpgrading={lessonUpgrade.lessonUpgrading}
+            lessonUpgradeError={lessonUpgrade.lessonUpgradeError}
+            onUpgradeLesson={lessonUpgrade.onUpgradeLesson}
+            onDismissLessonUpgrade={lessonUpgrade.onDismissLessonUpgrade}
           />
         </>
       )}
@@ -351,7 +266,7 @@ export function CompanionDialoguePanel({
           )}
           <div
             data-dialogue-scroll="true"
-            className="max-h-[52vh] min-h-40 overflow-y-auto overscroll-contain"
+            className="max-h-[52vh] min-h-40 overflow-y-auto overscroll-contain max-md:max-h-[18dvh] max-md:min-h-24"
           >
             <DialogueScrollList
               items={thread.messages}
@@ -380,7 +295,7 @@ export function CompanionDialoguePanel({
                   onStartNewThread={(chapterId) =>
                     void thread.createThread(chapterId)
                   }
-                  onJumpToAnchor={(anchor) => onJumpToAnchor(anchor, false)}
+                  onJumpToAnchor={(anchor) => onJumpToAnchor(anchor, true)}
                   onJumpToPage={onJumpToPage}
                   onJumpCard={jumpToCard}
                 />

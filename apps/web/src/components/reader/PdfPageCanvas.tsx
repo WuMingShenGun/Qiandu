@@ -225,6 +225,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas(
         )}
 
         <PdfPageMarginTracks
+          key={isInWindow ? (isCropped ? 'crop' : 'full') : 'placeholder'}
           printedPage={printedPage}
           marginTicks={marginTicks}
           activeNoteId={activeNoteId}

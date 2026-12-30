@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { buildValidPdfFixture } from '../../server/test/pdf-fixture.ts';
 import {
   createServer as createHttpServer,
   type IncomingMessage,
@@ -9,6 +10,7 @@ import { resolve } from 'node:path';
 import { createServer, type ViteDevServer } from 'vite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
+  canonicalizeAnchorText,
   MODEL_API_ROUTES,
   buildCompanionThreadRoute,
   buildCompanionThreadsRoute,
@@ -280,6 +282,53 @@ function seedBook(
   );
 }
 
+function seedReader(server: QianduServer, dataDir: string) {
+  const db = server.getDatabase()!.db;
+  const pages = Array.from({ length: 11 }, (_, index) => ({
+    width: 600,
+    height: 800,
+    lines: Array.from({ length: 24 }, (_, line) => ({
+      text: `Sheet ${index + 1}, line ${line + 1}. Think about this example before reading on.`,
+      y: 760 - 30 * line,
+      fontSize: 14,
+    })),
+  }));
+  mkdirSync(resolve(dataDir, 'books'), { recursive: true });
+  writeFileSync(
+    resolve(dataDir, 'books/book.pdf'),
+    buildValidPdfFixture({ pages }),
+  );
+  for (const [index, page] of pages.entries()) {
+    const text = page.lines.map((line) => line.text).join('\n');
+    db.prepare(
+      'UPDATE book_pages SET canonical_text=?, char_count=? WHERE book_id=? AND physical_page=?',
+    ).run(text, text.length, BOOK_ID, index + 1);
+  }
+  function boundary(page: number, line: number) {
+    const lines = pages[page - 1]!.lines;
+    const text = canonicalizeAnchorText(
+      lines.map((entry) => entry.text).join('\n'),
+    );
+    const quote = canonicalizeAnchorText(lines[line - 1]!.text);
+    const startOffset = text.indexOf(quote);
+    return JSON.stringify({
+      ...anchor(page),
+      quote,
+      startOffset,
+      endOffset: startOffset + quote.length,
+    });
+  }
+  db.prepare(
+    "UPDATE reading_units SET start_anchor_json=?, end_anchor_json=?, end_physical_page=3 WHERE id='u1'",
+  ).run(boundary(2, 7), boundary(3, 17));
+  db.prepare(
+    "UPDATE reading_units SET start_anchor_json=?, end_anchor_json=? WHERE id='u2'",
+  ).run(boundary(3, 18), boundary(3, 23));
+  db.prepare(
+    `INSERT INTO reading_progress (book_id,current_physical_page,current_chapter_id,current_unit_id,last_stage,scroll_ratio,zoom,chapter_states_json,updated_at) VALUES (?,4,?,NULL,'reading',0,1,'{}',?)`,
+  ).run(BOOK_ID, CH1, NOW);
+}
+
 describe.skipIf(!hasBrowser())('companion dialogue flow browser UI', () => {
   let dataDir: string;
   let server: QianduServer;
@@ -465,16 +514,188 @@ describe.skipIf(!hasBrowser())('companion dialogue flow browser UI', () => {
     rmSync(dataDir, { recursive: true, force: true });
   });
 
-  beforeEach(async () => {
+  describe('active reading beat in the workbench', () => {
+    beforeEach(async () => {
+      await browser.navigate('about:blank');
+      await browser.setViewport(1280, 900);
+      seedBook(server.getDatabase()!.db);
+      seedReader(server, dataDir);
+      await browser.navigate(
+        vite.resolvedUrls!.local[0]! +
+          'companion-fixture?reader&bookId=' +
+          BOOK_ID,
+      );
+      await wait(`!!one('[data-physical-page="4"] .textLayer span')`, 30000);
+      await click('[aria-label="展开阅读侧栏"]');
+      await click('[data-companion-mode-switch="dialogue"]');
+      await click('[data-companion-create-thread]');
+      await click('[data-companion-stance="A"]');
+      await wait('!!one("[data-companion-message-kind=prediction]")');
+      expect(await run('return !!one("[data-active-beat-track]")')).toBe(false);
+      await sendComposerText('我的直觉');
+      await wait(
+        '!!one("[data-companion-read-done]") && all("[data-active-beat-highlight]").length === 2',
+      );
+    }, 60000);
+
+    it('marks only the reading task, jumps on request and advances from the end without disturbing a draft', async () => {
+      expect(
+        await run(
+          `return all('[data-active-beat-track]').map(el=>el.closest('[data-physical-page]').dataset.physicalPage)`,
+        ),
+      ).toEqual(['2', '3']);
+      expect(
+        await run(
+          `return !!one('[data-cluster-bracket], [data-reader-jump-highlight], [data-active-beat-end-cue]')`,
+        ),
+      ).toBe(false);
+      expect(
+        await run(
+          `return one('[data-physical-page="4"]').getBoundingClientRect().top`,
+        ),
+      ).toBeLessThan(100);
+      await wait(
+        `[['start',2,7],['end',3,17]].every(([edge,page,line]) => {
+          const mark = one('[data-active-beat-highlight=' + edge + ']').getBoundingClientRect();
+          const text = all('article[data-physical-page="' + page + '"] .textLayer span').find(el=>el.textContent.includes('line ' + line + '.'));
+          if (!text) return false;
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          return Math.abs(range.getBoundingClientRect().top - mark.top) < 2;
+        })`,
+      );
+      await click('[data-companion-reading-jump]');
+      await wait(
+        `!!one('[data-reader-jump-highlight="first-line"] span') && !!one('[aria-label*="返回原阅读处，第 4 页"]')`,
+      );
+      await wait(
+        `Math.abs(one('[data-active-beat-highlight=start]').getBoundingClientRect().top - 72) < 2`,
+      );
+      await click('[aria-label*="返回原阅读处"]');
+      await wait(
+        `!one('[data-reader-jump-highlight]') && one('[data-physical-page="4"]').getBoundingClientRect().top < 100`,
+      );
+      await click('[data-active-beat-track]');
+      await wait(`!!one('[data-reader-jump-highlight="first-line"] span')`);
+      await run(
+        `const input=one('textarea[aria-label=伴读输入]');input.focus();setValue(input,'待发送的想法');one('[data-active-beat-highlight=end]').scrollIntoView({block:'center'})`,
+      );
+      await wait('!!one("[data-active-beat-end-cue]")');
+      expect(
+        await run(
+          `return document.activeElement===one('textarea[aria-label=伴读输入]') && !one('[role=dialog],dialog[open]')`,
+        ),
+      ).toBe(true);
+      await click('[data-active-beat-end-cue] button');
+      await wait(
+        `!!one('[data-companion-message-kind=debrief]') && !one('[data-active-beat-highlight],[data-active-beat-end-cue],[data-active-beat-track]')`,
+      );
+      expect(
+        await run(`return one('textarea[aria-label=伴读输入]').value`),
+      ).toBe('待发送的想法');
+      browser.assertZeroErrors('reader beat');
+    }, 60000);
+
+    it('projects the exact reflow range independently of the pulse and dismisses the cue for this beat', async () => {
+      await click('[data-companion-reading-jump]');
+      await click('[aria-label="重排文本"]');
+      await wait(
+        `!!one('[data-active-beat-reflow][data-beat-start]') && !!one('[data-active-beat-reflow][data-beat-end]') && !!one('[data-active-beat-track]')`,
+      );
+      const text = await run<string>(
+        `return all('[data-active-beat-reflow]').map(el=>el.textContent).join('')`,
+      );
+      expect(text).toMatch(/^Sheet 2, line 7\./);
+      expect(text).toContain('Sheet 3, line 17.');
+      expect(text).not.toContain('Sheet 3, line 18.');
+      await click('[data-active-beat-track]');
+      await wait(`!!one('[data-beat-start][data-source-pulse="first-line"]')`);
+      await wait(
+        `!one('[data-source-pulse]') && !!one('[data-active-beat-reflow]')`,
+      );
+      await run(`one('[data-beat-end]').scrollIntoView({block:'center'})`);
+      await wait('!!one("[data-active-beat-end-cue]")');
+      await click('[aria-label="关闭本段提示"]');
+      await run(
+        `const pane=one('.qiandu-zen-workbench'); pane.scrollBy(0,20); await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`,
+      );
+      expect(await run('return !!one("[data-active-beat-end-cue]")')).toBe(
+        false,
+      );
+      await click('[data-companion-read-done]');
+      await wait(
+        `!!one('[data-companion-message-kind=debrief]') && !one('[data-active-beat-reflow], [data-active-beat-track]')`,
+      );
+      browser.assertZeroErrors('reflow beat');
+    }, 60000);
+
+    it('keeps source lines visible above a 45% drawer and maps exactly two pages of five on the right edge', async () => {
+      for (const [width, height, drawerHeight] of [
+        [720, 900, 405],
+        [390, 844, 380],
+      ] as const) {
+        await browser.setViewport(width, height);
+        await wait(
+          `one('[data-mobile-three-snap-drawer=half]')?.getBoundingClientRect().height===${drawerHeight} && !!one('[data-active-beat-edge]')`,
+        );
+        await click('[data-active-beat-edge]');
+        await wait(
+          `one('[data-active-beat-highlight=start]')?.getBoundingClientRect().top >= 0 && one('[data-active-beat-highlight=start]')?.getBoundingClientRect().top < 120`,
+        );
+        expect(
+          await run<number>(
+            `const drawer=one('[data-mobile-three-snap-drawer]').getBoundingClientRect();return all('article[data-physical-page="2"] .textLayer span').filter(el=>{const rect=el.getBoundingClientRect();return rect.height>0 && rect.top>=64 && rect.bottom<=drawer.top}).length`,
+          ),
+        ).toBeGreaterThanOrEqual(4);
+        expect(
+          await run(
+            `const edge=one('[data-active-beat-edge]'), rect=edge.getBoundingClientRect(), bar=edge.closest('nav').getBoundingClientRect();return [rect.width,Math.round((rect.top-bar.top)/bar.height*100),Math.round(rect.height/bar.height*100)]`,
+          ),
+        ).toEqual([4, 0, 40]);
+        expect(
+          await run(
+            `const input=one('textarea[aria-label=伴读输入]');input.scrollIntoView({block:'center'});input.focus();setValue(input,'可以粘贴');return input.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true}))`,
+          ),
+        ).toBe(true);
+        expect(
+          await run(
+            `return one('[data-mobile-three-snap-drawer]').getBoundingClientRect().height`,
+          ),
+        ).toBe(drawerHeight);
+      }
+      await run(
+        `Object.defineProperty(visualViewport,'height',{value:500,configurable:true});visualViewport.dispatchEvent(new Event('resize'))`,
+      );
+      await wait(
+        `one('[data-mobile-three-snap-drawer]').getBoundingClientRect().bottom===500 && one('[data-mobile-three-snap-drawer]').getBoundingClientRect().height===380`,
+      );
+      await wait(
+        `all('article[data-physical-page="2"] .textLayer span').filter(el=>{
+          const rect=el.getBoundingClientRect();
+          return rect.height>0 && rect.top>=0 && rect.bottom<=one('[data-mobile-three-snap-drawer]').getBoundingClientRect().top;
+        }).length>=4`,
+      );
+      await click('[data-companion-read-skip]');
+      await wait(
+        `!one('[data-active-beat-edge], [data-active-beat-highlight], [data-active-beat-track]') && one('[data-companion-progress]').innerText.includes('第 2/2 段')`,
+      );
+      browser.assertZeroErrors('narrow beat');
+    }, 60000);
+  });
+
+  async function openStandalonePanel() {
+    await browser.navigate('about:blank');
+    await browser.setViewport(1280, 900);
     seedBook(server.getDatabase()!.db);
     const base = vite.resolvedUrls!.local[0]!;
     await browser.navigate(
       `${base}companion-fixture?bookId=${BOOK_ID}&ch1=${CH1}&ch2=${CH2}`,
     );
     await wait(`!!one('[data-companion-mode="legacy"]')`, 30000);
-  }, 30000);
+  }
 
   it('runs the companion main loop, thread CRUD, paste freedom, chapter continuation and confirmed deletion', async () => {
+    await openStandalonePanel();
     expect(
       await run<boolean>(
         `return one('[data-companion-mode-switch="dialogue"]') !== null`,
@@ -644,6 +865,7 @@ describe.skipIf(!hasBrowser())('companion dialogue flow browser UI', () => {
   }, 90000);
 
   it('shows a non-blocking chapter sync banner without hijacking the cursor and switches chapters only on explicit action', async () => {
+    await openStandalonePanel();
     await click('[data-companion-mode-switch="dialogue"]');
     await wait(`!!one('[data-companion-create-thread]')`);
     await click('[data-companion-create-thread]');
@@ -703,6 +925,7 @@ describe.skipIf(!hasBrowser())('companion dialogue flow browser UI', () => {
   }, 60000);
 
   it('keeps the dialogue stream visible and interactive when the current page is outside any chapter', async () => {
+    await openStandalonePanel();
     await click('[data-companion-mode-switch="dialogue"]');
     await wait(`!!one('[data-companion-create-thread]')`);
     await run(`window.__companionFixture.setChapterAvailable(false)`);
