@@ -471,6 +471,16 @@ async function reachChallenge(threadId: string) {
   return finished.done;
 }
 
+async function reachCoachExplainChallenge(threadId: string) {
+  await turn(threadId, { action: 'select_stance', stanceKey: 'A' });
+  const revealed = await turn(threadId, {
+    action: 'message',
+    text: '我猜并发读会把旧值回填回来',
+  });
+  expect(revealed.done.cursor.phase).toBe('cluster_challenge');
+  return revealed.done;
+}
+
 const count = (sql: string, ...params: Array<string | number>) =>
   Number((db.prepare(sql).get(...params) as { n: number }).n);
 
@@ -813,7 +823,7 @@ describe('companion assessment, inline confirm, and chapter closing', () => {
   it('injects canonicalTerms, detects verbatim copy deterministically as partial, and records coach_guided mode', async () => {
     const detail = await createThread({ trackMode: 'coach_explain' });
     const threadId = detail.thread.id;
-    await reachChallenge(threadId);
+    await reachCoachExplainChallenge(threadId);
     const answer = `${pageText(2)}${pageText(3)}`;
     const graded = await turn(threadId, { action: 'message', text: answer });
     const gradeHit = hits.find((entry) =>

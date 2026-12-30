@@ -401,6 +401,8 @@ export function createCompanionService(runtime: PrepRuntime) {
         bookId,
         title: title ?? current.title,
         trackMode: nextTrackMode,
+        tempTrackOverride:
+          trackMode === undefined ? current.temp_track_override : null,
         intensity: nextIntensity,
         updatedAt: now,
       });

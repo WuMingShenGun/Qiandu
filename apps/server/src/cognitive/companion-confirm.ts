@@ -232,6 +232,9 @@ export function createCompanionConfirmer(runtime: PrepRuntime) {
         fresh.cursor_cluster_id !== thread.cursor_cluster_id ||
         fresh.cursor_unit_id !== thread.cursor_unit_id ||
         fresh.cursor_phase !== thread.cursor_phase ||
+        fresh.track_mode !== thread.track_mode ||
+        fresh.temp_track_override !== thread.temp_track_override ||
+        fresh.intensity !== thread.intensity ||
         fresh.active_hint_level !== thread.active_hint_level
       )
         sessionError(409, '伴读游标在生成过程中发生变化，请重试。');
