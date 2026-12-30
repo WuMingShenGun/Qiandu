@@ -760,7 +760,7 @@ describe('companion dialogue flow HTTP + SSE', () => {
     expect(switchedOpening.content).toContain(
       '已把这条对话切到《第二章 记忆提取》',
     );
-    expect(switchedOpening.content).toContain('按原文顺序一小段一小段读过去');
+    expect(switchedOpening.content).toContain('今天用轻度模式');
     expect(switchedOpening.structuredPayload?.stancePrompt).toBeUndefined();
 
     const ch2Thread = await createThread({

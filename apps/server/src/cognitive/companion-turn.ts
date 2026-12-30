@@ -49,6 +49,17 @@ import {
 } from './companion-assessment.ts';
 import { buildOpeningView } from './companion-opening.ts';
 import {
+  buildCoachExplainJumpCards,
+  canStartTempCoachExplain,
+  detectIntensityCommand,
+  intensitySwitchNotice,
+  isCoachExplainTrack as isCoachExplainState,
+  looksLikeEscapeReveal,
+  shouldSkipBeatPrediction,
+  shouldSkipClusterChallenge,
+  shouldSkipRescue,
+} from './companion-dual-track.ts';
+import {
   invokeCompanionCoach,
   invokeCompanionGrade,
 } from './companion-model.ts';
@@ -727,6 +738,7 @@ export class CompanionFlowEngine {
       beatTotal: beat.beatTotal,
       clusterIndex: clusterPosition.clusterIndex,
       clusterTotal: clusterPosition.clusterTotal,
+      ...(isCoachExplainState(this.state) ? { coachExplain: true } : {}),
     });
     const payload: CompanionMessageStructuredPayload = {
       ...(result.prerequisites.length > 0
@@ -743,11 +755,169 @@ export class CompanionFlowEngine {
     );
   }
 
+  isCoachExplainTrack(): boolean {
+    return isCoachExplainState(this.state);
+  }
+
+  canTempCoachExplain(): boolean {
+    const loaded = this.loadedFor();
+    if (!loaded) return false;
+    return canStartTempCoachExplain(
+      this.state,
+      beatPosition(loaded, this.state) !== null,
+    );
+  }
+
+  canEscapeReveal(loaded: LoadedChapter | null): boolean {
+    if (
+      this.state.phase === 'cluster_challenge' ||
+      this.state.phase === 'cluster_confirm'
+    )
+      return true;
+    return (
+      this.state.phase === 'chapter_closing' &&
+      loaded !== null &&
+      this.closingStageFor(loaded) === 'rescue'
+    );
+  }
+
+  private emitJumpCards(cards: readonly JumpCard[]) {
+    if (cards.length > 0)
+      this.emitEvent({ type: 'jump_cards', jumpCards: cards });
+  }
+
+  async enterCoachExplainReveal(
+    loaded: LoadedChapter,
+    beat: CompanionBeatPlan,
+    clusterPosition: ClusterPosition,
+    continueAfterReveal: boolean,
+  ): Promise<void> {
+    this.state = {
+      ...this.state,
+      chapterId: loaded.chapter.id,
+      unitId: beat.unitId,
+      phase: 'beat_debrief',
+    };
+    this.publishCursor();
+    const cluster =
+      this.clusterById(loaded, this.state.clusterId)?.cluster ?? null;
+    const result = await this.callCoach('beat_debrief', {
+      coachExplain: true,
+      coachExplainStage: 'reveal',
+      beatIndex: beat.beatIndex,
+      beatTotal: beat.beatTotal,
+      clusterIndex: clusterPosition.clusterIndex,
+      clusterTotal: clusterPosition.clusterTotal,
+      ...(cluster ? { clusterClaim: cluster.claim } : {}),
+    });
+    const cards = buildCoachExplainJumpCards({
+      db: this.db,
+      bookId: this.book.id,
+      bookTitle: this.book.title,
+      loaded,
+      cluster,
+      beat,
+    });
+    this.emitJumpCards(cards);
+    this.pushAssistantMessage(
+      'debrief',
+      result.text,
+      cards.length > 0 ? { jumpCards: cards } : null,
+      result.thought,
+      result.modelMeta,
+    );
+    if (!continueAfterReveal) return;
+    await this.afterCoachExplainReveal(loaded);
+  }
+
+  async tempCoachExplain(
+    loaded: LoadedChapter,
+    position: BeatPosition,
+  ): Promise<void> {
+    this.state = { ...this.state, tempTrackOverride: 'coach_explain' };
+    await this.enterCoachExplainReveal(
+      loaded,
+      position.beat,
+      position.clusterPosition,
+      !shouldSkipBeatPrediction(this.state.intensity),
+    );
+  }
+
+  async continueAfterCoachExplain(loaded: LoadedChapter): Promise<void> {
+    await this.afterCoachExplainReveal(loaded);
+  }
+
+  private async afterCoachExplainReveal(loaded: LoadedChapter): Promise<void> {
+    const position = beatPosition(loaded, this.state);
+    if (!position) {
+      await this.enterChapterClosing(loaded);
+      return;
+    }
+    if (position.mode === 'cluster' && position.cluster) {
+      if (!position.beat.isFinal) {
+        const index = findBeatIndex(position.beats, position.beat.unitId);
+        const nextBeat = index >= 0 ? position.beats[index + 1] : undefined;
+        if (nextBeat) {
+          await this.enterBeat(loaded, nextBeat, position.clusterPosition);
+          return;
+        }
+      }
+      const clusterIndex = (position.clusterPosition.clusterIndex ?? 1) - 1;
+      if (
+        shouldSkipClusterChallenge(
+          this.state.intensity,
+          position.cluster.importance,
+          loaded.plan.clusters.map((cluster) => cluster.importance),
+        )
+      ) {
+        await this.advanceAfterCluster(loaded, clusterIndex);
+        return;
+      }
+      await this.enterClusterChallenge(
+        loaded,
+        position.cluster,
+        position.clusterPosition,
+        position.beat,
+      );
+      return;
+    }
+    await this.advanceToNextUnitBeatOrChallenge(
+      loaded,
+      position.beat,
+      position,
+    );
+  }
+
+  applyIntensityCommand(intensity: CompanionIntensity): void {
+    this.state = { ...this.state, intensity };
+    this.publishCursor();
+    this.pushAssistantMessage(
+      'coach_turn',
+      intensitySwitchNotice(intensity),
+      null,
+      null,
+      null,
+    );
+  }
+
   async enterBeat(
     loaded: LoadedChapter,
     beat: CompanionBeatPlan,
     clusterPosition: ClusterPosition,
   ) {
+    if (this.isCoachExplainTrack()) {
+      if (shouldSkipBeatPrediction(this.state.intensity)) {
+        await this.enterCoachExplainReveal(
+          loaded,
+          beat,
+          clusterPosition,
+          false,
+        );
+        return;
+      }
+      await this.enterBeatPredict(loaded, beat, clusterPosition);
+      return;
+    }
     if (this.state.intensity === 'light') {
       this.enterBeatReading(loaded, beat, clusterPosition);
       return;
@@ -794,6 +964,7 @@ export class CompanionFlowEngine {
       clusterId: null,
       unitId: null,
       phase: 'cluster_challenge',
+      tempTrackOverride: null,
       activeHintLevel: 'none',
       pendingConfirmEventId: null,
     };
@@ -846,6 +1017,7 @@ export class CompanionFlowEngine {
       challengeTarget: challenge,
       clusterIndex: clusterPosition.clusterIndex ?? 1,
       clusterTotal: clusterPosition.clusterTotal,
+      ...(this.state.intensity === 'light' ? { lightCoreChallenge: true } : {}),
     });
     this.pushAssistantMessage(
       'challenge',
@@ -955,6 +1127,9 @@ export class CompanionFlowEngine {
       closingStage: 'if_then',
       chapterContinuation: continuation,
       nextChapterTitle: next?.title ?? null,
+      ...(this.state.intensity === 'light'
+        ? { lightOptionalIfThen: true, skipCrossDomainStitch: true }
+        : {}),
     });
     this.pushAssistantMessage(
       'closing',
@@ -977,6 +1152,10 @@ export class CompanionFlowEngine {
       pendingConfirmEventId: null,
     };
     this.publishCursor();
+    if (shouldSkipRescue(this.state.intensity)) {
+      await this.enterIfThenClosing(loaded);
+      return;
+    }
     const offered = this.rescueOfferedFor(loaded.chapter.id);
     const candidates = offered
       ? []
@@ -1059,6 +1238,7 @@ export class CompanionFlowEngine {
     const index = findBeatIndex(beats, currentBeat.unitId);
     const nextBeat = index >= 0 ? beats[index + 1] : undefined;
     if (nextBeat) {
+      this.state = { ...this.state, tempTrackOverride: null };
       await this.enterBeat(loaded, nextBeat, NO_CLUSTER_POSITION);
       return;
     }
@@ -1125,17 +1305,32 @@ export class CompanionFlowEngine {
           endPhysicalPage: nextBeatInList.endPhysicalPage,
         }
       : null;
+    const coachExplain = this.isCoachExplainTrack();
     const result = await this.callCoach('beat_debrief', {
       beatIsFinal: position.beat.isFinal,
       nextBeat: nextBeatPayload,
       clusterIndex: position.clusterPosition.clusterIndex,
       clusterTotal: position.clusterPosition.clusterTotal,
       ...(nextCluster ? { nextClusterClaim: nextCluster.claim } : {}),
+      ...(coachExplain
+        ? { coachExplain: true, coachExplainStage: 'reveal' }
+        : {}),
     });
+    const cards = coachExplain
+      ? buildCoachExplainJumpCards({
+          db: this.db,
+          bookId: this.book.id,
+          bookTitle: this.book.title,
+          loaded,
+          cluster: position.cluster,
+          beat: position.beat,
+        })
+      : [];
+    this.emitJumpCards(cards);
     this.pushAssistantMessage(
       'debrief',
       result.text,
-      null,
+      cards.length > 0 ? { jumpCards: cards } : null,
       result.thought,
       result.modelMeta,
     );
@@ -1147,15 +1342,20 @@ export class CompanionFlowEngine {
       if (position.mode === 'cluster') {
         await this.enterBeat(loaded, nextBeat, position.clusterPosition);
       } else {
+        this.state = { ...this.state, tempTrackOverride: null };
         await this.enterBeat(loaded, nextBeat, NO_CLUSTER_POSITION);
       }
       return;
     }
     if (position.mode === 'cluster' && position.cluster) {
       const clusterIndex = (position.clusterPosition.clusterIndex ?? 1) - 1;
-      const isLightCore =
-        this.state.intensity === 'light' && position.cluster.importance < 4;
-      if (isLightCore) {
+      if (
+        shouldSkipClusterChallenge(
+          this.state.intensity,
+          position.cluster.importance,
+          loaded.plan.clusters.map((cluster) => cluster.importance),
+        )
+      ) {
         await this.advanceAfterCluster(loaded, clusterIndex);
         return;
       }
@@ -1922,6 +2122,86 @@ export class CompanionFlowEngine {
     this.publishCursor();
   }
 
+  /**
+   * Oral / quick escape hatch: briefly reveal the mechanism and move on with
+   * zero confirm card, zero confirmed learning event, and zero FSRS writes.
+   */
+  async escapeChallengeReveal(loaded: LoadedChapter): Promise<void> {
+    const active = this.activeChallenge();
+    const pendingId =
+      this.state.pendingConfirmEventId ?? this.thread.pending_confirm_event_id;
+    if (pendingId) this.discardedPendingEventId = pendingId;
+    if (!active || active.coverage.length === 0) {
+      this.state = {
+        ...this.state,
+        pendingConfirmEventId: null,
+        activeHintLevel: 'none',
+      };
+      if (active) await this.advanceByChallenge(loaded, active.challenge);
+      else await this.advanceAfterChallenge(loaded);
+      this.publishCursor();
+      return;
+    }
+    if (active.challenge.kind === 'rescue') {
+      await this.skipRescue(loaded);
+      return;
+    }
+    const sourceText = sourceTextForChallenge(
+      this.db,
+      this.book.id,
+      loaded,
+      active.challenge,
+      active.coverage,
+    );
+    const promptPhase =
+      this.state.phase === 'cluster_confirm'
+        ? 'cluster_challenge'
+        : this.state.phase;
+    const result = await this.callCoach(promptPhase, {
+      escapeReveal: true,
+      hintLevel: 'full_answer',
+      challengeTarget: active.challenge,
+      challengeSourceText: sourceText,
+      canonicalTerms: canonicalTermsForChallenge(
+        active.coverage,
+        active.clusterClaim,
+      ),
+      coverageObjects: active.coverage.map((object) => ({
+        objectId: object.objectId,
+        statement: object.statement,
+      })),
+    });
+    const cluster =
+      active.challenge.kind === 'cluster'
+        ? (this.clusterById(loaded, active.challenge.clusterId)?.cluster ??
+          null)
+        : null;
+    const cards = buildCoachExplainJumpCards({
+      db: this.db,
+      bookId: this.book.id,
+      bookTitle: this.book.title,
+      loaded,
+      cluster,
+      beat: null,
+      challenge: active.challenge,
+    });
+    this.emitJumpCards(cards);
+    this.pushAssistantMessage(
+      'coach_turn',
+      result.text,
+      cards.length > 0 ? { jumpCards: cards } : null,
+      result.thought,
+      result.modelMeta,
+    );
+    this.state = {
+      ...this.state,
+      pendingConfirmEventId: null,
+      activeHintLevel: 'none',
+    };
+    await this.advanceByChallenge(loaded, active.challenge);
+    this.publishCursor();
+  }
+
   async skipRescue(loaded: LoadedChapter): Promise<void> {
     this.state = {
       ...this.state,
@@ -2082,7 +2362,7 @@ export class CompanionFlowEngine {
       return;
     }
     if (stage === 'rescue') {
-      if (effectiveAction === 'skip') {
+      if (effectiveAction === 'skip' || effectiveAction === 'escape_reveal') {
         await this.skipRescue(loaded);
         return;
       }
@@ -2092,7 +2372,7 @@ export class CompanionFlowEngine {
       }
       sessionError(409, '当前阶段不支持此操作。');
     }
-    if (effectiveAction === 'skip') {
+    if (effectiveAction === 'skip' || effectiveAction === 'escape_reveal') {
       await this.finishChapterWithoutTakeaway(loaded);
       return;
     }
@@ -2228,9 +2508,22 @@ export async function executeTurn(
 
   // Validate action availability before mutating anything.
   const currentLoaded = engine.loadedFor();
-  const effectiveAction = isJumpTurn
-    ? input.action
-    : engine.effectiveHintAction(input.action, input.text);
+  const intensityCommand =
+    !isJumpTurn && input.action === 'message'
+      ? detectIntensityCommand(input.text)
+      : null;
+  const effectiveAction = (() => {
+    if (isJumpTurn) return input.action;
+    let action = engine.effectiveHintAction(input.action, input.text);
+    if (
+      !intensityCommand &&
+      action === 'message' &&
+      looksLikeEscapeReveal(input.text) &&
+      engine.canEscapeReveal(currentLoaded)
+    )
+      action = 'escape_reveal';
+    return action;
+  })();
   if (
     effectiveAction === 'select_stance' &&
     engine.state.phase !== 'chapter_opening'
@@ -2245,9 +2538,16 @@ export async function executeTurn(
   }
   if (effectiveAction === 'start_chapter' && !input.chapterId)
     sessionError(400, 'start_chapter 需要 chapterId。');
+  if (effectiveAction === 'temp_coach_explain' && !engine.canTempCoachExplain())
+    sessionError(409, '当前阶段不能切换为直接讲。');
+  if (
+    effectiveAction === 'escape_reveal' &&
+    !engine.canEscapeReveal(currentLoaded)
+  )
+    sessionError(409, '当前阶段不能直接揭底。');
   if (
     effectiveAction === 'read_done' &&
-    !['beat_predict', 'beat_reading', 'jump_in_intro'].includes(
+    !['beat_predict', 'beat_reading', 'beat_debrief', 'jump_in_intro'].includes(
       engine.state.phase,
     )
   )
@@ -2271,6 +2571,10 @@ export async function executeTurn(
         return input.text || '我读完了';
       case 'skip':
         return input.text || '跳过';
+      case 'temp_coach_explain':
+        return '这段你直接讲';
+      case 'escape_reveal':
+        return input.text || '直接揭底，不用考我';
       case 'continue_next_chapter':
         return '在这条对话里继续下一章';
       case 'start_chapter':
@@ -2294,6 +2598,13 @@ export async function executeTurn(
 
   if (isJumpTurn) {
     await engine.runJumpTurn(resolvedJumpPage);
+  } else if (intensityCommand) {
+    engine.applyIntensityCommand(intensityCommand);
+  } else if (effectiveAction === 'temp_coach_explain') {
+    const loaded = currentLoaded;
+    const position = beatPosition(loaded, engine.state);
+    if (!loaded || !position) sessionError(409, '当前阅读拍已失效。');
+    await engine.tempCoachExplain(loaded, position);
   } else if (effectiveAction === 'start_chapter') {
     const chapter = checkChapterExists(db, bookId, input.chapterId!);
     await engine.switchChapterTo(
@@ -2378,7 +2689,20 @@ export async function executeTurn(
       effectiveAction === 'read_done' ||
       effectiveAction === 'message'
     ) {
-      engine.enterBeatReading(loaded, position.beat, position.clusterPosition);
+      if (engine.isCoachExplainTrack()) {
+        await engine.enterCoachExplainReveal(
+          loaded,
+          position.beat,
+          position.clusterPosition,
+          !shouldSkipBeatPrediction(engine.state.intensity),
+        );
+      } else {
+        engine.enterBeatReading(
+          loaded,
+          position.beat,
+          position.clusterPosition,
+        );
+      }
     } else if (effectiveAction === 'select_stance') {
       sessionError(409, '当前不在章节开场，不能选择立场。');
     } else {
@@ -2395,11 +2719,25 @@ export async function executeTurn(
     } else {
       sessionError(409, '当前阶段不支持此操作。');
     }
+  } else if (engine.state.phase === 'beat_debrief') {
+    const loaded = currentLoaded;
+    if (!loaded) sessionError(409, '当前章节已失效。');
+    if (
+      effectiveAction === 'read_done' ||
+      effectiveAction === 'skip' ||
+      effectiveAction === 'message'
+    ) {
+      await engine.continueAfterCoachExplain(loaded);
+    } else {
+      sessionError(409, '当前阶段不支持此操作。');
+    }
   } else if (engine.state.phase === 'cluster_challenge') {
     const loaded = currentLoaded;
     if (!loaded) sessionError(409, '当前章节已失效。');
     if (effectiveAction === 'skip') {
       await engine.advanceAfterChallenge(loaded);
+    } else if (effectiveAction === 'escape_reveal') {
+      await engine.escapeChallengeReveal(loaded);
     } else if (effectiveAction === 'request_hint') {
       await engine.requestHint(loaded);
     } else if (effectiveAction === 'message') {
@@ -2414,6 +2752,8 @@ export async function executeTurn(
       await engine.gradeChallengeAnswer(loaded, input.text);
     } else if (effectiveAction === 'skip') {
       await engine.skipConfirm(loaded);
+    } else if (effectiveAction === 'escape_reveal') {
+      await engine.escapeChallengeReveal(loaded);
     } else {
       sessionError(409, '当前阶段不支持此操作。');
     }

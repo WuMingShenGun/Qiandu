@@ -874,16 +874,19 @@ export function updateThreadRowSettings(
     readonly bookId: string;
     readonly title: string;
     readonly trackMode: CompanionTrackMode;
+    readonly tempTrackOverride: 'coach_explain' | null;
     readonly intensity: CompanionIntensity;
     readonly updatedAt: string;
   },
 ): void {
   db.prepare(
-    `UPDATE companion_threads SET title=?, track_mode=?, intensity=?, updated_at=?
+    `UPDATE companion_threads
+       SET title=?, track_mode=?, temp_track_override=?, intensity=?, updated_at=?
      WHERE id=? AND book_id=?`,
   ).run(
     input.title,
     input.trackMode,
+    input.tempTrackOverride,
     input.intensity,
     input.updatedAt,
     input.threadId,
